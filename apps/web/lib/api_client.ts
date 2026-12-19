@@ -9,6 +9,7 @@ import {
   type SessionRefreshOutcome,
 } from "@flora/client-core/api";
 import { redirectToLogin } from "./login_redirect";
+import { buildWebDeviceProofHeader } from "@/lib/fscp/v2_device_proof";
 import {
   runWebAuthExclusive,
   webSessionStore,
@@ -198,6 +199,7 @@ export function initWebApiClient(): void {
     runRefreshExclusive: runWebAuthExclusive,
     retrySafeRefreshBackend: true,
     onUnauthorized: scheduleUnauthorizedRedirect,
+    deviceProofHeader: buildWebDeviceProofHeader,
   });
   apiClientInitialized = true;
 }
@@ -228,9 +230,9 @@ export function supersedeWebSessionRefresh(): void {
 }
 
 /** Best-effort cookie cleanup is ordered after any in-flight cookie mutation. */
-export function clearBrowserSessionCookie(): void {
-  if (typeof window === "undefined" || resolvePublicApiRoot()) return;
-  void runWebAuthExclusive(async () => {
+export function clearBrowserSessionCookie(): Promise<void> {
+  if (typeof window === "undefined" || resolvePublicApiRoot()) return Promise.resolve();
+  return runWebAuthExclusive(async () => {
     await webApiFetch("/api/auth/browser-session", {
       method: "DELETE",
       credentials: "same-origin",

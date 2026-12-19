@@ -972,8 +972,11 @@ fn v2_send_error(reject: crate::application::fscp_v2::FscpV2SendReject) -> SendM
             error: code.as_str().to_string(),
         },
         FscpV2SendReject::RecipientForbidden => {
-            SendMessageError::Forbidden("Пользователь ограничил входящие сообщения.".into())
+            SendMessageError::Forbidden("Получатель ограничил входящие сообщения.".into())
         }
+        FscpV2SendReject::UntrustedDeviceForbidden => SendMessageError::Forbidden(
+            "Устройство не доверено: отправка сообщений недоступна.".into(),
+        ),
         FscpV2SendReject::SigningUnavailable => SendMessageError::SigningUnavailable,
         FscpV2SendReject::Internal(error) => SendMessageError::Internal(error),
     }

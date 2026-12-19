@@ -32,6 +32,8 @@ export type V2ThreadReceiveDeps = Readonly<{
   nowUnixSeconds?: () => number;
   senderFacts?: V2ThreadSenderFactsSeam;
   onIdentity?: (info: V2ReceiveIdentityInfo) => void;
+  lookupHistoryPlaintext?: (wire: string) => Promise<FscpMessagePlaintext | null>;
+  onPlaintext?: (wire: string, plaintext: FscpMessagePlaintext) => void;
 }>;
 
 /**

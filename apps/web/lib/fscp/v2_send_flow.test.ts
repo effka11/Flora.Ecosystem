@@ -155,6 +155,18 @@ function makeV2Class(log: Log, options: FakeOptions): FscpWasmGlue["FscpV2Handle
       return JSON.stringify(options.deviceBundle?.() ?? ENVELOPE_BUNDLE);
     }
 
+    pending_device_bundle(): string {
+      throw new Error("pending_device_bundle must not be called by the send flow");
+    }
+
+    active_device_bundle(): string {
+      throw new Error("active_device_bundle must not be called by the send flow");
+    }
+
+    apply_d2d_envelope(): string {
+      throw new Error("apply_d2d_envelope must not be called by the send flow");
+    }
+
     async establish_outbound(
       bundleJson: string,
       oneTimePreKeyId?: string | null,
@@ -208,6 +220,14 @@ function makeV2Class(log: Log, options: FakeOptions): FscpWasmGlue["FscpV2Handle
       throw new Error("bootstrap_discard must not be called by the send flow");
     }
 
+    async restore_key_backup(_requestJson: string): Promise<string> {
+      throw new Error("restore_key_backup must not be called by the send flow");
+    }
+
+    async rotate_key_backup_passphrase(_requestJson: string): Promise<string> {
+      throw new Error("rotate_key_backup_passphrase must not be called by the send flow");
+    }
+
     async own_plaintext(): Promise<string | null> {
       throw new Error("own_plaintext must not be called by the send flow");
     }
@@ -218,6 +238,10 @@ function makeV2Class(log: Log, options: FakeOptions): FscpWasmGlue["FscpV2Handle
 
     approve_device(): string {
       throw new Error("approve_device must not be called by the send flow");
+    }
+
+    sign_device_proof(): string {
+      throw new Error("sign_device_proof must not be called by the send flow");
     }
 
     async prepare_d2d_target(): Promise<string> {
@@ -252,6 +276,7 @@ function makeGlue(handle: FscpWasmGlue["FscpV2Handle"]): FscpWasmGlue {
     fscp_profile_persist: unused,
     fscp_profile_clear: unused,
     fscp_profile_clear_all: unused,
+    fscp_v2_store_clear: unused,
     fscp_create_key_backup: unused,
     fscp_restore_key_backup: unused,
     fscp_bootstrap_key_backup_plaintext: unused,

@@ -28,6 +28,7 @@ export type PersistedWarmRow = {
   isFromMe: boolean;
   createdAt: string;
   decryptState: "ok" | "failed";
+  decryptFailureKind?: "own_other_device";
   isRead?: boolean;
   senderUserUuid?: string | null;
   missingFrankReceipt?: boolean;
@@ -48,6 +49,7 @@ type WarmRowInput = {
   isFromMe: boolean;
   createdAt: string;
   decryptState: string;
+  decryptFailureKind?: string;
   isRead?: boolean;
   senderUserUuid?: string | null;
   missingFrankReceipt?: boolean;
@@ -132,6 +134,8 @@ export function persistWarmRow(cacheKey: string, row: WarmRowInput): PersistedWa
     if (!parsed) return null;
     replyTo = parsed;
   }
+  const decryptFailureKind =
+    row.decryptFailureKind === "own_other_device" ? "own_other_device" : undefined;
   return {
     cacheKey: key,
     messageUuid: row.messageUuid,
@@ -143,6 +147,7 @@ export function persistWarmRow(cacheKey: string, row: WarmRowInput): PersistedWa
     isFromMe: row.isFromMe,
     createdAt: row.createdAt,
     decryptState: row.decryptState,
+    decryptFailureKind,
     isRead: row.isRead === true ? true : undefined,
     senderUserUuid: typeof row.senderUserUuid === "string" ? row.senderUserUuid : row.senderUserUuid ?? undefined,
     missingFrankReceipt: row.missingFrankReceipt === true ? true : undefined,
@@ -166,6 +171,8 @@ function parseStoredRow(value: unknown): PersistedWarmRow | null {
     isFromMe: value.isFromMe,
     createdAt: value.createdAt,
     decryptState: value.decryptState,
+    decryptFailureKind:
+      value.decryptFailureKind === "own_other_device" ? "own_other_device" : undefined,
     isRead: value.isRead === true ? true : undefined,
     senderUserUuid: typeof value.senderUserUuid === "string" ? value.senderUserUuid : undefined,
     missingFrankReceipt: value.missingFrankReceipt === true ? true : undefined,

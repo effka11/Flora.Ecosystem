@@ -358,6 +358,11 @@ fn auth_router_with_directory(
             "flora-auth: Auth:TotpKeyRing сконфигурирован некорректно — отказ от старта: {reason}"
         ),
     };
+    #[cfg(feature = "fcs2")]
+    let trusted_device_verifier = Some(flora_messaging::trusted_device_verifier(pool.clone()));
+    #[cfg(not(feature = "fcs2"))]
+    let trusted_device_verifier: Option<Arc<dyn flora_auth_contracts::TrustedDeviceVerifier>> =
+        None;
     let module = flora_auth::compose_with_replay(
         pool,
         jwt,
@@ -368,6 +373,7 @@ fn auth_router_with_directory(
         replay,
         password_reset_hook,
         flora_auth::step_up_token_issuer(cfg),
+        trusted_device_verifier,
     );
     let directory = module.account_directory.clone();
     let workers: Vec<BackgroundHandle> = module.background;
@@ -641,6 +647,7 @@ fn messaging_router(
     // Fresh account-recovery session (§3.7): Auth owns the store; the verifier
     // borrows the same pool before composition consumes it.
     let recovery_session = flora_auth::account_recovery_session_verifier(pool.clone());
+    let device_approval_policy = flora_auth::device_approval_policy(pool.clone());
     let module = flora_messaging::compose_with_step_up(
         pool,
         accounts,
@@ -664,6 +671,7 @@ fn messaging_router(
         media_signing,
         flora_auth::step_up_token_verifier(cfg),
         Some(recovery_session),
+        Some(device_approval_policy),
     );
     let media_signing = module.media_signing.clone();
     // FCS2-4a: expose the Messaging read ports for `PreviewWiring::connect`.

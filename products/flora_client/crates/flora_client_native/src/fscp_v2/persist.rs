@@ -1,0 +1,1299 @@
+//! Versioned codec of the native FCS-2 store (`NativeV2Stores`).
+//!
+//! The document is the plaintext that the mobile host seals with an OS-keystore key before it
+//! reaches durable storage. It mirrors the web `fscp.v2` payload for the fields the native store
+//! owns: the v2 device material, directed sessions, replay rows, ratchet positions, outbox,
+//! device records, host-sealed account identities, the pending rotation/bootstrap, applied
+//! epochs, revision pin/watermark, session binding metadata and the pending D2D envelope.
+//!
+//! The process-local D54 sender identity anchors are deliberately absent: the store documents
+//! them as a cache that is neither serialized nor exported (see `fscp_v2.rs`).
+//!
+//! Strict decoding: unknown fields, unsupported versions, wrong secret lengths, duplicate keys
+//! and reordered `appliedEpochs`/`sessionMetadata` entries fail closed. No secret is ever logged;
+//! the document is returned in a [`Zeroizing`] buffer and all private halves deserialize into
+//! [`Zeroizing`] buffers.
+
+use flora_client_fscp::v2::{
+    FscpV2SessionRecordV2, FscpV2SessionStatus, FscpV2StoredDeviceRecord, FscpV2StoredDeviceStatus,
+    InboundReplayKeysV2, MessageReplayKeyV2, PersistedOutboundSendV2, RatchetPositionV2,
+    SealedAccountIdentityV2, StoredInboundResultV2, decode_base64url_strict_v2,
+    encode_base64url_v2,
+};
+use flora_client_fscp::v2_backup::{BackupRevisionPinV2, BackupWatermarkV2};
+use flora_client_fscp::v2_bootstrap::{FscpV2PendingBootstrapV2, RootKey};
+use flora_client_fscp::v2_d2d::FscpV2D2dStoredEnvelopeV2;
+use flora_client_fscp::v2_material::{
+    FscpV2DeviceMaterialPartsOwnedV2, FscpV2DeviceMaterialV2, FscpV2OneTimePreKeyPartsOwnedV2,
+    FscpV2PreviewKeyPartsOwnedV2,
+};
+use flora_client_fscp::v2_rotation::{
+    BackupAccountIdentityKeysV2, EpochRotationResetV2, FscpV2PendingRotationV2,
+    FscpV2RotationEpochMaterialV2,
+};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+use super::{NativeV2SessionMetadata, NativeV2State};
+use crate::fscp_v2::NativeV2StoreError;
+use crate::normalize_owner;
+
+/// Format version of the persisted v2 document this build reads and writes.
+const STATE_VERSION: u8 = 1;
+
+/// X25519 secret key length (32 bytes).
+const X25519_SECRET_LEN: usize = 32;
+/// Ed25519 seed length (32 bytes).
+const ED25519_SEED_LEN: usize = 32;
+/// ML-DSA-65 signing seed length (FIPS 204 `ξ`, 32 bytes).
+const ML_DSA_65_SEED_LEN: usize = 32;
+/// ML-KEM-768 decapsulation seed length (FIPS 203 `d ‖ z`, 64 bytes).
+const ML_KEM_768_SEED_LEN: usize = 64;
+/// Epoch root key length (32 bytes).
+const ROOT_KEY_LEN: usize = 32;
+
+/// Versioned camelCase document of the whole native v2 store.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PersistedV2State {
+    version: u8,
+    material: Option<PersistedMaterialV2>,
+    sessions: Vec<PersistedSessionV2>,
+    stored_inbound: Vec<PersistedStoredInboundV2>,
+    ratchet_positions: Vec<PersistedRatchetPositionV2>,
+    outbox: Vec<PersistedOutboundV2>,
+    devices: Vec<PersistedDeviceRecordV2>,
+    sealed_identities: Vec<PersistedSealedIdentityV2>,
+    pending_rotation: Option<PersistedPendingRotationV2>,
+    pending_bootstrap: Option<PersistedPendingBootstrapV2>,
+    applied_epochs: Vec<PersistedEpochMaterialV2>,
+    revision_pin: Option<PersistedRevisionPinV2>,
+    watermark: Option<PersistedWatermarkV2>,
+    session_metadata: Vec<PersistedSessionMetadataV2>,
+    pending_envelope: Option<PersistedPendingEnvelopeV2>,
+}
+
+/// Private halves of [`FscpV2DeviceMaterialV2`]; all secrets are [`Zeroizing`].
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PersistedMaterialV2 {
+    user_uuid: Uuid,
+    device_uuid: Uuid,
+    key_epoch_id: Uuid,
+    signed_pre_key_id: Uuid,
+    #[serde(with = "base64_array")]
+    identity_dh_secret_key: Zeroizing<[u8; X25519_SECRET_LEN]>,
+    #[serde(with = "base64_array")]
+    signing_ed25519_secret_key: Zeroizing<[u8; ED25519_SEED_LEN]>,
+    #[serde(with = "base64_array")]
+    signing_ml_dsa_65_seed: Zeroizing<[u8; ML_DSA_65_SEED_LEN]>,
+    #[serde(with = "base64_array")]
+    signed_pre_key_dh_secret_key: Zeroizing<[u8; X25519_SECRET_LEN]>,
+    #[serde(with = "base64_array")]
+    signed_pre_key_ml_kem_seed: Zeroizing<[u8; ML_KEM_768_SEED_LEN]>,
+    one_time_pre_keys: Vec<PersistedOneTimePreKeyV2>,
+    #[serde(with = "base64_array")]
+    account_identity_ed25519_secret_key: Zeroizing<[u8; ED25519_SEED_LEN]>,
+    #[serde(with = "base64_array")]
+    account_identity_ml_dsa_65_seed: Zeroizing<[u8; ML_DSA_65_SEED_LEN]>,
+    preview_key: Option<PersistedPreviewKeyV2>,
+}
+
+/// One owned one-time pre-key of the sealed material.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PersistedOneTimePreKeyV2 {
+    pre_key_id: Uuid,
+    #[serde(with = "base64_array")]
+    dh_secret_key: Zeroizing<[u8; X25519_SECRET_LEN]>,
+    #[serde(with = "base64_array")]
+    ml_kem_seed: Zeroizing<[u8; ML_KEM_768_SEED_LEN]>,
+}
+
+/// Optional preview key of the sealed material.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PersistedPreviewKeyV2 {
+    key_id: Uuid,
+    #[serde(with = "base64_array")]
+    dh_secret_key: Zeroizing<[u8; X25519_SECRET_LEN]>,
+    #[serde(with = "base64_array")]
+    ml_kem_seed: Zeroizing<[u8; ML_KEM_768_SEED_LEN]>,
+}
+
+/// One stored inbound replay result.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PersistedStoredInboundV2 {
+    message: PersistedMessageKeyV2,
+    position: PersistedRatchetPositionV2,
+    padded_plaintext: String,
+    plaintext_json: String,
+    stored_at_unix_seconds: i64,
+}
+
+/// `(senderDeviceUuid, messageUuid)` replay key.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PersistedMessageKeyV2 {
+    sender_device_uuid: Uuid,
+    message_uuid: Uuid,
+}
+
+/// `(sessionId, dhPublic, n)` ratchet position.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PersistedRatchetPositionV2 {
+    session_id: String,
+    #[serde(with = "base64_array")]
+    dh_public: Zeroizing<[u8; 32]>,
+    n: u32,
+}
+
+/// One persisted outbound send.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PersistedOutboundV2 {
+    message_uuid: Uuid,
+    wire: String,
+    created_at: String,
+    acknowledged: bool,
+}
+
+/// One persisted device bundle record.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PersistedDeviceRecordV2 {
+    device_uuid: Uuid,
+    key_epoch_id: Uuid,
+    status: PersistedDeviceStatusV2,
+    bundle: serde_json::Value,
+}
+
+/// Wire lifecycle of a stored device record.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum PersistedDeviceStatusV2 {
+    Pending,
+    Active,
+    Revoked,
+}
+
+/// One persisted directed-session snapshot.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PersistedSessionV2 {
+    session_id: String,
+    own_device_uuid: Uuid,
+    state: serde_json::Value,
+    status: PersistedSessionStatusV2,
+    consecutive_key_mismatches: u8,
+}
+
+/// Wire lifecycle of a persisted session.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum PersistedSessionStatusV2 {
+    Ready,
+    CompromisedLocal,
+}
+
+/// One host-sealed account identity blob.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PersistedSealedIdentityV2 {
+    key_epoch_id: Uuid,
+    #[serde(with = "base64_bytes")]
+    sealed: Vec<u8>,
+}
+
+/// Private material of one applied epoch.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PersistedEpochMaterialV2 {
+    key_epoch_id: Uuid,
+    #[serde(with = "base64_array")]
+    root_key: Zeroizing<[u8; ROOT_KEY_LEN]>,
+    #[serde(with = "base64_bytes")]
+    ed25519_public_key: Vec<u8>,
+    #[serde(with = "base64_bytes")]
+    ml_dsa_65_public_key: Vec<u8>,
+    #[serde(with = "base64_secret_bytes")]
+    ed25519_private_key: Zeroizing<Vec<u8>>,
+    #[serde(with = "base64_secret_bytes")]
+    ml_dsa_65_private_key: Zeroizing<Vec<u8>>,
+}
+
+/// Client revision pin of one primary epoch.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PersistedRevisionPinV2 {
+    primary_key_epoch_id: Uuid,
+    backup_revision: u64,
+    recovery_revision: u64,
+    epoch_set_revision: u64,
+}
+
+/// Server watermark of one primary epoch.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PersistedWatermarkV2 {
+    primary_key_epoch_id: Uuid,
+    last_backup_revision: u64,
+    last_recovery_revision: u64,
+}
+
+/// Local reset plan of one rotation.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PersistedEpochResetV2 {
+    previous_primary_key_epoch_id: Uuid,
+    new_key_epoch_id: Uuid,
+    backup_watermark: PersistedWatermarkV2,
+    revision_pin: PersistedRevisionPinV2,
+}
+
+/// One rotation persisted before the first `POST .../epochs`.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PersistedPendingRotationV2 {
+    new_key_epoch_id: Uuid,
+    idempotency_key: Uuid,
+    body: serde_json::Value,
+    reset: PersistedEpochResetV2,
+    new_device: PersistedDeviceRecordV2,
+    epoch_material: PersistedEpochMaterialV2,
+}
+
+/// One bootstrap persisted before the first `POST .../epochs`.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PersistedPendingBootstrapV2 {
+    new_key_epoch_id: Uuid,
+    idempotency_key: Uuid,
+    body: serde_json::Value,
+    new_device: PersistedDeviceRecordV2,
+    epoch_material: PersistedEpochMaterialV2,
+    revision_pin: PersistedRevisionPinV2,
+    backup_watermark: PersistedWatermarkV2,
+}
+
+/// One stored session's DM binding metadata (§10.1 `conversationSessions`).
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PersistedSessionMetadataV2 {
+    session_id: String,
+    conversation_uuid: Uuid,
+    peer_user_uuid: Uuid,
+    peer_device_uuid: Uuid,
+}
+
+/// Pending D2D recovery envelope kept until the user opens it.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PersistedPendingEnvelopeV2 {
+    envelope: serde_json::Value,
+    source_device_uuid: Uuid,
+    recovery_request_id: Uuid,
+    expires_at: String,
+    trusted_device_approval_token: Option<String>,
+}
+
+/// Strict unpadded base64url for a fixed-size secret array.
+mod base64_array {
+    use serde::{Deserialize as _, Deserializer, Serializer};
+    use zeroize::Zeroizing;
+
+    use super::{decode_base64url_strict_v2, encode_base64url_v2};
+
+    pub fn serialize<const N: usize, S>(
+        value: &Zeroizing<[u8; N]>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_str(&encode_base64url_v2(&value[..]))
+    }
+
+    pub fn deserialize<'de, const N: usize, D>(
+        deserializer: D,
+    ) -> Result<Zeroizing<[u8; N]>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = Zeroizing::new(String::deserialize(deserializer)?);
+        let decoded =
+            Zeroizing::new(decode_base64url_strict_v2(&raw).map_err(serde::de::Error::custom)?);
+        let bytes: [u8; N] = decoded
+            .as_slice()
+            .try_into()
+            .map_err(|_| serde::de::Error::custom("FCS-2 v2 state: wrong secret length"))?;
+        Ok(Zeroizing::new(bytes))
+    }
+}
+
+/// Strict unpadded base64url for a byte string.
+mod base64_bytes {
+    use serde::{Deserialize as _, Deserializer, Serializer};
+    use zeroize::Zeroizing;
+
+    use super::{decode_base64url_strict_v2, encode_base64url_v2};
+
+    pub fn serialize<S>(value: &[u8], serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_str(&encode_base64url_v2(value))
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Vec<u8>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = Zeroizing::new(String::deserialize(deserializer)?);
+        decode_base64url_strict_v2(&raw).map_err(serde::de::Error::custom)
+    }
+}
+
+/// Strict unpadded base64url for a secret byte string; the decoded buffer zeroizes on drop.
+mod base64_secret_bytes {
+    use serde::{Deserialize as _, Deserializer, Serializer};
+    use zeroize::Zeroizing;
+
+    use super::{decode_base64url_strict_v2, encode_base64url_v2};
+
+    pub fn serialize<S>(value: &Zeroizing<Vec<u8>>, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_str(&encode_base64url_v2(value.as_slice()))
+    }
+
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Zeroizing<Vec<u8>>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = Zeroizing::new(String::deserialize(deserializer)?);
+        decode_base64url_strict_v2(&raw)
+            .map(Zeroizing::new)
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+impl PersistedMaterialV2 {
+    fn from_owned(parts: FscpV2DeviceMaterialPartsOwnedV2) -> Self {
+        Self {
+            user_uuid: parts.user_uuid,
+            device_uuid: parts.device_uuid,
+            key_epoch_id: parts.key_epoch_id,
+            signed_pre_key_id: parts.signed_pre_key_id,
+            identity_dh_secret_key: parts.identity_dh_secret_key,
+            signing_ed25519_secret_key: parts.signing_ed25519_secret_key,
+            signing_ml_dsa_65_seed: parts.signing_ml_dsa_65_seed,
+            signed_pre_key_dh_secret_key: parts.signed_pre_key_dh_secret_key,
+            signed_pre_key_ml_kem_seed: parts.signed_pre_key_ml_kem_seed,
+            one_time_pre_keys: parts
+                .one_time_pre_keys
+                .into_iter()
+                .map(PersistedOneTimePreKeyV2::from_owned)
+                .collect(),
+            account_identity_ed25519_secret_key: parts.account_identity_ed25519_secret_key,
+            account_identity_ml_dsa_65_seed: parts.account_identity_ml_dsa_65_seed,
+            preview_key: parts.preview_key.map(PersistedPreviewKeyV2::from_owned),
+        }
+    }
+
+    fn into_owned(self) -> FscpV2DeviceMaterialPartsOwnedV2 {
+        FscpV2DeviceMaterialPartsOwnedV2 {
+            user_uuid: self.user_uuid,
+            device_uuid: self.device_uuid,
+            key_epoch_id: self.key_epoch_id,
+            signed_pre_key_id: self.signed_pre_key_id,
+            identity_dh_secret_key: self.identity_dh_secret_key,
+            signing_ed25519_secret_key: self.signing_ed25519_secret_key,
+            signing_ml_dsa_65_seed: self.signing_ml_dsa_65_seed,
+            signed_pre_key_dh_secret_key: self.signed_pre_key_dh_secret_key,
+            signed_pre_key_ml_kem_seed: self.signed_pre_key_ml_kem_seed,
+            one_time_pre_keys: self
+                .one_time_pre_keys
+                .into_iter()
+                .map(PersistedOneTimePreKeyV2::into_owned)
+                .collect(),
+            account_identity_ed25519_secret_key: self.account_identity_ed25519_secret_key,
+            account_identity_ml_dsa_65_seed: self.account_identity_ml_dsa_65_seed,
+            preview_key: self.preview_key.map(PersistedPreviewKeyV2::into_owned),
+        }
+    }
+}
+
+impl PersistedOneTimePreKeyV2 {
+    fn from_owned(parts: FscpV2OneTimePreKeyPartsOwnedV2) -> Self {
+        Self {
+            pre_key_id: parts.pre_key_id,
+            dh_secret_key: parts.dh_secret_key,
+            ml_kem_seed: parts.ml_kem_seed,
+        }
+    }
+
+    fn into_owned(self) -> FscpV2OneTimePreKeyPartsOwnedV2 {
+        FscpV2OneTimePreKeyPartsOwnedV2 {
+            pre_key_id: self.pre_key_id,
+            dh_secret_key: self.dh_secret_key,
+            ml_kem_seed: self.ml_kem_seed,
+        }
+    }
+}
+
+impl PersistedPreviewKeyV2 {
+    fn from_owned(parts: FscpV2PreviewKeyPartsOwnedV2) -> Self {
+        Self {
+            key_id: parts.key_id,
+            dh_secret_key: parts.dh_secret_key,
+            ml_kem_seed: parts.ml_kem_seed,
+        }
+    }
+
+    fn into_owned(self) -> FscpV2PreviewKeyPartsOwnedV2 {
+        FscpV2PreviewKeyPartsOwnedV2 {
+            key_id: self.key_id,
+            dh_secret_key: self.dh_secret_key,
+            ml_kem_seed: self.ml_kem_seed,
+        }
+    }
+}
+
+impl PersistedEpochMaterialV2 {
+    fn from_material(material: &FscpV2RotationEpochMaterialV2) -> Self {
+        Self {
+            key_epoch_id: material.key_epoch_id,
+            root_key: Zeroizing::new(*material.root_key.as_bytes()),
+            ed25519_public_key: material.ed25519_public_key.to_vec(),
+            ml_dsa_65_public_key: material.ml_dsa_65_public_key.clone(),
+            ed25519_private_key: Zeroizing::new(material.ed25519_private_key().to_vec()),
+            ml_dsa_65_private_key: Zeroizing::new(material.ml_dsa_65_private_key().to_vec()),
+        }
+    }
+
+    fn into_material(self) -> Result<FscpV2RotationEpochMaterialV2, NativeV2StoreError> {
+        if self.ed25519_public_key.len() != 32 {
+            return Err(NativeV2StoreError::PersistedCorrupt);
+        }
+        FscpV2RotationEpochMaterialV2::new(
+            self.key_epoch_id,
+            RootKey::from_bytes(*self.root_key),
+            &BackupAccountIdentityKeysV2 {
+                ed25519_private_key: self.ed25519_private_key.as_slice(),
+                ml_dsa65_private_key: self.ml_dsa_65_private_key.as_slice(),
+                ed25519_public_key: &self.ed25519_public_key,
+                ml_dsa65_public_key: &self.ml_dsa_65_public_key,
+            },
+        )
+        .map_err(|_| NativeV2StoreError::PersistedCorrupt)
+    }
+}
+
+impl PersistedRevisionPinV2 {
+    fn from_pin(pin: &BackupRevisionPinV2) -> Self {
+        Self {
+            primary_key_epoch_id: pin.primary_key_epoch_id,
+            backup_revision: pin.backup_revision,
+            recovery_revision: pin.recovery_revision,
+            epoch_set_revision: pin.epoch_set_revision,
+        }
+    }
+
+    fn into_pin(self) -> BackupRevisionPinV2 {
+        BackupRevisionPinV2 {
+            primary_key_epoch_id: self.primary_key_epoch_id,
+            backup_revision: self.backup_revision,
+            recovery_revision: self.recovery_revision,
+            epoch_set_revision: self.epoch_set_revision,
+        }
+    }
+}
+
+impl PersistedWatermarkV2 {
+    fn from_watermark(watermark: &BackupWatermarkV2) -> Self {
+        Self {
+            primary_key_epoch_id: watermark.primary_key_epoch_id,
+            last_backup_revision: watermark.last_backup_revision,
+            last_recovery_revision: watermark.last_recovery_revision,
+        }
+    }
+
+    fn into_watermark(self) -> BackupWatermarkV2 {
+        BackupWatermarkV2 {
+            primary_key_epoch_id: self.primary_key_epoch_id,
+            last_backup_revision: self.last_backup_revision,
+            last_recovery_revision: self.last_recovery_revision,
+        }
+    }
+}
+
+impl PersistedEpochResetV2 {
+    fn from_reset(reset: &EpochRotationResetV2) -> Self {
+        Self {
+            previous_primary_key_epoch_id: reset.previous_primary_key_epoch_id,
+            new_key_epoch_id: reset.new_key_epoch_id,
+            backup_watermark: PersistedWatermarkV2::from_watermark(&reset.backup_watermark),
+            revision_pin: PersistedRevisionPinV2::from_pin(&reset.revision_pin),
+        }
+    }
+
+    fn into_reset(self) -> EpochRotationResetV2 {
+        EpochRotationResetV2 {
+            previous_primary_key_epoch_id: self.previous_primary_key_epoch_id,
+            new_key_epoch_id: self.new_key_epoch_id,
+            backup_watermark: self.backup_watermark.into_watermark(),
+            revision_pin: self.revision_pin.into_pin(),
+        }
+    }
+}
+
+impl PersistedPendingRotationV2 {
+    fn from_pending(pending: &FscpV2PendingRotationV2) -> Result<Self, NativeV2StoreError> {
+        Ok(Self {
+            new_key_epoch_id: pending.new_key_epoch_id,
+            idempotency_key: pending.idempotency_key,
+            body: pending.body.clone(),
+            reset: PersistedEpochResetV2::from_reset(&pending.reset),
+            new_device: PersistedDeviceRecordV2::from_record(&pending.new_device)?,
+            epoch_material: PersistedEpochMaterialV2::from_material(&pending.epoch_material),
+        })
+    }
+
+    fn into_pending(self) -> Result<FscpV2PendingRotationV2, NativeV2StoreError> {
+        if self.reset.new_key_epoch_id != self.new_key_epoch_id
+            || self.reset.previous_primary_key_epoch_id == self.reset.new_key_epoch_id
+            || self.new_device.key_epoch_id != self.new_key_epoch_id
+            || self.epoch_material.key_epoch_id != self.new_key_epoch_id
+        {
+            return Err(NativeV2StoreError::PersistedCorrupt);
+        }
+        let new_device = self.new_device.into_record();
+        let epoch_material = self.epoch_material.into_material()?;
+        Ok(FscpV2PendingRotationV2 {
+            new_key_epoch_id: self.new_key_epoch_id,
+            idempotency_key: self.idempotency_key,
+            body: self.body,
+            reset: self.reset.into_reset(),
+            new_device,
+            epoch_material,
+        })
+    }
+}
+
+impl PersistedPendingBootstrapV2 {
+    fn from_pending(pending: &FscpV2PendingBootstrapV2) -> Result<Self, NativeV2StoreError> {
+        Ok(Self {
+            new_key_epoch_id: pending.new_key_epoch_id,
+            idempotency_key: pending.idempotency_key,
+            body: pending.body.clone(),
+            new_device: PersistedDeviceRecordV2::from_record(&pending.new_device)?,
+            epoch_material: PersistedEpochMaterialV2::from_material(&pending.epoch_material),
+            revision_pin: PersistedRevisionPinV2::from_pin(&pending.revision_pin),
+            backup_watermark: PersistedWatermarkV2::from_watermark(&pending.backup_watermark),
+        })
+    }
+
+    fn into_pending(self) -> Result<FscpV2PendingBootstrapV2, NativeV2StoreError> {
+        if self.new_device.key_epoch_id != self.new_key_epoch_id
+            || self.epoch_material.key_epoch_id != self.new_key_epoch_id
+            || self.revision_pin.primary_key_epoch_id != self.new_key_epoch_id
+            || self.backup_watermark.primary_key_epoch_id != self.new_key_epoch_id
+        {
+            return Err(NativeV2StoreError::PersistedCorrupt);
+        }
+        let new_device = self.new_device.into_record();
+        let epoch_material = self.epoch_material.into_material()?;
+        Ok(FscpV2PendingBootstrapV2 {
+            new_key_epoch_id: self.new_key_epoch_id,
+            idempotency_key: self.idempotency_key,
+            body: self.body,
+            new_device,
+            epoch_material,
+            revision_pin: self.revision_pin.into_pin(),
+            backup_watermark: self.backup_watermark.into_watermark(),
+        })
+    }
+}
+
+impl PersistedStoredInboundV2 {
+    fn from_record(record: &StoredInboundResultV2) -> Self {
+        Self {
+            message: PersistedMessageKeyV2 {
+                sender_device_uuid: record.keys.message.sender_device_uuid,
+                message_uuid: record.keys.message.message_uuid,
+            },
+            position: PersistedRatchetPositionV2::from_position(&record.keys.position),
+            padded_plaintext: record.padded_plaintext.clone(),
+            plaintext_json: record.plaintext_json.clone(),
+            stored_at_unix_seconds: record.stored_at_unix_seconds,
+        }
+    }
+
+    fn into_record(self) -> StoredInboundResultV2 {
+        StoredInboundResultV2 {
+            keys: InboundReplayKeysV2 {
+                message: MessageReplayKeyV2::new(
+                    self.message.sender_device_uuid,
+                    self.message.message_uuid,
+                ),
+                position: self.position.into_position(),
+            },
+            padded_plaintext: self.padded_plaintext,
+            plaintext_json: self.plaintext_json,
+            stored_at_unix_seconds: self.stored_at_unix_seconds,
+        }
+    }
+}
+
+impl PersistedRatchetPositionV2 {
+    fn from_position(position: &RatchetPositionV2) -> Self {
+        Self {
+            session_id: position.session_id.clone(),
+            dh_public: Zeroizing::new(position.dh_public),
+            n: position.n,
+        }
+    }
+
+    fn into_position(self) -> RatchetPositionV2 {
+        RatchetPositionV2 {
+            session_id: self.session_id,
+            dh_public: *self.dh_public,
+            n: self.n,
+        }
+    }
+}
+
+impl PersistedOutboundV2 {
+    fn from_record(record: &PersistedOutboundSendV2) -> Self {
+        Self {
+            message_uuid: record.message_uuid,
+            wire: record.wire.clone(),
+            created_at: record.created_at.clone(),
+            acknowledged: record.acknowledged,
+        }
+    }
+
+    fn into_record(self) -> PersistedOutboundSendV2 {
+        PersistedOutboundSendV2 {
+            message_uuid: self.message_uuid,
+            wire: self.wire,
+            created_at: self.created_at,
+            acknowledged: self.acknowledged,
+        }
+    }
+}
+
+impl PersistedDeviceRecordV2 {
+    fn from_record(record: &FscpV2StoredDeviceRecord) -> Result<Self, NativeV2StoreError> {
+        Ok(Self {
+            device_uuid: record.device_uuid,
+            key_epoch_id: record.key_epoch_id,
+            status: PersistedDeviceStatusV2::from_status(record.status)?,
+            bundle: record.bundle.clone(),
+        })
+    }
+
+    fn into_record(self) -> FscpV2StoredDeviceRecord {
+        FscpV2StoredDeviceRecord {
+            device_uuid: self.device_uuid,
+            key_epoch_id: self.key_epoch_id,
+            status: self.status.into_status(),
+            bundle: self.bundle,
+        }
+    }
+}
+
+impl PersistedDeviceStatusV2 {
+    fn from_status(status: FscpV2StoredDeviceStatus) -> Result<Self, NativeV2StoreError> {
+        match status {
+            FscpV2StoredDeviceStatus::Pending => Ok(Self::Pending),
+            FscpV2StoredDeviceStatus::Active => Ok(Self::Active),
+            FscpV2StoredDeviceStatus::Revoked => Ok(Self::Revoked),
+            // The kernel enum is `#[non_exhaustive]`: an unknown lifecycle must not be stored
+            // under a known literal.
+            _ => Err(NativeV2StoreError::PersistedSerialization),
+        }
+    }
+
+    fn into_status(self) -> FscpV2StoredDeviceStatus {
+        match self {
+            Self::Pending => FscpV2StoredDeviceStatus::Pending,
+            Self::Active => FscpV2StoredDeviceStatus::Active,
+            Self::Revoked => FscpV2StoredDeviceStatus::Revoked,
+        }
+    }
+}
+
+impl PersistedSessionV2 {
+    fn from_record(record: &FscpV2SessionRecordV2) -> Result<Self, NativeV2StoreError> {
+        Ok(Self {
+            session_id: record.session_id.clone(),
+            own_device_uuid: record.own_device_uuid,
+            state: record.state.clone(),
+            status: PersistedSessionStatusV2::from_status(record.status)?,
+            consecutive_key_mismatches: record.consecutive_key_mismatches,
+        })
+    }
+
+    fn into_record(self) -> FscpV2SessionRecordV2 {
+        FscpV2SessionRecordV2 {
+            session_id: self.session_id,
+            own_device_uuid: self.own_device_uuid,
+            state: self.state,
+            status: self.status.into_status(),
+            consecutive_key_mismatches: self.consecutive_key_mismatches,
+        }
+    }
+}
+
+impl PersistedSessionStatusV2 {
+    fn from_status(status: FscpV2SessionStatus) -> Result<Self, NativeV2StoreError> {
+        match status {
+            FscpV2SessionStatus::Ready => Ok(Self::Ready),
+            FscpV2SessionStatus::CompromisedLocal => Ok(Self::CompromisedLocal),
+            _ => Err(NativeV2StoreError::PersistedSerialization),
+        }
+    }
+
+    fn into_status(self) -> FscpV2SessionStatus {
+        match self {
+            Self::Ready => FscpV2SessionStatus::Ready,
+            Self::CompromisedLocal => FscpV2SessionStatus::CompromisedLocal,
+        }
+    }
+}
+
+impl PersistedPendingEnvelopeV2 {
+    fn from_stored(stored: &FscpV2D2dStoredEnvelopeV2) -> Self {
+        Self {
+            envelope: stored.envelope.clone(),
+            source_device_uuid: stored.source_device_uuid,
+            recovery_request_id: stored.recovery_request_id,
+            expires_at: stored.expires_at.clone(),
+            trusted_device_approval_token: stored.trusted_device_approval_token.clone(),
+        }
+    }
+
+    fn into_stored(self) -> FscpV2D2dStoredEnvelopeV2 {
+        FscpV2D2dStoredEnvelopeV2 {
+            envelope: self.envelope,
+            source_device_uuid: self.source_device_uuid,
+            recovery_request_id: self.recovery_request_id,
+            expires_at: self.expires_at,
+            trusted_device_approval_token: self.trusted_device_approval_token,
+        }
+    }
+}
+
+/// Serialize the whole store into the persisted document.
+pub(super) fn encode_state(state: &NativeV2State) -> Result<Zeroizing<String>, NativeV2StoreError> {
+    let persisted = PersistedV2State {
+        version: STATE_VERSION,
+        material: state
+            .device_material
+            .as_ref()
+            .map(|material| PersistedMaterialV2::from_owned(material.export_parts())),
+        sessions: state
+            .sessions
+            .values()
+            .map(PersistedSessionV2::from_record)
+            .collect::<Result<_, _>>()?,
+        stored_inbound: state
+            .stored_inbound
+            .values()
+            .map(PersistedStoredInboundV2::from_record)
+            .collect(),
+        ratchet_positions: state
+            .ratchet_positions
+            .iter()
+            .map(PersistedRatchetPositionV2::from_position)
+            .collect(),
+        outbox: state
+            .outbox
+            .values()
+            .map(PersistedOutboundV2::from_record)
+            .collect(),
+        devices: state
+            .devices
+            .values()
+            .map(PersistedDeviceRecordV2::from_record)
+            .collect::<Result<_, _>>()?,
+        sealed_identities: state
+            .sealed_identities
+            .iter()
+            .map(|(key_epoch_id, sealed)| PersistedSealedIdentityV2 {
+                key_epoch_id: *key_epoch_id,
+                sealed: sealed.as_bytes().to_vec(),
+            })
+            .collect(),
+        pending_rotation: state
+            .pending_rotation
+            .as_ref()
+            .map(PersistedPendingRotationV2::from_pending)
+            .transpose()?,
+        pending_bootstrap: state
+            .pending_bootstrap
+            .as_ref()
+            .map(PersistedPendingBootstrapV2::from_pending)
+            .transpose()?,
+        applied_epochs: state
+            .applied_epochs
+            .values()
+            .map(PersistedEpochMaterialV2::from_material)
+            .collect(),
+        revision_pin: state
+            .revision_pin
+            .as_ref()
+            .map(PersistedRevisionPinV2::from_pin),
+        watermark: state
+            .watermark
+            .as_ref()
+            .map(PersistedWatermarkV2::from_watermark),
+        session_metadata: state
+            .session_metadata
+            .iter()
+            .map(|(session_id, metadata)| PersistedSessionMetadataV2 {
+                session_id: session_id.clone(),
+                conversation_uuid: metadata.conversation_uuid,
+                peer_user_uuid: metadata.peer_user_uuid,
+                peer_device_uuid: metadata.peer_device_uuid,
+            })
+            .collect(),
+        pending_envelope: state
+            .pending_envelope
+            .as_ref()
+            .map(PersistedPendingEnvelopeV2::from_stored),
+    };
+    serde_json::to_string(&persisted)
+        .map(Zeroizing::new)
+        .map_err(|_| NativeV2StoreError::PersistedSerialization)
+}
+
+/// Rebuild the store state from the persisted document, failing closed on any unknown shape.
+pub(super) fn decode_state(
+    plaintext: &[u8],
+    owner_norm: &str,
+) -> Result<NativeV2State, NativeV2StoreError> {
+    let persisted: PersistedV2State =
+        serde_json::from_slice(plaintext).map_err(|_| NativeV2StoreError::PersistedCorrupt)?;
+    if persisted.version != STATE_VERSION {
+        return Err(NativeV2StoreError::PersistedVersionUnsupported {
+            found: persisted.version,
+        });
+    }
+
+    let mut state = NativeV2State::default();
+
+    if let Some(material) = persisted.material {
+        let material = FscpV2DeviceMaterialV2::from_owned_parts(material.into_owned())
+            .map_err(|_| NativeV2StoreError::PersistedCorrupt)?;
+        if normalize_owner(&material.user_uuid().to_string()) != owner_norm {
+            return Err(NativeV2StoreError::ForeignOwner);
+        }
+        state.device_material = Some(std::sync::Arc::new(material));
+    }
+
+    for session in persisted.sessions {
+        let key = session.session_id.clone();
+        if state.sessions.insert(key, session.into_record()).is_some() {
+            return Err(NativeV2StoreError::PersistedCorrupt);
+        }
+    }
+
+    for stored in persisted.stored_inbound {
+        let record = stored.into_record();
+        state.ratchet_positions.insert(record.keys.position.clone());
+        if state
+            .stored_inbound
+            .insert(record.keys.message, record)
+            .is_some()
+        {
+            return Err(NativeV2StoreError::PersistedCorrupt);
+        }
+    }
+
+    for position in persisted.ratchet_positions {
+        state.ratchet_positions.insert(position.into_position());
+    }
+
+    for outbound in persisted.outbox {
+        let record = outbound.into_record();
+        if state.outbox.insert(record.message_uuid, record).is_some() {
+            return Err(NativeV2StoreError::PersistedCorrupt);
+        }
+    }
+
+    for device in persisted.devices {
+        let record = device.into_record();
+        if state.devices.insert(record.device_uuid, record).is_some() {
+            return Err(NativeV2StoreError::PersistedCorrupt);
+        }
+    }
+
+    for identity in persisted.sealed_identities {
+        let key_epoch_id = identity.key_epoch_id;
+        if state
+            .sealed_identities
+            .insert(
+                key_epoch_id,
+                SealedAccountIdentityV2::from_host_sealed(identity.sealed),
+            )
+            .is_some()
+        {
+            return Err(NativeV2StoreError::PersistedCorrupt);
+        }
+    }
+
+    let mut previous_epoch: Option<Uuid> = None;
+    for entry in persisted.applied_epochs {
+        let material = entry.into_material()?;
+        let key_epoch_id = material.key_epoch_id;
+        if previous_epoch.is_some_and(|previous| key_epoch_id <= previous) {
+            return Err(NativeV2StoreError::PersistedCorrupt);
+        }
+        previous_epoch = Some(key_epoch_id);
+        state.applied_epochs.insert(key_epoch_id, material);
+    }
+
+    if let Some(pending) = persisted.pending_rotation {
+        state.pending_rotation = Some(pending.into_pending()?);
+    }
+    if let Some(pending) = persisted.pending_bootstrap {
+        state.pending_bootstrap = Some(pending.into_pending()?);
+    }
+    state.revision_pin = persisted.revision_pin.map(PersistedRevisionPinV2::into_pin);
+    state.watermark = persisted
+        .watermark
+        .map(PersistedWatermarkV2::into_watermark);
+
+    let mut previous_session_id: Option<String> = None;
+    for metadata in persisted.session_metadata {
+        let session_id = metadata.session_id;
+        if previous_session_id
+            .as_deref()
+            .is_some_and(|previous| session_id.as_str() <= previous)
+        {
+            return Err(NativeV2StoreError::PersistedCorrupt);
+        }
+        if !state.sessions.contains_key(&session_id) {
+            return Err(NativeV2StoreError::PersistedCorrupt);
+        }
+        previous_session_id = Some(session_id.clone());
+        state.session_metadata.insert(
+            session_id,
+            NativeV2SessionMetadata {
+                conversation_uuid: metadata.conversation_uuid,
+                peer_user_uuid: metadata.peer_user_uuid,
+                peer_device_uuid: metadata.peer_device_uuid,
+            },
+        );
+    }
+
+    state.pending_envelope = persisted
+        .pending_envelope
+        .map(PersistedPendingEnvelopeV2::into_stored);
+
+    Ok(state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::FscpV2DeviceMaterialSpecV2;
+    use crate::NativeV2Stores;
+    use crate::fscp_v2::NativeV2SessionMetadata;
+    use flora_client_fscp::v2::{
+        FscpV2SessionRecordV2, FscpV2SessionStatus, FscpV2StoredDeviceRecord,
+        FscpV2StoredDeviceStatus, MessageReplayKeyV2, PersistedOutboundSendV2, RatchetPositionV2,
+        SealedAccountIdentityV2, StoredInboundResultV2,
+    };
+    use flora_client_fscp::v2_backup::{BackupRevisionPinV2, BackupWatermarkV2};
+    use flora_client_fscp::v2_bootstrap::FscpV2PendingBootstrapV2;
+    use flora_client_fscp::v2_rotation::{
+        BackupAccountIdentityKeysV2, EpochRotationResetV2, FscpV2PendingRotationV2,
+        FscpV2RotationEpochMaterialV2,
+    };
+    use serde_json::json;
+
+    const OWNER: &str = "11111111-1111-4111-8111-111111111111";
+    const OTHER_OWNER: &str = "22222222-2222-4222-8222-222222222222";
+    const DEVICE: &str = "33333333-3333-4333-8333-333333333333";
+    const PEER_USER: &str = "44444444-4444-4444-8444-444444444444";
+    const PEER_DEVICE: &str = "55555555-5555-4555-8555-555555555555";
+    const EPOCH: &str = "66666666-6666-4666-8666-666666666666";
+    const NEXT_EPOCH: &str = "77777777-7777-4777-8777-777777777777";
+    const CONVERSATION: &str = "88888888-8888-4888-8888-888888888888";
+    const MESSAGE: &str = "99999999-9999-4999-8999-999999999999";
+    const IDEMPOTENCY: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const RECOVERY_REQUEST: &str = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+
+    fn id(value: &str) -> Uuid {
+        Uuid::parse_str(value).expect("uuid")
+    }
+
+    fn epoch_material(
+        material: &FscpV2DeviceMaterialV2,
+        key_epoch_id: Uuid,
+    ) -> FscpV2RotationEpochMaterialV2 {
+        let parts = material.export_parts();
+        let (ed25519_public_key, ml_dsa_65_public_key) = material.account_identity_public();
+        FscpV2RotationEpochMaterialV2::new(
+            key_epoch_id,
+            RootKey::from_bytes([0x42; ROOT_KEY_LEN]),
+            &BackupAccountIdentityKeysV2 {
+                ed25519_private_key: &parts.account_identity_ed25519_secret_key[..],
+                ml_dsa65_private_key: &parts.account_identity_ml_dsa_65_seed[..],
+                ed25519_public_key: &ed25519_public_key,
+                ml_dsa65_public_key: &ml_dsa_65_public_key,
+            },
+        )
+        .expect("epoch material")
+    }
+
+    fn seeded_store() -> NativeV2Stores {
+        let owner = id(OWNER);
+        let device = id(DEVICE);
+        let epoch = id(EPOCH);
+        let store = NativeV2Stores::new(OWNER).expect("store");
+        let spec = FscpV2DeviceMaterialSpecV2 {
+            user_uuid: owner,
+            device_uuid: device,
+            key_epoch_id: epoch,
+            signed_pre_key_id: id("cccccccc-cccc-4ccc-8ccc-cccccccccccc"),
+            one_time_pre_key_ids: vec![id("dddddddd-dddd-4ddd-8ddd-dddddddddddd")],
+        };
+        let material = store.ensure_device_material(&spec).expect("material");
+        let applied_epoch = epoch_material(&material, epoch);
+        let pending_rotation_epoch = epoch_material(&material, id(NEXT_EPOCH));
+        let device_record = FscpV2StoredDeviceRecord {
+            device_uuid: device,
+            key_epoch_id: epoch,
+            status: FscpV2StoredDeviceStatus::Active,
+            bundle: json!({"bundleUuid": "seeded"}),
+        };
+        let pin = BackupRevisionPinV2 {
+            primary_key_epoch_id: epoch,
+            backup_revision: 3,
+            recovery_revision: 1,
+            epoch_set_revision: 1,
+        };
+        let watermark = BackupWatermarkV2 {
+            primary_key_epoch_id: epoch,
+            last_backup_revision: 2,
+            last_recovery_revision: 1,
+        };
+        let pending_reset = EpochRotationResetV2 {
+            previous_primary_key_epoch_id: epoch,
+            new_key_epoch_id: id(NEXT_EPOCH),
+            backup_watermark: BackupWatermarkV2 {
+                primary_key_epoch_id: id(NEXT_EPOCH),
+                last_backup_revision: 0,
+                last_recovery_revision: 0,
+            },
+            revision_pin: BackupRevisionPinV2 {
+                primary_key_epoch_id: id(NEXT_EPOCH),
+                backup_revision: 1,
+                recovery_revision: 0,
+                epoch_set_revision: 1,
+            },
+        };
+        let pending_bootstrap = FscpV2PendingBootstrapV2 {
+            new_key_epoch_id: epoch,
+            idempotency_key: id(IDEMPOTENCY),
+            body: json!({"operation": "bootstrap"}),
+            new_device: device_record.clone(),
+            epoch_material: epoch_material(&material, epoch),
+            revision_pin: pin,
+            backup_watermark: watermark,
+        };
+        let pending_rotation = FscpV2PendingRotationV2 {
+            new_key_epoch_id: id(NEXT_EPOCH),
+            idempotency_key: id(IDEMPOTENCY),
+            body: json!({"operation": "rotate"}),
+            reset: pending_reset,
+            new_device: FscpV2StoredDeviceRecord {
+                device_uuid: device,
+                key_epoch_id: id(NEXT_EPOCH),
+                status: FscpV2StoredDeviceStatus::Active,
+                bundle: json!({"bundleUuid": "next"}),
+            },
+            epoch_material: pending_rotation_epoch,
+        };
+
+        let mut state = store.state.lock().expect("state lock");
+        state.sessions.insert(
+            "session-1".to_owned(),
+            FscpV2SessionRecordV2 {
+                session_id: "session-1".to_owned(),
+                own_device_uuid: device,
+                state: json!({"initiatorDeviceUuid": device.to_string()}),
+                status: FscpV2SessionStatus::Ready,
+                consecutive_key_mismatches: 2,
+            },
+        );
+        state.session_metadata.insert(
+            "session-1".to_owned(),
+            NativeV2SessionMetadata {
+                conversation_uuid: id(CONVERSATION),
+                peer_user_uuid: id(PEER_USER),
+                peer_device_uuid: id(PEER_DEVICE),
+            },
+        );
+        let position = RatchetPositionV2 {
+            session_id: "session-1".to_owned(),
+            dh_public: [7; 32],
+            n: 1,
+        };
+        state.stored_inbound.insert(
+            MessageReplayKeyV2::new(id(PEER_DEVICE), id(MESSAGE)),
+            StoredInboundResultV2 {
+                keys: InboundReplayKeysV2 {
+                    message: MessageReplayKeyV2::new(id(PEER_DEVICE), id(MESSAGE)),
+                    position: position.clone(),
+                },
+                padded_plaintext: "{}".to_owned(),
+                plaintext_json: "{\"plaintext\":\"hi\"}".to_owned(),
+                stored_at_unix_seconds: 1_700_000_000,
+            },
+        );
+        state.ratchet_positions.insert(position);
+        state.outbox.insert(
+            id(MESSAGE),
+            PersistedOutboundSendV2 {
+                message_uuid: id(MESSAGE),
+                wire: "fscp2:seeded-wire".to_owned(),
+                created_at: "2026-12-18T10:00:00.000Z".to_owned(),
+                acknowledged: false,
+            },
+        );
+        state.devices.insert(device, device_record);
+        state.sealed_identities.insert(
+            epoch,
+            SealedAccountIdentityV2::from_host_sealed(vec![1, 2, 3]),
+        );
+        state.revision_pin = Some(pin);
+        state.watermark = Some(watermark);
+        state.applied_epochs.insert(epoch, applied_epoch);
+        state.pending_bootstrap = Some(pending_bootstrap);
+        state.pending_rotation = Some(pending_rotation);
+        state.pending_envelope = Some(FscpV2D2dStoredEnvelopeV2 {
+            envelope: json!({"version": 2}),
+            source_device_uuid: id(PEER_DEVICE),
+            recovery_request_id: id(RECOVERY_REQUEST),
+            expires_at: "2026-12-18T12:00:00Z".to_owned(),
+            trusted_device_approval_token: Some("approval-token".to_owned()),
+        });
+        drop(state);
+        store
+    }
+
+    #[test]
+    fn roundtrip_preserves_the_whole_store_and_is_deterministic() {
+        let store = seeded_store();
+        let encoded = store.export_persisted_json().expect("encode");
+        assert!(!encoded.contains("identityAnchors"));
+        let restored =
+            NativeV2Stores::from_persisted_json(OWNER, encoded.as_bytes()).expect("decode");
+        let encoded_again = restored.export_persisted_json().expect("re-encode");
+        assert_eq!(encoded.as_str(), encoded_again.as_str());
+        let state = restored.state.lock().expect("state");
+        assert!(state.device_material.is_some());
+        assert_eq!(state.sessions.len(), 1);
+        assert_eq!(state.session_metadata.len(), 1);
+        assert_eq!(state.stored_inbound.len(), 1);
+        assert_eq!(state.ratchet_positions.len(), 1);
+        assert_eq!(state.outbox.len(), 1);
+        assert_eq!(state.devices.len(), 1);
+        assert_eq!(state.sealed_identities.len(), 1);
+        assert_eq!(state.applied_epochs.len(), 1);
+        assert!(state.pending_bootstrap.is_some());
+        assert!(state.pending_rotation.is_some());
+        assert_eq!(
+            state.revision_pin,
+            Some(BackupRevisionPinV2 {
+                primary_key_epoch_id: id(EPOCH),
+                backup_revision: 3,
+                recovery_revision: 1,
+                epoch_set_revision: 1,
+            })
+        );
+        assert_eq!(
+            state.watermark,
+            Some(BackupWatermarkV2 {
+                primary_key_epoch_id: id(EPOCH),
+                last_backup_revision: 2,
+                last_recovery_revision: 1,
+            })
+        );
+        let pending = state.pending_envelope.as_ref().expect("pending envelope");
+        assert_eq!(
+            pending.trusted_device_approval_token.as_deref(),
+            Some("approval-token")
+        );
+        drop(state);
+        // The rebuilt material signs the same public bundle as the original device.
+        let bundles = restored.device_bundles().expect("bundles");
+        assert!(bundles.active.is_object());
+        assert!(bundles.pending.is_object());
+    }
+
+    #[test]
+    fn corrupt_or_foreign_documents_fail_closed() {
+        let store = seeded_store();
+        let encoded = store.export_persisted_json().expect("encode");
+        assert!(matches!(
+            NativeV2Stores::from_persisted_json(OTHER_OWNER, encoded.as_bytes()),
+            Err(NativeV2StoreError::ForeignOwner)
+        ));
+        assert!(matches!(
+            NativeV2Stores::from_persisted_json(OWNER, b"not json"),
+            Err(NativeV2StoreError::PersistedCorrupt)
+        ));
+        let mut value: serde_json::Value = serde_json::from_str(&encoded).expect("json");
+        let mut newer = value.clone();
+        newer["version"] = json!(2);
+        assert!(matches!(
+            NativeV2Stores::from_persisted_json(
+                OWNER,
+                serde_json::to_string(&newer).expect("json").as_bytes()
+            ),
+            Err(NativeV2StoreError::PersistedVersionUnsupported { found: 2 })
+        ));
+        value["unknownField"] = json!(true);
+        assert!(matches!(
+            NativeV2Stores::from_persisted_json(
+                OWNER,
+                serde_json::to_string(&value).expect("json").as_bytes()
+            ),
+            Err(NativeV2StoreError::PersistedCorrupt)
+        ));
+    }
+
+    #[test]
+    fn empty_store_roundtrips() {
+        let store = NativeV2Stores::new(OWNER).expect("store");
+        let encoded = store.export_persisted_json().expect("encode");
+        let restored =
+            NativeV2Stores::from_persisted_json(OWNER, encoded.as_bytes()).expect("decode");
+        assert!(
+            restored
+                .state
+                .lock()
+                .expect("state")
+                .device_material
+                .is_none()
+        );
+        assert_eq!(
+            restored
+                .export_persisted_json()
+                .expect("re-encode")
+                .as_str(),
+            encoded.as_str()
+        );
+    }
+}

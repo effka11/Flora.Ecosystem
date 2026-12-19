@@ -82,6 +82,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::future::{Future, ready};
 use std::mem::size_of;
 use std::sync::{Arc, Mutex, MutexGuard};
+use zeroize::Zeroizing;
+
+mod persist;
 
 use flora_client::{Rng, TransportError};
 use flora_client_fscp::normalize_owner;
@@ -101,8 +104,8 @@ use flora_client_fscp::v2::{
     SendAttemptOutcomeV2, SendRetryActionV2, SenderBundleError, SenderDeviceStatusV2,
     SenderInboundStateV2, StoredInboundResultV2, V2CryptoError, X25519PublicKey,
     answer_inbound_handshake_v2, build_device_approve_v2, conversation_uuid_dm_v2,
-    decode_base64url_strict_v2, receive_dm_checked_v2, retry_outbound_send_v2, safety_number_v2,
-    send_dm_v2,
+    decode_base64url_strict_v2, encode_base64url_v2, receive_dm_checked_v2, retry_outbound_send_v2,
+    safety_number_v2, send_dm_v2,
 };
 use flora_client_fscp::v2_backup::{BackupRevisionPinV2, BackupWatermarkV2, FscpV2BackupVault};
 use flora_client_fscp::v2_bootstrap::{
@@ -179,6 +182,15 @@ pub enum NativeV2StoreError {
     /// Applying recovered D2D epochs requires stored v2 device material.
     #[error("native FCS-2 store has no v2 device material")]
     MissingDeviceMaterial,
+    /// Persisted state payload is malformed or violates the codec invariants.
+    #[error("native FCS-2 persisted state is corrupt")]
+    PersistedCorrupt,
+    /// Persisted state payload carries a format version this build does not read.
+    #[error("native FCS-2 persisted state version {found} is unsupported")]
+    PersistedVersionUnsupported { found: u8 },
+    /// Persisted state could not be encoded.
+    #[error("native FCS-2 persisted state could not be serialized")]
+    PersistedSerialization,
 }
 
 /// Redacted outcome of one native D2D envelope apply.
@@ -1671,6 +1683,23 @@ pub struct NativeV2DeviceApproval {
     pub approval_ml_dsa65_signature_base64_url: String,
 }
 
+/// One signed per-request device proof anchored to the stored active device material.
+///
+/// Private signing keys never leave the store: only the public device uuid, the signed
+/// timestamp, the nonce and both signature halves cross this boundary.
+pub struct NativeV2DeviceRequestProof {
+    /// Device whose stored signing keys produced both halves.
+    pub device_uuid: String,
+    /// UTC Unix seconds covered by the proof.
+    pub timestamp_unix_seconds: i64,
+    /// Base64url (no padding) of the 16-byte nonce.
+    pub nonce_base64_url: String,
+    /// Ed25519 half over the exact proof preimage (base64url, 64 bytes).
+    pub ed25519_signature_base64_url: String,
+    /// ML-DSA-65 half over the exact proof preimage (base64url).
+    pub ml_dsa65_signature_base64_url: String,
+}
+
 /// Failure of one native directed-session operation.
 ///
 /// Every variant carries ids or the kernel's own typed failure; none can print
@@ -2005,6 +2034,47 @@ impl NativeV2Stores {
         })
     }
 
+    /// Serialize the whole store into the versioned persisted document.
+    ///
+    /// The document is plaintext for the mobile host's sealed-storage adapter: the host seals it
+    /// with an OS-keystore key before it reaches durable storage and never sends it across the
+    /// JS bridge. Process-local sender identity anchors are excluded by design.
+    ///
+    /// # Errors
+    ///
+    /// [`NativeV2StoreError::Poisoned`] when the store lock is poisoned and
+    /// [`NativeV2StoreError::PersistedSerialization`] when a record cannot be encoded.
+    pub fn export_persisted_json(&self) -> Result<Zeroizing<String>, NativeV2StoreError> {
+        let state = self.lock()?;
+        persist::encode_state(&state)
+    }
+
+    /// Rebuild a store from a persisted document written by [`Self::export_persisted_json`].
+    ///
+    /// Fail-closed: an unknown version, unknown field, malformed secret, duplicate key, foreign
+    /// owner or out-of-order vault entry is refused without returning a store.
+    ///
+    /// # Errors
+    ///
+    /// [`NativeV2StoreError::EmptyOwner`] when the owner normalizes to an empty string,
+    /// [`NativeV2StoreError::ForeignOwner`] when the document belongs to another owner,
+    /// [`NativeV2StoreError::PersistedVersionUnsupported`] for an unreadable version and
+    /// [`NativeV2StoreError::PersistedCorrupt`] for every malformed document.
+    pub fn from_persisted_json(
+        owner_user_uuid: &str,
+        plaintext: &[u8],
+    ) -> Result<Self, NativeV2StoreError> {
+        let owner_norm = normalize_owner(owner_user_uuid);
+        if owner_norm.is_empty() {
+            return Err(NativeV2StoreError::EmptyOwner);
+        }
+        let state = persist::decode_state(plaintext, &owner_norm)?;
+        Ok(Self {
+            owner_norm,
+            state: Mutex::new(state),
+        })
+    }
+
     /// Sign one §3.4 device approval with the stored device signing keys.
     ///
     /// The approving device is this store's material, so `approvingDeviceUuid` and `keyEpochId`
@@ -2072,6 +2142,41 @@ impl NativeV2Stores {
             approving_device_uuid: record.payload.approving_device_uuid.to_string(),
             approval_signature_base64_url: record.signature.ed25519_base64_url,
             approval_ml_dsa65_signature_base64_url: record.signature.ml_dsa65_base64_url,
+        })
+    }
+
+    /// Sign one canonical per-request device proof with the stored device signing keys.
+    ///
+    /// The proof binds the uppercase HTTP `method`, the exact `pathAndQuery`, the UTC
+    /// `timestamp_unix_seconds` and a fresh 16-byte nonce drawn from the OS source. Only
+    /// the device uuid, the nonce and both signature halves leave the store; private keys
+    /// never do.
+    ///
+    /// # Errors
+    ///
+    /// [`NativeV2SessionError::MissingDeviceMaterial`] when the store holds no material,
+    /// and [`NativeV2SessionError::Malformed`] when a proof field is out of contract or
+    /// the OS entropy source refuses the nonce.
+    pub fn sign_device_request_proof(
+        &self,
+        method: &str,
+        path_and_query: &str,
+        timestamp_unix_seconds: i64,
+    ) -> Result<NativeV2DeviceRequestProof, NativeV2SessionError> {
+        let material = self
+            .device_material()?
+            .ok_or(NativeV2SessionError::MissingDeviceMaterial)?;
+        let mut nonce = [0_u8; flora_client_fscp::v2::DEVICE_REQUEST_PROOF_NONCE_BYTES_V2];
+        getrandom::fill(&mut nonce).map_err(|_| NativeV2SessionError::Malformed("nonce"))?;
+        let halves = material
+            .sign_device_request_proof(method, path_and_query, timestamp_unix_seconds, &nonce)
+            .map_err(|_| NativeV2SessionError::Malformed("deviceRequestProof"))?;
+        Ok(NativeV2DeviceRequestProof {
+            device_uuid: material.device_uuid().to_string(),
+            timestamp_unix_seconds,
+            nonce_base64_url: encode_base64url_v2(&nonce),
+            ed25519_signature_base64_url: halves.ed25519_base64_url,
+            ml_dsa65_signature_base64_url: halves.ml_dsa65_base64_url,
         })
     }
 

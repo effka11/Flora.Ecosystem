@@ -9,13 +9,15 @@ use std::sync::{Arc, Mutex};
 
 use flora_auth_contracts::{
     AccountRecoverySessionError, AccountRecoverySessionVerifier, BoxFuture as AuthBoxFuture,
-    StepUpTokenError, StepUpTokenVerifier, VerifiedAccountRecoverySession, VerifiedStepUpToken,
+    DeviceApprovalPolicy, StepUpTokenError, StepUpTokenVerifier, TrustedDeviceVerifier,
+    VerifiedAccountRecoverySession, VerifiedStepUpToken,
 };
 use flora_messaging_contracts::{
     AeadParamsDto, ApproveDeviceV2RequestDto, AutoApproveConsentV2RequestDto,
     CreateEpochV2RequestDto, DeviceKeyStatusV2, EpochIdentityPublicKeyV2Dto,
     EpochSetManifestEntryV2Dto, EpochSetManifestV2Dto, EpochStatusV2, EpochUnlockSignatureV2Dto,
-    FscpV2ErrorCode, KdfParamsDto, KeyBackupV2Dto, PostDeviceRecoveryEnvelopeRequestDto,
+    FscpV2ErrorCode, HistoryBackupAeadParamsV2Dto, HistoryBackupKdfParamsV2Dto,
+    HistoryBackupRecordV2Dto, KdfParamsDto, KeyBackupV2Dto, PostDeviceRecoveryEnvelopeRequestDto,
     PutKeyBackupV2RequestDto, RecoveryBackupV2Dto, UnlockCompleteV2RequestDto, UserDeviceKeyV2Dto,
     WordlistInfoDto,
 };
@@ -24,6 +26,7 @@ use fscp_core::v2::backup::{EpochSetEntryV2, epoch_set_hash_v2};
 use fscp_core::v2::bundle::{ACCOUNT_DEVICE_BINDING_DOMAIN, DEVICE_KEY_BUNDLE_DOMAIN};
 use fscp_core::v2::canonical::canonical_json_v2_bytes;
 use fscp_core::v2::d2d::{d2d_canonical_without_signature_v2, d2d_signature_preimage_v2};
+use fscp_core::v2::device_proof::{DeviceRequestProofFieldsV2, device_request_proof_preimage_v2};
 use fscp_core::v2::ids::{device_key_id_v2, encode_base64url_v2};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -38,6 +41,9 @@ use crate::application::fscp_v2::d2d::FscpV2D2dService;
 use crate::application::fscp_v2::devices::{DEVICE_APPROVE_DOMAIN_V2, FscpV2DeviceService};
 use crate::application::fscp_v2::epochs::FscpV2EpochService;
 use crate::application::fscp_v2::error::FscpV2LifecycleReject;
+use crate::application::fscp_v2::proof::{
+    DeviceProofReject, FscpV2DeviceProofService, VerifiedV2Device,
+};
 use crate::application::fscp_v2::recovery_gate::RecoverySessionGate;
 use crate::application::fscp_v2::step_up::StepUpGate;
 use crate::application::fscp_v2::types::{
@@ -45,10 +51,11 @@ use crate::application::fscp_v2::types::{
     FscpV2ApproveWrite, FscpV2D2dEnvelopeWrite, FscpV2D2dStoreError, FscpV2DeviceBundleOutcome,
     FscpV2DeviceBundleWrite, FscpV2DeviceRecord, FscpV2EpochIdentity, FscpV2EpochIdentityWrite,
     FscpV2EpochRecord, FscpV2EpochWrite, FscpV2EpochWriteOutcome, FscpV2GenesisDevice,
-    FscpV2Idempotency, FscpV2KeyBackupWrite, FscpV2LeaseKey, FscpV2LeaseRow, FscpV2PendingDevice,
-    FscpV2PersistOutcome, FscpV2RecoveryBackupWrite, FscpV2ReserveLease, FscpV2ReserveOutcome,
-    FscpV2RetainedBundle, FscpV2StateTransition, FscpV2Store, FscpV2StoredApproval,
-    FscpV2StoredD2dEnvelope, FscpV2StoredKeyBackup, FscpV2StoredRecoveryBackup, FscpV2StoredSend,
+    FscpV2HistoryBackupWrite, FscpV2HistoryWriteOutcome, FscpV2Idempotency, FscpV2KeyBackupWrite,
+    FscpV2LeaseKey, FscpV2LeaseRow, FscpV2PendingDevice, FscpV2PersistOutcome,
+    FscpV2RecoveryBackupWrite, FscpV2ReserveLease, FscpV2ReserveOutcome, FscpV2RetainedBundle,
+    FscpV2StateTransition, FscpV2Store, FscpV2StoredApproval, FscpV2StoredD2dEnvelope,
+    FscpV2StoredHistoryBackup, FscpV2StoredKeyBackup, FscpV2StoredRecoveryBackup, FscpV2StoredSend,
     FscpV2UnlockWrite, FscpV2UnlockWriteOutcome, FscpV2WriteOutcome,
 };
 use crate::application::fscp_v2::unlock::FscpV2UnlockService;
@@ -375,6 +382,73 @@ fn device_service_with(
     consents: Arc<AutoApproveConsents>,
 ) -> FscpV2DeviceService {
     FscpV2DeviceService::new(store, tokens(), step_up, consents)
+}
+
+struct StubDeviceApprovalPolicy {
+    required: Result<bool, String>,
+}
+
+impl DeviceApprovalPolicy for StubDeviceApprovalPolicy {
+    fn requires_new_device_approval<'a>(
+        &'a self,
+        _user_uuid: Uuid,
+    ) -> AuthBoxFuture<'a, Result<bool, String>> {
+        let required = self.required.clone();
+        Box::pin(async move { required })
+    }
+
+    fn requires_chat_protection<'a>(
+        &'a self,
+        _user_uuid: Uuid,
+    ) -> AuthBoxFuture<'a, Result<bool, String>> {
+        Box::pin(async { Ok(false) })
+    }
+}
+
+fn device_service_with_policy(
+    store: Arc<FakeStore>,
+    policy: Option<Arc<dyn DeviceApprovalPolicy>>,
+) -> FscpV2DeviceService {
+    device_service_with(store, None, Arc::new(AutoApproveConsents::new()))
+        .with_device_approval_policy(policy)
+}
+
+struct StubTrustedDevices(bool);
+
+impl TrustedDeviceVerifier for StubTrustedDevices {
+    fn is_trusted_device<'a>(
+        &'a self,
+        _user_uuid: Uuid,
+        _device_uuid: Uuid,
+    ) -> AuthBoxFuture<'a, Result<bool, String>> {
+        let trusted = self.0;
+        Box::pin(async move { Ok(trusted) })
+    }
+}
+
+fn history_record_for(user_uuid: Uuid, history_revision: u64) -> HistoryBackupRecordV2Dto {
+    HistoryBackupRecordV2Dto {
+        version: 2,
+        history_format_version: 2,
+        history_revision,
+        history_backup_key_id: Uuid::from_u128(0x0102_0304_0506_4708_890a_0b0c0d0e0f10),
+        user_uuid,
+        primary_key_epoch_id: SENDER_EPOCH,
+        kdf: HistoryBackupKdfParamsV2Dto {
+            name: "argon2id".into(),
+            memory_ki_b: 65_536,
+            iterations: 3,
+            parallelism: 1,
+            salt_base64_url: encode_base64url_v2(&[7_u8; 16]),
+        },
+        aead: HistoryBackupAeadParamsV2Dto {
+            name: "xchacha20-poly1305".into(),
+            nonce_base64_url: encode_base64url_v2(&[9_u8; 24]),
+        },
+        ciphertext_base64_url: encode_base64url_v2(&[1_u8; 32]),
+        created_at: "2026-12-18T12:00:00.000Z".into(),
+        updated_at: "2026-12-18T12:00:00.000Z".into(),
+    }
 }
 
 fn d2d_service(store: Arc<FakeStore>) -> FscpV2D2dService {
@@ -1025,6 +1099,22 @@ impl FscpV2Store for RecoveryPreCheckStore {
         Box::pin(async { Ok(None) })
     }
 
+    fn history_backup<'a>(
+        &'a self,
+        _user_uuid: Uuid,
+    ) -> BoxFuture<'a, Result<Option<FscpV2StoredHistoryBackup>, String>> {
+        Box::pin(async { unreachable!("history_backup is outside the recovery pre-check slice") })
+    }
+
+    fn put_history_backup<'a>(
+        &'a self,
+        _write: FscpV2HistoryBackupWrite,
+    ) -> BoxFuture<'a, Result<FscpV2HistoryWriteOutcome, String>> {
+        Box::pin(async {
+            unreachable!("put_history_backup is outside the recovery pre-check slice")
+        })
+    }
+
     fn put_key_backup<'a>(
         &'a self,
         _write: FscpV2KeyBackupWrite,
@@ -1118,6 +1208,19 @@ impl FscpV2Store for RecoveryPreCheckStore {
     ) -> BoxFuture<'a, Result<Option<FscpV2StoredD2dEnvelope>, String>> {
         Box::pin(async {
             unreachable!("recovery_envelope_v2 is outside the recovery pre-check slice")
+        })
+    }
+
+    fn consume_device_request_nonce<'a>(
+        &'a self,
+        _user_uuid: Uuid,
+        _device_uuid: Uuid,
+        _nonce_base64_url: &'a str,
+        _expires_at: time::OffsetDateTime,
+        _now: time::OffsetDateTime,
+    ) -> BoxFuture<'a, Result<bool, String>> {
+        Box::pin(async {
+            unreachable!("consume_device_request_nonce is outside the recovery pre-check slice")
         })
     }
 }
@@ -2210,6 +2313,130 @@ fn approve_v2_with_a_foreign_signature_is_rejected() {
         }
         Ok(value) => panic!("ожидался отказ, получено {value:?}"),
     }
+}
+
+#[test]
+fn approval_off_activates_an_active_bundle_without_an_approval_row() {
+    let identity = TestSigner::from_seed(28);
+    let new_device = TestSigner::from_seed(171);
+    let mut state = FakeState::default();
+    seed_primary(&mut state, &identity);
+    state.accounts.insert(SENDER, active_state());
+    let store = store(state);
+    let service = device_service_with_policy(
+        store.clone(),
+        Some(Arc::new(StubDeviceApprovalPolicy {
+            required: Ok(false),
+        })),
+    );
+
+    let pending = bundle_dto(&BundleSpec {
+        user_uuid: SENDER,
+        device_uuid: NEW_DEVICE,
+        key_epoch_id: SENDER_EPOCH,
+        bundle_revision: 1,
+        signed_pre_key_id: Uuid::from_u128(0x2727),
+        device_signer: &new_device,
+        identity: None,
+        pre_key_ids: Vec::new(),
+    });
+    block_on(service.put_bundle(SENDER, SENDER_EPOCH, NEW_DEVICE, pending, now())).expect("enroll");
+
+    let active = bundle_dto(&BundleSpec {
+        user_uuid: SENDER,
+        device_uuid: NEW_DEVICE,
+        key_epoch_id: SENDER_EPOCH,
+        bundle_revision: 1,
+        signed_pre_key_id: Uuid::from_u128(0x2727),
+        device_signer: &new_device,
+        identity: Some(&identity),
+        pre_key_ids: Vec::new(),
+    });
+    block_on(service.put_bundle(SENDER, SENDER_EPOCH, NEW_DEVICE, active, now()))
+        .expect("the password-backed active bundle activates without an approval row");
+
+    let records = block_on(store.device_records(SENDER, NEW_DEVICE)).expect("records");
+    assert_eq!(records[0].status, DeviceKeyStatusV2::Active);
+    assert_eq!(records[0].bundle_revision, 1);
+}
+
+#[test]
+fn approval_on_requires_the_approval_row_for_an_active_bundle() {
+    let identity = TestSigner::from_seed(29);
+    let new_device = TestSigner::from_seed(172);
+    let mut state = FakeState::default();
+    seed_primary(&mut state, &identity);
+    state.accounts.insert(SENDER, active_state());
+    let store = store(state);
+    let service = device_service_with_policy(
+        store.clone(),
+        Some(Arc::new(StubDeviceApprovalPolicy { required: Ok(true) })),
+    );
+
+    let pending = bundle_dto(&BundleSpec {
+        user_uuid: SENDER,
+        device_uuid: NEW_DEVICE,
+        key_epoch_id: SENDER_EPOCH,
+        bundle_revision: 1,
+        signed_pre_key_id: Uuid::from_u128(0x2828),
+        device_signer: &new_device,
+        identity: None,
+        pre_key_ids: Vec::new(),
+    });
+    block_on(service.put_bundle(SENDER, SENDER_EPOCH, NEW_DEVICE, pending, now())).expect("enroll");
+
+    let active = bundle_dto(&BundleSpec {
+        user_uuid: SENDER,
+        device_uuid: NEW_DEVICE,
+        key_epoch_id: SENDER_EPOCH,
+        bundle_revision: 1,
+        signed_pre_key_id: Uuid::from_u128(0x2828),
+        device_signer: &new_device,
+        identity: Some(&identity),
+        pre_key_ids: Vec::new(),
+    });
+    expect_status(
+        block_on(service.put_bundle(SENDER, SENDER_EPOCH, NEW_DEVICE, active, now())),
+        400,
+    );
+    let records = block_on(store.device_records(SENDER, NEW_DEVICE)).expect("records");
+    assert_eq!(records[0].status, DeviceKeyStatusV2::Pending);
+}
+
+#[test]
+fn an_unreadable_approval_setting_fails_closed() {
+    let identity = TestSigner::from_seed(31);
+    let new_device = TestSigner::from_seed(174);
+    let mut state = FakeState::default();
+    seed_primary(&mut state, &identity);
+    state.accounts.insert(SENDER, active_state());
+    let store = store(state);
+    let service = device_service_with_policy(
+        store.clone(),
+        Some(Arc::new(StubDeviceApprovalPolicy {
+            required: Err("settings read failed".into()),
+        })),
+    );
+
+    let pending = bundle_dto(&BundleSpec {
+        user_uuid: SENDER,
+        device_uuid: NEW_DEVICE,
+        key_epoch_id: SENDER_EPOCH,
+        bundle_revision: 1,
+        signed_pre_key_id: Uuid::from_u128(0x2929),
+        device_signer: &new_device,
+        identity: None,
+        pre_key_ids: Vec::new(),
+    });
+    expect_status(
+        block_on(service.put_bundle(SENDER, SENDER_EPOCH, NEW_DEVICE, pending, now())),
+        500,
+    );
+    assert!(
+        block_on(store.device_records(SENDER, NEW_DEVICE))
+            .expect("records")
+            .is_empty()
+    );
 }
 
 #[test]
@@ -3647,4 +3874,355 @@ fn auto_approve_consent_marks_only_the_pending_device_and_expires_after_ttl() {
         device,
         start + time::Duration::seconds(200)
     ));
+}
+
+#[test]
+fn history_backup_roundtrip_cas_and_validation() {
+    let store = store(FakeState::default());
+    let service = backup_service(store);
+    expect_status(block_on(service.get_history_backup(SENDER)), 404);
+
+    let record = history_record_for(SENDER, 1);
+    block_on(service.put_history_backup(SENDER, record.clone(), now())).expect("put history");
+    let got = block_on(service.get_history_backup(SENDER)).expect("get history");
+    assert_eq!(got.history_backup, record);
+
+    // Same revision is a CAS conflict; the next revision is accepted.
+    expect_status(
+        block_on(service.put_history_backup(SENDER, record.clone(), now())),
+        409,
+    );
+    let mut next = record.clone();
+    next.history_revision = 2;
+    block_on(service.put_history_backup(SENDER, next.clone(), now())).expect("revision bump");
+
+    // KDF outside the Argon2id baseline is rejected before any write.
+    let mut weak_kdf = next.clone();
+    weak_kdf.history_revision = 3;
+    weak_kdf.kdf.memory_ki_b = 1024;
+    expect_status(
+        block_on(service.put_history_backup(SENDER, weak_kdf, now())),
+        400,
+    );
+    let mut bad_version = next.clone();
+    bad_version.history_revision = 3;
+    bad_version.version = 1;
+    expect_status(
+        block_on(service.put_history_backup(SENDER, bad_version, now())),
+        400,
+    );
+    let mut foreign_owner = next;
+    foreign_owner.history_revision = 3;
+    foreign_owner.user_uuid = RECEIVER;
+    expect_status(
+        block_on(service.put_history_backup(SENDER, foreign_owner, now())),
+        403,
+    );
+}
+
+#[test]
+fn history_backup_is_gated_by_history_protection_and_device_trust() {
+    let store = store(FakeState::default());
+    let protected_untrusted = backup_service(store.clone()).with_device_protection(
+        Some(Arc::new(StubDeviceApprovalPolicy { required: Ok(true) })),
+        Some(Arc::new(StubTrustedDevices(false))),
+    );
+    let record = history_record_for(SENDER, 1);
+    expect_status(
+        block_on(protected_untrusted.put_history_backup_for_device(
+            SENDER,
+            record.clone(),
+            now(),
+            Some(NEW_DEVICE),
+        )),
+        403,
+    );
+    expect_status(
+        block_on(protected_untrusted.get_history_backup_for_device(SENDER, Some(NEW_DEVICE))),
+        403,
+    );
+    expect_status(
+        block_on(protected_untrusted.get_history_backup_for_device(SENDER, None)),
+        403,
+    );
+
+    let protected_trusted = backup_service(store.clone()).with_device_protection(
+        Some(Arc::new(StubDeviceApprovalPolicy { required: Ok(true) })),
+        Some(Arc::new(StubTrustedDevices(true))),
+    );
+    block_on(protected_trusted.put_history_backup_for_device(
+        SENDER,
+        record,
+        now(),
+        Some(SENDER_DEVICE),
+    ))
+    .expect("trusted device writes history");
+    assert!(
+        block_on(protected_trusted.get_history_backup_for_device(SENDER, Some(SENDER_DEVICE)))
+            .is_ok()
+    );
+
+    let unprotected = backup_service(store).with_device_protection(
+        Some(Arc::new(StubDeviceApprovalPolicy {
+            required: Ok(false),
+        })),
+        Some(Arc::new(StubTrustedDevices(false))),
+    );
+    assert!(block_on(unprotected.get_history_backup(SENDER)).is_ok());
+}
+
+// ── Per-request device proof (§3.4) ────────────────────────────────────────
+
+const PROOF_ACTIVE_DEVICE: Uuid = uuid::uuid!("0a0a0a0a-0a0a-4a0a-8a0a-0a0a0a0a0a0a");
+const PROOF_PENDING_DEVICE: Uuid = uuid::uuid!("0b0b0b0b-0b0b-4b0b-8b0b-0b0b0b0b0b0b");
+
+/// In-memory account with a primary v2 epoch and two registered devices
+/// (one active, one pending) whose signing keys can produce real proofs.
+pub(crate) struct ProofTestFixture {
+    store: Arc<dyn FscpV2Store>,
+    pub(crate) active_device_uuid: Uuid,
+    pub(crate) pending_device_uuid: Uuid,
+    active_signer: TestSigner,
+    pending_signer: TestSigner,
+}
+
+impl ProofTestFixture {
+    pub(crate) fn new(
+        user_uuid: Uuid,
+        key_epoch_id: Uuid,
+        active_device_uuid: Uuid,
+        pending_device_uuid: Uuid,
+    ) -> Self {
+        let identity = TestSigner::from_seed(201);
+        let active_signer = TestSigner::from_seed(202);
+        let pending_signer = TestSigner::from_seed(203);
+        let mut state = FakeState::default();
+        state.primaries.insert(user_uuid, key_epoch_id);
+        seed_epoch(
+            &mut state,
+            user_uuid,
+            FscpV2EpochRecord {
+                key_epoch_id,
+                status: EpochStatusV2::Active,
+                is_primary: true,
+                ed25519_public_key_base64_url: identity.ed_public_b64(),
+                ml_dsa65_public_key_base64_url: identity.ml_public_b64(),
+                last_backup_revision: 0,
+                last_recovery_revision: 0,
+                updated_at: now(),
+            },
+        );
+        state.accounts.insert(
+            user_uuid,
+            FscpV2AccountState {
+                state: "Active".into(),
+                freeze: false,
+            },
+        );
+        let signing_bundle = |signer: &TestSigner| {
+            json!({
+                "signingEd25519PublicKeyBase64Url": signer.ed_public_b64(),
+                "signingMlDsa65PublicKeyBase64Url": signer.ml_public_b64(),
+            })
+        };
+        state.records.push(record(
+            user_uuid,
+            key_epoch_id,
+            active_device_uuid,
+            device_key_id_v2(&user_uuid, &active_device_uuid, &key_epoch_id),
+            DeviceKeyStatusV2::Active,
+            1,
+            signing_bundle(&active_signer),
+        ));
+        state.records.push(record(
+            user_uuid,
+            key_epoch_id,
+            pending_device_uuid,
+            device_key_id_v2(&user_uuid, &pending_device_uuid, &key_epoch_id),
+            DeviceKeyStatusV2::Pending,
+            1,
+            signing_bundle(&pending_signer),
+        ));
+        Self {
+            store: store(state),
+            active_device_uuid,
+            pending_device_uuid,
+            active_signer,
+            pending_signer,
+        }
+    }
+
+    pub(crate) fn store(&self) -> Arc<dyn FscpV2Store> {
+        self.store.clone()
+    }
+
+    /// Sign one `X-Flora-Device-Proof` header value for a registered fixture device.
+    pub(crate) fn proof_header(
+        &self,
+        device_uuid: Uuid,
+        method: &str,
+        path_and_query: &str,
+        timestamp_unix_seconds: i64,
+        nonce_seed: u8,
+    ) -> String {
+        let signer = if device_uuid == self.active_device_uuid {
+            &self.active_signer
+        } else if device_uuid == self.pending_device_uuid {
+            &self.pending_signer
+        } else {
+            panic!("proof fixture: unregistered device {device_uuid}");
+        };
+        let nonce = [nonce_seed; 16];
+        let nonce_base64_url = encode_base64url_v2(&nonce);
+        let preimage = device_request_proof_preimage_v2(&DeviceRequestProofFieldsV2 {
+            method,
+            path_and_query,
+            timestamp_unix_seconds,
+            nonce_base64_url: &nonce_base64_url,
+        })
+        .expect("proof preimage");
+        let (ed25519, ml_dsa65) = hybrid_sign(signer, preimage.as_bytes());
+        json!({
+            "deviceUuid": device_uuid.to_string(),
+            "timestampUnixSeconds": timestamp_unix_seconds,
+            "nonceBase64Url": nonce_base64_url,
+            "ed25519SignatureBase64Url": ed25519,
+            "mlDsa65SignatureBase64Url": ml_dsa65,
+        })
+        .to_string()
+    }
+}
+
+fn proof_service(fixture: &ProofTestFixture) -> FscpV2DeviceProofService {
+    FscpV2DeviceProofService::new(fixture.store(), None, None)
+}
+
+#[test]
+fn device_proof_verifies_active_and_pending_devices() {
+    let fixture = ProofTestFixture::new(
+        SENDER,
+        SENDER_EPOCH,
+        PROOF_ACTIVE_DEVICE,
+        PROOF_PENDING_DEVICE,
+    );
+    let service = proof_service(&fixture);
+    let timestamp = now().unix_timestamp();
+
+    let path = format!(
+        "/api/messaging/e2e/history-backup?deviceUuid={}",
+        PROOF_ACTIVE_DEVICE
+    );
+    let header = fixture.proof_header(PROOF_ACTIVE_DEVICE, "GET", &path, timestamp, 1);
+    assert_eq!(
+        block_on(service.verify(SENDER, "GET", &path, &header, now())),
+        Ok(VerifiedV2Device {
+            user_uuid: SENDER,
+            device_uuid: PROOF_ACTIVE_DEVICE,
+        })
+    );
+
+    let consent_path = format!(
+        "/api/messaging/e2e/epochs/{}/devices/{}/auto-approve-consent",
+        SENDER_EPOCH, PROOF_PENDING_DEVICE
+    );
+    let header = fixture.proof_header(PROOF_PENDING_DEVICE, "POST", &consent_path, timestamp, 2);
+    assert_eq!(
+        block_on(service.verify(SENDER, "POST", &consent_path, &header, now())),
+        Ok(VerifiedV2Device {
+            user_uuid: SENDER,
+            device_uuid: PROOF_PENDING_DEVICE,
+        })
+    );
+}
+
+#[test]
+fn device_proof_refuses_replay_stale_wrong_path_and_unknown_device() {
+    let fixture = ProofTestFixture::new(
+        SENDER,
+        SENDER_EPOCH,
+        PROOF_ACTIVE_DEVICE,
+        PROOF_PENDING_DEVICE,
+    );
+    let service = proof_service(&fixture);
+    let timestamp = now().unix_timestamp();
+    let path = "/api/messaging/e2e/key-backup";
+
+    let header = fixture.proof_header(PROOF_ACTIVE_DEVICE, "GET", path, timestamp, 3);
+    assert!(block_on(service.verify(SENDER, "GET", path, &header, now())).is_ok());
+    assert_eq!(
+        block_on(service.verify(SENDER, "GET", path, &header, now())),
+        Err(DeviceProofReject::Replayed)
+    );
+
+    let stale = fixture.proof_header(PROOF_ACTIVE_DEVICE, "GET", path, timestamp - 301, 4);
+    assert_eq!(
+        block_on(service.verify(SENDER, "GET", path, &stale, now())),
+        Err(DeviceProofReject::Stale)
+    );
+
+    let wrong_path = fixture.proof_header(
+        PROOF_ACTIVE_DEVICE,
+        "GET",
+        "/api/messaging/e2e/history-backup",
+        timestamp,
+        5,
+    );
+    assert_eq!(
+        block_on(service.verify(SENDER, "GET", path, &wrong_path, now())),
+        Err(DeviceProofReject::SignatureInvalid)
+    );
+
+    let unknown_device = Uuid::from_u128(0xdead_beef);
+    let nonce = encode_base64url_v2(&[6; 16]);
+    let unknown = json!({
+        "deviceUuid": unknown_device.to_string(),
+        "timestampUnixSeconds": timestamp,
+        "nonceBase64Url": nonce,
+        "ed25519SignatureBase64Url": "ZWRpdA",
+        "mlDsa65SignatureBase64Url": "bWxkc2E",
+    })
+    .to_string();
+    assert_eq!(
+        block_on(service.verify(SENDER, "GET", path, &unknown, now())),
+        Err(DeviceProofReject::UnknownDevice)
+    );
+    assert_eq!(
+        block_on(service.verify(SENDER, "GET", path, "not-json", now())),
+        Err(DeviceProofReject::Malformed)
+    );
+}
+
+#[test]
+fn device_proof_requires_a_primary_epoch_and_reports_trust() {
+    let fixture = ProofTestFixture::new(
+        SENDER,
+        SENDER_EPOCH,
+        PROOF_ACTIVE_DEVICE,
+        PROOF_PENDING_DEVICE,
+    );
+    let service = proof_service(&fixture);
+    assert_eq!(block_on(service.has_primary_epoch(SENDER)), Ok(true));
+    assert_eq!(
+        block_on(service.is_trusted(SENDER, PROOF_ACTIVE_DEVICE)),
+        Ok(false)
+    );
+
+    let trusted = FscpV2DeviceProofService::new(
+        fixture.store(),
+        None,
+        Some(Arc::new(StubTrustedDevices(true))),
+    );
+    assert_eq!(
+        block_on(trusted.is_trusted(SENDER, PROOF_ACTIVE_DEVICE)),
+        Ok(true)
+    );
+
+    let empty = store(FakeState::default());
+    let no_registry = FscpV2DeviceProofService::new(empty, None, None);
+    assert_eq!(block_on(no_registry.has_primary_epoch(SENDER)), Ok(false));
+}
+
+/// Empty in-memory v2 store (no primary epoch) for gate tests.
+pub(crate) fn empty_test_store() -> Arc<dyn FscpV2Store> {
+    store(FakeState::default())
 }

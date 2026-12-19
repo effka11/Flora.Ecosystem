@@ -130,8 +130,14 @@ pub mod event_kind {
     /// `fscp.v2.d2dEnvelopeBuilt`: public recovery envelope of `fscp.v2.sendD2dRecovery`; payload
     /// is the bridge `FscpV2D2dEnvelopeBuiltDto`.
     pub const FSCP_V2_D2D_ENVELOPE_BUILT: u32 = 22;
+    /// `fscp.v2.backupOutcome`: redacted outcome of `fscp.v2.restoreKeyBackup` /
+    /// `fscp.v2.rotateKeyBackupPassphrase`; payload is the bridge `FscpV2BackupOutcomeDto`.
+    pub const FSCP_V2_BACKUP_OUTCOME: u32 = 23;
+    /// `fscp.v2.deviceProof`: the signing device, timestamp, nonce and both signature halves of
+    /// `fscp.v2.signDeviceProof`; payload is the bridge `FscpV2DeviceProofDto`.
+    pub const FSCP_V2_DEVICE_PROOF: u32 = 24;
     /// Number of defined event kinds.
-    pub const COUNT: u32 = 22;
+    pub const COUNT: u32 = 24;
 }
 
 /// Numeric command kinds.
@@ -206,6 +212,20 @@ pub mod command_kind {
     /// `fscp.v2.sendD2dRecovery`: payload is the bridge `FscpV2SendD2dRecoveryRequest`;
     /// asynchronous, answers with the `fscp.v2.d2dEnvelopeBuilt` event (`feature = "fcs2"`).
     pub const FSCP_V2_SEND_D2D_RECOVERY: u32 = 25;
+    /// `fscp.v2.bootstrapEpochWithPassword`: payload is the bridge
+    /// `FscpV2BootstrapEpochWithPasswordRequest`; asynchronous, answers with the
+    /// `fscp.v2.bootstrapOutcome` event (`feature = "fcs2"`).
+    pub const FSCP_V2_BOOTSTRAP_EPOCH_WITH_PASSWORD: u32 = 26;
+    /// `fscp.v2.restoreKeyBackup`: payload is the bridge `FscpV2RestoreKeyBackupRequest`;
+    /// asynchronous, answers with the `fscp.v2.backupOutcome` event (`feature = "fcs2"`).
+    pub const FSCP_V2_RESTORE_KEY_BACKUP: u32 = 27;
+    /// `fscp.v2.rotateKeyBackupPassphrase`: payload is the bridge
+    /// `FscpV2RotateKeyBackupPassphraseRequest`; asynchronous, answers with the
+    /// `fscp.v2.backupOutcome` event (`feature = "fcs2"`).
+    pub const FSCP_V2_ROTATE_KEY_BACKUP_PASSPHRASE: u32 = 28;
+    /// `fscp.v2.signDeviceProof`: payload is the bridge `FscpV2SignDeviceProofRequest`;
+    /// asynchronous, answers with the `fscp.v2.deviceProof` event (`feature = "fcs2"`).
+    pub const FSCP_V2_SIGN_DEVICE_PROOF: u32 = 29;
 }
 
 /// One event frame header: a fixed `#[repr(C)]` prefix followed by `payload_len` UTF-8 JSON
@@ -326,13 +346,17 @@ mod tests {
         assert_eq!(event_mask(event_kind::FSCP_V2_BOOTSTRAP_OUTCOME), 1 << 19);
         assert_eq!(event_mask(event_kind::FSCP_V2_D2D_TARGET_PREPARED), 1 << 20);
         assert_eq!(event_mask(event_kind::FSCP_V2_D2D_ENVELOPE_BUILT), 1 << 21);
+        assert_eq!(event_mask(event_kind::FSCP_V2_BACKUP_OUTCOME), 1 << 22);
+        assert_eq!(event_mask(event_kind::FSCP_V2_DEVICE_PROOF), 1 << 23);
         assert_eq!(event_mask(19), 1 << 18);
         assert_eq!(event_mask(20), 1 << 19);
         assert_eq!(event_mask(21), 1 << 20);
         assert_eq!(event_mask(22), 1 << 21);
-        assert_eq!(all_events_mask(), 0x3fffff);
+        assert_eq!(event_mask(23), 1 << 22);
+        assert_eq!(event_mask(24), 1 << 23);
+        assert_eq!(all_events_mask(), 0xffffff);
         assert_eq!(event_mask(0), 0);
-        assert_eq!(event_mask(23), 0);
+        assert_eq!(event_mask(25), 0);
         assert_eq!(event_mask(event_kind::COUNT + 1), 0);
     }
 
@@ -341,8 +365,8 @@ mod tests {
         assert_eq!(FFI_MAX_PAYLOAD, 256 * 1024);
         assert_eq!(
             event_kind::COUNT,
-            22,
-            "twelve FCS-2 result events and the bootstrap outcome were appended"
+            24,
+            "the FCS-2 result events, the bootstrap outcome, the backup outcome and the device proof were appended"
         );
         assert_eq!(command_kind::FSCP_V2_RECEIVE_DM, 16);
         assert_eq!(command_kind::FSCP_V2_DEVICE_BUNDLES, 17);
@@ -354,6 +378,10 @@ mod tests {
         assert_eq!(command_kind::FSCP_V2_BOOTSTRAP_EPOCH, 23);
         assert_eq!(command_kind::FSCP_V2_PREPARE_D2D_TARGET, 24);
         assert_eq!(command_kind::FSCP_V2_SEND_D2D_RECOVERY, 25);
+        assert_eq!(command_kind::FSCP_V2_BOOTSTRAP_EPOCH_WITH_PASSWORD, 26);
+        assert_eq!(command_kind::FSCP_V2_RESTORE_KEY_BACKUP, 27);
+        assert_eq!(command_kind::FSCP_V2_ROTATE_KEY_BACKUP_PASSPHRASE, 28);
+        assert_eq!(command_kind::FSCP_V2_SIGN_DEVICE_PROOF, 29);
         let header = include_str!("../include/flora_client_ffi.h");
         assert!(
             header.contains("FLORA_FFI_MAX_PAYLOAD (256u * 1024u)"),
@@ -498,6 +526,33 @@ mod tests {
             header.contains("FLORA_FFI_COMMAND_FSCP_V2_SEND_D2D_RECOVERY = 25"),
             "{header}"
         );
+        assert!(
+            header.contains("FLORA_FFI_EVENT_FSCP_V2_BACKUP_OUTCOME = 23"),
+            "{header}"
+        );
+        assert!(
+            header.contains("FLORA_FFI_COMMAND_FSCP_V2_BOOTSTRAP_EPOCH_WITH_PASSWORD = 26"),
+            "{header}"
+        );
+        assert!(
+            header.contains("FLORA_FFI_COMMAND_FSCP_V2_RESTORE_KEY_BACKUP = 27"),
+            "{header}"
+        );
+        assert!(
+            header.contains("FLORA_FFI_COMMAND_FSCP_V2_ROTATE_KEY_BACKUP_PASSPHRASE = 28"),
+            "{header}"
+        );
+        assert!(
+            header.contains("FLORA_FFI_EVENT_FSCP_V2_DEVICE_PROOF = 24"),
+            "{header}"
+        );
+        assert!(
+            header.contains("FLORA_FFI_COMMAND_FSCP_V2_SIGN_DEVICE_PROOF = 29"),
+            "{header}"
+        );
+        assert!(header.contains("flora_ffi_state_host"), "{header}");
+        assert!(header.contains("flora_ffi_set_state_host"), "{header}");
+        assert!(header.contains("flora_ffi_set_state_dir"), "{header}");
     }
 }
 

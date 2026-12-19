@@ -10,6 +10,7 @@ import {
   FSCP_V2_DECRYPT_ERROR_CODES,
   FSCP_V2_FACADE_ERROR_CODES,
   FscpV2FacadeError,
+  clearFscpV2Store,
   fscpV2DecryptErrorText,
   initFscpV2,
   newFscpV2,
@@ -21,6 +22,7 @@ import {
   type FscpV2D2dSendRequest,
   type FscpV2D2dTargetPrepared,
   type FscpV2D2dTargetRequest,
+  type FscpV2DeviceRequestProof,
   type FscpV2Handshake,
   type FscpV2InboundRequest,
   type FscpV2MaterialSpec,
@@ -118,14 +120,19 @@ type FakeStats = {
   ownUuidLookups: string[];
   ownWireLookups: string[];
   approveCalls: string[];
+  signDeviceProofCalls: Array<readonly [method: string, pathAndQuery: string]>;
   prepareD2dCalls: string[];
   sendD2dCalls: string[];
+  applyD2dCalls: string[];
 };
 
 type FakeOptions = {
   durable: boolean;
   material?: (specJson: string) => string;
   bundle?: (args: readonly unknown[]) => string;
+  pendingBundle?: (args: readonly unknown[]) => string;
+  activeBundle?: (args: readonly unknown[]) => string;
+  applyD2d?: (requestJson: string) => string;
   persistError?: unknown;
   established?: (bundleJson: string, oneTimePreKeyId: string | null) => string;
   inbound?: (requestJson: string) => string;
@@ -143,6 +150,7 @@ type FakeOptions = {
   ownUuid?: (messageUuid: string) => string | null | undefined;
   ownWire?: (wire: string) => string | null | undefined;
   approve?: (requestJson: string) => string;
+  signDeviceProof?: (method: string, pathAndQuery: string) => string;
   prepareD2d?: (requestJson: string) => string;
   sendD2d?: (requestJson: string) => string;
 };
@@ -180,6 +188,22 @@ function makeV2Class(stats: FakeStats, options: FakeOptions): FscpWasmGlue["Fscp
 
     device_bundle(...args: unknown[]): string {
       return options.bundle ? options.bundle(args) : "{}";
+    }
+
+    pending_device_bundle(): string {
+      return options.pendingBundle ? options.pendingBundle([]) : "{}";
+    }
+
+    active_device_bundle(): string {
+      return options.activeBundle ? options.activeBundle([]) : "{}";
+    }
+
+    apply_d2d_envelope(requestJson: string): string {
+      stats.applyD2dCalls.push(requestJson);
+      if (!options.applyD2d) {
+        throw new Error("apply_d2d_envelope is not exercised by this test");
+      }
+      return options.applyD2d(requestJson);
     }
 
     async establish_outbound(
@@ -249,6 +273,14 @@ function makeV2Class(stats: FakeStats, options: FakeOptions): FscpWasmGlue["Fscp
       return options.approve(requestJson);
     }
 
+    sign_device_proof(method: string, pathAndQuery: string): string {
+      stats.signDeviceProofCalls.push([method, pathAndQuery] as const);
+      if (!options.signDeviceProof) {
+        throw new Error("sign_device_proof is not exercised by this test");
+      }
+      return options.signDeviceProof(method, pathAndQuery);
+    }
+
     async prepare_d2d_target(requestJson: string): Promise<string> {
       stats.prepareD2dCalls.push(requestJson);
       if (!options.prepareD2d) {
@@ -283,8 +315,10 @@ function freshStats(): FakeStats {
     ownUuidLookups: [],
     ownWireLookups: [],
     approveCalls: [],
+    signDeviceProofCalls: [],
     prepareD2dCalls: [],
     sendD2dCalls: [],
+    applyD2dCalls: [],
   };
 }
 
@@ -305,6 +339,7 @@ function makeGlue(handle?: FscpWasmGlue["FscpV2Handle"]): FscpWasmGlue {
     fscp_profile_persist: vi.fn(),
     fscp_profile_clear: vi.fn(),
     fscp_profile_clear_all: vi.fn(),
+    fscp_v2_store_clear: vi.fn(),
     fscp_create_key_backup: vi.fn(),
     fscp_restore_key_backup: vi.fn(),
     fscp_bootstrap_key_backup_plaintext: vi.fn(),
@@ -345,6 +380,28 @@ describe("initFscpV2 (durable handle)", () => {
 
     expect(stats.opened).toEqual([[PROFILE_ID, OWNER]]);
     expect(facade.isDurable()).toBe(true);
+  });
+});
+
+describe("clearFscpV2Store", () => {
+  it("forwards the profile id to the wasm clear export", async () => {
+    const glue = makeGlue();
+
+    await expect(clearFscpV2Store(glue, PROFILE_ID)).resolves.toBeUndefined();
+
+    expect(glue.fscp_v2_store_clear).toHaveBeenCalledWith(PROFILE_ID);
+  });
+
+  it("normalizes a wasm store failure into FscpV2FacadeError", async () => {
+    const glue = makeGlue();
+    vi.mocked(glue.fscp_v2_store_clear).mockRejectedValueOnce(
+      FSCP_V2_FACADE_ERROR_CODES.store,
+    );
+
+    await expect(clearFscpV2Store(glue, PROFILE_ID)).rejects.toMatchObject({
+      name: "FscpV2FacadeError",
+      code: FSCP_V2_FACADE_ERROR_CODES.store,
+    });
   });
 });
 
@@ -495,6 +552,98 @@ describe("deviceBundle", () => {
         }),
       );
     }
+  });
+});
+
+describe("pendingDeviceBundle and activeDeviceBundle", () => {
+  const BUNDLE = {
+    version: 2,
+    bundleRevision: 1,
+    deviceKeyId: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbc",
+    userUuid: OWNER,
+    deviceUuid: SELF_DEVICE,
+    keyEpochId: MATERIAL_SPEC.keyEpochId,
+  };
+
+  it("parses the pending and active bundle objects from their wasm entries", () => {
+    const stats = freshStats();
+    const glue = makeGlue(
+      makeV2Class(stats, {
+        durable: false,
+        pendingBundle: () => JSON.stringify({ ...BUNDLE, oneTimePreKeys: [] }),
+        activeBundle: () => JSON.stringify({ ...BUNDLE, accountIdentity: { a: 1 } }),
+      }),
+    );
+
+    const facade = newFscpV2(glue, OWNER);
+    expect(facade.pendingDeviceBundle()).toEqual({ ...BUNDLE, oneTimePreKeys: [] });
+    expect(facade.activeDeviceBundle()).toEqual({ ...BUNDLE, accountIdentity: { a: 1 } });
+  });
+
+  it("rejects a non-object bundle answer with the malformed code", () => {
+    const glue = makeGlue(
+      makeV2Class(freshStats(), { durable: false, pendingBundle: () => "[]" }),
+    );
+    expect(() => newFscpV2(glue, OWNER).pendingDeviceBundle()).toThrowError(
+      expect.objectContaining({ code: FSCP_V2_FACADE_ERROR_CODES.malformed }),
+    );
+  });
+});
+
+describe("applyD2dEnvelope", () => {
+  const REQUEST = {
+    recoveryRequestId: "dddddddd-dddd-4ddd-8ddd-dddddddddddd",
+    sourceDeviceUuid: PEER_DEVICE,
+    expiresAtUnixSeconds: 1_800_000_000,
+    nowUnixSeconds: 1_700_000_000,
+    envelope: { version: 2 },
+    sourceBundle: { version: 2 },
+  };
+
+  it("serializes the closed camelCase request and parses the applied answer", () => {
+    const stats = freshStats();
+    const sent: string[] = [];
+    const glue = makeGlue(
+      makeV2Class(stats, {
+        durable: false,
+        applyD2d: (requestJson) => {
+          sent.push(requestJson);
+          return JSON.stringify({
+            recoveryRequestId: REQUEST.recoveryRequestId,
+            epochsApplied: 2,
+          });
+        },
+      }),
+    );
+
+    return newFscpV2(glue, OWNER).applyD2dEnvelope(REQUEST).then((result) => {
+      expect(result).toEqual({
+        recoveryRequestId: REQUEST.recoveryRequestId,
+        epochsApplied: 2,
+      });
+      expect(JSON.parse(sent[0] ?? "{}")).toEqual(REQUEST);
+      expect(Object.keys(JSON.parse(sent[0] ?? "{}") as object)).toEqual([
+        "recoveryRequestId",
+        "sourceDeviceUuid",
+        "expiresAtUnixSeconds",
+        "nowUnixSeconds",
+        "envelope",
+        "sourceBundle",
+      ]);
+    });
+  });
+
+  it("rejects a malformed applied answer with the malformed code", async () => {
+    const glue = makeGlue(
+      makeV2Class(freshStats(), {
+        durable: false,
+        applyD2d: () => JSON.stringify({ recoveryRequestId: REQUEST.recoveryRequestId }),
+      }),
+    );
+
+    await expect(newFscpV2(glue, OWNER).applyD2dEnvelope(REQUEST)).rejects.toMatchObject({
+      code: FSCP_V2_FACADE_ERROR_CODES.malformed,
+    });
   });
 });
 
@@ -1841,6 +1990,96 @@ describe("approveDevice", () => {
       expect.objectContaining({
         name: "FscpV2FacadeError",
         code: 12,
+      }),
+    );
+  });
+});
+
+describe("signDeviceProof", () => {
+  const PROOF: FscpV2DeviceRequestProof = {
+    deviceUuid: SELF_DEVICE,
+    timestampUnixSeconds: 1_767_325_445,
+    nonceBase64Url: "bm9uY2UtMTYtYnl0ZXM",
+    ed25519SignatureBase64Url: "cHJvb2YtZWQyNTUxOQ",
+    mlDsa65SignatureBase64Url: "cHJvb2YtbWxkc2E2NQ",
+  };
+
+  it("forwards method and pathAndQuery and parses the closed answer", () => {
+    const stats = freshStats();
+    const glue = makeGlue(
+      makeV2Class(stats, {
+        durable: false,
+        signDeviceProof: () => JSON.stringify(PROOF),
+      }),
+    );
+
+    const result = newFscpV2(glue, OWNER).signDeviceProof(
+      "GET",
+      "/api/messaging/fscp/v2/devices/me?deviceUuid=abc",
+    );
+
+    expect(stats.signDeviceProofCalls).toEqual([
+      ["GET", "/api/messaging/fscp/v2/devices/me?deviceUuid=abc"],
+    ]);
+    expect(Object.keys(result)).toEqual([
+      "deviceUuid",
+      "timestampUnixSeconds",
+      "nonceBase64Url",
+      "ed25519SignatureBase64Url",
+      "mlDsa65SignatureBase64Url",
+    ]);
+    expect(result).toEqual(PROOF);
+  });
+
+  it("rejects a malformed, extra or missing answer field with the malformed code", () => {
+    const missing = {
+      deviceUuid: PROOF.deviceUuid,
+      timestampUnixSeconds: PROOF.timestampUnixSeconds,
+      nonceBase64Url: PROOF.nonceBase64Url,
+      ed25519SignatureBase64Url: PROOF.ed25519SignatureBase64Url,
+    };
+    const answers = [
+      "not-json",
+      "[]",
+      "null",
+      "42",
+      JSON.stringify({ ...PROOF, extra: 1 }),
+      JSON.stringify(missing),
+      JSON.stringify({ ...PROOF, deviceUuid: 7 }),
+      JSON.stringify({ ...PROOF, timestampUnixSeconds: "1767325445" }),
+      JSON.stringify({ ...PROOF, timestampUnixSeconds: 1.5 }),
+      JSON.stringify({ ...PROOF, nonceBase64Url: null }),
+      JSON.stringify({ ...PROOF, ed25519SignatureBase64Url: null }),
+      JSON.stringify({ ...PROOF, mlDsa65SignatureBase64Url: 7 }),
+    ];
+    for (const answer of answers) {
+      const glue = makeGlue(
+        makeV2Class(freshStats(), { durable: false, signDeviceProof: () => answer }),
+      );
+
+      expect(() => newFscpV2(glue, OWNER).signDeviceProof("POST", "/api/messaging/x")).toThrowError(
+        expect.objectContaining({
+          name: "FscpV2FacadeError",
+          code: FSCP_V2_FACADE_ERROR_CODES.malformed,
+        }),
+      );
+    }
+  });
+
+  it("maps the numeric missing-material failure onto code 9", () => {
+    const glue = makeGlue(
+      makeV2Class(freshStats(), {
+        durable: false,
+        signDeviceProof: () => {
+          throw FSCP_V2_FACADE_ERROR_CODES.missingDeviceMaterial;
+        },
+      }),
+    );
+
+    expect(() => newFscpV2(glue, OWNER).signDeviceProof("POST", "/api/messaging/x")).toThrowError(
+      expect.objectContaining({
+        name: "FscpV2FacadeError",
+        code: 9,
       }),
     );
   });

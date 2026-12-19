@@ -2,10 +2,12 @@ import { describe, expect, it, vi } from "vitest";
 
 import type {
   FscpV2ApplyD2dEnvelopeRequest,
+  FscpV2BackupOutcomeDto,
   FscpV2D2dAppliedDto,
   FscpV2DeviceBundlesDto,
   FscpV2MaterialEnsureRequest,
   FscpV2MaterialStateDto,
+  FscpV2RestoreKeyBackupRequest,
 } from "../../modules/flora_client_ffi/src/bridge";
 import { FSCP_V2_ACTIVATION_CODES } from "../../modules/flora_client_ffi/src/v2_activation";
 import { FSCP_V2_ENROLLMENT_CODES } from "../../modules/flora_client_ffi/src/v2_enrollment";
@@ -201,6 +203,16 @@ class FakeProvisioningHost implements FscpV2Host {
   readonly ensureMaterialRequests: FscpV2MaterialEnsureRequest[] = [];
   readonly deviceBundlesOwners: string[] = [];
   readonly applyRequests: FscpV2ApplyD2dEnvelopeRequest[] = [];
+  readonly restoreRequests: FscpV2RestoreKeyBackupRequest[] = [];
+  restoreOutcome: FscpV2BackupOutcomeDto = {
+    requestId: 505,
+    ownerUserUuid: OWNER_USER_UUID,
+    status: "restored",
+    epochsApplied: 1,
+    backupRevision: null,
+    code: null,
+  };
+  restoreThrows = false;
   material: FscpV2MaterialStateDto = {
     deviceKeyId: DEVICE_KEY_ID,
     deviceUuid: DEVICE_UUID,
@@ -252,6 +264,23 @@ class FakeProvisioningHost implements FscpV2Host {
     throw new Error("signDeviceApproval is not expected in provisioning");
   }
 
+  signDeviceProof(): Promise<never> {
+    return Promise.reject(new Error("signDeviceProof is not expected in provisioning"));
+  }
+
+  async restoreKeyBackup(
+    request: FscpV2RestoreKeyBackupRequest,
+  ): Promise<FscpV2BackupOutcomeDto> {
+    this.calls.push("restoreKeyBackup");
+    this.restoreRequests.push(request);
+    if (this.restoreThrows) throw new Error("native restore failed");
+    return this.restoreOutcome;
+  }
+
+  rotateKeyBackupPassphrase(): Promise<never> {
+    return Promise.reject(new Error("rotateKeyBackupPassphrase is not expected in provisioning"));
+  }
+
   sendText(): Promise<never> {
     return Promise.reject(new Error("sendText is not expected in provisioning"));
   }
@@ -278,9 +307,16 @@ class FakeProvisioningHost implements FscpV2Host {
 function provisioningFor(
   host: () => FscpV2Host | null,
   server: FakeProvisioningServer,
-  deviceUuid: () => string = () => DEVICE_UUID,
+  overrides: Partial<
+    Pick<V2DeviceProvisioningDeps, "deviceUuid" | "getRequireNewDeviceApproval" | "getAccountPassword">
+  > = {},
 ) {
-  return createV2DeviceProvisioning({ host, deviceUuid, fetchImpl: server.fetchImpl });
+  return createV2DeviceProvisioning({
+    host,
+    deviceUuid: () => DEVICE_UUID,
+    fetchImpl: server.fetchImpl,
+    ...overrides,
+  });
 }
 
 function httpSequence(server: FakeProvisioningServer): string[] {
@@ -885,5 +921,162 @@ describe("createV2DeviceProvisioning", () => {
       stage: "unexpected",
       code: null,
     });
+  });
+
+  it("restores the password backup and publishes the active bundle when approval is off", async () => {
+    const host = new FakeProvisioningHost();
+    const server = new FakeProvisioningServer();
+    const password = "  account password with spaces  ";
+    const provisioning = provisioningFor(() => host, server, {
+      getRequireNewDeviceApproval: async () => false,
+      getAccountPassword: () => password,
+    });
+
+    await expect(provisioning.provision(OWNER_USER_UUID)).resolves.toEqual({ kind: "active" });
+
+    expect(host.restoreRequests).toEqual([
+      {
+        ownerUserUuid: OWNER_USER_UUID,
+        password,
+        primaryKeyEpochId: KEY_EPOCH_ID,
+      },
+    ]);
+    expect(httpSequence(server)).toEqual([
+      `GET ${DEVICES_PATH}`,
+      `GET ${DEVICE_STATUS_PATH}`,
+      `GET ${DEVICES_PATH}`,
+      `PUT ${BUNDLE_PATH}`,
+      `PUT ${BUNDLE_PATH}`,
+    ]);
+    expect(server.calls[3]?.body).toEqual(PENDING_BUNDLE);
+    expect(server.calls[4]?.body).toEqual(ACTIVE_BUNDLE);
+    expect(host.applyRequests).toEqual([]);
+    expect(server.calls.some((call) => call.path === RECOVER_KEY_PATH)).toBe(false);
+    expect(server.calls.some((call) => call.path === APPROVAL_PATH)).toBe(false);
+  });
+
+  it("asks for the password without calling restore when approval is off", async () => {
+    const host = new FakeProvisioningHost();
+    const server = new FakeProvisioningServer();
+    const provisioning = provisioningFor(() => host, server, {
+      getRequireNewDeviceApproval: async () => false,
+      getAccountPassword: () => null,
+    });
+
+    await expect(provisioning.provision(OWNER_USER_UUID)).resolves.toEqual({
+      kind: "password-required",
+      purpose: "restore",
+    });
+
+    expect(host.restoreRequests).toEqual([]);
+    expect(httpSequence(server)).toEqual([
+      `GET ${DEVICES_PATH}`,
+      `GET ${DEVICE_STATUS_PATH}`,
+      `GET ${DEVICES_PATH}`,
+      `PUT ${BUNDLE_PATH}`,
+    ]);
+  });
+
+  it("fails backup with missing when the server holds no key backup", async () => {
+    const host = new FakeProvisioningHost();
+    host.restoreOutcome = {
+      requestId: 505,
+      ownerUserUuid: OWNER_USER_UUID,
+      status: "missing",
+      epochsApplied: null,
+      backupRevision: null,
+      code: null,
+    };
+    const server = new FakeProvisioningServer();
+    const provisioning = provisioningFor(() => host, server, {
+      getRequireNewDeviceApproval: async () => false,
+      getAccountPassword: () => "account-password",
+    });
+
+    await expect(provisioning.provision(OWNER_USER_UUID)).resolves.toEqual({
+      kind: "failed",
+      stage: "backup",
+      code: "missing",
+    });
+    expect(server.calls.filter((call) => call.method === "PUT")).toHaveLength(1);
+  });
+
+  it("fails backup with the refusal code when restore is rejected", async () => {
+    const host = new FakeProvisioningHost();
+    host.restoreOutcome = {
+      requestId: 505,
+      ownerUserUuid: OWNER_USER_UUID,
+      status: "rejected",
+      epochsApplied: null,
+      backupRevision: null,
+      code: "epochMismatch",
+    };
+    const server = new FakeProvisioningServer();
+    const provisioning = provisioningFor(() => host, server, {
+      getRequireNewDeviceApproval: async () => false,
+      getAccountPassword: () => "account-password",
+    });
+
+    await expect(provisioning.provision(OWNER_USER_UUID)).resolves.toEqual({
+      kind: "failed",
+      stage: "backup",
+      code: "epochMismatch",
+    });
+  });
+
+  it("fails backup with a null code when restore throws", async () => {
+    const host = new FakeProvisioningHost();
+    host.restoreThrows = true;
+    const server = new FakeProvisioningServer();
+    const provisioning = provisioningFor(() => host, server, {
+      getRequireNewDeviceApproval: async () => false,
+      getAccountPassword: () => "account-password",
+    });
+
+    await expect(provisioning.provision(OWNER_USER_UUID)).resolves.toEqual({
+      kind: "failed",
+      stage: "backup",
+      code: null,
+    });
+  });
+
+  it("fails activation when the restored active bundle upload is refused", async () => {
+    const host = new FakeProvisioningHost();
+    const server = new FakeProvisioningServer();
+    server.putActiveFailure = {
+      status: 409,
+      code: FSCP_V2_ACTIVATION_CODES.bundleRevisionConflict,
+    };
+    const provisioning = provisioningFor(() => host, server, {
+      getRequireNewDeviceApproval: async () => false,
+      getAccountPassword: () => "account-password",
+    });
+
+    await expect(provisioning.provision(OWNER_USER_UUID)).resolves.toEqual({
+      kind: "failed",
+      stage: "activate",
+      code: FSCP_V2_ACTIVATION_CODES.bundleRevisionConflict,
+    });
+  });
+
+  it("keeps the approval flow when the setting is on or unreadable even with a password", async () => {
+    for (const getRequireNewDeviceApproval of [
+      async () => true,
+      async (): Promise<boolean> => {
+        throw new Error("security status unavailable");
+      },
+    ]) {
+      const host = new FakeProvisioningHost();
+      const server = new FakeProvisioningServer();
+      const provisioning = provisioningFor(() => host, server, {
+        getRequireNewDeviceApproval,
+        getAccountPassword: () => "account-password",
+      });
+
+      await expect(provisioning.provision(OWNER_USER_UUID)).resolves.toEqual({
+        kind: "pending",
+      });
+      expect(host.restoreRequests).toEqual([]);
+    }
   });
 });

@@ -379,7 +379,7 @@ async fn complete_changes_password_and_promotes_the_grant() {
         .expect("insert grant");
 
     let response = service
-        .complete(token, NEW_PASSWORD)
+        .complete(token, NEW_PASSWORD, None)
         .await
         .expect("complete password reset");
     assert!(response.ok);
@@ -439,7 +439,7 @@ async fn a_failed_password_write_rolls_the_grant_promotion_back() {
 
     // No `user_accounts` row: the password update touches 0 rows and must roll
     // the grant promotion back instead of burning the one-shot token.
-    match service.complete(token, NEW_PASSWORD).await {
+    match service.complete(token, NEW_PASSWORD, None).await {
         Err(PasswordResetCompleteError::Internal(message)) => {
             assert!(!message.is_empty(), "internal error keeps its message");
         }
@@ -486,7 +486,7 @@ async fn an_unknown_completion_token_is_unauthorized_and_changes_nothing() {
         .expect("insert control grant");
 
     let unknown = Uuid::now_v7();
-    match service.complete(unknown, NEW_PASSWORD).await {
+    match service.complete(unknown, NEW_PASSWORD, None).await {
         Err(PasswordResetCompleteError::Unauthorized { code, .. }) => {
             assert_eq!(code, "auth.password_reset.invalid_token");
         }

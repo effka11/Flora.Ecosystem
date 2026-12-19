@@ -193,6 +193,18 @@ function makeV2Class(calls: FakeCalls, options: FakeOptions): FscpWasmGlue["Fscp
       throw new Error("device_bundle must not be called by sendV2Message");
     }
 
+    pending_device_bundle(): string {
+      throw new Error("pending_device_bundle must not be called by sendV2Message");
+    }
+
+    active_device_bundle(): string {
+      throw new Error("active_device_bundle must not be called by sendV2Message");
+    }
+
+    apply_d2d_envelope(): string {
+      throw new Error("apply_d2d_envelope must not be called by sendV2Message");
+    }
+
     async establish_outbound(
       bundleJson: string,
       oneTimePreKeyId?: string | null,
@@ -239,6 +251,14 @@ function makeV2Class(calls: FakeCalls, options: FakeOptions): FscpWasmGlue["Fscp
       throw new Error("bootstrap_discard must not be called by sendV2Message");
     }
 
+    async restore_key_backup(_requestJson: string): Promise<string> {
+      throw new Error("restore_key_backup must not be called by sendV2Message");
+    }
+
+    async rotate_key_backup_passphrase(_requestJson: string): Promise<string> {
+      throw new Error("rotate_key_backup_passphrase must not be called by sendV2Message");
+    }
+
     async own_plaintext(): Promise<string | null> {
       throw new Error("own_plaintext must not be called by sendV2Message");
     }
@@ -249,6 +269,10 @@ function makeV2Class(calls: FakeCalls, options: FakeOptions): FscpWasmGlue["Fscp
 
     approve_device(): string {
       throw new Error("approve_device must not be called by sendV2Message");
+    }
+
+    sign_device_proof(): string {
+      throw new Error("sign_device_proof must not be called by sendV2Message");
     }
 
     async prepare_d2d_target(): Promise<string> {
@@ -283,6 +307,7 @@ function makeGlue(handle: FscpWasmGlue["FscpV2Handle"]): FscpWasmGlue {
     fscp_profile_persist: unused,
     fscp_profile_clear: unused,
     fscp_profile_clear_all: unused,
+    fscp_v2_store_clear: unused,
     fscp_create_key_backup: unused,
     fscp_restore_key_backup: unused,
     fscp_bootstrap_key_backup_plaintext: unused,

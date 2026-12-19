@@ -2,8 +2,11 @@
 
 use std::sync::Arc;
 
+use flora_auth_contracts::TrustedDeviceVerifier;
 use flora_verification_contracts::{
-    ChallengeValidateStatus, KIND_EMAIL_CHANGE, VerificationChallengePort,
+    ChallengeValidateStatus, KIND_CHAT_PROTECTION_DISABLE, KIND_CHAT_PROTECTION_ENABLE,
+    KIND_EMAIL_CHANGE, KIND_NEW_DEVICE_APPROVAL_DISABLE, KIND_NEW_DEVICE_APPROVAL_ENABLE,
+    VerificationChallengePort,
 };
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -18,6 +21,7 @@ use crate::infrastructure::totp_at_rest::TotpAtRest;
 pub enum SecurityMutationError {
     BadRequest(&'static str),
     Conflict(&'static str),
+    Forbidden(&'static str),
     Internal(String),
 }
 
@@ -25,6 +29,7 @@ pub struct SecurityService {
     repo: Arc<AuthRepo>,
     verification: Arc<dyn VerificationChallengePort>,
     totp: Arc<TotpAtRest>,
+    device_trust: Option<Arc<dyn TrustedDeviceVerifier>>,
 }
 
 impl SecurityService {
@@ -32,11 +37,32 @@ impl SecurityService {
         repo: Arc<AuthRepo>,
         verification: Arc<dyn VerificationChallengePort>,
         totp: Arc<TotpAtRest>,
+        device_trust: Option<Arc<dyn TrustedDeviceVerifier>>,
     ) -> Self {
         Self {
             repo,
             verification,
             totp,
+            device_trust,
+        }
+    }
+
+    async fn require_trusted_device(
+        &self,
+        user_uuid: Uuid,
+        device_uuid: Uuid,
+    ) -> Result<(), SecurityMutationError> {
+        let Some(verifier) = &self.device_trust else {
+            return Err(SecurityMutationError::Internal(
+                "trusted device verifier unavailable".to_owned(),
+            ));
+        };
+        match verifier.is_trusted_device(user_uuid, device_uuid).await {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(SecurityMutationError::Forbidden(
+                "Изменение настройки доступно только с доверенного устройства. Если это новое устройство и подтверждение включено, восстановите доступ через email: история сообщений будет потеряна.",
+            )),
+            Err(error) => Err(SecurityMutationError::Internal(error)),
         }
     }
 
@@ -49,13 +75,30 @@ impl SecurityService {
                 two_factor_enabled: row.two_factor_enabled,
                 email_verified: row.email_verified,
                 phone_verified: row.phone_verified,
+                require_new_device_approval: row.require_new_device_approval
+                    || row.require_chat_protection_from_untrusted_devices,
+                require_chat_protection_from_untrusted_devices: row
+                    .require_chat_protection_from_untrusted_devices,
             },
             None => crate::http::SecurityStatusResponse {
                 two_factor_enabled: false,
                 email_verified: false,
                 phone_verified: false,
+                require_new_device_approval: false,
+                require_chat_protection_from_untrusted_devices: false,
             },
         })
+    }
+
+    async fn chat_protection_enabled(
+        &self,
+        user_uuid: Uuid,
+    ) -> Result<bool, SecurityMutationError> {
+        self.repo
+            .get_require_chat_protection_from_untrusted_devices(user_uuid)
+            .await
+            .map_err(|e| SecurityMutationError::Internal(e.to_string()))
+            .map(|value| value.unwrap_or(false))
     }
 
     pub async fn begin_email_change(
@@ -206,6 +249,286 @@ impl SecurityService {
 
         let _ = self.verification.cancel(change_token).await;
         Ok(target)
+    }
+
+    /// Send an email confirmation code for switching new-device approval.
+    pub async fn begin_new_device_approval_change(
+        &self,
+        user_uuid: Uuid,
+        device_uuid: Uuid,
+        enabled: bool,
+    ) -> Result<EmailChangeBeginResponse, SecurityMutationError> {
+        let Some(account) = self
+            .repo
+            .get_security_account(user_uuid)
+            .await
+            .map_err(|e| SecurityMutationError::Internal(e.to_string()))?
+        else {
+            return Err(SecurityMutationError::BadRequest("Аккаунт не найден."));
+        };
+        self.require_trusted_device(user_uuid, device_uuid).await?;
+        let email = account.email.as_deref().unwrap_or("").trim().to_lowercase();
+        if email.is_empty() {
+            return Err(SecurityMutationError::BadRequest(
+                "Сначала укажите email в настройках аккаунта.",
+            ));
+        }
+        if self.chat_protection_enabled(user_uuid).await? {
+            return Err(SecurityMutationError::BadRequest(
+                "Защита чатов от недоверенных устройств включена — настройка защиты истории заблокирована.",
+            ));
+        }
+        let stored = self
+            .repo
+            .get_require_new_device_approval(user_uuid)
+            .await
+            .map_err(|e| SecurityMutationError::Internal(e.to_string()))?
+            .unwrap_or(false);
+        if stored == enabled {
+            return Err(SecurityMutationError::BadRequest(
+                "Настройка уже в этом состоянии.",
+            ));
+        }
+
+        let kind = if enabled {
+            KIND_NEW_DEVICE_APPROVAL_ENABLE
+        } else {
+            KIND_NEW_DEVICE_APPROVAL_DISABLE
+        };
+        let challenge = self
+            .verification
+            .begin(kind, &email, Some(user_uuid))
+            .await
+            .map_err(|msg| {
+                if msg.starts_with("Не удалось отправить код") {
+                    SecurityMutationError::BadRequest(
+                        "Не удалось отправить код на email. Сервис почты временно недоступен — попробуйте позже.",
+                    )
+                } else {
+                    SecurityMutationError::Internal(msg)
+                }
+            })?;
+
+        Ok(EmailChangeBeginResponse {
+            change_token: challenge.token.to_string(),
+            expires_at: format_utc(challenge.expires_at_utc),
+            dev_verification_code: challenge.dev_code,
+        })
+    }
+
+    /// Confirm switching new-device approval after the email code check.
+    pub async fn confirm_new_device_approval_change(
+        &self,
+        user_uuid: Uuid,
+        device_uuid: Uuid,
+        change_token_raw: &str,
+        code: &str,
+    ) -> Result<bool, SecurityMutationError> {
+        self.require_trusted_device(user_uuid, device_uuid).await?;
+        if self.chat_protection_enabled(user_uuid).await? {
+            return Err(SecurityMutationError::BadRequest(
+                "Защита чатов от недоверенных устройств включена — настройка защиты истории заблокирована.",
+            ));
+        }
+        let Ok(change_token) = Uuid::parse_str(change_token_raw.trim()) else {
+            return Err(SecurityMutationError::BadRequest(
+                "Некорректный токен подтверждения.",
+            ));
+        };
+        if code.trim().is_empty() {
+            return Err(SecurityMutationError::BadRequest(
+                "Укажите код подтверждения.",
+            ));
+        }
+
+        let validation = self
+            .verification
+            .validate(change_token, code)
+            .await
+            .map_err(SecurityMutationError::Internal)?;
+        if !validation.success() {
+            return Err(
+                if validation.status == ChallengeValidateStatus::CodeMismatch {
+                    SecurityMutationError::BadRequest("Неверный код подтверждения.")
+                } else {
+                    SecurityMutationError::BadRequest(
+                        "Запрос на изменение настройки истёк. Начните заново.",
+                    )
+                },
+            );
+        }
+        let enabled = match validation.kind {
+            Some(KIND_NEW_DEVICE_APPROVAL_ENABLE) => true,
+            Some(KIND_NEW_DEVICE_APPROVAL_DISABLE) => false,
+            _ => {
+                return Err(SecurityMutationError::BadRequest(
+                    "Запрос на изменение настройки истёк. Начните заново.",
+                ));
+            }
+        };
+        let Some(account) = self
+            .repo
+            .get_security_account(user_uuid)
+            .await
+            .map_err(|e| SecurityMutationError::Internal(e.to_string()))?
+        else {
+            return Err(SecurityMutationError::BadRequest("Аккаунт не найден."));
+        };
+        let current_email = account.email.as_deref().unwrap_or("").trim().to_lowercase();
+        let target = validation
+            .target
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_lowercase();
+        if validation.subject_user_uuid != Some(user_uuid)
+            || current_email.is_empty()
+            || target != current_email
+        {
+            return Err(SecurityMutationError::BadRequest(
+                "Запрос на изменение настройки истёк. Начните заново.",
+            ));
+        }
+
+        let now = OffsetDateTime::now_utc();
+        self.repo
+            .set_require_new_device_approval(user_uuid, enabled, now)
+            .await
+            .map_err(|e| SecurityMutationError::Internal(e.to_string()))?;
+        let _ = self.verification.cancel(change_token).await;
+        Ok(enabled)
+    }
+
+    /// Send an email confirmation code for switching chat protection from untrusted devices.
+    pub async fn begin_chat_protection_change(
+        &self,
+        user_uuid: Uuid,
+        device_uuid: Uuid,
+        enabled: bool,
+    ) -> Result<EmailChangeBeginResponse, SecurityMutationError> {
+        let Some(account) = self
+            .repo
+            .get_security_account(user_uuid)
+            .await
+            .map_err(|e| SecurityMutationError::Internal(e.to_string()))?
+        else {
+            return Err(SecurityMutationError::BadRequest("Аккаунт не найден."));
+        };
+        self.require_trusted_device(user_uuid, device_uuid).await?;
+        let email = account.email.as_deref().unwrap_or("").trim().to_lowercase();
+        if email.is_empty() {
+            return Err(SecurityMutationError::BadRequest(
+                "Сначала укажите email в настройках аккаунта.",
+            ));
+        }
+        if self.chat_protection_enabled(user_uuid).await? == enabled {
+            return Err(SecurityMutationError::BadRequest(
+                "Настройка уже в этом состоянии.",
+            ));
+        }
+
+        let kind = if enabled {
+            KIND_CHAT_PROTECTION_ENABLE
+        } else {
+            KIND_CHAT_PROTECTION_DISABLE
+        };
+        let challenge = self
+            .verification
+            .begin(kind, &email, Some(user_uuid))
+            .await
+            .map_err(|msg| {
+                if msg.starts_with("Не удалось отправить код") {
+                    SecurityMutationError::BadRequest(
+                        "Не удалось отправить код на email. Сервис почты временно недоступен — попробуйте позже.",
+                    )
+                } else {
+                    SecurityMutationError::Internal(msg)
+                }
+            })?;
+
+        Ok(EmailChangeBeginResponse {
+            change_token: challenge.token.to_string(),
+            expires_at: format_utc(challenge.expires_at_utc),
+            dev_verification_code: challenge.dev_code,
+        })
+    }
+
+    /// Confirm switching chat protection from untrusted devices after the email code check.
+    pub async fn confirm_chat_protection_change(
+        &self,
+        user_uuid: Uuid,
+        device_uuid: Uuid,
+        change_token_raw: &str,
+        code: &str,
+    ) -> Result<bool, SecurityMutationError> {
+        self.require_trusted_device(user_uuid, device_uuid).await?;
+        let Ok(change_token) = Uuid::parse_str(change_token_raw.trim()) else {
+            return Err(SecurityMutationError::BadRequest(
+                "Некорректный токен подтверждения.",
+            ));
+        };
+        if code.trim().is_empty() {
+            return Err(SecurityMutationError::BadRequest(
+                "Укажите код подтверждения.",
+            ));
+        }
+
+        let validation = self
+            .verification
+            .validate(change_token, code)
+            .await
+            .map_err(SecurityMutationError::Internal)?;
+        if !validation.success() {
+            return Err(
+                if validation.status == ChallengeValidateStatus::CodeMismatch {
+                    SecurityMutationError::BadRequest("Неверный код подтверждения.")
+                } else {
+                    SecurityMutationError::BadRequest(
+                        "Запрос на изменение настройки истёк. Начните заново.",
+                    )
+                },
+            );
+        }
+        let enabled = match validation.kind {
+            Some(KIND_CHAT_PROTECTION_ENABLE) => true,
+            Some(KIND_CHAT_PROTECTION_DISABLE) => false,
+            _ => {
+                return Err(SecurityMutationError::BadRequest(
+                    "Запрос на изменение настройки истёк. Начните заново.",
+                ));
+            }
+        };
+        let Some(account) = self
+            .repo
+            .get_security_account(user_uuid)
+            .await
+            .map_err(|e| SecurityMutationError::Internal(e.to_string()))?
+        else {
+            return Err(SecurityMutationError::BadRequest("Аккаунт не найден."));
+        };
+        let current_email = account.email.as_deref().unwrap_or("").trim().to_lowercase();
+        let target = validation
+            .target
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_lowercase();
+        if validation.subject_user_uuid != Some(user_uuid)
+            || current_email.is_empty()
+            || target != current_email
+        {
+            return Err(SecurityMutationError::BadRequest(
+                "Запрос на изменение настройки истёк. Начните заново.",
+            ));
+        }
+
+        let now = OffsetDateTime::now_utc();
+        self.repo
+            .set_require_chat_protection_from_untrusted_devices(user_uuid, enabled, now)
+            .await
+            .map_err(|e| SecurityMutationError::Internal(e.to_string()))?;
+        let _ = self.verification.cancel(change_token).await;
+        Ok(enabled)
     }
 
     pub async fn change_phone(

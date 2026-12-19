@@ -7,6 +7,7 @@ import type {
   SessionTokens,
 } from "../auth/types.js";
 import { ApiRequestError, isApiRequestError, isUpgradeRequired } from "./errors.js";
+import { DEVICE_PROOF_HEADER } from "./device_proof.js";
 import {
   authFetch,
   authPostForm,
@@ -1441,5 +1442,104 @@ describe("session refresh client", () => {
     });
 
     await expect(authFetch("/api/auth/me")).rejects.toSatisfy(isUpgradeRequired);
+  });
+});
+
+describe("device request proof headers", () => {
+  function sessionWithAccess(): TestSessionStore {
+    return createSessionStore({
+      accessToken: "access-1",
+      refreshToken: null,
+      expiresAt: null,
+    });
+  }
+
+  function configureWithProof(
+    deviceProofHeader: (method: string, pathAndQuery: string) => Promise<string | null> | string | null,
+  ) {
+    const fetchImpl = vi.fn(
+      async (_input: RequestInfo | URL, _init?: RequestInit) => new Response(null, { status: 200 }),
+    );
+    configureApiClient({
+      apiBaseUrl: "https://api.test",
+      session: sessionWithAccess(),
+      clientIdentity: { platform: "android", appVersion: "1.0.0" },
+      fetchImpl,
+      deviceProofHeader,
+    });
+    return fetchImpl;
+  }
+
+  function headerOf(fetchImpl: ReturnType<typeof configureWithProof>, callIndex = 0): string | null {
+    const init = fetchImpl.mock.calls[callIndex]?.[1];
+    const headers = init?.headers;
+    return headers instanceof Headers ? headers.get(DEVICE_PROOF_HEADER) : null;
+  }
+
+  it("signs messaging requests with the uppercase method and exact pathAndQuery", async () => {
+    const proof = vi.fn(async (method: string, pathAndQuery: string) => {
+      return `proof:${method}:${pathAndQuery}`;
+    });
+    const fetchImpl = configureWithProof(proof);
+
+    await authFetch("/api/messaging/conversations?take=20");
+    await authFetch("api/messaging/unread-count");
+
+    expect(proof.mock.calls).toEqual([
+      ["GET", "/api/messaging/conversations?take=20"],
+      ["GET", "/api/messaging/unread-count"],
+    ]);
+    expect(headerOf(fetchImpl, 0)).toBe("proof:GET:/api/messaging/conversations?take=20");
+    expect(headerOf(fetchImpl, 1)).toBe("proof:GET:/api/messaging/unread-count");
+  });
+
+  it("leaves auth and non-messaging requests unsigned", async () => {
+    const proof = vi.fn(async () => "proof");
+    const fetchImpl = configureWithProof(proof);
+
+    await authFetch("/api/auth/me");
+    await authFetch("/api/other?redirect=/api/messaging/conversations");
+
+    expect(proof).not.toHaveBeenCalled();
+    expect(headerOf(fetchImpl, 0)).toBeNull();
+    expect(headerOf(fetchImpl, 1)).toBeNull();
+  });
+
+  it("keeps an already present proof header without calling the provider", async () => {
+    const proof = vi.fn(async () => "fresh-proof");
+    const fetchImpl = configureWithProof(proof);
+
+    await authFetch("/api/messaging/e2e/history-backup?deviceUuid=d1", {
+      headers: { [DEVICE_PROOF_HEADER]: "transport-proof" },
+    });
+
+    expect(proof).not.toHaveBeenCalled();
+    expect(headerOf(fetchImpl)).toBe("transport-proof");
+  });
+
+  it("signs multipart uploads with POST", async () => {
+    const proof = vi.fn(async (method: string, pathAndQuery: string) => {
+      return `proof:${method}:${pathAndQuery}`;
+    });
+    const fetchImpl = configureWithProof(proof);
+    const form = new FormData();
+    form.append("contentType", "image/png");
+
+    await authPostForm("/api/messaging/media-assets", form);
+
+    expect(proof).toHaveBeenCalledWith("POST", "/api/messaging/media-assets");
+    expect(headerOf(fetchImpl)).toBe("proof:POST:/api/messaging/media-assets");
+  });
+
+  it("leaves the header absent when the provider refuses or throws", async () => {
+    const refusingFetch = configureWithProof(async () => null);
+    await authFetch("/api/messaging/e2e/epochs", { method: "POST" });
+    expect(headerOf(refusingFetch)).toBeNull();
+
+    const throwingFetch = configureWithProof(async () => {
+      throw new Error("no material");
+    });
+    await authFetch("/api/messaging/e2e/epochs", { method: "POST" });
+    expect(headerOf(throwingFetch)).toBeNull();
   });
 });

@@ -266,6 +266,20 @@ test("active forwards the credentials verbatim", async () => {
   assert.equal(calls.bootstrap[0]?.passphrase, passphrase);
 });
 
+test("active uses a pre-acquired step-up token without exchanging a password", async () => {
+  const calls = freshSubmitCalls();
+
+  const result = await submitV2Bootstrap(
+    submitInput({ password: undefined, stepUpToken: "  stored-step-up  " }),
+    recordingDeps(calls),
+  );
+
+  assert.deepEqual(result, { status: "bootstrapped", newKeyEpochId: NEW_EPOCH });
+  assert.deepEqual(calls.order, ["bootstrap"]);
+  assert.equal(calls.stepUp.length, 0);
+  assert.equal(calls.bootstrap[0]?.stepUpToken, "stored-step-up");
+});
+
 test("active without a token yet stops at the 2FA challenge", async () => {
   const calls = freshSubmitCalls();
 

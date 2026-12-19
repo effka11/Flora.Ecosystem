@@ -76,6 +76,8 @@ export type SendV2DmFlowDeps = SendV2DmDeps & {
   nowIso?: () => string;
   /** `messageUuid`/`messageKeyId` source of a rebuild; defaults to {@link floraNewUuid}. */
   newUuid?: () => string;
+  /** Record the acked plaintext into the encrypted account history; best-effort. */
+  captureHistory?: (ownerUserUuid: string, wire: string, plaintext: unknown) => void;
 };
 
 /** Outcome of one send: uploaded, kept for a later retry, or refused. */
@@ -236,6 +238,11 @@ export async function sendV2DmWithRetry(
         return rejectionOf(error);
       }
 
+      try {
+        deps.captureHistory?.(owner, outgoing, current.plaintext);
+      } catch {
+        // History capture must never turn a successful send into a failure.
+      }
       await report(current.messageUuid, "acked");
       return { kind: "sent", sent };
     }

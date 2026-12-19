@@ -21,6 +21,7 @@ import {
 } from "@flora/client-core/fscp/v2";
 import { msgGetE2EState, type MsgE2EState } from "../messaging_api";
 import { createWebFscpTransport } from "./transport";
+import { getOrCreateV2DeviceUuid } from "./v2_device_identity";
 import { getV2Facade } from "./v2_facade";
 
 /** Argon2id salt length of the first-epoch backup (`fscp_v2.md` §3.5). */
@@ -77,7 +78,7 @@ export function mapV2BootstrapAccountState(
 export type V2BootstrapParams = Readonly<{
   /** Owner account the facade is bound to. */
   ownerUserUuid: string;
-  /** Client-only backup passphrase; it stays in the request body. */
+  /** Backup passphrase; product flows pass the account password. Stays in the request body. */
   passphrase: string;
   /** Explicit UI confirmation of the data-loss message (§3.5). */
   uxConfirmationId: string;
@@ -176,7 +177,7 @@ export async function bootstrapV2Epoch(
   deps: V2BootstrapDeps = {},
 ): Promise<FscpV2BootstrapOutcome> {
   const facade = await (deps.getFacade ?? getV2Facade)(params.ownerUserUuid);
-  facade.setTransport(createWebFscpTransport());
+  facade.setTransport(createWebFscpTransport(undefined, { deviceUuid: getOrCreateV2DeviceUuid }));
 
   const state = await (deps.readState ?? msgGetE2EState)();
   const accountState = mapV2BootstrapAccountState(state.state);

@@ -2,5 +2,8 @@
   "transportId": 11,
   "operation": "keyBackup.delete",
   "subject": null,
-  "body": null
+  "body": null,
+  "method": null,
+  "pathAndQuery": null,
+  "deviceProof": null
 }

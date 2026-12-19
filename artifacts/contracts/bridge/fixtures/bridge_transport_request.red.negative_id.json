@@ -2,5 +2,8 @@
   "transportId": -1,
   "operation": "e2eState",
   "subject": null,
-  "body": null
+  "body": null,
+  "method": null,
+  "pathAndQuery": null,
+  "deviceProof": null
 }

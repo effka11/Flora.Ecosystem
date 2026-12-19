@@ -7,8 +7,11 @@
  * attempt through the portable runner; the background retry helper never rejects.
  */
 
+import { apiGetSecurityStatus } from "@flora/client-core/auth";
 import { clearStepUp, peekStepUp } from "@/stores/v2_step_up_store";
 import { useV2ProvisioningStore } from "@/stores/v2_provisioning_store";
+import { peekV2AccountPassword } from "./v2_account_password_store";
+import { syncV2HistoryBackupForOwner } from "./v2_history_backup";
 import { postV2AutoApproveConsent } from "./v2_auto_approve_consent";
 import { bootstrapV2DeviceForOwner } from "./v2_device_bootstrap";
 import { getOrCreateStoredV2DeviceUuid } from "./v2_device_identity";
@@ -58,14 +61,22 @@ function attemptV2DeviceProvisioning(
   return createV2DeviceProvisioning({
     host: () => floraV2Runtime.host(),
     deviceUuid: getOrCreateStoredV2DeviceUuid,
+    getRequireNewDeviceApproval: () =>
+      apiGetSecurityStatus().then((status) => status.requireNewDeviceApproval),
+    getAccountPassword: (owner) => peekV2AccountPassword(owner),
     bootstrapEpoch: (owner, deviceUuid) =>
-      bootstrapV2DeviceForOwner(owner, { deviceUuid: () => deviceUuid }),
+      bootstrapV2DeviceForOwner(owner, {
+        deviceUuid: () => deviceUuid,
+        accountPassword: peekV2AccountPassword(owner),
+      }),
   })
     .provision(ownerUserUuid)
     .then((result) => {
       useV2ProvisioningStore.getState().record(ownerUserUuid, result);
       if (result.kind === "pending") {
         void registerV2AutoApproveConsentBestEffort(ownerUserUuid);
+      } else if (result.kind === "active" || result.kind === "already-active") {
+        void syncV2HistoryBackupForOwner(ownerUserUuid);
       }
       return result;
     });
@@ -83,6 +94,37 @@ export function provisionV2DeviceForOwner(
   ownerUserUuid: string,
 ): Promise<V2DeviceProvisioningResult> {
   return v2DeviceProvisioningRunner.provisionForOwner(ownerUserUuid);
+}
+
+/**
+ * Seed the in-memory v2 verdict from durable local material before the first network pass.
+ *
+ * After a reload or cold start the legacy v1 bootstrap reports no keys for a v2 account until
+ * provisioning answers; without this local seed the Messages screen would briefly (or, while
+ * offline, persistently) open the legacy password unlock sheet. Only a usable device bundle
+ * counts as material; every failure stays silent and leaves the store untouched.
+ */
+export async function seedV2ProvisioningFromLocalMaterial(
+  ownerUserUuid: string,
+): Promise<void> {
+  try {
+    const owner = ownerUserUuid.trim().toLowerCase();
+    if (!owner) return;
+    const host = floraV2Runtime.host();
+    if (host === null) return;
+    const bundles = await host.deviceBundles(owner);
+    const active = bundles.activeBundle?.deviceUuid;
+    if (typeof active === "string" && active.trim().length > 0) {
+      useV2ProvisioningStore.getState().record(owner, { kind: "active" });
+      return;
+    }
+    const pending = bundles.pendingBundle?.deviceUuid;
+    if (typeof pending === "string" && pending.trim().length > 0) {
+      useV2ProvisioningStore.getState().record(owner, { kind: "pending" });
+    }
+  } catch {
+    // Local seeding is best-effort; provisioning still runs after bootstrap.
+  }
 }
 
 /**

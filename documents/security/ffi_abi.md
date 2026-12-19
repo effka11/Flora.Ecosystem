@@ -36,7 +36,7 @@ int32_t ffi_poll_events(uint8_t *buffer, size_t capacity, size_t *out_written);
 ### 1.1. Event kinds
 
 Номер — часть ABI: значение не переиспользуется и не перенумеровывается; breaking — новый номер и
-новый `FFI_ABI_VERSION`. Бит подписки — `kind − 1`, `COUNT = 22`, `all_events_mask = 0x3fffff`.
+новый `FFI_ABI_VERSION`. Бит подписки — `kind − 1`, `COUNT = 24`, `all_events_mask = 0xffffff`.
 Payload каждого kind — UTF-8 JSON закрытого bridge-DTO (`artifacts/contracts/bridge`, §2.4).
 
 | kind | событие | payload (bridge DTO) | семантика |
@@ -63,10 +63,12 @@ Payload каждого kind — UTF-8 JSON закрытого bridge-DTO (`artif
 | 20 | `fscp.v2.bootstrapOutcome` | `FscpV2BootstrapOutcomeDto` | closed outcome `fscp.v2.bootstrapEpoch`: `bootstrapped` с новым epoch или `rejected` с closed-кодом; passphrase не пересекает bridge (`fcs2`) |
 | 21 | `fscp.v2.d2dTargetPrepared` | `FscpV2D2dTargetPreparedDto` | проверенные ids цели и 64-символьный lowercase hex fingerprint для подтверждения перед сборкой recovery envelope (`fcs2`) |
 | 22 | `fscp.v2.d2dEnvelopeBuilt` | `FscpV2D2dEnvelopeBuiltDto` | публичный `DeviceToDeviceRecoveryEnvelopeV2` для `POST .../recover-key`; приватные ключи, ratchet state и approval token не пересекают bridge (`fcs2`) |
+| 23 | `fscp.v2.backupOutcome` | `FscpV2BackupOutcomeDto` | redacted итог `fscp.v2.restoreKeyBackup` / `fscp.v2.rotateKeyBackupPassphrase`: `restored` с `epochsApplied`, `rotated` с `backupRevision`, `missing` без счётчиков, `rejected` с closed-кодом; пароли не возвращаются (`fcs2`) |
+| 24 | `fscp.v2.deviceProof` | `FscpV2DeviceProofDto` | per-request device proof §3.4: `requestId`, `deviceUuid`, `timestampUnixSeconds`, `nonceBase64Url` (16 B), обе гибридные подписи над exact method/pathAndQuery; приватные ключи не пересекают bridge (`fcs2`) |
 
-- Типизированный результат асинхронной команды (7–22) приходит отдельным событием непосредственно
+- Типизированный результат асинхронной команды (7–28, 29) приходит отдельным событием непосредственно
   перед `command.completed`; оба replay-ятся при идемпотентном повторе `requestId`.
-- events 10–22 выдаёт только `fcs2`-сборка; сборка без `fcs2` биты маски принимает (номер в ABI
+- events 10–24 выдаёт только `fcs2`-сборка; сборка без `fcs2` биты маски принимает (номер в ABI
   закреплён), но такие события не эмитит никогда.
 
 ## 2. Command ABI
@@ -104,22 +106,28 @@ int32_t ffi_cancel(uint64_t request_id);
 
 - Event `transport.request` (`BridgeTransportRequestDto`): `transportId`, `operation` из закрытой
   таблицы (`e2eState`, `keyBackup.get`, `keyBackup.put`, `agreementKey.put`, `userAgreementKey`,
-  `epochCheck`, `postEpochs`), `subject` (owner uuid только для `userAgreementKey`) и `body` —
-  JSON-текст.
+  `epochCheck`, `postEpochs`), `subject` (owner uuid только для `userAgreementKey`), `body` —
+  JSON-текст и, начиная с bridge v14, nullable `method`, `pathAndQuery`, `deviceProof`.
 - Command `transport.response` (`BridgeTransportResponseDto`): `transportId`, `outcome`
   (`ok`/`network`/`timeout`/`protocol`), `status` (nullable, 100..=599) и `body` (nullable).
   `ok` требует `status`; `network`/`timeout`/`protocol` не несут `status`/`body`.
 - Host владеет origin, путями (`/api/messaging/e2e/*`, `/api/messaging/e2e/epochs` (POST),
   `/api/auth/me/e2e-public-key`, `/api/auth/users/{uuid}/e2e-public-key`, `/api/fscp/epoch-check`),
-  авторизацией и HTTP-таймаутом.
-  В payload нет токенов, ключей и cookies; FFI отклоняет ответ с неизвестным `transportId`.
+  авторизацией и HTTP-таймаутом. Когда ядро само оркестрирует защищённый вызов (`postEpochs`,
+  `keyBackup.get`, `keyBackup.put`), оно подписывает proof (§3.4) над точными uppercase
+  `method` и `pathAndQuery` (с query `deviceUuid`) и передаёт их плюс `deviceProof` в DTO; хост
+  отправляет эти method/path/query дословно и кладёт `deviceProof` в заголовок
+  `X-Flora-Device-Proof`. В остальных случаях три поля явно `null`; хост строит прежний путь сам.
 - Ядро ждёт ответ не дольше `FFI_TRANSPORT_TIMEOUT_MS` (30 s); отсутствие ответа — transient
   transport failure, а не потеря состояния.
 
 ### 2.2. Local material lifecycle
 
 Профиль FSCP живёт за фасадом (`flora-client-native`); bridge видит только token-free статус.
-Приватного материала (ключа, пароля, backup-тела) в payload нет ни в одну сторону.
+Приватного материала (ключей, backup-тела) и сгенерированных passphrase в payload нет ни в одну
+сторону; пользовательский пароль аккаунта передаётся только в явных v12-командах
+(`fscp.v2.bootstrapEpochWithPassword`, `fscp.v2.restoreKeyBackup`,
+`fscp.v2.rotateKeyBackupPassphrase`), не возвращается в событиях/outcome и не логируется.
 
 - `fscp.materialStatus` (payload — bridge `FscpMaterialRequest`): ответ — событие
   `fscp.material` (`FscpMaterialEventDto`) непосредственно перед `command.completed`:
@@ -145,7 +153,7 @@ int32_t ffi_cancel(uint64_t request_id);
 
 ### 2.3. Command kinds
 
-Номер — часть ABI; значения 1–25 закреплены. Payload — закрытый bridge-DTO (§2.4); превышение
+Номер — часть ABI; значения 1–29 закреплены. Payload — закрытый bridge-DTO (§2.4); превышение
 `FFI_MAX_PAYLOAD` даёт `FFI_PAYLOAD_TOO_LARGE` до разбора.
 
 | kind | команда | payload | исполнение | результат |
@@ -175,6 +183,10 @@ int32_t ffi_cancel(uint64_t request_id);
 | 23 | `fscp.v2.bootstrapEpoch` | `FscpV2BootstrapEpochRequest` | асинхронно, `fcs2` | `fscp.v2.bootstrapOutcome` → `command.completed` |
 | 24 | `fscp.v2.prepareD2dTarget` | `FscpV2PrepareD2dTargetRequest` | асинхронно, `fcs2` | `fscp.v2.d2dTargetPrepared` → `command.completed` |
 | 25 | `fscp.v2.sendD2dRecovery` | `FscpV2SendD2dRecoveryRequest` | асинхронно, `fcs2` | `fscp.v2.d2dEnvelopeBuilt` → `command.completed` |
+| 26 | `fscp.v2.bootstrapEpochWithPassword` | `FscpV2BootstrapEpochWithPasswordRequest` | асинхронно, `fcs2` | `fscp.v2.bootstrapOutcome` → `command.completed` |
+| 27 | `fscp.v2.restoreKeyBackup` | `FscpV2RestoreKeyBackupRequest` | асинхронно, `fcs2` | `fscp.v2.backupOutcome` → `command.completed` |
+| 28 | `fscp.v2.rotateKeyBackupPassphrase` | `FscpV2RotateKeyBackupPassphraseRequest` | асинхронно, `fcs2` | `fscp.v2.backupOutcome` → `command.completed` |
+| 29 | `fscp.v2.signDeviceProof` | `FscpV2SignDeviceProofRequest` | асинхронно, `fcs2` | `fscp.v2.deviceProof` → `command.completed` |
 
 #### FCS-2 (`fcs2`) behavior
 
@@ -218,9 +230,20 @@ int32_t ffi_cancel(uint64_t request_id);
 - **Граница секретов.** Через bridge в обе стороны не проходят приватные ключи, ratchet state и
   plaintext исходящего сообщения; plaintext входящего приходит только как исход `receiveDm`. Это
   правило то же, что для v1 material lifecycle (§2.2), и закреплено схемой (§2.4).
-- **Store lifecycle.** Runtime держит v2-сторы по owner (`BTreeMap<owner, Arc<Mutex<NativeV2Stores>>>`);
-  `session.sign_out` с `wipeLocalMaterial` снимает стор до `command.completed`, пустой payload
-  сохраняет материал (`signing_out_with_wipe_clears_the_v2_store`).
+- **Store lifecycle.** Runtime держит v2-сторы по owner
+  (`BTreeMap<owner, Arc<V2StoreSlot>>`); `session.sign_out` с `wipeLocalMaterial` снимает стор до
+  `command.completed`, пустой payload сохраняет материал (`signing_out_with_wipe_clears_the_v2_store`).
+  При настроенном host-хранилище (`flora_ffi_set_state_host` — `seal`/`unseal`/`free_bytes`;
+  `flora_ffi_set_state_dir` — приватный каталог) слот гидратируется из sealed-документа перед
+  первой v2-командой owner-а и пересохраняется после каждой мутирующей v2-команды. Документ —
+  версионированный JSON всего `NativeV2Stores` (material, sessions, replay, outbox, applied epochs,
+  pending bootstrap/rotation), пишется атомарным temp+rename в
+  `<dir>/flora_v2_state/<hex(owner)>.sealed` (`0o600`; Android — `noBackupFilesDir`) и шифруется
+  хостом (Android: AES-256-GCM ключ `AndroidKeyStore`, AAD — owner). Plaintext, ключи и sealing-
+  ключ не пересекают JS-мост: вызовы идут напрямую Rust ↔ host callbacks. Отсутствие файла —
+  первый старт; битый, изменённый или чужой блоб — fail-closed (`rejected`, без сброса в пустое
+  состояние); wipe удаляет файл и помечает слот, чтобы завершение in-flight job не записало
+  стёртое состояние. Без host callbacks/каталога поведение прежнее — in-memory.
 - **Failures.** Сбой до типизированного исхода (fault стора, отказ энтропии, отказ бандла) —
   `command.completed` со статусом `rejected` и `FFI_FSCP_ERROR` (−11); диагностическая строка — только
   для логов, typed-статус приходит result-событием, когда операция до него дошла. Исключение —
@@ -247,11 +270,28 @@ int32_t ffi_cancel(uint64_t request_id);
   `FFI_INVALID_ARGUMENT` до помещения в worker.
 - **Replay.** Завершённый `requestId` повторно отдаёт то же result-событие и `command.completed`
   (`a_completed_v2_request_id_replays_its_event`).
+- **Password-backed backup (v12).** `fscp.v2.bootstrapEpochWithPassword` (26) — вариант bootstrap
+  (23) с `accountPassword` пользователя и `accountState`/`accountRecoverySessionId`: первая
+  epoch/backup шифруется паролем аккаунта; при `locked`/`activeNewEpoch` обязателен свежий
+  recovery session (native проверяет `check_proof_presence`), пустой пароль —
+  `FFI_INVALID_ARGUMENT`. `fscp.v2.restoreKeyBackup` (27) открывает серверный backup паролем
+  аккаунта через `keyBackup.get` и применяет восстановленные epochs к owner-стору (нужен
+  локальный material той же epoch); `fscp.v2.rotateKeyBackupPassphrase` (28) перешифровывает
+  серверный backup со старого пароля на новый через `keyBackup.put`. Обе отвечают событием
+  `fscp.v2.backupOutcome` (23): `restored` (`epochsApplied != null`), `rotated`
+  (`backupRevision != null`), `missing` (оба null) или `rejected` (`code != null`). Пароли —
+  пользовательский ввод, пересекают bridge только в payload команд, не возвращаются в
+  событиях/ошибках и не логируются. Настройка `requireNewDeviceApproval` принадлежит Auth: по
+  умолчанию выключена — устройство после ввода пароля получает доступ и восстанавливает backup;
+  включённая требует подтверждения с доверенного устройства (active-устройство текущей primary
+  v2 epoch), переключается только с доверенного устройства + email-код, а при сбросе пароля с
+  недоверенного устройства действует reset-маркер: устройство сброса trusted до следующей
+  primary epoch, остальные устройства отозваны, сессии завершены, настройка не меняется.
 
-### 2.4. Bridge schema v11
+### 2.4. Bridge schema v14
 
-Schema — `artifacts/contracts/bridge/bridge.schema.json` (`x-bridge-version: 11`), Rust-константа
-`BRIDGE_SCHEMA_VERSION = 11` в `flora-client-bridge-contracts`; `BRIDGE_ABI_VERSION` остаётся 1,
+Schema — `artifacts/contracts/bridge/bridge.schema.json` (`x-bridge-version: 14`), Rust-константа
+`BRIDGE_SCHEMA_VERSION = 14` в `flora-client-bridge-contracts`; `BRIDGE_ABI_VERSION` остаётся 1,
 DTO генерируются из схемы (`cargo run -p flora-contracts-schema -- generate`), ручные зеркала
 запрещены.
 
@@ -264,8 +304,37 @@ DTO генерируются из схемы (`cargo run -p flora-contracts-sche
   mobile-first bootstrap первой v2 primary epoch (`fscp.v2.bootstrapEpoch`/`fscp.v2.bootstrapOutcome`)
   и операция транспорта `postEpochs`, v11 — D2D-источник восстановления с активного устройства
   (`fscp.v2.prepareD2dTarget`/`fscp.v2.d2dTargetPrepared` и
-  `fscp.v2.sendD2dRecovery`/`fscp.v2.d2dEnvelopeBuilt`). Ранние DTO, kind-номера и layouts не
-  менялись.
+  `fscp.v2.sendD2dRecovery`/`fscp.v2.d2dEnvelopeBuilt`), v12 — password-backed backup и
+  опциональное подтверждение новых устройств (`fscp.v2.bootstrapEpochWithPassword`,
+  `fscp.v2.restoreKeyBackup`/`fscp.v2.rotateKeyBackupPassphrase` с событием
+  `fscp.v2.backupOutcome`), v13 — per-request device proof (`fscp.v2.signDeviceProof`/команда 29
+  и `fscp.v2.deviceProof`/событие 24 с DTO `FscpV2SignDeviceProofRequest`/`FscpV2DeviceProofDto`),
+  v14 — nullable `method`/`pathAndQuery`/`deviceProof` на `BridgeTransportRequestDto` (закрытые
+  7 полей, явные `null` для старых операций) для core-оркестрированных защищённых запросов.
+  Ранние DTO, kind-номера и layouts не менялись.
+- Новые `$defs` v12: enum `FscpV2BootstrapFlowState` (`notInitialized|locked|activeNewEpoch`);
+  `FscpV2BootstrapEpochWithPasswordRequest` (закрытый: поля `FscpV2BootstrapEpochRequest` плюс
+  `accountState`, `accountRecoverySessionId`: string|null и `accountPassword`);
+  `FscpV2RestoreKeyBackupRequest` (закрытый: `ownerUserUuid`, `password`, `primaryKeyEpochId`);
+  `FscpV2RotateKeyBackupPassphraseRequest` (закрытый: `ownerUserUuid`, `oldPassword`,
+  `newPassword`, `updatedAt`); enum `FscpV2BackupOutcomeStatus` (`restored|rotated|missing|rejected`);
+  enum `FscpV2BackupOutcomeCode` (`unreadable|revisionBelowWatermark|revisionBelowPin|epochMismatch|
+  revisionConflict|malformed|deviceMaterial|unknown`) и `FscpV2BackupOutcomeDto` (закрытый:
+  `requestId`, `ownerUserUuid`, `status`, `epochsApplied`: number|null, `backupRevision`: number|null,
+  `code`: closed-код|null). Инвариант исхода: `restored` ⇒ `epochsApplied != null`, остальные два
+  null; `rotated` ⇒ `backupRevision != null`, остальные null; `missing` ⇒ все три null;
+  `rejected` ⇒ `code != null`, оба счётчика null (валидируется мостом и TS). Команды 26
+  (`fscp.v2.bootstrapEpochWithPassword`), 27 (`fscp.v2.restoreKeyBackup`), 28
+  (`fscp.v2.rotateKeyBackupPassphrase`) и событие 23 (`fscp.v2.backupOutcome`); `COUNT = 23`,
+  `all_events_mask = 0x7fffff`, `FFI_ABI_VERSION` — 1.
+- Native v12: `NativeV2BootstrapRequest` получил `account_state`/`account_recovery_session_id` и
+  приватный `account_password` (ручной redacted `Debug`), `bootstrap_epoch_v2_native` использует
+  переданный пароль (пустой — `malformed`, без пароля — прежний random passphrase);
+  `restore_key_backup_v2_native` вызывает `restore_key_backup_v2`, применяет recovered epochs к
+  owner-стору и требует material той же `primaryKeyEpochId`; `rotate_key_backup_passphrase_v2_native`
+  перешифровывает backup через `reseal_key_backup_v2`. Транспортные операции `keyBackup.get`/
+  `keyBackup.put` идут через host seam; на mobile хост отправляет их на
+  `/api/messaging/e2e/key-backup` (GET/POST).
 - Новые `$defs` v11: enum `FscpV2StoredDeviceStatus` (`pending|active|revoked`);
   `FscpV2PrepareD2dTargetRequest` (закрытый: `userUuid`, `keyEpochId`, `targetDeviceUuid`,
   `targetDeviceKeyId`, `targetBundle` — JSON-объект, `targetStatus`, `approveRecord`: object|null,
@@ -398,7 +467,14 @@ DTO генерируются из схемы (`cargo run -p flora-contracts-sche
   Это продолжает правило v4/v5: `plaintext` в `FscpV2SendDmRequest` — компактный объект конверта,
   а не результат в событии (`FscpV2SentDto` несёт только `wire`). v7 добавляет только публичные
   signing-половины нового устройства и подписи approval; приватные ключи approving device,
-  passphrase и backup plaintext не проходят.
+  passphrase и backup plaintext не проходят. v12 передаёт пользовательский пароль аккаунта только
+  на входе команд 26–28; события/outcome/ошибки не содержат пароль, ключи или backup plaintext.
+- v13 добавляет только command 29 (`fscp.v2.signDeviceProof`) и event 24 (`fscp.v2.deviceProof`):
+  вход — `{ ownerUserUuid, method, pathAndQuery }`, выход — `deviceUuid`, timestamp, nonce и
+  обе половины гибридной подписи над canonical preimage §3.4; приватные ключи не пересекают
+  bridge. v14 расширяет `BridgeTransportRequestDto` nullable-полями `method`, `pathAndQuery`,
+  `deviceProof` (без новых kind-номеров), чтобы core-оркестрированные `postEpochs` и
+  `keyBackup.get|put` несли тот же proof; FFI_ABI_VERSION остаётся 1, `BRIDGE_SCHEMA_VERSION` — 14.
 
 ## 3. Доставка и backpressure
 
@@ -440,6 +516,10 @@ DTO генерируются из схемы (`cargo run -p flora-contracts-sche
   повтор `requestId` → то же событие; payload > `FFI_MAX_PAYLOAD` → `FFI_PAYLOAD_TOO_LARGE`;
   v2-kind без `fcs2` → `FFI_UNSUPPORTED_KIND`; битый payload → `rejected` без записи;
   `sign_out` с `wipeLocalMaterial` снимает v2-стор, пустой payload — нет.
+- durable v2 state (`fcs2`): `NativeV2Stores` JSON roundtrip детерминирован и сохраняет весь стор;
+  sealed-файл читается/пишется/удаляется, tamper последнего байта и чужой owner — fail-closed,
+  невалидный owner/пустой аргумент — `FFI_INVALID_ARGUMENT`; layout `flora_ffi_state_host`
+  совпадает с C-структурой заголовка; без настроенного host — no-op.
 - `catch_unwind`/`panic=abort`; unwind not across FFI.
 - FFI call/event latency budget — [`budgets.md`](../perf/budgets.md).
 

@@ -15,6 +15,7 @@ pub mod backup;
 pub mod bundle;
 pub mod canonical;
 pub mod d2d;
+pub mod device_proof;
 pub mod envelope;
 pub mod hybrid_signature;
 pub mod ids;
@@ -50,6 +51,12 @@ pub use d2d::{
     MAX_D2D_TRANSFERRED_EPOCHS_V2, d2d_aad_v2, d2d_canonical_without_signature_v2,
     d2d_signature_preimage_v2, validate_d2d_envelope_limits_v2, validate_d2d_epoch_lists_v2,
     validate_d2d_plaintext_v2,
+};
+pub use device_proof::{
+    DEVICE_REQUEST_PROOF_DOMAIN_V2, DEVICE_REQUEST_PROOF_MAX_PATH_CHARS_V2,
+    DEVICE_REQUEST_PROOF_MAX_SKEW_SECONDS_V2, DEVICE_REQUEST_PROOF_NONCE_BYTES_V2,
+    DeviceRequestProofErrorV2, DeviceRequestProofFieldsV2, DeviceRequestProofHeaderV2,
+    device_request_proof_preimage_v2, parse_device_request_proof_header_v2,
 };
 pub use envelope::{
     DeviceKeyRefV2, EnvelopeErrorV2, EnvelopeRecipientPolicyV2, FSCP_V2_AEAD_NAME,

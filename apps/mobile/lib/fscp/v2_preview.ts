@@ -16,7 +16,7 @@
  * contract and `v2_own_plaintext` owns the owner-scoped records.
  */
 
-import { isFscpV2WirePayload } from "@flora/client-core/fscp";
+import { isFscpV2WirePayload, type FscpMessagePlaintext } from "@flora/client-core/fscp";
 
 import type { FscpV2Host } from "../../modules/flora_client_ffi/src/v2_host";
 import { readV2OwnPlaintext } from "./v2_own_plaintext";
@@ -37,6 +37,8 @@ export type V2PreviewDeps = Readonly<{
   host: () => Pick<FscpV2Host, "receiveDmPreview"> | null;
   nowUnixSeconds?: () => number;
   senderFacts?: V2ThreadSenderFactsSeam;
+  lookupHistoryPlaintext?: (wire: string) => Promise<FscpMessagePlaintext | null>;
+  onPlaintext?: (wire: string, plaintext: FscpMessagePlaintext) => void;
 }>;
 
 /**
@@ -57,6 +59,10 @@ export function createV2Preview(
     },
     nowUnixSeconds: deps.nowUnixSeconds,
     senderFacts: deps.senderFacts,
+    ...(deps.lookupHistoryPlaintext !== undefined
+      ? { lookupHistoryPlaintext: deps.lookupHistoryPlaintext }
+      : {}),
+    ...(deps.onPlaintext !== undefined ? { onPlaintext: deps.onPlaintext } : {}),
   };
   const receiveWire = createV2WireReceive(receiveDeps);
 

@@ -25,9 +25,7 @@
 
 import {
   FSCP_WIRE_PREFIX_V2,
-  configureSodiumLoader,
   normalizeFscpMessagePlaintext,
-  type SodiumModule,
 } from "@flora/client-core/fscp";
 import {
   FSCP_FACADE_ERROR_CODES,
@@ -102,7 +100,12 @@ import { FscpFacadeProfileError } from "./facade_error";
 import { normalizeOwnerNorm } from "./legacy_sources";
 import { readStoredProfileRecordJson } from "./storage";
 import { createWebFscpTransport } from "./transport";
+import { getOrCreateV2DeviceUuid } from "./v2_device_identity";
 import { getV2Facade, receiveV2, receiveV2Preview } from "./v2_facade";
+import {
+  captureV2HistoryBackupPlaintext,
+  lookupV2HistoryBackupPlaintext,
+} from "./v2_history_backup";
 import {
   FSCP_V2_FACADE_ERROR_CODES,
   FscpV2FacadeError,
@@ -120,22 +123,11 @@ import {
 export { FscpFacadeProfileError } from "./facade_error";
 
 /**
- * Configure the libsodium loader for the TypeScript media-stream codec exactly once.
+ * Configure the libsodium loader for the portable TS codecs (media stream, history KDF).
  *
- * The FSCP crypto itself lives in wasm, but `sealFscpMediaStreamV2`/
- * `openFscpMediaStreamV2` are the portable TS codec and refuse to run until a loader is
- * installed. Loaded lazily so chat without media never pays for the sumo bundle.
+ * Re-exported here so existing callers keep reaching it through the facade entry.
  */
-let sodiumLoaderConfigured = false;
-export async function ensureFscpSodium(): Promise<void> {
-  if (sodiumLoaderConfigured) return;
-  sodiumLoaderConfigured = true;
-  configureSodiumLoader(async () => {
-    const mod = await import("libsodium-wrappers-sumo");
-    const sodium = (mod as { default?: unknown }).default ?? mod;
-    return sodium as SodiumModule;
-  });
-}
+export { ensureFscpSodium } from "./sodium";
 
 /** v2 cache resets owned by the v2 modules but reached through this single entry by non-chat code. */
 export { forgetV2Facades } from "./v2_facade";
@@ -470,7 +462,7 @@ export function getFscpFacade(): Promise<FscpFacade> {
   if (facadePromise === null) {
     const created = (async () => {
       const facade = await (harness?.loadFacade ?? initFscpFacade)();
-      facade.setTransport(createWebFscpTransport());
+      facade.setTransport(createWebFscpTransport(undefined, { deviceUuid: getOrCreateV2DeviceUuid }));
       return facade;
     })();
     facadePromise = created;
@@ -857,9 +849,22 @@ async function openV2Envelope(
   mode: "thread" | "preview",
   own?: OwnV2PlaintextLookup,
 ): Promise<FscpMessagePlaintext> {
+  const remember = (plain: FscpMessagePlaintext): FscpMessagePlaintext => {
+    captureV2HistoryBackupPlaintext(ownerUserUuid, wire, plain);
+    return plain;
+  };
+  const fallbackFromHistory = async (): Promise<FscpMessagePlaintext | null> => {
+    const preserved = await lookupV2HistoryBackupPlaintext(ownerUserUuid, wire);
+    if (preserved === null) return null;
+    try {
+      return normalizePlaintext(preserved, true);
+    } catch {
+      return null;
+    }
+  };
   if (senderUserUuid.trim().toLowerCase() === ownerUserUuid.trim().toLowerCase()) {
     const stored = await readOwnV2Plaintext(ownerUserUuid, own ?? {});
-    if (stored !== null) return stored;
+    if (stored !== null) return remember(stored);
   }
   const request: FscpV2ReceiveRequest = {
     wire,
@@ -880,6 +885,8 @@ async function openV2Envelope(
         ? await receiveV2Preview(ownerUserUuid, request)
         : await receiveV2(ownerUserUuid, request);
   } catch (error) {
+    const preserved = await fallbackFromHistory();
+    if (preserved !== null) return preserved;
     if (
       error instanceof FscpV2FacadeError &&
       error.code === FSCP_V2_FACADE_ERROR_CODES.senderIdentityRebind
@@ -892,14 +899,18 @@ async function openV2Envelope(
     throw error;
   }
   if (outcome.outcome === "dropped" || outcome.plaintextJson === null) {
+    const preserved = await fallbackFromHistory();
+    if (preserved !== null) return preserved;
     throw new FscpFacadeError(
       "FSCP v2 wire was already consumed",
       FSCP_FACADE_ERROR_CODES.bodyDecryptFailed,
     );
   }
   try {
-    return normalizePlaintext(JSON.parse(outcome.plaintextJson), false);
+    return remember(normalizePlaintext(JSON.parse(outcome.plaintextJson), false));
   } catch {
+    const preserved = await fallbackFromHistory();
+    if (preserved !== null) return preserved;
     throw new FscpFacadeError(
       "FSCP v2 plaintext is malformed",
       FSCP_FACADE_ERROR_CODES.malformedPlaintext,

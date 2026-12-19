@@ -282,6 +282,32 @@ pub enum FscpV2WriteOutcome {
     EpochMismatch,
 }
 
+/// Opaque encrypted-history record stored for one account (`fscp_v2.md` §10.5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FscpV2StoredHistoryBackup {
+    pub history_revision: u64,
+    pub record_canonical_json: String,
+}
+
+/// CAS write of the encrypted-history record.
+#[derive(Debug, Clone)]
+pub struct FscpV2HistoryBackupWrite {
+    pub user_uuid: Uuid,
+    pub history_revision: u64,
+    pub history_backup_key_id: Uuid,
+    pub primary_key_epoch_id: Uuid,
+    pub record_canonical_json: String,
+    pub now: OffsetDateTime,
+}
+
+/// Result of the history backup CAS write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FscpV2HistoryWriteOutcome {
+    Written,
+    /// `historyRevision != stored + 1`.
+    RevisionConflict,
+}
+
 /// FSM-переход `user_e2e_account_states`, применяемый в той же транзакции
 /// (`fscp_v2.md` §3.5–§3.7; `e2e_security.md` FSM-таблица).
 ///
@@ -383,6 +409,11 @@ pub struct FscpV2DeviceBundleWrite {
     pub account_identity: Option<FscpV2EpochIdentity>,
     /// `true` — active bundle (обе подписи проверены), `false` — pending (`deviceSignature`).
     pub active: bool,
+    /// Account setting allows activating this pending row without an approve record.
+    pub allow_unapproved_activation: bool,
+    /// Without an approve record, an activation marks the device trusted only
+    /// when history protection is off; otherwise it activates untrusted.
+    pub trust_on_activation: bool,
     /// Истёкшие pending, которые reaping-проверка разрешила удалить до подсчёта cap'а.
     pub reap: Vec<Uuid>,
     pub now: OffsetDateTime,
@@ -596,6 +627,18 @@ pub trait FscpV2Store: Send + Sync {
         write: FscpV2RecoveryBackupWrite,
     ) -> BoxFuture<'a, Result<FscpV2WriteOutcome, String>>;
 
+    /// Current encrypted-history record (`fscp_v2.md` §10.5).
+    fn history_backup<'a>(
+        &'a self,
+        user_uuid: Uuid,
+    ) -> BoxFuture<'a, Result<Option<FscpV2StoredHistoryBackup>, String>>;
+
+    /// CAS-запись encrypted-history record (`historyRevision == stored + 1`).
+    fn put_history_backup<'a>(
+        &'a self,
+        write: FscpV2HistoryBackupWrite,
+    ) -> BoxFuture<'a, Result<FscpV2HistoryWriteOutcome, String>>;
+
     /// `POST epochs` v2: one-time bootstrap / new-account init / normal rotation.
     fn create_epoch<'a>(
         &'a self,
@@ -662,4 +705,20 @@ pub trait FscpV2Store: Send + Sync {
         key_epoch_id: Uuid,
         target_device_uuid: Uuid,
     ) -> BoxFuture<'a, Result<Option<FscpV2StoredD2dEnvelope>, String>>;
+
+    // ── Per-request device proof nonces (§3.4) ─────────────────────────────
+
+    /// Consume one device request proof nonce atomically.
+    ///
+    /// Returns `true` when the nonce was fresh and is now recorded, `false` when the
+    /// same `(user_uuid, device_uuid, nonce_base64_url)` was already used (replay).
+    /// Rows expired at `now` are pruned. The uniqueness check is durable.
+    fn consume_device_request_nonce<'a>(
+        &'a self,
+        user_uuid: Uuid,
+        device_uuid: Uuid,
+        nonce_base64_url: &'a str,
+        expires_at: OffsetDateTime,
+        now: OffsetDateTime,
+    ) -> BoxFuture<'a, Result<bool, String>>;
 }

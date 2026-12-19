@@ -55,4 +55,34 @@ describe("decrypt warm envelope", () => {
     const capped = capWarmThreads(threads, 1, 2);
     expect(capped[0]?.entries.map((entry) => entry.messageUuid)).toEqual(["m-1", "m-2"]);
   });
+
+  it("keeps the own-other-device failure kind across the envelope", () => {
+    const failed = persistWarmRow("m|wire", {
+      ...row("2026-01-03T00:00:00.000Z"),
+      decryptState: "failed",
+      decryptFailureKind: "own_other_device",
+    });
+    expect(failed?.decryptFailureKind).toBe("own_other_device");
+
+    const body = JSON.stringify({
+      v: 1,
+      owner: "user-a",
+      threads: [{ conversationUuid: "conv", entries: [failed] }],
+    });
+    expect(parseDecryptWarmEnvelope(body, "user-a")?.[0]?.entries[0]?.decryptFailureKind).toBe(
+      "own_other_device",
+    );
+  });
+
+  it("drops an unknown failure kind instead of rejecting the row", () => {
+    const failed = persistWarmRow("m|wire", {
+      ...row("2026-01-04T00:00:00.000Z"),
+      decryptState: "failed",
+      decryptFailureKind: "something-else",
+    });
+    expect(failed?.decryptFailureKind).toBeUndefined();
+    expect(
+      persistWarmRow("m|wire", { ...row("2026-01-04T00:00:00.000Z"), decryptState: "failed" }),
+    ).not.toBeNull();
+  });
 });

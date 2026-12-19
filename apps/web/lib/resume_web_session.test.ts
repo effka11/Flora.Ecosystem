@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { configureApiClient, syncStoredSessionTokens } from "@flora/client-core/api";
+import { authFetch, configureApiClient, syncStoredSessionTokens } from "@flora/client-core/api";
 import type { SessionSnapshot } from "@flora/client-core/auth";
 import {
   createWebSessionStore,
@@ -45,9 +45,10 @@ function harness(options: {
   pending?: boolean;
   sync?: (apply: (next: SessionBody) => void, call: number) => void | Promise<void>;
   probe?: () => Promise<Response>;
+  verify?: () => void | Promise<void>;
 }) {
   let current: SessionSnapshot = { revision: 1, session: options.session };
-  const calls = { sync: 0, probe: 0, save: 0 };
+  const calls = { sync: 0, probe: 0, save: 0, verify: 0 };
   const apply = (next: SessionBody) => {
     current = { revision: current.revision + 1, session: next };
   };
@@ -77,6 +78,10 @@ function harness(options: {
       });
     },
     hasPendingProfileSetup: () => options.pending ?? false,
+    verifySession: async () => {
+      calls.verify += 1;
+      await options.verify?.();
+    },
   };
   return {
     deps,
@@ -188,12 +193,13 @@ test("resumeWebSession chooses feed, profile, login, or hold", async (t) => {
     assert.equal(pending.calls.probe, 0);
   });
 
-  await t.test("transient refresh with access still in the record stays on feed", async () => {
+  await t.test("transient refresh with expired access holds the login form", async () => {
     const transient = harness({
       session: cookieSession("access-stale", "2000-01-01T00:00:00.000Z"),
     });
-    assert.equal(await resumeWebSession(transient.deps), "feed");
-    assert.equal(transient.calls.sync, 1);
+    assert.equal(await resumeWebSession(transient.deps), "hold");
+    assert.equal(transient.calls.sync, 2);
+    assert.equal(transient.calls.verify, 0);
     assert.equal(transient.calls.probe, 0);
     assert.equal(transient.calls.save, 0);
     assert.equal(transient.current().session?.accessToken, "access-stale");
@@ -236,6 +242,44 @@ test("resumeWebSession chooses feed, profile, login, or hold", async (t) => {
     assert.equal(invalid.calls.save, 0);
     assert.equal(invalid.current().session, null);
   });
+
+  await t.test("a live stored session rejected by the user probe holds without clearing", async () => {
+    const rejected = harness({
+      session: cookieSession("access-revoked"),
+      verify: () => {
+        throw new Error("unauthorized");
+      },
+    });
+    assert.equal(await resumeWebSession(rejected.deps), "hold");
+    assert.equal(rejected.calls.sync, 1);
+    assert.equal(rejected.calls.verify, 1);
+    assert.equal(rejected.current().session?.accessToken, "access-revoked");
+  });
+
+  await t.test("a live stored session accepted by the user probe resolves to feed", async () => {
+    const live = harness({ session: cookieSession("access-live") });
+    assert.equal(await resumeWebSession(live.deps), "feed");
+    assert.equal(live.calls.verify, 1);
+  });
+
+  await t.test("a cookie probe restored session rejected by the user probe holds", async () => {
+    const restored = harness({
+      session: null,
+      probe: async () =>
+        Response.json({
+          accessToken: "access-cookie",
+          refreshToken: "http-only",
+          expiresAt: "2030-01-01T00:15:00.000Z",
+        }),
+      verify: () => {
+        throw new Error("unauthorized");
+      },
+    });
+    assert.equal(await resumeWebSession(restored.deps), "hold");
+    assert.equal(restored.calls.save, 1);
+    assert.equal(restored.calls.verify, 1);
+    assert.equal(restored.current().session?.accessToken, "access-cookie");
+  });
 });
 
 test("resumeWebSession follows the auth refresh coordinator", async (t) => {
@@ -250,6 +294,7 @@ test("resumeWebSession follows the auth refresh coordinator", async (t) => {
     prepare: (store: ReturnType<typeof createWebSessionStore>) => void | Promise<void>,
     fetchImpl: typeof fetch,
     syncs: { count: number },
+    verifySession: () => Promise<void> = async () => undefined,
   ): Promise<{ destination: ResumeWebSessionResult; store: ReturnType<typeof createWebSessionStore>; probes: number }> {
     // Past the coordinator's 60s proactive grace so each case can refresh on its own.
     now += 120_000;
@@ -271,6 +316,7 @@ test("resumeWebSession follows the auth refresh coordinator", async (t) => {
         throw new Error("cookie probe must not save over a stored refresh");
       },
       hasPendingProfileSetup: () => false,
+      verifySession,
     });
     return { destination, store, probes };
   }
@@ -343,8 +389,8 @@ test("resumeWebSession follows the auth refresh coordinator", async (t) => {
       },
       syncs,
     );
-    assert.equal(destination, "feed");
-    assert.equal(syncs.count, 1);
+    assert.equal(destination, "hold");
+    assert.equal(syncs.count, 2);
     assert.equal(fetches, 1);
     assert.equal(probes, 0);
     assert.equal(store.getAccessTokenSync(), "access-stale");
@@ -408,6 +454,37 @@ test("resumeWebSession follows the auth refresh coordinator", async (t) => {
     assert.equal(syncs.count, 1);
     assert.equal(fetches, 1);
     assert.equal(probes, 0);
+    assert.equal((await store.readSession()).session, null);
+  });
+
+  await t.test("a live record rejected by the user probe clears through the coordinator", async () => {
+    const syncs = { count: 0 };
+    const { destination, store } = await run(
+      (store) => {
+        store.saveSessionSync({
+          accessToken: "access-revoked",
+          refreshToken: "http-only",
+          expiresAt: "2030-01-01T00:00:00.000Z",
+        });
+      },
+      async (input) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url.endsWith("/api/auth/refresh")) {
+          return new Response(JSON.stringify({ error: "Invalid refresh token." }), {
+            status: 401,
+          });
+        }
+        return new Response(JSON.stringify({ error: "Не удалось определить пользователя." }), {
+          status: 401,
+        });
+      },
+      syncs,
+      async () => {
+        await authFetch("/api/auth/me");
+      },
+    );
+    assert.equal(destination, "login");
     assert.equal((await store.readSession()).session, null);
   });
 });

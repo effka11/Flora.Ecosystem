@@ -181,10 +181,17 @@ pub trait AccountDirectory: Send + Sync {
     fn list_active_user_uuids(&self) -> BoxFuture<'_, Result<Vec<Uuid>, String>>;
 }
 
-/// Side-effect после успешного password reset (E2E lock и т.п.).
+/// Side-effect после успешного password reset (E2E lock, отзыв устройств и т.п.).
 /// Реализация живёт в product compose (flora-social → Messaging), не в Auth.
+///
+/// `reset_device_uuid` — устройство, с которого выполнен сброс: оно становится
+/// доверенным до создания следующей primary-эпохи.
 pub trait PasswordResetHook: Send + Sync {
-    fn after_password_reset(&self, user_uuid: Uuid) -> BoxFuture<'_, Result<(), String>>;
+    fn after_password_reset(
+        &self,
+        user_uuid: Uuid,
+        reset_device_uuid: Option<Uuid>,
+    ) -> BoxFuture<'_, Result<(), String>>;
 }
 
 /// Заголовок с DPoP proof (RFC 9449 §4.2).
@@ -524,6 +531,40 @@ pub trait AccountRecoverySessionVerifier: Send + Sync {
         user_uuid: Uuid,
         session_id: Uuid,
     ) -> BoxFuture<'a, Result<VerifiedAccountRecoverySession, AccountRecoverySessionError>>;
+}
+
+/// Read port for the account's optional device-protection settings.
+///
+/// `requires_new_device_approval` is the effective "history protection" flag:
+/// stored history protection OR chat protection from untrusted devices (the
+/// latter is stricter and implies it). `requires_chat_protection` reports the
+/// stricter flag itself. Both default to `false`: a device that proves the
+/// account password gets full access.
+pub trait DeviceApprovalPolicy: Send + Sync {
+    fn requires_new_device_approval<'a>(
+        &'a self,
+        user_uuid: Uuid,
+    ) -> BoxFuture<'a, Result<bool, String>>;
+
+    /// Whether untrusted devices are denied reading and sending messages.
+    fn requires_chat_protection<'a>(
+        &'a self,
+        user_uuid: Uuid,
+    ) -> BoxFuture<'a, Result<bool, String>>;
+}
+
+/// Check whether a device may change the account's new-device approval setting.
+///
+/// A trusted device is an active device of the current primary v2 key epoch;
+/// accounts without any v2 primary epoch yet are trusted from their normal
+/// authenticated session. Messaging owns the device registry and implements
+/// this port for Auth at composition time.
+pub trait TrustedDeviceVerifier: Send + Sync {
+    fn is_trusted_device<'a>(
+        &'a self,
+        user_uuid: Uuid,
+        device_uuid: Uuid,
+    ) -> BoxFuture<'a, Result<bool, String>>;
 }
 
 #[cfg(test)]

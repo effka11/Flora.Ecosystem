@@ -18,12 +18,17 @@ class FloraClientFfiModule : Module() {
 
     Events("onFfiEvent")
 
+    OnCreate {
+      ensureStateStore()
+    }
+
     OnDestroy {
       poller?.stop()
       poller = null
     }
 
     Function("isAvailable") {
+      ensureStateStore()
       FloraClientFfiNative.available()
     }
 
@@ -32,6 +37,7 @@ class FloraClientFfiModule : Module() {
     }
 
     Function("subscribe") { kindMask: Int ->
+      ensureStateStore()
       val current = poller ?: FloraClientFfiPoller { frames -> emitFrames(frames) }.also { poller = it }
       current.start(kindMask)
     }
@@ -50,6 +56,7 @@ class FloraClientFfiModule : Module() {
     }
 
     Function("command") { kind: Int, requestId: Double, payload: String? ->
+      ensureStateStore()
       FloraClientFfiNative.flora_ffi_command(
         kind,
         safeRequestId(requestId),
@@ -60,6 +67,14 @@ class FloraClientFfiModule : Module() {
     Function("cancel") { requestId: Double ->
       FloraClientFfiNative.flora_ffi_cancel(safeRequestId(requestId))
     }
+  }
+
+  private fun ensureStateStore() {
+    if (FloraClientStateStore.isConfigured()) {
+      return
+    }
+    val context = appContext.reactContext?.applicationContext ?: return
+    FloraClientStateStore.configure(context)
   }
 
   /**

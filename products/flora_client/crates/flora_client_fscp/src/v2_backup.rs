@@ -46,14 +46,13 @@ use flora_client::TransportError;
 use fscp_client::v2::{
     BackupCasVerdictV2, BackupMergeError, BackupMergeInputV2, BackupOpenError,
     BackupOpenExpectationV2, BackupRecordV2, BackupSealError, BackupSealInputV2,
-    BackupSealParamsV2, BackupSessionKeyV2, BackupSessionUsageV2, BackupSyncError,
-    BackupWritePlanV2, OpenedBackupV2, OpenedRecoveryV2, RecoveryRecordV2, RecoverySealInputV2,
-    UnlockCompleteError, UnlockCompleteSignerV2, admit_backup_on_fresh_install_v2,
-    admit_recovery_on_fresh_install_v2, backup_plaintext_primary_key_epoch_id_v2,
-    build_unlock_complete_v2, canonical_json_v2_bytes, decide_backup_put_v2, epoch_set_manifest_v2,
-    merge_backup_plaintext_v2, next_backup_revision_v2, normalize_backup_plaintext_v2,
-    open_backup_v2, open_recovery_v2, plan_backup_write_v2, seal_backup_v2, seal_recovery_v2,
-    verify_unlock_complete_payload_v2,
+    BackupSessionKeyV2, BackupSessionUsageV2, BackupWritePlanV2, OpenedBackupV2, OpenedRecoveryV2,
+    RecoveryRecordV2, RecoverySealInputV2, UnlockCompleteError, UnlockCompleteSignerV2,
+    admit_backup_on_fresh_install_v2, admit_recovery_on_fresh_install_v2,
+    backup_plaintext_primary_key_epoch_id_v2, build_unlock_complete_v2, canonical_json_v2_bytes,
+    decide_backup_put_v2, epoch_set_manifest_v2, merge_backup_plaintext_v2,
+    next_backup_revision_v2, normalize_backup_plaintext_v2, open_backup_v2, open_recovery_v2,
+    plan_backup_write_v2, seal_backup_v2, seal_recovery_v2, verify_unlock_complete_payload_v2,
 };
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
@@ -62,7 +61,9 @@ use uuid::Uuid;
 // [`FscpV2BackupVault`]; re-exported so adapters reach the kernel through this
 // orchestration crate instead of adding a direct `fscp-client` edge
 // (`next_architecture.md` §8.1), the same way [`crate::v2`] re-exports its port payloads.
-pub use fscp_client::v2::{BackupRevisionPinV2, BackupWatermarkV2};
+pub use fscp_client::v2::{
+    BackupRevisionPinV2, BackupSealParamsV2, BackupSyncError, BackupWatermarkV2,
+};
 
 use crate::keys::normalize_owner;
 
@@ -800,6 +801,200 @@ where
         opened: Box::new(opened),
         watermark,
     })
+}
+
+// ---------------------------------------------------------------------------
+// Passphrase rotation (password-based restore)
+// ---------------------------------------------------------------------------
+
+/// Input of [`reseal_key_backup_v2`].
+#[derive(Clone)]
+pub struct FscpV2KeyBackupResealV2<'a> {
+    /// Account owner (normalized by the orchestrator).
+    pub owner_user_uuid: &'a str,
+    /// `userUuid` the record belongs to.
+    pub user_uuid: Uuid,
+    /// Current passphrase that opens the stored record.
+    pub old_passphrase: &'a str,
+    /// New passphrase the record is sealed under.
+    pub new_passphrase: &'a str,
+    /// Fresh salt/KDF/nonce inputs for the new seal.
+    pub seal: &'a BackupSealParamsV2,
+    /// `updatedAt` of this write.
+    pub updated_at: &'a str,
+    /// Read-merge-write attempts; `None` uses the default budget.
+    pub max_attempts: Option<u8>,
+}
+
+impl core::fmt::Debug for FscpV2KeyBackupResealV2<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("FscpV2KeyBackupResealV2")
+            .field("owner_user_uuid", &self.owner_user_uuid)
+            .field("user_uuid", &self.user_uuid)
+            .field("old_passphrase", &REDACTED)
+            .field("new_passphrase", &REDACTED)
+            .field("seal", &self.seal)
+            .field("updated_at", &self.updated_at)
+            .field("max_attempts", &self.max_attempts)
+            .finish()
+    }
+}
+
+/// Result of [`reseal_key_backup_v2`].
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum FscpV2KeyBackupResealOutcomeV2 {
+    /// The same plaintext was re-sealed under the new passphrase.
+    Resealed {
+        /// New `backupRevision` written.
+        backup_revision: u64,
+    },
+    /// No key backup exists on the server.
+    Missing,
+    /// The stored record could not be opened with the old passphrase.
+    Unreadable(BackupOpenError),
+}
+
+/// Re-seal the stored key backup under a new passphrase without changing its
+/// plaintext, epoch set or key ids (CAS revision + 1).
+///
+/// # Errors
+///
+/// [`FscpV2BackupError`] for transport/vault failures, a refused seal/merge or
+/// exhausted CAS attempts.
+pub async fn reseal_key_backup_v2<A, V>(
+    api: &A,
+    vault: &mut V,
+    params: &FscpV2KeyBackupResealV2<'_>,
+) -> Result<FscpV2KeyBackupResealOutcomeV2, FscpV2BackupError<V::Error>>
+where
+    A: FscpV2BackupApi,
+    V: FscpV2BackupVault,
+{
+    let owner = normalize_owner(params.owner_user_uuid);
+    if owner.is_empty() || params.new_passphrase.trim().is_empty() {
+        return Err(FscpV2BackupError::Malformed("owner/passphrase"));
+    }
+    let attempts = params
+        .max_attempts
+        .unwrap_or(FSCP_V2_BACKUP_PUBLISH_ATTEMPTS)
+        .max(1);
+    let mut pin = vault
+        .get_revision_pin(&owner)
+        .await
+        .map_err(FscpV2BackupError::Vault)?;
+
+    for _attempt in 0..attempts {
+        let Some(snapshot) = api.get_key_backup().await? else {
+            return Ok(FscpV2KeyBackupResealOutcomeV2::Missing);
+        };
+        let record = match BackupRecordV2::from_json_v2(&snapshot.record) {
+            Ok(record) => record,
+            Err(error) => return Ok(FscpV2KeyBackupResealOutcomeV2::Unreadable(error)),
+        };
+        if let Some(pin) = &pin
+            && let Err(error) = pin.check_backup(&record)
+        {
+            return Err(FscpV2BackupError::Sync(error));
+        }
+        let opened = match open_backup_v2(
+            &snapshot.record,
+            params.old_passphrase,
+            &BackupOpenExpectationV2::any(params.user_uuid),
+        ) {
+            Ok(opened) => opened,
+            Err(error) => return Ok(FscpV2KeyBackupResealOutcomeV2::Unreadable(error)),
+        };
+        let backup_revision = record
+            .backup_revision
+            .checked_add(1)
+            .ok_or(FscpV2BackupError::Malformed("backupRevision"))?;
+        let watermark_revision = (snapshot.watermark.primary_key_epoch_id
+            == record.primary_key_epoch_id)
+            .then_some(snapshot.watermark.last_backup_revision);
+        if let BackupCasVerdictV2::RevisionBelowWatermark {
+            watermark: server_watermark,
+        } = decide_backup_put_v2(
+            backup_revision,
+            Some(record.backup_revision),
+            watermark_revision,
+        ) {
+            return Err(FscpV2BackupError::Sync(
+                BackupSyncError::RevisionBelowWatermark {
+                    watermark: server_watermark,
+                    found: backup_revision,
+                },
+            ));
+        }
+        let sealed = seal_backup_v2(&BackupSealInputV2 {
+            plaintext: opened.plaintext(),
+            passphrase: params.new_passphrase,
+            user_uuid: params.user_uuid,
+            backup_key_id: record.backup_key_id,
+            backup_revision,
+            epoch_set_revision: record.epoch_set_revision,
+            seal: params.seal,
+            created_at: &record.created_at,
+            updated_at: params.updated_at,
+        })?;
+        let manifest = epoch_set_manifest_v2(opened.plaintext(), record.epoch_set_revision)
+            .map_err(|_| FscpV2BackupError::Malformed("epochSetManifest"))?;
+        match api.put_key_backup(&sealed.to_json_v2(), &manifest).await? {
+            FscpV2BackupWriteOutcomeV2::Accepted(snapshot) => {
+                let observed = match pin {
+                    Some(pin) => pin.observe_backup(&sealed),
+                    None => BackupRevisionPinV2::initial(
+                        sealed.primary_key_epoch_id,
+                        sealed.backup_revision,
+                        0,
+                        sealed.epoch_set_revision,
+                    ),
+                };
+                vault
+                    .put_revision_pin(&owner, &observed)
+                    .await
+                    .map_err(FscpV2BackupError::Vault)?;
+                vault
+                    .put_watermark(&owner, &snapshot.watermark)
+                    .await
+                    .map_err(FscpV2BackupError::Vault)?;
+                return Ok(FscpV2KeyBackupResealOutcomeV2::Resealed { backup_revision });
+            }
+            FscpV2BackupWriteOutcomeV2::RevisionConflict { .. }
+            | FscpV2BackupWriteOutcomeV2::Rejected(
+                FscpV2BackupRejectReasonV2::MergeConflict
+                | FscpV2BackupRejectReasonV2::ManifestMismatch,
+            ) => {
+                pin = vault
+                    .get_revision_pin(&owner)
+                    .await
+                    .map_err(FscpV2BackupError::Vault)?;
+            }
+            FscpV2BackupWriteOutcomeV2::RevisionBelowWatermark { watermark } => {
+                return Err(FscpV2BackupError::Sync(
+                    BackupSyncError::RevisionBelowWatermark {
+                        watermark,
+                        found: sealed.backup_revision,
+                    },
+                ));
+            }
+            FscpV2BackupWriteOutcomeV2::Rejected(
+                reason @ (FscpV2BackupRejectReasonV2::EpochMismatch
+                | FscpV2BackupRejectReasonV2::IdentityConflict
+                | FscpV2BackupRejectReasonV2::TooLarge
+                | FscpV2BackupRejectReasonV2::KdfNotAllowed
+                | FscpV2BackupRejectReasonV2::Unknown),
+            ) => {
+                return Err(match reason {
+                    FscpV2BackupRejectReasonV2::EpochMismatch => {
+                        FscpV2BackupError::Sync(BackupSyncError::EpochMismatch)
+                    }
+                    _ => FscpV2BackupError::Malformed("server refused the backup"),
+                });
+            }
+        }
+    }
+    Err(FscpV2BackupError::Conflicted { attempts })
 }
 
 /// The locally built plaintext must already be on the authorized primary epoch

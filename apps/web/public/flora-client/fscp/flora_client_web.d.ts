@@ -146,6 +146,22 @@ export class FscpV2Handle {
     free(): void;
     [Symbol.dispose](): void;
     /**
+     * Return the §3.2 active bundle with its full one-time pre-key pool as JSON.
+     *
+     * # Errors
+     *
+     * Throws the `Material`/`MissingDeviceMaterial` code.
+     */
+    active_device_bundle(): string;
+    /**
+     * Open and atomically apply one §10.4 D2D recovery envelope.
+     *
+     * # Errors
+     *
+     * Throws the `D2d`/`Malformed`/`MissingDeviceMaterial`/`Store` code.
+     */
+    apply_d2d_envelope(request_json: string): string;
+    /**
      * Build and sign one §3.4 device approve v2 record; returns its six-field JSON body.
      *
      * # Errors
@@ -256,6 +272,14 @@ export class FscpV2Handle {
      */
     own_plaintext_for_wire(wire: string): Promise<string | undefined>;
     /**
+     * Return the §3.2 pending bundle with its full one-time pre-key pool as JSON.
+     *
+     * # Errors
+     *
+     * Throws the `Material`/`MissingDeviceMaterial` code.
+     */
+    pending_device_bundle(): string;
+    /**
      * Seal the current state and write it at the next revision.
      *
      * # Errors
@@ -308,6 +332,22 @@ export class FscpV2Handle {
      */
     receive_dm_preview(request_json: string): Promise<string>;
     /**
+     * Restore the account key backup with the account password and apply
+     * every recovered epoch/session to the sealed store.
+     *
+     * `request_json` is `{ password, primaryKeyEpochId }`; the result is
+     * `{ primaryKeyEpochId, epochsApplied }`. The host transport must be
+     * configured first; the caller persists the store afterwards.
+     *
+     * # Errors
+     *
+     * Throws `Malformed` for a bad request, `Backup` for a missing,
+     * unreadable or mismatched backup, `MissingDeviceMaterial` when the
+     * store has no material for the primary epoch, and `Store` for a
+     * store failure.
+     */
+    restore_key_backup(request_json: string): Promise<string>;
+    /**
      * Decide the retry for a persisted send; returns the closed retry-action JSON.
      *
      * `outcome` is one of `acked|transportFailure|recipientsIncomplete|messageUuidConflict|
@@ -320,6 +360,20 @@ export class FscpV2Handle {
      * unknown outcome, a missing persisted record or a rebuild that reuses the stored id.
      */
     retry_pending_send(message_uuid: string, outcome: string, regenerated_message_uuid: string): Promise<string>;
+    /**
+     * Re-seal the server key backup under a new passphrase.
+     *
+     * `request_json` is `{ oldPassword, newPassword, updatedAt }`; the
+     * result is `{ backupRevision: number | null }` (`null` when no backup
+     * exists). Calls `/api/messaging/e2e/key-backup` through the installed
+     * transport.
+     *
+     * # Errors
+     *
+     * Throws `Malformed` for a bad request, `Backup` for an unreadable
+     * record/transport refusal and `Store` for a store failure.
+     */
+    rotate_key_backup_passphrase(request_json: string): Promise<string>;
     /**
      * Build and sign one §10.4 D2D recovery envelope; returns the public envelope object.
      *
@@ -336,6 +390,17 @@ export class FscpV2Handle {
      * Throws the `Store`/`Send`/`Malformed`/`Crypto`/`MissingDeviceMaterial` code.
      */
     send_dm(request_json: string): Promise<string>;
+    /**
+     * Sign one canonical per-request device proof for the stored active device material.
+     *
+     * Returns `{ deviceUuid, timestampUnixSeconds, nonceBase64Url,
+     * ed25519SignatureBase64Url, mlDsa65SignatureBase64Url }` as JSON.
+     *
+     * # Errors
+     *
+     * Throws the `MissingDeviceMaterial`/`Material`/`Malformed` code.
+     */
+    sign_device_proof(method: string, path_and_query: string): string;
 }
 
 /**
@@ -867,6 +932,19 @@ export function fscp_sync_on_login(params_json: string): Promise<string>;
 export function fscp_transport_set(callback: Function): void;
 
 /**
+ * Remove the sealed `fscp.v2` envelope of `profileId` from the origin namespace.
+ *
+ * Used after the durable `open` for another owner failed: the namespace holds one envelope,
+ * cryptographically bound to its owner, so a foreign document is dropped before the current
+ * account opens an empty store (the v1 profile store resets on account switch the same way).
+ *
+ * # Errors
+ *
+ * Throws the `Store` code when IndexedDB is unavailable or the removal fails.
+ */
+export function fscp_v2_store_clear(profile_id: string): Promise<void>;
+
+/**
  * Build the shadow import plan from the driver's JSON and return it as JSON.
  *
  * Input is the same payload `applyShadowImport` takes; output is the planner's
@@ -963,6 +1041,7 @@ export interface InitOutput {
     readonly fscp_safety_number: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number, number];
     readonly fscp_safety_number_v2: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number, n: number, o: number, p: number, q: number, r: number) => [number, number, number, number];
     readonly fscp_sync_on_login: (a: number, b: number) => any;
+    readonly fscp_v2_store_clear: (a: number, b: number) => any;
     readonly fscpreplaygate_checkReplay: (a: number, b: number, c: number) => [number, number, number];
     readonly fscpreplaygate_recordRatchetPosition: (a: number, b: number, c: number) => [number, number];
     readonly fscpreplaygate_storedPlaintext: (a: number, b: number, c: number) => [number, number, number, number];
@@ -971,6 +1050,8 @@ export interface InitOutput {
     readonly fscpsessionstate_openDmEnvelope: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number, number, number];
     readonly fscpsessionstate_openDmEnvelopeGated: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number) => [number, number, number, number];
     readonly fscpsessionstate_persistSessionState: (a: number, b: number, c: number, d: number, e: number, f: any) => any;
+    readonly fscpv2handle_active_device_bundle: (a: number) => [number, number, number, number];
+    readonly fscpv2handle_apply_d2d_envelope: (a: number, b: number, c: number) => [number, number, number, number];
     readonly fscpv2handle_approve_device: (a: number, b: number, c: number) => [number, number, number, number];
     readonly fscpv2handle_bootstrap_discard: (a: number) => any;
     readonly fscpv2handle_bootstrap_epoch: (a: number, b: number, c: number) => any;
@@ -983,14 +1064,18 @@ export interface InitOutput {
     readonly fscpv2handle_open: (a: number, b: number, c: number, d: number) => any;
     readonly fscpv2handle_own_plaintext: (a: number, b: number, c: number) => any;
     readonly fscpv2handle_own_plaintext_for_wire: (a: number, b: number, c: number) => any;
+    readonly fscpv2handle_pending_device_bundle: (a: number) => [number, number, number, number];
     readonly fscpv2handle_persist: (a: number) => any;
     readonly fscpv2handle_prepare_d2d_target: (a: number, b: number, c: number) => any;
     readonly fscpv2handle_receive_dm: (a: number, b: number, c: number) => any;
     readonly fscpv2handle_receive_dm_checked: (a: number, b: number, c: number) => any;
     readonly fscpv2handle_receive_dm_preview: (a: number, b: number, c: number) => any;
+    readonly fscpv2handle_restore_key_backup: (a: number, b: number, c: number) => any;
     readonly fscpv2handle_retry_pending_send: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => any;
+    readonly fscpv2handle_rotate_key_backup_passphrase: (a: number, b: number, c: number) => any;
     readonly fscpv2handle_send_d2d_recovery: (a: number, b: number, c: number) => any;
     readonly fscpv2handle_send_dm: (a: number, b: number, c: number) => any;
+    readonly fscpv2handle_sign_device_proof: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly planShadowImport: (a: number, b: number) => [number, number, number, number];
     readonly signalscore_new: () => [number, number, number];
     readonly signalscore_runAttempt: (a: number, b: any) => any;

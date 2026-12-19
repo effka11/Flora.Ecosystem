@@ -8,19 +8,19 @@
 
 **Смежные документы:** [`fscp.md`](fscp.md) — wire/крипто сообщений; [`../fgp/fgp.md`](../fgp/fgp.md) — governance-инварианты (тайна переписки, запрет обязательного клиентского сканирования §1.2 п. 7, franking как единственный канал модерации §6.5); [`../../architecture.md`](../../architecture.md) §4.4 — заморозка формы валидации на время миграции на Rust.
 
-**FCS-2 v2 (2026-11-27):** recovery — 24 слова; `UserE2EKeyBackup` открывается client-only backup passphrase, а не account password/Auth hash; account identity — hybrid Ed25519 + ML-DSA-65; device bundle has signed `bundleRevision` and active `PUT .../bundle`; normal v2 epoch rotation — `fscp_v2.md` §3.7. Разделы ниже, помеченные v1/historical, нормативны только для v1; нормативные v2-байты — [`fscp_v2.md`](fscp_v2.md).
+**FCS-2 v2 (2026-11-27; D72 2026-12-17):** recovery — 24 слова; `UserE2EKeyBackup` открывается паролем аккаунта как backup passphrase (password-backed backup, D72; Auth password hash не используется) — см. errata к D40 ниже; account identity — hybrid Ed25519 + ML-DSA-65; device bundle has signed `bundleRevision` and active `PUT .../bundle`; normal v2 epoch rotation — `fscp_v2.md` §3.7; настройка подтверждения новых устройств `requireNewDeviceApproval` по умолчанию выключена (D72). Разделы ниже, помеченные v1/historical, нормативны только для v1; нормативные v2-байты — [`fscp_v2.md`](fscp_v2.md).
 
 Вход осуществляется по email + пароль. На этом фундаменте строится архитектура безопасности, но email и пароль решают разные задачи:
 
 - email подтверждает владение аккаунтным каналом;
-- backup passphrase (v2; client-only) может открыть encrypted key backup; account password — нет;
+- пароль аккаунта как backup passphrase (v2, password-backed backup, D72) может открыть encrypted key backup; сервер хранит только ciphertext, Auth password hash не используется;
 - recovery-фраза или доверенное устройство могут восстановить E2E material одной или нескольких key epochs;
 - сервер не должен иметь fallback-ключа для расшифровки истории.
 
 ## Глоссарий
 
 - **E2E root key** — главный пользовательский секрет Messaging **внутри одной key epoch** (у аккаунта может быть несколько root keys в разных epochs). Из него открываются epoch account identity key и conversation/history key wrappers этой же epoch. На сервере не хранится.
-- **Password backup (v2: backup passphrase)** — encrypted key backup, зашифрованный ключом, производным от client-only backup passphrase (не account password); passphrase не отправляется в Auth/Messaging/backend. Используется для обычного входа и смены устройства.
+- **Password backup (v2: backup passphrase, D72)** — encrypted key backup, зашифрованный ключом, производным (Argon2id) от пароля аккаунта — пользовательского ввода в login/reset или явных v12-командах восстановления/ротации; Auth password hash не используется, пароль не хранится в plaintext/логах/событиях. Используется для обычного входа и смены устройства; при смене пароля backup перешифровывается на новый пароль.
 - **Recovery backup** — encrypted key backup, зашифрованный ключом, производным от 24 recovery words (v2; 12 слов — v1 historical). Используется только в recovery-flow вместе с email/account verification.
 - **Trusted device** — устройство с зарегистрированным device signing key и локальным доступом к E2E material хотя бы одной epoch (в т.ч. к E2E root key активной или восстановленной epoch).
 - **E2E locked** — продуктовое состояние «аккаунт доступен, но material нужной epoch на клиенте ещё не восстановлен»; в FSM это обычно сочетание **`locked`** или **`active_new_epoch`** со старой epoch в `KeyEpoch state = locked`. Не смешивать дословно только с узлом `locked`, если аккаунт уже в `active_new_epoch`.
@@ -36,7 +36,7 @@ Email восстанавливает доступ к аккаунту, но не
 
 Доступ к E2E-истории восстанавливается только через один из пользовательских секретов:
 
-- backup passphrase (v2; client-only), если она открывает encrypted key backup нужной epoch; account password — нет;
+- пароль аккаунта как backup passphrase (v2, password-backed backup, D72), если он открывает encrypted key backup нужной epoch; recovery-фраза или доверенное устройство открывают старую историю, если пароль утрачен;
 - recovery-фразу из 24 случайных слов (v2; 12 — v1 historical);
 - уже доверенное устройство, на котором доступен E2E material нужной epoch.
 
@@ -178,13 +178,17 @@ Email восстанавливает доступ к аккаунту, но не
 Затем локально:
 
 ```text
-backup passphrase + kdf.saltBase64Url -> backupKey (Argon2id)
+account password + kdf.saltBase64Url -> backupKey (Argon2id)
 backupKey encrypts epoch-aware E2E material -> UserE2EKeyBackup (ciphertext)
 ```
 
-Backup passphrase — user-held or device-generated, client-only; она **никогда** не отправляется в Auth, Messaging, backend, logs или telemetry; это не account password и не производная от Auth password hash. Passphrase может генерироваться на устройстве из OS CSPRNG и храниться в native secure storage (mobile: внутри Rust, не пересекая bridge; ADR-30); клиент запрашивает passphrase при включении backup и на новом устройстве; если она недоступна — recovery phrase или trusted device. `kdf.saltBase64Url` не является секретом и хранится вместе с backup.
+**D72 (2026-12-17, errata to D40): password-backed v2 backup.** Backup passphrase — пароль аккаунта (пользовательский ввод). Клиент локально выводит `backupKey` через Argon2id от точного UTF-8 пароля; Auth password hash не используется и не годится как E2E-ключ; Messaging/backend хранят только ciphertext и никогда не получают plaintext. Пароль передаётся только в запросах, которые его и так проверяют (login / reset), либо в явных bridge v12-командах восстановления/ротации (`bootstrapEpochWithPassword`, `restoreKeyBackup`, `rotateKeyBackupPassphrase`); он не пишется в логи/телеметрию и не возвращается в событиях/ошибках. `kdf.saltBase64Url` не является секретом и хранится вместе с backup.
 
-v1 `passwordWrapKey`/account-password backup — historical и не читается (ADR-26). Нельзя использовать account password или серверный password hash из Auth как E2E-ключ: Auth видит пароль, Messaging хранит только отдельный encrypted backup.
+- Новое устройство после ввода пароля аккаунта получает полный доступ и восстанавливает историю из backup, если опциональная настройка `requireNewDeviceApproval` («Защита истории чатов») выключена (по умолчанию, D72).
+- При включённой настройке новое устройство остаётся `pending` и ждёт подтверждения с доверенного устройства; подробности — §Доверенные устройства. Включённая «Защита чатов от недоверенных устройств» (`requireChatProtectionFromUntrustedDevices`, D73) блокирует недоверенным устройствам чтение/отправку сообщений, имплицирует и блокирует в UI «Защиту истории чатов» и восстанавливает сохранённое значение при выключении.
+- Смена пароля (`PATCH /api/auth/me/password`) перешифровывает серверный backup на новый пароль (`rotateKeyBackupPassphrase`); при отказе/отсутствии backup показывается предупреждение.
+- Password reset без знания старого пароля оставляет старый ciphertext под старым паролем: история доступна только через recovery-фразу или доверенное устройство; иначе это потеря старой истории (D72, см. §Сценарии восстановления).
+- Прежняя D40 (случайная client-only passphrase, не равная паролю аккаунта) superseded для новых записей; исторические v1 backup не читаются (ADR-26).
 
 ### Recovery backup
 
@@ -261,7 +265,7 @@ Email сам по себе не должен расшифровывать ист
 
 В таблице разрешённых операций:
 
-**v2: backup passphrase — отдельный client-only фактор; account password не открывает password backup. Матрица ниже — v1 historical.**
+**v2 (D72): password backup открывается паролем аккаунта как backup passphrase; настройка подтверждения новых устройств по умолчанию выключена. Матрица ниже — v1 historical.**
 
 - `Да` — фактор обязателен;
 - `Нет` — фактор не используется в этом сценарии;
@@ -290,7 +294,7 @@ Email сам по себе не должен расшифровывать ист
 
 ## Матрица исходов по факторам
 
-Эта таблица описывает все 16 комбинаций четырёх факторов (v1 historical; v2: password backup открывается backup passphrase, не account password):
+Эта таблица описывает все 16 комбинаций четырёх факторов (v1 historical; v2: password-backed backup открывается паролем аккаунта, D72):
 
 - `Email доступен` — пользователь может получать security-коды на текущий email аккаунта;
 - `Пароль известен` — пользователь знает текущий пароль до reset;
@@ -330,13 +334,11 @@ Email сам по себе не должен расшифровывать ист
 ### Обычный вход на новом устройстве
 
 1. Пользователь вводит email/username и пароль.
-2. Auth выдаёт limited session до завершения security challenge.
-3. Web скачивает encrypted key backup из Messaging.
-4. Клиент локально выводит `backupKey` из backup passphrase (не account password); если passphrase недоступна — recovery phrase/trusted device.
-5. Клиент открывает E2E material доступных key epochs.
-6. Клиент создаёт device key; устройство становится доверенным только после открытия key backup и свежего email/security challenge.
-7. После challenge Auth повышает limited session до full session.
-8. История сообщений загружается и расшифровывается локально.
+2. Клиент локально выводит `backupKey` из пароля аккаунта (Argon2id, D72), скачивает encrypted key backup из Messaging и открывает E2E material доступных key epochs.
+3. Если `requireNewDeviceApproval` выключена (по умолчанию), устройство создаёт device key, публикует active bundle и сразу получает полный доступ — подтверждение со второго устройства не требуется.
+4. Если настройка включена, устройство остаётся `pending` и публикует active bundle только после подтверждения с доверенного устройства (active-устройство текущей primary v2 epoch). Пока устройство не доверено, при включённой «Защите чатов от недоверенных устройств» чтение/отправка сообщений отклоняются (`403`), а при «Защите истории чатов» — `key-backup`/`history-backup` (`403`). Если второго устройства нет, доступен только сброс через email с потерей старой истории.
+5. Если `backupKey` не открывает запись (например, backup остался под прежним паролем после reset), клиент предлагает recovery-фразу или доверенное устройство.
+6. Устройство становится доверенным после активной активации; история сообщений загружается и расшифровывается локально.
 
 Для пользователя это выглядит как обычный вход в мессенджер.
 
@@ -351,12 +353,10 @@ Limited session не должна разрешать отправку сообщ
 
 ### Смена пароля, когда старый пароль известен
 
-1. Клиент открывает encrypted key backup backup passphrase (не account password).
-2. Пользователь подтверждает смену пароля через email по шестизначному коду.
-3. Пользователь задаёт новый пароль; backup passphrase не меняется автоматически.
-4. Если passphrase ротируется, клиент перешифровывает E2E material доступных epochs под новую backup passphrase; иначе ciphertext остаётся.
-5. Сервер получает новый encrypted key backup только при ротации passphrase.
-6. История сохраняется.
+1. Пользователь подтверждает смену пароля и задаёт новый пароль (`PATCH /api/auth/me/password`).
+2. Клиент локально перешифровывает серверный key backup со старого пароля на новый (Argon2id, D72): `fscp.v2.rotateKeyBackupPassphrase` → `PUT .../key-backup` (bridge v12).
+3. Если backup отсутствует (`missing`) — ротация не нужна; если отклонена/ошибка — показывается предупреждение, что backup остался под старым паролем.
+4. История сохраняется.
 
 ### Единый password reset через email
 
@@ -366,22 +366,21 @@ Limited session не должна разрешать отправку сообщ
 2. Пользователь подтверждает владение email.
 3. Пользователь задаёт новый пароль.
 4. Auth восстанавливает доступ к аккаунту.
-5. Messaging временно переводит account-level E2E в **`locked`** (FSM), потому что новый пароль ещё не открывает сохранённый на сервере **ciphertext** старого `UserE2EKeyBackup` и старую key epoch.
+5. Messaging переводит account-level E2E в **`locked`** (FSM), отзывает все v2-устройства, завершает все сессии и удаляет approval-записи; устройство, с которого выполнен сброс (`deviceUuid` в `password/reset/complete`), запоминается trusted до создания следующей primary epoch (reset-маркер снимается при новой primary epoch). Значение `requireNewDeviceApproval` не меняется. Новый пароль не открывает сохранённый на сервере **ciphertext** старого `UserE2EKeyBackup`. Если настройка подтверждения новых устройств включена, а устройство недоверенное, остаётся только этот сброс через email с потерей старой истории; устройство сброса становится trusted по reset-маркеру.
 6. В том же мастере UI сразу предлагает восстановить историю сообщений одним из способов:
    - ввести recovery-фразу из 24 слов (v2; 12 — v1 historical);
    - подтвердить восстановление на уже доверенном устройстве.
 7. Если пользователь выбирает recovery:
    - клиент локально выводит `recoveryWrapKey`;
    - клиент локально расшифровывает ciphertext выбранного `UserE2ERecoveryBackup` и получает E2E material доступных epochs;
-   - клиент выводит `backupKey` из backup passphrase (не account password);
-   - клиент перешифровывает E2E material восстановленных epochs в новый `UserE2EKeyBackup` (новый ciphertext под backup passphrase).
+   - клиент перешифровывает E2E material восстановленных epochs в новый `UserE2EKeyBackup` под текущим паролем аккаунта (D72);
 8. Если пользователь выбирает доверенное устройство:
    - новый клиент создаёт pending-запрос на восстановление E2E-доступа;
    - сервер отправляет уведомление на уже доверенные устройства;
    - старое устройство показывает запрос: новый клиент, примерное место/время, fingerprint нового device key;
    - пользователь подтверждает запрос на старом устройстве;
    - старое устройство передаёт E2E root, conversation material и wrapped epoch account identity material новому устройству через E2E device-to-device envelope, зашифрованный на публичный ключ нового устройства и подписанный ключом доверенного устройства;
-   - новый клиент выводит `backupKey` из backup passphrase (не account password) и перешифровывает E2E material в новый `UserE2EKeyBackup`.
+   - новый клиент перешифровывает E2E material в новый `UserE2EKeyBackup` под текущим паролем аккаунта (D72).
 9. Если recovery или trusted-device подтверждение успешны, Messaging снимает **E2E locked**, история снова доступна.
 10. Если recovery потеряна и доверенных устройств нет, аккаунт остаётся восстановленным, но старая E2E-история остаётся locked:
     - клиент может предложить пользователю явно начать новую E2E-эпоху для новых сообщений;
@@ -441,6 +440,23 @@ Limited session не должна разрешать отправку сообщ
 Новое устройство не должно сразу становиться fully trusted только из-за JWT. Оно получает статус `pending`, пока не выполнит один из допустимых способов подтверждения.
 
 После подтверждения устройство начинает получать новые message envelopes.
+
+### Подтверждение новых устройств (D72, 2026-12-17)
+
+Настройка аккаунта `requireNewDeviceApproval` (Auth: `GET /api/auth/me/security`, `POST /api/auth/me/new-device-approval/begin|confirm`) по умолчанию **выключена**.
+
+- **Выключена:** новое устройство после ввода пароля аккаунта получает полный доступ и восстанавливает историю из серверного password-backed backup; подтверждение со второго устройства не требуется.
+- **Включена:** новое устройство остаётся `pending`, пока его не подтвердит доверенное устройство — active-устройство текущей primary v2 epoch (если primary epoch нет, устройство доверено; устройство, завершившее сброс через email, доверено до создания следующей primary epoch). Если второго устройства нет, остаётся только восстановление/сброс через email с потерей старой истории.
+- **Переключение настройки** доступно только с доверенного устройства и подтверждается шестизначным кодом на email аккаунта (`begin` → `confirm`); иначе `403`.
+- **Сброс пароля через email** (независимо от настройки): E2E locking по FSM, все v2-устройства отзываются, все сессии завершаются, approval-записи удаляются, устройство сброса (`deviceUuid` в `complete`) запоминается trusted до создания следующей primary epoch (reset-маркер удаляется при новой primary epoch); значение `requireNewDeviceApproval` не меняется. Старый encrypted backup остаётся на сервере, но новый пароль его не открывает: старая история доступна только через recovery-фразу или доверенное устройство.
+
+### Защита истории и чатов от недоверенных устройств (D73, 2026-12-18)
+
+- **«Защита истории чатов»** — `requireNewDeviceApproval` (default off). Включена: недоверенное устройство не получает `key-backup`/`history-backup` (включая шифрованный архив истории §10.5) до подтверждения с доверенного устройства; чаты при этом доступны.
+- **«Защита чатов от недоверенных устройств»** — `requireChatProtectionFromUntrustedDevices` (default off). Включена: недоверенное устройство не может читать и отправлять сообщения (все маршруты чатов/групп/вложений/legacy messaging → `403`; v2 send дополнительно проверяет `senderDeviceUuid` на сервере). Включение автоматически включает и блокирует в UI «Защиту истории чатов»; выключение возвращает ей сохранённое до включения значение.
+- **Доверенное устройство** — active-устройство текущей primary v2 epoch в `user_trusted_devices_v2` (существующие active-устройства засеяны; подтверждённое устройство становится trusted; устройство сброса пароля trusted по reset-маркеру до следующей primary epoch; нет primary epoch ⇒ trusted). Недоверенное устройство не может подтвердить доверенность другого устройства: approve/approve-consent/recover-key принимаются только с валидным per-request `X-Flora-Device-Proof` при включённой любой из защит, approve требует доверенный approving device, D2D recovery source — доверенный source.
+- **Per-request proof** (`fscp_v2.md` §3.4): закрытый JSON-заголовок `X-Flora-Device-Proof` с гибридной Ed25519+ML-DSA-65 подписью над `method`, точным `pathAndQuery`, timestamp (±300 с) и одноразовым 16-байтовым nonce; сервер проверяет подпись ключами зарегистрированного устройства текущей primary epoch и потребляет nonce в `user_device_request_nonces_v2`; повтор/чужая подпись/подмена пути или устройства → `403`. Без v2 primary epoch и при обеих выключенных настройках поведение прежнее.
+- **Локальный кэш ключа истории.** Клиент хранит только производный материал `historyKey` + `kdf` (никогда не пароль) в защищённом хранилище устройства: web — IndexedDB с non-extractable AES-GCM wrap-ключом (AAD = owner), mobile — SecureStore; кэш привязан к владельцу и установке и очищается при выходе/смене аккаунта. Он позволяет читать и пополнять историю после истечения in-memory пароля или перезагрузки без ослабления серверных гейтов: при включённой защите каждая загрузка/запись `history-backup` по-прежнему требует trusted-устройства и `X-Flora-Device-Proof`.
 
 ### Отзыв устройства
 
@@ -862,7 +878,7 @@ Production stack:
 | Random | WebCrypto secure random | Вся генерация ключей/nonce/word indexes только через CSPRNG |
 | Hash/fingerprint | SHA-256 / BLAKE2b | Только для fingerprint, не для password KDF |
 
-**FCS-2 (v2 target, [`ADR-21`](../adr/adr_21_crypto_suite_pq_migration.md) + [`ADR-26`](../adr/adr_26_fcs2_only_cutover.md)).** Гибрид `X25519 + ML-KEM-768` для key agreement, гибрид `Ed25519 + ML-DSA-65` для подписей, `XChaCha20-Poly1305` для media, 24-словная recovery, `SHA-512` safety number; password backup v2 использует client-only backup passphrase (D40), не account password. **FCS-2 — единственный suite после cutover; `FCS-1` retired.** v1 backup/media/история не читаются. Нормативная спека — [`fscp_v2.md`](fscp_v2.md). AES-GCM на wire и в media v2 не используется. 24-словная recovery и `XChaCha` media используют новые `backupFormatVersion`/`recoveryFormatVersion`/media descriptor `version`; новые записи — только v2. `UserDeviceKey` v2 — точные поля §3.2 [`fscp_v2.md`](fscp_v2.md): `identityDhPublicKeyBase64Url`, `signingEd25519PublicKeyBase64Url`, `signingMlDsa65PublicKeyBase64Url`, `signedPreKeyDhPublicKeyBase64Url`, `signedPreKeyMlKemPublicKeyBase64Url`, `oneTimePreKeys[]`, `previewKey`, `deviceSignature`, `accountIdentity`; backup v2 содержит PQ private keys. **Revision 7 (2026-11-27):** R20–R27 decided/applied — D31 направленные сессии, D32 initial epoch, D33 current recovery record, D34 SPK residual; R23–R26 patches; `FCS2-G0` was closed 2026-11-27 (D47) after revision 13 + final independent re-review and **re-opened by D53** (revision 14 changed normative bytes without independent review); **closed 2026-11-28** by the final independent FCS-2/security/architect panel review of revision 21 (M54–M56, M57–M58; 0 blockers / 0 majors) — code starts at `FCS2-2` ([`implementation_plan.md`](../plan/implementation_plan.md) §10A.4; [`fscp_v2_review.md`](../fscp_v2_review.md) §29). **Revision 9 (2026-11-27):** D36 epoch binding — envelope `keyEpochId` = текущая primary epoch отправителя, epoch получателя — в `recipientDeviceKeyId`; session key — `(conversationUuid, ownDeviceUuid, peerUserUuid, peerDeviceUuid, sessionId)`, обе epoch — в state/backup; safety number связывает обе identity-пары; D37 replay dedupe/freshness; D38 identity private keys — sealed vault/native secure storage на active-устройстве; D39 `previewKey` nullable (web — `null`). Нормативно — [`fscp_v2.md`](fscp_v2.md) §1/§3.1/§5/§9/§10.1.
+**FCS-2 (v2 target, [`ADR-21`](../adr/adr_21_crypto_suite_pq_migration.md) + [`ADR-26`](../adr/adr_26_fcs2_only_cutover.md)).** Гибрид `X25519 + ML-KEM-768` для key agreement, гибрид `Ed25519 + ML-DSA-65` для подписей, `XChaCha20-Poly1305` для media, 24-словная recovery, `SHA-512` safety number; password backup v2 использует пароль аккаунта как backup passphrase (D72; supersedes D40), Auth password hash не используется. **FCS-2 — единственный suite после cutover; `FCS-1` retired.** v1 backup/media/история не читаются. Нормативная спека — [`fscp_v2.md`](fscp_v2.md). AES-GCM на wire и в media v2 не используется. 24-словная recovery и `XChaCha` media используют новые `backupFormatVersion`/`recoveryFormatVersion`/media descriptor `version`; новые записи — только v2. `UserDeviceKey` v2 — точные поля §3.2 [`fscp_v2.md`](fscp_v2.md): `identityDhPublicKeyBase64Url`, `signingEd25519PublicKeyBase64Url`, `signingMlDsa65PublicKeyBase64Url`, `signedPreKeyDhPublicKeyBase64Url`, `signedPreKeyMlKemPublicKeyBase64Url`, `oneTimePreKeys[]`, `previewKey`, `deviceSignature`, `accountIdentity`; backup v2 содержит PQ private keys. **Revision 7 (2026-11-27):** R20–R27 decided/applied — D31 направленные сессии, D32 initial epoch, D33 current recovery record, D34 SPK residual; R23–R26 patches; `FCS2-G0` was closed 2026-11-27 (D47) after revision 13 + final independent re-review and **re-opened by D53** (revision 14 changed normative bytes without independent review); **closed 2026-11-28** by the final independent FCS-2/security/architect panel review of revision 21 (M54–M56, M57–M58; 0 blockers / 0 majors) — code starts at `FCS2-2` ([`implementation_plan.md`](../plan/implementation_plan.md) §10A.4; [`fscp_v2_review.md`](../fscp_v2_review.md) §29). **Revision 9 (2026-11-27):** D36 epoch binding — envelope `keyEpochId` = текущая primary epoch отправителя, epoch получателя — в `recipientDeviceKeyId`; session key — `(conversationUuid, ownDeviceUuid, peerUserUuid, peerDeviceUuid, sessionId)`, обе epoch — в state/backup; safety number связывает обе identity-пары; D37 replay dedupe/freshness; D38 identity private keys — sealed vault/native secure storage на active-устройстве; D39 `previewKey` nullable (web — `null`). Нормативно — [`fscp_v2.md`](fscp_v2.md) §1/§3.1/§5/§9/§10.1.
 
 Для протокола v1 fallback на AES-GCM запрещён. Если в будущем нужен AES-GCM режим, он должен быть отдельной версией протокола с отдельными test vectors, nonce rules и migration policy. `AES-256-GCM` допускается только как at-rest примитив web `ClientStateEnvelope` (WebCrypto non-extractable); на wire и для media v2 — `XChaCha20-Poly1305`.
 
@@ -1277,7 +1293,7 @@ API слой тонкий: проверяет авторизацию, freeze/ris
 - `PUT key-backup` при account state **`locked`** **всегда** отклоняется; при **`locked`** новый `UserE2EKeyBackup` допускается **только** в теле **`POST .../unlock-complete`** (FSM **`recovering`**, восстановление/merge) или в теле **`POST .../epochs`** (новая epoch по контракту Create epoch), но **не** отдельным `PUT`;
 - `PUT recovery-backup` запрещён при account state **`locked`**; при **`active_new_epoch`** разрешён `PUT recovery-backup`, если не `freeze` и не `pending_*` email change: только ротация/добавление записей для **текущей** recovery-политики (новая epoch / доступные epochs), без автоматического удаления legacy ciphertext (**v1 historical; v2 — только rotation current record, D33**);
 - `POST epochs` разрешён при account state **`locked`** (FSM) только после fresh account recovery, явного UX-confirmation и idempotency key; он создаёт новую epoch и не изменяет locked epochs;
-- `GET key-backup` требует fresh password login или trusted-device challenge, а не обычный JWT; после password reset сервер может по-прежнему отдавать **тот же** сохранённый ciphertext старого `UserE2EKeyBackup` (v2 — KDF под backup passphrase, не account password) — клиент без passphrase локально не откроет его до recovery/`unlock-complete` или до явного **`POST .../epochs`** с новым backup; это ожидаемо, а не «пустой ответ сервера»;
+- `GET key-backup` требует fresh password login или trusted-device challenge, а не обычный JWT; после password reset сервер может по-прежнему отдавать **тот же** сохранённый ciphertext старого `UserE2EKeyBackup` (v2 — password-backed backup: KDF под паролем аккаунта, D72); новый пароль не открывает старый ciphertext — клиент без него/без recovery-фразы или доверенного устройства локально не откроет его до recovery/`unlock-complete` или до явного **`POST .../epochs`** с новым backup; это ожидаемо, а не «пустой ответ сервера»;
 - `GET recovery-backup/{recoveryKeyId}` требует fresh recovery-flow session после email verify и risk-check;
 - `GET recovery-backup/*` разрешён только внутри recovery-flow, создаёт security event и не должен кэшироваться клиентом или CDN;
 - `GET recovery-backups` (только метаданные, без ciphertext) разрешён при обычной полной сессии для экрана настроек и выбора записи; не подменяет recovery-flow для выдачи ciphertext;
@@ -1628,7 +1644,7 @@ Web -> Messaging: GET recovery-backup/{recoveryKeyId} + recoveryUnlockToken
 Web -> Messaging: POST unlock-complete/challenge -> challengeId
 User -> Web: 24 recovery words (v2; 12 — v1 historical)
 Web: decrypt recovery backup locally
-Web: derive backupKey from backup passphrase (not account password); build new UserE2EKeyBackup with recoveredKeyEpochIds, updated epochSetHashBase64Url and monotonic epochSetRevision
+Web: derive backupKey from the current account password (D72 password-backed backup); build new UserE2EKeyBackup with recoveredKeyEpochIds, updated epochSetHashBase64Url and monotonic epochSetRevision
 Web: получить challengeId; собрать epochIdentityPublicKeys + epochUnlockSignatures по каждому recovered epoch
 Web -> Messaging: unlock-complete with challengeId, recoveredKeyEpochIds, epochIdentityPublicKeys, epochUnlockSignatures, new key backup, recoveryUnlockToken
 Messaging: set E2E active

@@ -341,6 +341,61 @@ export class FscpV2Handle {
         wasm.__wbg_fscpv2handle_free(ptr, 0);
     }
     /**
+     * Return the §3.2 active bundle with its full one-time pre-key pool as JSON.
+     *
+     * # Errors
+     *
+     * Throws the `Material`/`MissingDeviceMaterial` code.
+     * @returns {string}
+     */
+    active_device_bundle() {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ret = wasm.fscpv2handle_active_device_bundle(this.__wbg_ptr);
+            var ptr1 = ret[0];
+            var len1 = ret[1];
+            if (ret[3]) {
+                ptr1 = 0; len1 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
+     * Open and atomically apply one §10.4 D2D recovery envelope.
+     *
+     * # Errors
+     *
+     * Throws the `D2d`/`Malformed`/`MissingDeviceMaterial`/`Store` code.
+     * @param {string} request_json
+     * @returns {string}
+     */
+    apply_d2d_envelope(request_json) {
+        let deferred3_0;
+        let deferred3_1;
+        try {
+            const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ret = wasm.fscpv2handle_apply_d2d_envelope(this.__wbg_ptr, ptr0, len0);
+            var ptr2 = ret[0];
+            var len2 = ret[1];
+            if (ret[3]) {
+                ptr2 = 0; len2 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred3_0 = ptr2;
+            deferred3_1 = len2;
+            return getStringFromWasm0(ptr2, len2);
+        } finally {
+            wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+        }
+    }
+    /**
      * Build and sign one §3.4 device approve v2 record; returns its six-field JSON body.
      *
      * # Errors
@@ -578,6 +633,32 @@ export class FscpV2Handle {
         return ret;
     }
     /**
+     * Return the §3.2 pending bundle with its full one-time pre-key pool as JSON.
+     *
+     * # Errors
+     *
+     * Throws the `Material`/`MissingDeviceMaterial` code.
+     * @returns {string}
+     */
+    pending_device_bundle() {
+        let deferred2_0;
+        let deferred2_1;
+        try {
+            const ret = wasm.fscpv2handle_pending_device_bundle(this.__wbg_ptr);
+            var ptr1 = ret[0];
+            var len1 = ret[1];
+            if (ret[3]) {
+                ptr1 = 0; len1 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred2_0 = ptr1;
+            deferred2_1 = len1;
+            return getStringFromWasm0(ptr1, len1);
+        } finally {
+            wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+        }
+    }
+    /**
      * Seal the current state and write it at the next revision.
      *
      * # Errors
@@ -662,6 +743,29 @@ export class FscpV2Handle {
         return ret;
     }
     /**
+     * Restore the account key backup with the account password and apply
+     * every recovered epoch/session to the sealed store.
+     *
+     * `request_json` is `{ password, primaryKeyEpochId }`; the result is
+     * `{ primaryKeyEpochId, epochsApplied }`. The host transport must be
+     * configured first; the caller persists the store afterwards.
+     *
+     * # Errors
+     *
+     * Throws `Malformed` for a bad request, `Backup` for a missing,
+     * unreadable or mismatched backup, `MissingDeviceMaterial` when the
+     * store has no material for the primary epoch, and `Store` for a
+     * store failure.
+     * @param {string} request_json
+     * @returns {Promise<string>}
+     */
+    restore_key_backup(request_json) {
+        const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.fscpv2handle_restore_key_backup(this.__wbg_ptr, ptr0, len0);
+        return ret;
+    }
+    /**
      * Decide the retry for a persisted send; returns the closed retry-action JSON.
      *
      * `outcome` is one of `acked|transportFailure|recipientsIncomplete|messageUuidConflict|
@@ -685,6 +789,27 @@ export class FscpV2Handle {
         const ptr2 = passStringToWasm0(regenerated_message_uuid, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         const len2 = WASM_VECTOR_LEN;
         const ret = wasm.fscpv2handle_retry_pending_send(this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2);
+        return ret;
+    }
+    /**
+     * Re-seal the server key backup under a new passphrase.
+     *
+     * `request_json` is `{ oldPassword, newPassword, updatedAt }`; the
+     * result is `{ backupRevision: number | null }` (`null` when no backup
+     * exists). Calls `/api/messaging/e2e/key-backup` through the installed
+     * transport.
+     *
+     * # Errors
+     *
+     * Throws `Malformed` for a bad request, `Backup` for an unreadable
+     * record/transport refusal and `Store` for a store failure.
+     * @param {string} request_json
+     * @returns {Promise<string>}
+     */
+    rotate_key_backup_passphrase(request_json) {
+        const ptr0 = passStringToWasm0(request_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.fscpv2handle_rotate_key_backup_passphrase(this.__wbg_ptr, ptr0, len0);
         return ret;
     }
     /**
@@ -716,6 +841,41 @@ export class FscpV2Handle {
         const len0 = WASM_VECTOR_LEN;
         const ret = wasm.fscpv2handle_send_dm(this.__wbg_ptr, ptr0, len0);
         return ret;
+    }
+    /**
+     * Sign one canonical per-request device proof for the stored active device material.
+     *
+     * Returns `{ deviceUuid, timestampUnixSeconds, nonceBase64Url,
+     * ed25519SignatureBase64Url, mlDsa65SignatureBase64Url }` as JSON.
+     *
+     * # Errors
+     *
+     * Throws the `MissingDeviceMaterial`/`Material`/`Malformed` code.
+     * @param {string} method
+     * @param {string} path_and_query
+     * @returns {string}
+     */
+    sign_device_proof(method, path_and_query) {
+        let deferred4_0;
+        let deferred4_1;
+        try {
+            const ptr0 = passStringToWasm0(method, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len0 = WASM_VECTOR_LEN;
+            const ptr1 = passStringToWasm0(path_and_query, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            const len1 = WASM_VECTOR_LEN;
+            const ret = wasm.fscpv2handle_sign_device_proof(this.__wbg_ptr, ptr0, len0, ptr1, len1);
+            var ptr3 = ret[0];
+            var len3 = ret[1];
+            if (ret[3]) {
+                ptr3 = 0; len3 = 0;
+                throw takeFromExternrefTable0(ret[2]);
+            }
+            deferred4_0 = ptr3;
+            deferred4_1 = len3;
+            return getStringFromWasm0(ptr3, len3);
+        } finally {
+            wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+        }
     }
 }
 if (Symbol.dispose) FscpV2Handle.prototype[Symbol.dispose] = FscpV2Handle.prototype.free;
@@ -1676,6 +1836,26 @@ export function fscp_transport_set(callback) {
 }
 
 /**
+ * Remove the sealed `fscp.v2` envelope of `profileId` from the origin namespace.
+ *
+ * Used after the durable `open` for another owner failed: the namespace holds one envelope,
+ * cryptographically bound to its owner, so a foreign document is dropped before the current
+ * account opens an empty store (the v1 profile store resets on account switch the same way).
+ *
+ * # Errors
+ *
+ * Throws the `Store` code when IndexedDB is unavailable or the removal fails.
+ * @param {string} profile_id
+ * @returns {Promise<void>}
+ */
+export function fscp_v2_store_clear(profile_id) {
+    const ptr0 = passStringToWasm0(profile_id, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.fscp_v2_store_clear(ptr0, len0);
+    return ret;
+}
+
+/**
  * Build the shadow import plan from the driver's JSON and return it as JSON.
  *
  * Input is the same payload `applyShadowImport` takes; output is the planner's
@@ -2138,7 +2318,7 @@ function __wbg_get_imports() {
             return ret;
         },
         __wbindgen_cast_0000000000000002: function(arg0, arg1) {
-            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 440, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
+            // Cast intrinsic for `Closure(Closure { owned: true, function: Function { arguments: [Externref], shim_idx: 456, ret: Result(Unit), inner_ret: Some(Result(Unit)) }, mutable: true }) -> Externref`.
             const ret = makeMutClosure(arg0, arg1, wasm_bindgen_3f09ff2c0132503b___convert__closures_____invoke___wasm_bindgen_3f09ff2c0132503b___JsValue__core_7d5f0a2ba6a62c33___result__Result_____wasm_bindgen_3f09ff2c0132503b___JsError___true_);
             return ret;
         },

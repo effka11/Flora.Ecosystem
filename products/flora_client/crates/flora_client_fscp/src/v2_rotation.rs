@@ -41,11 +41,10 @@ use std::future::Future;
 use flora_client::TransportError;
 use fscp_client::v2::{
     BackupSealError, BackupSealInputV2, BackupSealParamsV2, EpochRotationErrorV2,
-    EpochRotationRejectV2, EpochRotationResetV2, EpochRotationSignerV2,
-    FSCP_V2_ROTATION_BACKUP_REVISION, FSCP_V2_ROTATION_EPOCH_SET_REVISION, RotationBackupInputV2,
-    RotationDevicePublicKeysV2, RotationPlanV2, build_rotation_backup_plaintext_v2,
-    build_rotation_device_bundle_v2, build_rotation_request_v2, rotation_reset_plan_v2,
-    seal_backup_v2,
+    EpochRotationRejectV2, EpochRotationSignerV2, FSCP_V2_ROTATION_BACKUP_REVISION,
+    FSCP_V2_ROTATION_EPOCH_SET_REVISION, RotationBackupInputV2, RotationDevicePublicKeysV2,
+    RotationPlanV2, build_rotation_backup_plaintext_v2, build_rotation_device_bundle_v2,
+    build_rotation_request_v2, rotation_reset_plan_v2, seal_backup_v2,
 };
 use fscp_crypto::v2::RootKey;
 use serde_json::Value;
@@ -56,7 +55,7 @@ use zeroize::Zeroizing;
 // [`FscpV2PendingRotationV2`] (the vault port returns it by value); re-exported
 // so adapters reach the kernel through this orchestration crate instead of
 // adding a direct `fscp-client` edge (`next_architecture.md` §8.1).
-pub use fscp_client::v2::BackupAccountIdentityKeysV2;
+pub use fscp_client::v2::{BackupAccountIdentityKeysV2, EpochRotationResetV2};
 
 use crate::keys::normalize_owner;
 use crate::v2::{FscpV2StoredDeviceRecord, FscpV2StoredDeviceStatus};

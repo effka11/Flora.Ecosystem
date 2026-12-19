@@ -14,15 +14,19 @@
 
 import type {
   FscpV2ApplyD2dEnvelopeRequest,
+  FscpV2BackupOutcomeDto,
   FscpV2D2dAppliedDto,
   FscpV2DeviceApprovalDto,
   FscpV2DeviceBundlesDto,
+  FscpV2DeviceProofDto,
   FscpV2DeviceRefDto,
   FscpV2MaterialEnsureRequest,
   FscpV2MaterialStateDto,
   FscpV2ReceiveDmRequest,
   FscpV2ReceiveIdentityVerdict,
   FscpV2ReceivedDto,
+  FscpV2RestoreKeyBackupRequest,
+  FscpV2RotateKeyBackupPassphraseRequest,
   FscpV2SafetyIdentityDto,
   FscpV2SafetyNumberDto,
   FscpV2SafetyNumberRequest,
@@ -31,6 +35,7 @@ import type {
   FscpV2SendRetryRequest,
   FscpV2SendRecipientDto,
   FscpV2SignDeviceApprovalRequest,
+  FscpV2SignDeviceProofRequest,
 } from "./bridge";
 import type { FscpV2Commands } from "./v2";
 
@@ -118,7 +123,12 @@ export type FscpV2Host = {
   safetyNumber(request: FscpV2SafetyNumberRequest): Promise<FscpV2SafetyNumberDto>;
   sendRetry(request: FscpV2SendRetryRequest): Promise<FscpV2SendRetryDto>;
   signDeviceApproval(request: FscpV2SignDeviceApprovalRequest): Promise<FscpV2DeviceApprovalDto>;
+  signDeviceProof(request: FscpV2SignDeviceProofRequest): Promise<FscpV2DeviceProofDto>;
   applyD2dEnvelope(request: FscpV2ApplyD2dEnvelopeRequest): Promise<FscpV2D2dAppliedDto>;
+  restoreKeyBackup(request: FscpV2RestoreKeyBackupRequest): Promise<FscpV2BackupOutcomeDto>;
+  rotateKeyBackupPassphrase(
+    request: FscpV2RotateKeyBackupPassphraseRequest,
+  ): Promise<FscpV2BackupOutcomeDto>;
   forgetSessions(ownerUserUuid?: string): void;
 };
 
@@ -428,6 +438,21 @@ export function createFscpV2Host(commands: FscpV2Commands): FscpV2Host {
     return commands.signDeviceApproval(request);
   };
 
+  const signDeviceProof = async (
+    request: FscpV2SignDeviceProofRequest,
+  ): Promise<FscpV2DeviceProofDto> => {
+    if (typeof request.ownerUserUuid !== "string" || request.ownerUserUuid.trim().length === 0) {
+      throw malformed("signDeviceProof requires a non-empty ownerUserUuid");
+    }
+    if (typeof request.method !== "string" || request.method.trim().length === 0) {
+      throw malformed("signDeviceProof requires a non-empty method");
+    }
+    if (typeof request.pathAndQuery !== "string" || request.pathAndQuery.length === 0) {
+      throw malformed("signDeviceProof requires a non-empty pathAndQuery");
+    }
+    return commands.signDeviceProof(request);
+  };
+
   const applyD2dEnvelope = async (
     request: FscpV2ApplyD2dEnvelopeRequest,
   ): Promise<FscpV2D2dAppliedDto> => {
@@ -435,6 +460,24 @@ export function createFscpV2Host(commands: FscpV2Commands): FscpV2Host {
       throw malformed("applyD2dEnvelope requires a non-empty ownerUserUuid");
     }
     return commands.applyD2dEnvelope(request);
+  };
+
+  const restoreKeyBackup = async (
+    request: FscpV2RestoreKeyBackupRequest,
+  ): Promise<FscpV2BackupOutcomeDto> => {
+    if (typeof request.ownerUserUuid !== "string" || request.ownerUserUuid.trim().length === 0) {
+      throw malformed("restoreKeyBackup requires a non-empty ownerUserUuid");
+    }
+    return commands.restoreKeyBackup(request);
+  };
+
+  const rotateKeyBackupPassphrase = async (
+    request: FscpV2RotateKeyBackupPassphraseRequest,
+  ): Promise<FscpV2BackupOutcomeDto> => {
+    if (typeof request.ownerUserUuid !== "string" || request.ownerUserUuid.trim().length === 0) {
+      throw malformed("rotateKeyBackupPassphrase requires a non-empty ownerUserUuid");
+    }
+    return commands.rotateKeyBackupPassphrase(request);
   };
 
   const forgetSessions = (ownerUserUuid?: string): void => {
@@ -463,7 +506,10 @@ export function createFscpV2Host(commands: FscpV2Commands): FscpV2Host {
     safetyNumber: (request) => commands.safetyNumber(request),
     sendRetry: (request) => commands.sendRetry(request),
     signDeviceApproval,
+    signDeviceProof,
     applyD2dEnvelope,
+    restoreKeyBackup,
+    rotateKeyBackupPassphrase,
     forgetSessions,
   };
 }

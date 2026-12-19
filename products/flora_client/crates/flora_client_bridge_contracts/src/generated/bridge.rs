@@ -726,14 +726,29 @@ impl ::std::convert::TryFrom<::std::string::String> for BridgeTransportOutcome {
         value.parse()
     }
 }
-///Payload of the transport.request event: the core asks the host to perform one server call. body is the JSON text of the request body (null for GET); subject is the normalized owner uuid for userAgreementKey and null for own-account operations. The host attaches credentials; no token ever enters this payload.
+///Payload of the transport.request event: the core asks the host to perform one server call. body is the JSON text of the request body (null for GET); subject is the normalized owner uuid for userAgreementKey and null for own-account operations. method, pathAndQuery and deviceProof are non-null when the core orchestrates a device-proof route (bootstrap and key-backup): the host sends exactly that method and pathAndQuery and attaches deviceProof as the X-Flora-Device-Proof header. The host attaches credentials; no token ever enters this payload.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct BridgeTransportRequestDto {
     ///JSON text the host sends as the request body; null for GET operations.
     #[serde(deserialize_with = "::std::option::Option::deserialize")]
     pub body: ::std::option::Option<BridgeTransportRequestDtoBody>,
+    ///Serialized closed JSON object of the X-Flora-Device-Proof header; null when the call carries no proof.
+    #[serde(
+        rename = "deviceProof",
+        deserialize_with = "::std::option::Option::deserialize"
+    )]
+    pub device_proof: ::std::option::Option<::std::string::String>,
+    ///Uppercase HTTP method covered by the device proof; null when the call carries no proof.
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub method: ::std::option::Option<::std::string::String>,
     pub operation: BridgeTransportOperation,
+    ///Exact relative path and query covered by the device proof and to be sent on the wire; null when the call carries no proof.
+    #[serde(
+        rename = "pathAndQuery",
+        deserialize_with = "::std::option::Option::deserialize"
+    )]
+    pub path_and_query: ::std::option::Option<::std::string::String>,
     ///Owner uuid for userAgreementKey; null for own-account operations.
     #[serde(deserialize_with = "::std::option::Option::deserialize")]
     pub subject: ::std::option::Option<BridgeTransportRequestDtoSubject>,
@@ -1705,6 +1720,176 @@ pub struct FscpV2ApplyD2dEnvelopeRequest {
     #[serde(rename = "sourceDeviceUuid")]
     pub source_device_uuid: ::std::string::String,
 }
+///Closed refusal vocabulary of a rejected key-backup restore or rotation.
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum FscpV2BackupOutcomeCode {
+    #[serde(rename = "unreadable")]
+    Unreadable,
+    #[serde(rename = "revisionBelowWatermark")]
+    RevisionBelowWatermark,
+    #[serde(rename = "revisionBelowPin")]
+    RevisionBelowPin,
+    #[serde(rename = "epochMismatch")]
+    EpochMismatch,
+    #[serde(rename = "revisionConflict")]
+    RevisionConflict,
+    #[serde(rename = "malformed")]
+    Malformed,
+    #[serde(rename = "deviceMaterial")]
+    DeviceMaterial,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+impl ::std::fmt::Display for FscpV2BackupOutcomeCode {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Unreadable => f.write_str("unreadable"),
+            Self::RevisionBelowWatermark => f.write_str("revisionBelowWatermark"),
+            Self::RevisionBelowPin => f.write_str("revisionBelowPin"),
+            Self::EpochMismatch => f.write_str("epochMismatch"),
+            Self::RevisionConflict => f.write_str("revisionConflict"),
+            Self::Malformed => f.write_str("malformed"),
+            Self::DeviceMaterial => f.write_str("deviceMaterial"),
+            Self::Unknown => f.write_str("unknown"),
+        }
+    }
+}
+impl ::std::str::FromStr for FscpV2BackupOutcomeCode {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "unreadable" => Ok(Self::Unreadable),
+            "revisionBelowWatermark" => Ok(Self::RevisionBelowWatermark),
+            "revisionBelowPin" => Ok(Self::RevisionBelowPin),
+            "epochMismatch" => Ok(Self::EpochMismatch),
+            "revisionConflict" => Ok(Self::RevisionConflict),
+            "malformed" => Ok(Self::Malformed),
+            "deviceMaterial" => Ok(Self::DeviceMaterial),
+            "unknown" => Ok(Self::Unknown),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for FscpV2BackupOutcomeCode {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for FscpV2BackupOutcomeCode {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+///Payload of the fscp.v2.backupOutcome event, correlated with the fscp.v2.restoreKeyBackup or fscp.v2.rotateKeyBackupPassphrase request_id: restored carries epochsApplied, rotated carries backupRevision, missing carries neither, rejected carries a closed refusal code. No password, key or backup plaintext ever crosses the bridge.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FscpV2BackupOutcomeDto {
+    ///New backupRevision written by a rotation; null otherwise.
+    #[serde(
+        rename = "backupRevision",
+        deserialize_with = "::std::option::Option::deserialize"
+    )]
+    pub backup_revision: ::std::option::Option<u64>,
+    ///Closed refusal code for a rejected outcome; null otherwise.
+    #[serde(deserialize_with = "::std::option::Option::deserialize")]
+    pub code: ::std::option::Option<FscpV2BackupOutcomeCode>,
+    ///Number of recovered epochs applied by a restore; null otherwise.
+    #[serde(
+        rename = "epochsApplied",
+        deserialize_with = "::std::option::Option::deserialize"
+    )]
+    pub epochs_applied: ::std::option::Option<u64>,
+    ///Account owner the outcome belongs to.
+    #[serde(rename = "ownerUserUuid")]
+    pub owner_user_uuid: ::std::string::String,
+    ///request_id of the restore or rotate command.
+    #[serde(rename = "requestId")]
+    pub request_id: u64,
+    ///Closed outcome status.
+    pub status: FscpV2BackupOutcomeStatus,
+}
+///Outcome of a password-based key-backup restore or passphrase rotation.
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum FscpV2BackupOutcomeStatus {
+    #[serde(rename = "restored")]
+    Restored,
+    #[serde(rename = "rotated")]
+    Rotated,
+    #[serde(rename = "missing")]
+    Missing,
+    #[serde(rename = "rejected")]
+    Rejected,
+}
+impl ::std::fmt::Display for FscpV2BackupOutcomeStatus {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Restored => f.write_str("restored"),
+            Self::Rotated => f.write_str("rotated"),
+            Self::Missing => f.write_str("missing"),
+            Self::Rejected => f.write_str("rejected"),
+        }
+    }
+}
+impl ::std::str::FromStr for FscpV2BackupOutcomeStatus {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "restored" => Ok(Self::Restored),
+            "rotated" => Ok(Self::Rotated),
+            "missing" => Ok(Self::Missing),
+            "rejected" => Ok(Self::Rejected),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for FscpV2BackupOutcomeStatus {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for FscpV2BackupOutcomeStatus {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
 ///Payload of the fscp.v2.bootstrapEpoch command: the owner and genesis device ids of the first v2 primary epoch. The core generates the root key, backup salt/nonce and the client-only backup passphrase internally; no passphrase, token or private key field may cross the bridge.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
@@ -1739,6 +1924,112 @@ pub struct FscpV2BootstrapEpochRequest {
     ///Explicit UI confirmation id of the data-loss message.
     #[serde(rename = "uxConfirmationId")]
     pub ux_confirmation_id: ::std::string::String,
+}
+///Payload of the fscp.v2.bootstrapEpochWithPassword command: the public genesis ids, the account FSM state and the user's own account password, which seals the first-epoch backup (D72/D40 amendment). accountPassword is input to the core only and never returned, logged or stored; no private key may cross the bridge.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FscpV2BootstrapEpochWithPasswordRequest {
+    ///User's own account password used as the backup passphrase; never logged or returned.
+    #[serde(rename = "accountPassword")]
+    pub account_password: ::std::string::String,
+    ///Fresh account-recovery session UUID for locked/activeNewEpoch; null for notInitialized.
+    #[serde(
+        rename = "accountRecoverySessionId",
+        deserialize_with = "::std::option::Option::deserialize"
+    )]
+    pub account_recovery_session_id: ::std::option::Option<::std::string::String>,
+    ///Account FSM state the bootstrap drives.
+    #[serde(rename = "accountState")]
+    pub account_state: FscpV2BootstrapFlowState,
+    ///backupKeyId of the first-epoch backup record.
+    #[serde(rename = "backupKeyId")]
+    pub backup_key_id: ::std::string::String,
+    ///createdAt of the new backup record (ISO-8601 UTC).
+    #[serde(rename = "createdAt")]
+    pub created_at: ::std::string::String,
+    ///Genesis device of the new epoch.
+    #[serde(rename = "deviceUuid")]
+    pub device_uuid: ::std::string::String,
+    ///Caller-generated idempotency key; retries reuse it.
+    #[serde(rename = "idempotencyKey")]
+    pub idempotency_key: ::std::string::String,
+    ///New primary v2 epoch to create.
+    #[serde(rename = "newKeyEpochId")]
+    pub new_key_epoch_id: ::std::string::String,
+    ///Signed one-time pre-key ids of the genesis device (0..=48, unique, distinct from the signed pre-key).
+    #[serde(rename = "oneTimePreKeyIds")]
+    pub one_time_pre_key_ids: ::std::vec::Vec<::std::string::String>,
+    ///Account owner; normalized inside the core.
+    #[serde(rename = "ownerUserUuid")]
+    pub owner_user_uuid: ::std::string::String,
+    ///Signed pre-key id of the genesis device.
+    #[serde(rename = "signedPreKeyId")]
+    pub signed_pre_key_id: ::std::string::String,
+    ///updatedAt of this write (ISO-8601 UTC).
+    #[serde(rename = "updatedAt")]
+    pub updated_at: ::std::string::String,
+    ///Explicit UI confirmation id of the data-loss message.
+    #[serde(rename = "uxConfirmationId")]
+    pub ux_confirmation_id: ::std::string::String,
+}
+///Account state the password-bound bootstrap drives (mirror of the kernel FscpV2BootstrapAccountStateV2 subset that needs no bridge step-up token): new account, locked recovery and active-new-epoch recovery.
+#[derive(
+    ::serde::Deserialize,
+    ::serde::Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    Ord,
+    PartialEq,
+    PartialOrd
+)]
+pub enum FscpV2BootstrapFlowState {
+    #[serde(rename = "notInitialized")]
+    NotInitialized,
+    #[serde(rename = "locked")]
+    Locked,
+    #[serde(rename = "activeNewEpoch")]
+    ActiveNewEpoch,
+}
+impl ::std::fmt::Display for FscpV2BootstrapFlowState {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::NotInitialized => f.write_str("notInitialized"),
+            Self::Locked => f.write_str("locked"),
+            Self::ActiveNewEpoch => f.write_str("activeNewEpoch"),
+        }
+    }
+}
+impl ::std::str::FromStr for FscpV2BootstrapFlowState {
+    type Err = self::error::ConversionError;
+    fn from_str(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "notInitialized" => Ok(Self::NotInitialized),
+            "locked" => Ok(Self::Locked),
+            "activeNewEpoch" => Ok(Self::ActiveNewEpoch),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+impl ::std::convert::TryFrom<&str> for FscpV2BootstrapFlowState {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: &str,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for FscpV2BootstrapFlowState {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
 }
 ///Closed refusal vocabulary of the epoch bootstrap (fscp_v2.md 16), mapped from the kernel EpochRotationRejectV2: an unknown server code is reported as unknown.
 #[derive(
@@ -1819,7 +2110,7 @@ impl ::std::convert::TryFrom<::std::string::String> for FscpV2BootstrapOutcomeCo
         value.parse()
     }
 }
-///Payload of the fscp.v2.bootstrapOutcome event, correlated with the fscp.v2.bootstrapEpoch request_id: bootstrapped means newKeyEpochId is present and code is null; rejected means code is present and newKeyEpochId is null. No passphrase, key or backup plaintext ever crosses the bridge.
+///Payload of the fscp.v2.bootstrapOutcome event, correlated with the fscp.v2.bootstrapEpoch or fscp.v2.bootstrapEpochWithPassword request_id: bootstrapped means newKeyEpochId is present and code is null; rejected means code is present and newKeyEpochId is null. No passphrase, key or backup plaintext ever crosses the bridge.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct FscpV2BootstrapOutcomeDto {
@@ -1992,6 +2283,29 @@ pub struct FscpV2DeviceBundlesRequest {
     ///Owner account id; normalized inside the core.
     #[serde(rename = "ownerUserUuid")]
     pub owner_user_uuid: ::std::string::String,
+}
+///Payload of the fscp.v2.deviceProof event, correlated with the fscp.v2.signDeviceProof request_id: the signing device, the signed timestamp and nonce, and both signature halves over the exact device-request-proof preimage. Private key material never crosses the bridge.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FscpV2DeviceProofDto {
+    ///Device whose stored signing keys produced both halves.
+    #[serde(rename = "deviceUuid")]
+    pub device_uuid: ::std::string::String,
+    ///Ed25519 half of the proof signature (base64url).
+    #[serde(rename = "ed25519SignatureBase64Url")]
+    pub ed25519_signature_base64_url: ::std::string::String,
+    ///ML-DSA-65 half of the proof signature (base64url).
+    #[serde(rename = "mlDsa65SignatureBase64Url")]
+    pub ml_dsa65_signature_base64_url: ::std::string::String,
+    ///Base64url (no padding) of the 16-byte proof nonce.
+    #[serde(rename = "nonceBase64Url")]
+    pub nonce_base64_url: ::std::string::String,
+    ///request_id of the fscp.v2.signDeviceProof command.
+    #[serde(rename = "requestId")]
+    pub request_id: u64,
+    ///UTC Unix seconds covered by the proof.
+    #[serde(rename = "timestampUnixSeconds")]
+    pub timestamp_unix_seconds: i64,
 }
 ///One device as the recipient policy (fscp_v2.md 7.8) sees it: owner, device and the deviceKeyId of that device in its own epoch.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
@@ -2336,6 +2650,36 @@ pub struct FscpV2ReceivedDto {
         deserialize_with = "::std::option::Option::deserialize"
     )]
     pub sender_identity: ::std::option::Option<FscpV2SafetyIdentityDto>,
+}
+///Payload of the fscp.v2.restoreKeyBackup command: the owner, the current primary epoch and the user's own account password that opens the server key backup. The password is input to the core only; no private key or backup plaintext crosses the bridge.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FscpV2RestoreKeyBackupRequest {
+    ///Account owner; normalized inside the core.
+    #[serde(rename = "ownerUserUuid")]
+    pub owner_user_uuid: ::std::string::String,
+    ///User's own account password that opens the stored key backup; never logged or returned.
+    pub password: ::std::string::String,
+    ///Current primary v2 epoch the backup must belong to.
+    #[serde(rename = "primaryKeyEpochId")]
+    pub primary_key_epoch_id: ::std::string::String,
+}
+///Payload of the fscp.v2.rotateKeyBackupPassphrase command: re-seal the stored key backup from the old account password to the new one after a password change. Both passwords are user input to the core only and never leave it in logs or results.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FscpV2RotateKeyBackupPassphraseRequest {
+    ///New account password the backup is re-sealed under.
+    #[serde(rename = "newPassword")]
+    pub new_password: ::std::string::String,
+    ///Current account password that opens the stored backup.
+    #[serde(rename = "oldPassword")]
+    pub old_password: ::std::string::String,
+    ///Account owner; normalized inside the core.
+    #[serde(rename = "ownerUserUuid")]
+    pub owner_user_uuid: ::std::string::String,
+    ///updatedAt of the re-sealed backup record (ISO-8601 UTC).
+    #[serde(rename = "updatedAt")]
+    pub updated_at: ::std::string::String,
 }
 ///Public identity of one endpoint of a 1:1 conversation for the safety-number v2 derivation (fscp_v2.md 9): the user, the key epoch used in this conversation and both account-identity public keys. Private key material never crosses the bridge.
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
@@ -2857,6 +3201,19 @@ pub struct FscpV2SignDeviceApprovalRequest {
     ///Account the new device is enrolled into.
     #[serde(rename = "ownerUserUuid")]
     pub owner_user_uuid: ::std::string::String,
+}
+///Payload of the fscp.v2.signDeviceProof command: sign one canonical per-request device proof (fscp_v2.md 3.4) with the stored active device signing keys. The host supplies the uppercase HTTP method and the exact pathAndQuery; the core generates its own timestamp and fresh nonce, and private keys never cross the bridge.
+#[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct FscpV2SignDeviceProofRequest {
+    ///Uppercase HTTP method bound into the proof preimage.
+    pub method: ::std::string::String,
+    ///Account owner whose stored device material signs the proof.
+    #[serde(rename = "ownerUserUuid")]
+    pub owner_user_uuid: ::std::string::String,
+    ///Exact request path and query string as sent on the wire.
+    #[serde(rename = "pathAndQuery")]
+    pub path_and_query: ::std::string::String,
 }
 ///Registry lifecycle of a device in one key epoch (mirror of the kernel FscpV2StoredDeviceStatus, fscp_v2.md 10.4): pending awaits approval, active is approved, revoked is closed; any other literal is refused.
 #[derive(

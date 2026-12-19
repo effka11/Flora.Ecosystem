@@ -55,6 +55,13 @@ use fscp_client::v2::{
     device_key_id_v2, encode_base64url_v2,
 };
 use fscp_core::v2::bundle::DEVICE_KEY_BUNDLE_DOMAIN;
+use fscp_core::v2::device_proof::{
+    DEVICE_REQUEST_PROOF_NONCE_BYTES_V2, DeviceRequestProofFieldsV2,
+    device_request_proof_preimage_v2,
+};
+
+/// Length of the random nonce carried by one device request proof.
+pub const DEVICE_REQUEST_PROOF_NONCE_BYTES: usize = DEVICE_REQUEST_PROOF_NONCE_BYTES_V2;
 use fscp_core::v2::{SenderSignatureV2, SenderSigningPublicKeyV2};
 use fscp_crypto::ed25519::{
     ED25519_PUBLIC_KEY_BYTES, ED25519_SECRET_KEY_BYTES, ED25519_SEED_BYTES,
@@ -1099,6 +1106,55 @@ impl DeviceApproveSignerV2 for FscpV2DeviceMaterialV2 {
             preimage.as_bytes(),
         )?;
         Ok(DeviceApproveHalvesV2 {
+            ed25519_base64_url: halves.ed25519_base64_url,
+            ml_dsa65_base64_url: halves.ml_dsa65_base64_url,
+        })
+    }
+}
+
+/// Both signature halves of one device request proof.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceRequestProofHalvesV2 {
+    /// Ed25519 half (base64url).
+    pub ed25519_base64_url: String,
+    /// ML-DSA-65 half (base64url).
+    pub ml_dsa65_base64_url: String,
+}
+
+impl FscpV2DeviceMaterialV2 {
+    /// Sign the canonical per-request device proof with this device's signing keys.
+    ///
+    /// `nonce` must be exactly 16 random bytes; they are encoded canonically for the
+    /// preimage. The returned halves leave the module; private keys never do.
+    ///
+    /// # Errors
+    ///
+    /// Returns a malformed-field error when `method`, `pathAndQuery`, `timestamp` or the
+    /// nonce do not satisfy the preimage contract, or the ML-DSA-65 signing failure.
+    pub fn sign_device_request_proof(
+        &self,
+        method: &str,
+        path_and_query: &str,
+        timestamp_unix_seconds: i64,
+        nonce: &[u8],
+    ) -> Result<DeviceRequestProofHalvesV2, String> {
+        let nonce: [u8; DEVICE_REQUEST_PROOF_NONCE_BYTES_V2] = nonce
+            .try_into()
+            .map_err(|_| "FCS-2 device request proof: nonce must be 16 bytes".to_owned())?;
+        let nonce_base64_url = encode_base64url_v2(&nonce);
+        let preimage = device_request_proof_preimage_v2(&DeviceRequestProofFieldsV2 {
+            method,
+            path_and_query,
+            timestamp_unix_seconds,
+            nonce_base64_url: &nonce_base64_url,
+        })
+        .map_err(|error| error.to_string())?;
+        let halves = signature_halves(
+            &self.signing_ed25519,
+            &self.signing_ml_dsa,
+            preimage.as_bytes(),
+        )?;
+        Ok(DeviceRequestProofHalvesV2 {
             ed25519_base64_url: halves.ed25519_base64_url,
             ml_dsa65_base64_url: halves.ml_dsa65_base64_url,
         })

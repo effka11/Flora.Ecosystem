@@ -11,38 +11,44 @@
 //! stay in the core: the received event carries the plaintext of an inbound DM only, because that
 //! is the outcome the UI has to render.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use flora_client_bridge_contracts::generated::FscpV2SafetyNumberDtoSafetyNumber;
 use flora_client_bridge_contracts::{
-    FscpV2ApplyD2dEnvelopeRequest, FscpV2BootstrapEpochRequest, FscpV2BootstrapOutcomeCode,
+    FscpV2ApplyD2dEnvelopeRequest, FscpV2BackupOutcomeCode, FscpV2BackupOutcomeDto,
+    FscpV2BackupOutcomeStatus, FscpV2BootstrapEpochRequest,
+    FscpV2BootstrapEpochWithPasswordRequest, FscpV2BootstrapFlowState, FscpV2BootstrapOutcomeCode,
     FscpV2BootstrapOutcomeDto, FscpV2BootstrapStatus, FscpV2D2dAppliedDto,
     FscpV2D2dEnvelopeBuiltDto, FscpV2D2dEnvelopeBuiltDtoRecoveryRequestId,
     FscpV2D2dTargetPreparedDto, FscpV2D2dTargetPreparedDtoDeviceKeyId,
     FscpV2D2dTargetPreparedDtoDeviceUuid, FscpV2D2dTargetPreparedDtoFingerprintHex,
     FscpV2DeviceApprovalDto, FscpV2DeviceApproverStatus, FscpV2DeviceBundlesDto,
-    FscpV2DeviceBundlesRequest, FscpV2DeviceRefDto, FscpV2EstablishInboundRequest,
-    FscpV2EstablishOutboundRequest, FscpV2HandshakeDto, FscpV2IdentityBindingVerdict,
-    FscpV2MaterialEnsureRequest, FscpV2MaterialStateDto, FscpV2PrepareD2dTargetRequest,
-    FscpV2ReceiveDmRequest, FscpV2ReceiveOutcome, FscpV2ReceivedDto, FscpV2SafetyIdentityDto,
+    FscpV2DeviceBundlesRequest, FscpV2DeviceProofDto, FscpV2DeviceRefDto,
+    FscpV2EstablishInboundRequest, FscpV2EstablishOutboundRequest, FscpV2HandshakeDto,
+    FscpV2IdentityBindingVerdict, FscpV2MaterialEnsureRequest, FscpV2MaterialStateDto,
+    FscpV2PrepareD2dTargetRequest, FscpV2ReceiveDmRequest, FscpV2ReceiveOutcome, FscpV2ReceivedDto,
+    FscpV2RestoreKeyBackupRequest, FscpV2RotateKeyBackupPassphraseRequest, FscpV2SafetyIdentityDto,
     FscpV2SafetyNumberDto, FscpV2SafetyNumberRequest, FscpV2SendAttemptOutcome,
     FscpV2SendD2dRecoveryRequest, FscpV2SendDmRequest, FscpV2SendRecipientDto,
     FscpV2SendRetryAction, FscpV2SendRetryDto, FscpV2SendRetryRequest, FscpV2SenderDeviceStatus,
-    FscpV2SentDto, FscpV2SessionDto, FscpV2SignDeviceApprovalRequest,
+    FscpV2SentDto, FscpV2SessionDto, FscpV2SignDeviceApprovalRequest, FscpV2SignDeviceProofRequest,
     FscpV2StoredDeviceStatus as BridgeStoredDeviceStatus,
 };
 use flora_client_native::{
-    AccountIdentityPublicV2, EpochRotationRejectV2, FscpV2DeviceMaterialSpecV2,
-    FscpV2ReceiveOutcomeV2, FscpV2StoredDeviceStatus as NativeStoredDeviceStatus, HandshakeInputV2,
-    IdentityBindingVerdictV2, NativeV2BootstrapOutcome, NativeV2BootstrapRequest,
+    AccountIdentityPublicV2, EpochRotationRejectV2, FscpV2BootstrapAccountStateV2,
+    FscpV2DeviceMaterialSpecV2, FscpV2ReceiveOutcomeV2,
+    FscpV2StoredDeviceStatus as NativeStoredDeviceStatus, HandshakeInputV2,
+    IdentityBindingVerdictV2, NativeV2BackupRefusal, NativeV2BackupRestoreOutcome,
+    NativeV2BackupRotateOutcome, NativeV2BootstrapOutcome, NativeV2BootstrapRequest,
     NativeV2D2dPreparedTarget, NativeV2D2dRecoveryEnvelope, NativeV2D2dSendRequest,
     NativeV2D2dTargetRequest, NativeV2DeviceRef, NativeV2Handshake, NativeV2InboundSessionRequest,
     NativeV2ReceiveDmRequest, NativeV2ReceiveDmV2, NativeV2SafetyIdentity,
     NativeV2SendAttemptOutcome, NativeV2SendDmRequest, NativeV2SendRecipient,
     NativeV2SendRetryAction, NativeV2SenderDeviceStatus, NativeV2SessionError,
     NativeV2SignDeviceApproval, NativeV2Stores, bootstrap_epoch_v2_native, encode_base64url_v2,
-    prepare_d2d_target_v2_native, safety_number_v2_hex,
+    prepare_d2d_target_v2_native, restore_key_backup_v2_native,
+    rotate_key_backup_passphrase_v2_native, safety_number_v2_hex,
 };
 use uuid::Uuid;
 
@@ -150,6 +156,54 @@ pub(crate) fn sign_device_approval(
             approval_ml_dsa65_signature_base64_url: approval.approval_ml_dsa65_signature_base64_url,
         }),
         Err(error) => failed("fscp.v2.signDeviceApproval", format!("{error}")),
+    }
+}
+
+/// `fscp.v2.signDeviceProof`: sign one canonical per-request device proof with the stored
+/// device keys.
+///
+/// The core generates the UTC timestamp and fresh nonce; only the device uuid, the nonce
+/// and both public signature halves leave the store.
+pub(crate) fn sign_device_proof(
+    request_id: u64,
+    request: FscpV2SignDeviceProofRequest,
+) -> JobOutcome {
+    let store = match store_of(&request.owner_user_uuid) {
+        Ok(store) => store,
+        Err(error) => return blank_owner(error),
+    };
+    let timestamp_unix_seconds = match SystemTime::now().duration_since(UNIX_EPOCH) {
+        Ok(duration) => match i64::try_from(duration.as_secs()) {
+            Ok(seconds) => seconds,
+            Err(_) => {
+                return failed(
+                    "fscp.v2.signDeviceProof",
+                    "the system clock is out of range".to_owned(),
+                );
+            }
+        },
+        Err(_) => {
+            return failed(
+                "fscp.v2.signDeviceProof",
+                "the system clock is before the Unix epoch".to_owned(),
+            );
+        }
+    };
+    let store = lock_store(&store);
+    match store.sign_device_request_proof(
+        &request.method,
+        &request.path_and_query,
+        timestamp_unix_seconds,
+    ) {
+        Ok(proof) => JobOutcome::V2DeviceProof(FscpV2DeviceProofDto {
+            request_id,
+            device_uuid: proof.device_uuid,
+            timestamp_unix_seconds: proof.timestamp_unix_seconds,
+            nonce_base64_url: proof.nonce_base64_url,
+            ed25519_signature_base64_url: proof.ed25519_signature_base64_url,
+            ml_dsa65_signature_base64_url: proof.ml_dsa65_signature_base64_url,
+        }),
+        Err(error) => failed("fscp.v2.signDeviceProof", format!("{error}")),
     }
 }
 
@@ -512,17 +566,276 @@ fn bootstrap_request(
     for id in &request.one_time_pre_key_ids {
         one_time_pre_key_ids.push(parse_uuid("oneTimePreKeyIds", id)?);
     }
-    Ok(NativeV2BootstrapRequest {
-        device_uuid: parse_uuid("deviceUuid", &request.device_uuid)?,
-        new_key_epoch_id: parse_uuid("newKeyEpochId", &request.new_key_epoch_id)?,
-        idempotency_key: parse_uuid("idempotencyKey", &request.idempotency_key)?,
-        ux_confirmation_id: parse_uuid("uxConfirmationId", &request.ux_confirmation_id)?,
-        signed_pre_key_id: parse_uuid("signedPreKeyId", &request.signed_pre_key_id)?,
+    Ok(NativeV2BootstrapRequest::new(
+        parse_uuid("deviceUuid", &request.device_uuid)?,
+        parse_uuid("newKeyEpochId", &request.new_key_epoch_id)?,
+        parse_uuid("idempotencyKey", &request.idempotency_key)?,
+        parse_uuid("uxConfirmationId", &request.ux_confirmation_id)?,
+        parse_uuid("signedPreKeyId", &request.signed_pre_key_id)?,
         one_time_pre_key_ids,
-        backup_key_id: parse_uuid("backupKeyId", &request.backup_key_id)?,
-        created_at: request.created_at.clone(),
-        updated_at: request.updated_at.clone(),
-    })
+        parse_uuid("backupKeyId", &request.backup_key_id)?,
+        request.created_at.clone(),
+        request.updated_at.clone(),
+    ))
+}
+
+/// `fscp.v2.bootstrapEpochWithPassword`: create the first v2 primary epoch sealed by the
+/// account password, driving the account FSM state (`notInitialized`/`locked`/`activeNewEpoch`).
+///
+/// The password is moved into the native request, used only to seal the backup and wiped on
+/// drop; only the closed bootstrap outcome leaves.
+pub(crate) fn bootstrap_epoch_with_password(
+    request_id: u64,
+    request: FscpV2BootstrapEpochWithPasswordRequest,
+) -> JobOutcome {
+    let store = match store_of(&request.owner_user_uuid) {
+        Ok(store) => store,
+        Err(error) => return blank_owner(error),
+    };
+    let native = match bootstrap_password_request(request) {
+        Ok(native) => native,
+        Err(error) => return failed("fscp.v2.bootstrapEpochWithPassword", error),
+    };
+    let transport = crate::async_engine::ffi_transport();
+    let mut store = lock_store(&store);
+    let owner_user_uuid = store.owner_norm().to_owned();
+    match block_on(bootstrap_epoch_v2_native(&mut store, &transport, &native)) {
+        Ok(NativeV2BootstrapOutcome::Bootstrapped { new_key_epoch_id }) => {
+            JobOutcome::V2BootstrapOutcome(FscpV2BootstrapOutcomeDto {
+                request_id,
+                owner_user_uuid,
+                status: FscpV2BootstrapStatus::Bootstrapped,
+                new_key_epoch_id: Some(new_key_epoch_id.to_string()),
+                code: None,
+            })
+        }
+        Ok(NativeV2BootstrapOutcome::Rejected(reject)) => {
+            JobOutcome::V2BootstrapOutcome(FscpV2BootstrapOutcomeDto {
+                request_id,
+                owner_user_uuid,
+                status: FscpV2BootstrapStatus::Rejected,
+                new_key_epoch_id: None,
+                code: Some(bootstrap_reject_code(reject)),
+            })
+        }
+        Ok(_) => JobOutcome::V2BootstrapOutcome(FscpV2BootstrapOutcomeDto {
+            request_id,
+            owner_user_uuid,
+            status: FscpV2BootstrapStatus::Rejected,
+            new_key_epoch_id: None,
+            code: Some(FscpV2BootstrapOutcomeCode::Unknown),
+        }),
+        Err(error) => failed("fscp.v2.bootstrapEpochWithPassword", format!("{error}")),
+    }
+}
+
+/// Parse the password-bound bootstrap request into the native request.
+fn bootstrap_password_request(
+    request: FscpV2BootstrapEpochWithPasswordRequest,
+) -> Result<NativeV2BootstrapRequest, String> {
+    if request.account_password.trim().is_empty() {
+        return Err("malformed `accountPassword`".to_owned());
+    }
+    let account_state = match request.account_state {
+        FscpV2BootstrapFlowState::NotInitialized => FscpV2BootstrapAccountStateV2::NotInitialized,
+        FscpV2BootstrapFlowState::Locked => FscpV2BootstrapAccountStateV2::Locked,
+        FscpV2BootstrapFlowState::ActiveNewEpoch => FscpV2BootstrapAccountStateV2::ActiveNewEpoch,
+    };
+    let account_recovery_session_id = match request.account_recovery_session_id.as_deref() {
+        Some(value) => Some(parse_uuid("accountRecoverySessionId", value)?),
+        None => None,
+    };
+    let mut one_time_pre_key_ids = Vec::with_capacity(request.one_time_pre_key_ids.len());
+    for id in &request.one_time_pre_key_ids {
+        one_time_pre_key_ids.push(parse_uuid("oneTimePreKeyIds", id)?);
+    }
+    let device_uuid = parse_uuid("deviceUuid", &request.device_uuid)?;
+    let new_key_epoch_id = parse_uuid("newKeyEpochId", &request.new_key_epoch_id)?;
+    let idempotency_key = parse_uuid("idempotencyKey", &request.idempotency_key)?;
+    let ux_confirmation_id = parse_uuid("uxConfirmationId", &request.ux_confirmation_id)?;
+    let signed_pre_key_id = parse_uuid("signedPreKeyId", &request.signed_pre_key_id)?;
+    let backup_key_id = parse_uuid("backupKeyId", &request.backup_key_id)?;
+    Ok(NativeV2BootstrapRequest::new(
+        device_uuid,
+        new_key_epoch_id,
+        idempotency_key,
+        ux_confirmation_id,
+        signed_pre_key_id,
+        one_time_pre_key_ids,
+        backup_key_id,
+        request.created_at,
+        request.updated_at,
+    )
+    .with_account_state(account_state, account_recovery_session_id)
+    .with_account_password(Some(request.account_password)))
+}
+
+/// `fscp.v2.restoreKeyBackup`: open the server key backup with the account password and apply
+/// its recovered epochs to the owner's store.
+///
+/// Only the redacted backup outcome leaves: restored carries the applied epoch count, missing
+/// carries nothing, rejected carries a closed refusal code.
+pub(crate) fn restore_key_backup(
+    request_id: u64,
+    request: FscpV2RestoreKeyBackupRequest,
+) -> JobOutcome {
+    let store = match store_of(&request.owner_user_uuid) {
+        Ok(store) => store,
+        Err(error) => return blank_owner(error),
+    };
+    if request.password.trim().is_empty() {
+        return failed(
+            "fscp.v2.restoreKeyBackup",
+            "malformed `password`".to_owned(),
+        );
+    }
+    let primary_key_epoch_id = match parse_uuid("primaryKeyEpochId", &request.primary_key_epoch_id)
+    {
+        Ok(uuid) => uuid,
+        Err(error) => return failed("fscp.v2.restoreKeyBackup", error),
+    };
+    let transport = crate::async_engine::ffi_transport();
+    let mut store = lock_store(&store);
+    let owner_user_uuid = store.owner_norm().to_owned();
+    match block_on(restore_key_backup_v2_native(
+        &mut store,
+        &transport,
+        &request.password,
+        primary_key_epoch_id,
+    )) {
+        Ok(NativeV2BackupRestoreOutcome::Restored { epochs_applied }) => {
+            match u64::try_from(epochs_applied) {
+                Ok(epochs_applied) => JobOutcome::V2BackupOutcome(FscpV2BackupOutcomeDto {
+                    request_id,
+                    owner_user_uuid,
+                    status: FscpV2BackupOutcomeStatus::Restored,
+                    epochs_applied: Some(epochs_applied),
+                    backup_revision: None,
+                    code: None,
+                }),
+                Err(_) => failed(
+                    "fscp.v2.restoreKeyBackup",
+                    "the applied epoch count does not fit the bridge counter".to_owned(),
+                ),
+            }
+        }
+        Ok(NativeV2BackupRestoreOutcome::Missing) => {
+            JobOutcome::V2BackupOutcome(FscpV2BackupOutcomeDto {
+                request_id,
+                owner_user_uuid,
+                status: FscpV2BackupOutcomeStatus::Missing,
+                epochs_applied: None,
+                backup_revision: None,
+                code: None,
+            })
+        }
+        Ok(NativeV2BackupRestoreOutcome::Rejected(refusal)) => {
+            JobOutcome::V2BackupOutcome(FscpV2BackupOutcomeDto {
+                request_id,
+                owner_user_uuid,
+                status: FscpV2BackupOutcomeStatus::Rejected,
+                epochs_applied: None,
+                backup_revision: None,
+                code: Some(backup_refusal_code(refusal)),
+            })
+        }
+        Ok(_) => JobOutcome::V2BackupOutcome(FscpV2BackupOutcomeDto {
+            request_id,
+            owner_user_uuid,
+            status: FscpV2BackupOutcomeStatus::Rejected,
+            epochs_applied: None,
+            backup_revision: None,
+            code: Some(FscpV2BackupOutcomeCode::Unknown),
+        }),
+        Err(error) => failed("fscp.v2.restoreKeyBackup", format!("{error}")),
+    }
+}
+
+/// `fscp.v2.rotateKeyBackupPassphrase`: re-seal the stored key backup under the new account
+/// password after a password change.
+///
+/// Only the redacted backup outcome leaves: rotated carries the new backup revision, missing
+/// carries nothing, rejected carries a closed refusal code.
+pub(crate) fn rotate_key_backup_passphrase(
+    request_id: u64,
+    request: FscpV2RotateKeyBackupPassphraseRequest,
+) -> JobOutcome {
+    let store = match store_of(&request.owner_user_uuid) {
+        Ok(store) => store,
+        Err(error) => return blank_owner(error),
+    };
+    if request.old_password.trim().is_empty() || request.new_password.trim().is_empty() {
+        return failed(
+            "fscp.v2.rotateKeyBackupPassphrase",
+            "malformed `oldPassword`/`newPassword`".to_owned(),
+        );
+    }
+    let transport = crate::async_engine::ffi_transport();
+    let mut store = lock_store(&store);
+    let owner_user_uuid = store.owner_norm().to_owned();
+    match block_on(rotate_key_backup_passphrase_v2_native(
+        &mut store,
+        &transport,
+        &request.old_password,
+        &request.new_password,
+        &request.updated_at,
+    )) {
+        Ok(NativeV2BackupRotateOutcome::Rotated { backup_revision }) => {
+            JobOutcome::V2BackupOutcome(FscpV2BackupOutcomeDto {
+                request_id,
+                owner_user_uuid,
+                status: FscpV2BackupOutcomeStatus::Rotated,
+                epochs_applied: None,
+                backup_revision: Some(backup_revision),
+                code: None,
+            })
+        }
+        Ok(NativeV2BackupRotateOutcome::Missing) => {
+            JobOutcome::V2BackupOutcome(FscpV2BackupOutcomeDto {
+                request_id,
+                owner_user_uuid,
+                status: FscpV2BackupOutcomeStatus::Missing,
+                epochs_applied: None,
+                backup_revision: None,
+                code: None,
+            })
+        }
+        Ok(NativeV2BackupRotateOutcome::Rejected(refusal)) => {
+            JobOutcome::V2BackupOutcome(FscpV2BackupOutcomeDto {
+                request_id,
+                owner_user_uuid,
+                status: FscpV2BackupOutcomeStatus::Rejected,
+                epochs_applied: None,
+                backup_revision: None,
+                code: Some(backup_refusal_code(refusal)),
+            })
+        }
+        Ok(_) => JobOutcome::V2BackupOutcome(FscpV2BackupOutcomeDto {
+            request_id,
+            owner_user_uuid,
+            status: FscpV2BackupOutcomeStatus::Rejected,
+            epochs_applied: None,
+            backup_revision: None,
+            code: Some(FscpV2BackupOutcomeCode::Unknown),
+        }),
+        Err(error) => failed("fscp.v2.rotateKeyBackupPassphrase", format!("{error}")),
+    }
+}
+
+/// Map the native backup refusal vocabulary onto the closed bridge outcome code.
+fn backup_refusal_code(refusal: NativeV2BackupRefusal) -> FscpV2BackupOutcomeCode {
+    match refusal {
+        NativeV2BackupRefusal::Unreadable => FscpV2BackupOutcomeCode::Unreadable,
+        NativeV2BackupRefusal::RevisionBelowWatermark => {
+            FscpV2BackupOutcomeCode::RevisionBelowWatermark
+        }
+        NativeV2BackupRefusal::RevisionBelowPin => FscpV2BackupOutcomeCode::RevisionBelowPin,
+        NativeV2BackupRefusal::EpochMismatch => FscpV2BackupOutcomeCode::EpochMismatch,
+        NativeV2BackupRefusal::RevisionConflict => FscpV2BackupOutcomeCode::RevisionConflict,
+        NativeV2BackupRefusal::Malformed => FscpV2BackupOutcomeCode::Malformed,
+        NativeV2BackupRefusal::DeviceMaterial => FscpV2BackupOutcomeCode::DeviceMaterial,
+        _ => FscpV2BackupOutcomeCode::Unknown,
+    }
 }
 
 /// Map the native refusal vocabulary onto the closed bridge outcome code.
@@ -701,18 +1014,39 @@ pub(crate) fn send_d2d_recovery(
 }
 
 /// The store of one owner; a blank owner is a rejection, not a new store.
-fn store_of(owner_user_uuid: &str) -> Result<Arc<Mutex<NativeV2Stores>>, String> {
-    crate::lock_runtime()
+fn store_of(owner_user_uuid: &str) -> Result<Arc<crate::runtime::V2StoreSlot>, String> {
+    let slot = crate::lock_runtime()
         .v2_store(owner_user_uuid)
-        .ok_or_else(|| "the owner is blank; no FCS-2 store can be bound".to_owned())
+        .ok_or_else(|| "the owner is blank; no FCS-2 store can be bound".to_owned())?;
+    slot.ensure_hydrated()?;
+    Ok(slot)
 }
 
 fn blank_owner(error: String) -> JobOutcome {
     JobOutcome::Failed(format!("fcs2: {error}"))
 }
 
-fn lock_store(store: &Mutex<NativeV2Stores>) -> std::sync::MutexGuard<'_, NativeV2Stores> {
-    store.lock().unwrap_or_else(PoisonError::into_inner)
+fn lock_store(store: &crate::runtime::V2StoreSlot) -> std::sync::MutexGuard<'_, NativeV2Stores> {
+    store.lock_store()
+}
+
+/// Flush the owner's v2 store to the host sealed storage after one job.
+///
+/// Runs even when the job failed: a pending rotation/bootstrap or partially applied state must
+/// survive a restart so the next command can resume or fail closed. A failed flush turns the
+/// outcome into a rejected command instead of reporting success on unpersisted keys.
+pub(crate) fn persist_after<F>(owner_user_uuid: &str, run: F) -> JobOutcome
+where
+    F: FnOnce() -> JobOutcome,
+{
+    let outcome = run();
+    let slot = crate::lock_runtime().v2_store_existing(owner_user_uuid);
+    if let Some(slot) = slot
+        && let Err(error) = slot.persist_if_loaded()
+    {
+        return JobOutcome::Failed(format!("fcs2: {error}"));
+    }
+    outcome
 }
 
 fn failed(operation: &str, detail: String) -> JobOutcome {

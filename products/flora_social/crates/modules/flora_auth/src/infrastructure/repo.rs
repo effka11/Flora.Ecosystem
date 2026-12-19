@@ -29,6 +29,8 @@ pub struct SecurityStatusRow {
     pub two_factor_enabled: bool,
     pub email_verified: bool,
     pub phone_verified: bool,
+    pub require_new_device_approval: bool,
+    pub require_chat_protection_from_untrusted_devices: bool,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -252,7 +254,9 @@ impl AuthRepo {
     ) -> Result<Option<SecurityStatusRow>, sqlx::Error> {
         sqlx::query_as::<_, SecurityStatusRow>(
             r#"
-            SELECT two_factor_enabled, email_verified, phone_verified
+            SELECT two_factor_enabled, email_verified, phone_verified,
+                   require_new_device_approval,
+                   require_chat_protection_from_untrusted_devices
             FROM flora_core.user_accounts
             WHERE user_uuid = $1
             "#,
@@ -1104,6 +1108,80 @@ impl AuthRepo {
         .await
     }
 
+    pub async fn get_require_new_device_approval(
+        &self,
+        user_uuid: Uuid,
+    ) -> Result<Option<bool>, sqlx::Error> {
+        sqlx::query_scalar(
+            r#"
+            SELECT require_new_device_approval
+            FROM flora_core.user_accounts
+            WHERE user_uuid = $1
+            "#,
+        )
+        .bind(user_uuid)
+        .fetch_optional(&self.pool)
+        .await
+    }
+
+    pub async fn set_require_new_device_approval(
+        &self,
+        user_uuid: Uuid,
+        enabled: bool,
+        now: OffsetDateTime,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            r#"
+            UPDATE flora_core.user_accounts
+            SET require_new_device_approval = $1, updated_at = $2
+            WHERE user_uuid = $3
+            "#,
+        )
+        .bind(enabled)
+        .bind(now)
+        .bind(user_uuid)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub async fn get_require_chat_protection_from_untrusted_devices(
+        &self,
+        user_uuid: Uuid,
+    ) -> Result<Option<bool>, sqlx::Error> {
+        sqlx::query_scalar(
+            r#"
+            SELECT require_chat_protection_from_untrusted_devices
+            FROM flora_core.user_accounts
+            WHERE user_uuid = $1
+            "#,
+        )
+        .bind(user_uuid)
+        .fetch_optional(&self.pool)
+        .await
+    }
+
+    pub async fn set_require_chat_protection_from_untrusted_devices(
+        &self,
+        user_uuid: Uuid,
+        enabled: bool,
+        now: OffsetDateTime,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(
+            r#"
+            UPDATE flora_core.user_accounts
+            SET require_chat_protection_from_untrusted_devices = $1, updated_at = $2
+            WHERE user_uuid = $3
+            "#,
+        )
+        .bind(enabled)
+        .bind(now)
+        .bind(user_uuid)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     pub async fn email_taken_by_other(
         &self,
         email: &str,
@@ -1837,5 +1915,59 @@ impl AuthRepo {
     ) -> Result<u64, sqlx::Error> {
         self.revoke_other_sessions_for_password_except_id(user_uuid, None, now)
             .await
+    }
+}
+
+/// Auth-owned implementation of the new-device approval read port.
+pub struct PgDeviceApprovalPolicy {
+    pool: PgPool,
+}
+
+impl PgDeviceApprovalPolicy {
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+}
+
+impl flora_auth_contracts::DeviceApprovalPolicy for PgDeviceApprovalPolicy {
+    fn requires_new_device_approval<'a>(
+        &'a self,
+        user_uuid: Uuid,
+    ) -> flora_auth_contracts::BoxFuture<'a, Result<bool, String>> {
+        Box::pin(async move {
+            sqlx::query_scalar::<_, bool>(
+                r#"
+                SELECT require_new_device_approval
+                       OR require_chat_protection_from_untrusted_devices
+                FROM flora_core.user_accounts
+                WHERE user_uuid = $1
+                "#,
+            )
+            .bind(user_uuid)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|error| error.to_string())
+            .map(|value| value.unwrap_or(false))
+        })
+    }
+
+    fn requires_chat_protection<'a>(
+        &'a self,
+        user_uuid: Uuid,
+    ) -> flora_auth_contracts::BoxFuture<'a, Result<bool, String>> {
+        Box::pin(async move {
+            sqlx::query_scalar::<_, bool>(
+                r#"
+                SELECT require_chat_protection_from_untrusted_devices
+                FROM flora_core.user_accounts
+                WHERE user_uuid = $1
+                "#,
+            )
+            .bind(user_uuid)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|error| error.to_string())
+            .map(|value| value.unwrap_or(false))
+        })
     }
 }

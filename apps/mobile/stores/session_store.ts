@@ -11,6 +11,7 @@ import { sharedPresenceStore } from "@flora/client-core/presence";
 import { create } from "zustand";
 import { clearSecurePushMaterial } from "flora-secure-push";
 import { mobileFscpKeyStorage } from "@/lib/fscp/storage";
+import { clearAllV2AccountPasswords } from "@/lib/fscp/v2_account_password_store";
 import { clearV2IdentityWarnings } from "@/lib/fscp/v2_identity_warnings";
 import { clearV2OwnPlaintexts } from "@/lib/fscp/v2_own_plaintext";
 import { clearV2SafetyStates } from "@/lib/fscp/v2_safety_state_storage";
@@ -128,12 +129,19 @@ mobileSessionController.subscribe((next) => {
   });
   if (next.status === "anonymous") {
     clearSecurePushMaterial();
+    clearAllV2AccountPasswords();
     useFscpStore.getState().clearRuntimeState();
     getQueryClientRef()?.clear();
     messagePreviewCache.clear();
     messageThreadCache.clear();
     // Own-send plaintexts are message text: they must not survive the account.
     clearV2OwnPlaintexts();
+    void import("@/lib/fscp/v2_history_backup")
+      .then((mod) => mod.forgetV2HistoryBackupSession())
+      .catch(() => undefined);
+    void import("@/lib/fscp/v2_history_backup_key_store")
+      .then((mod) => mod.clearAllV2HistoryBackupKeys())
+      .catch(() => undefined);
     // Identity warnings name the previous peers: the next account must not see them.
     clearV2IdentityWarnings();
     // Safety-state records name the owner and conversation: the next account must not see them.

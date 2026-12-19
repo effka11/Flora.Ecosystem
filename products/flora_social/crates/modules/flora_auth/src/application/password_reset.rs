@@ -276,6 +276,7 @@ impl PasswordResetService {
         &self,
         completion_token: Uuid,
         new_password: &str,
+        reset_device_uuid: Option<Uuid>,
     ) -> Result<PasswordResetCompleteResponse, PasswordResetCompleteError> {
         if new_password.trim().is_empty() {
             return Err(PasswordResetCompleteError::BadRequest {
@@ -336,7 +337,9 @@ impl PasswordResetService {
         }
 
         if let Some(hook) = &self.hook
-            && let Err(e) = hook.after_password_reset(user_uuid).await
+            && let Err(e) = hook
+                .after_password_reset(user_uuid, reset_device_uuid)
+                .await
         {
             tracing::error!(
                 user_uuid = %user_uuid,

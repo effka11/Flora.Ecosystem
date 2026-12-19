@@ -4,7 +4,9 @@ import {
   ensureWrapKeyPutIfAbsent,
   generateWrapKey,
   normalizeSealedProfileBlob,
+  openVaultSecret,
   sealProfileRecord,
+  sealVaultSecret,
   unsealProfileRecord,
 } from "./sealed_vault.js";
 
@@ -123,4 +125,42 @@ test("concurrent put-if-absent: second writer keeps existing", async () => {
   assert.ok(k1 === a || k1 === b);
   assert.equal(k1, k2);
   assert.equal(stored, k1);
+});
+
+test("sealVaultSecret/openVaultSecret round-trips with a domain-separated AAD", async () => {
+  const wrapKey = await generateWrapKey();
+  const sealed = await sealVaultSecret(
+    wrapKey,
+    "flora.fscp.v2.backup-passphrase.v1|owner-a",
+    "secret-passphrase-value",
+  );
+  assert.equal(sealed.v, 1);
+  assert.equal(
+    await openVaultSecret(wrapKey, "flora.fscp.v2.backup-passphrase.v1|owner-a", sealed),
+    "secret-passphrase-value",
+  );
+  assert.equal(
+    await openVaultSecret(wrapKey, "flora.fscp.v2.backup-passphrase.v1|owner-b", sealed),
+    null,
+  );
+  assert.equal(
+    await openVaultSecret(wrapKey, "flora.fscp.v2.backup-passphrase.v1|owner-a", {
+      ...sealed,
+      v: 99,
+    }),
+    null,
+  );
+});
+
+test("sealed secret blob is normalized like a profile blob", async () => {
+  const wrapKey = await generateWrapKey();
+  const sealed = await sealVaultSecret(wrapKey, "secret-aad", "hidden");
+  assert.equal(JSON.stringify(sealed).includes("hidden"), false);
+  const normalized = normalizeSealedProfileBlob({
+    v: sealed.v,
+    iv: new Uint8Array(sealed.iv),
+    ct: new Uint8Array(sealed.ct),
+  });
+  assert.ok(normalized);
+  assert.equal(await openVaultSecret(wrapKey, "secret-aad", normalized), "hidden");
 });

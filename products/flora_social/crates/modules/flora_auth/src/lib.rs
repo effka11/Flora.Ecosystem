@@ -11,6 +11,7 @@ pub mod infrastructure;
 pub use infrastructure::dpop::DpopVerifier;
 pub use infrastructure::jwt::JwtAccessTokenBindingResolver;
 pub use infrastructure::recovery_session::PgAccountRecoverySessionVerifier;
+pub use infrastructure::repo::PgDeviceApprovalPolicy;
 pub use infrastructure::step_up::HmacStepUpTokenVerifier;
 
 /// Резолвер `cnf.jkt` для access-токена из `Authorization` (P7-1).
@@ -44,6 +45,10 @@ pub fn step_up_token_verifier(
 /// `account_recovery` by the v1 recovery flow); Messaging checks only
 /// `(userUuid, sessionId)`.
 #[must_use]
+pub fn device_approval_policy(pool: PgPool) -> Arc<dyn flora_auth_contracts::DeviceApprovalPolicy> {
+    Arc::new(PgDeviceApprovalPolicy::new(pool))
+}
+
 pub fn account_recovery_session_verifier(
     pool: PgPool,
 ) -> Arc<dyn flora_auth_contracts::AccountRecoverySessionVerifier> {
@@ -137,6 +142,7 @@ pub fn compose(
         None,
         password_reset_hook,
         step_up_issuer,
+        None,
     )
 }
 
@@ -154,6 +160,7 @@ pub fn compose_with_replay(
     replay: Option<ReplayConfig>,
     password_reset_hook: Option<Arc<dyn PasswordResetHook>>,
     step_up_issuer: Option<Arc<HmacStepUpTokenVerifier>>,
+    device_trust: Option<Arc<dyn flora_auth_contracts::TrustedDeviceVerifier>>,
 ) -> AuthModule {
     let repo = Arc::new(AuthRepo::new(pool));
     let totp_at_rest = Arc::new(totp_at_rest);
@@ -162,6 +169,7 @@ pub fn compose_with_replay(
         repo.clone(),
         verification.clone(),
         totp_at_rest.clone(),
+        device_trust,
     ));
     let account = Arc::new(AccountService::new(repo.clone(), provisioner.clone()));
     let mut background = Vec::new();

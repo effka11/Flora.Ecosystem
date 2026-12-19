@@ -24,6 +24,7 @@ const forwardableRequestHeaders = new Set([
   "range",
   "user-agent",
   "x-flora-client",
+  "x-flora-device-proof",
   "x-request-id",
 ]);
 
@@ -151,6 +152,18 @@ function refreshTokenFromPayload(payload: Record<string, unknown>): {
     return { key: "RefreshToken", token: payload.RefreshToken };
   }
   return null;
+}
+
+function refreshTokenFromRequestBody(body: ArrayBuffer | undefined): string | null {
+  if (!body || body.byteLength === 0) return null;
+  try {
+    const parsed: unknown = JSON.parse(new TextDecoder().decode(body));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const token = refreshTokenFromPayload(parsed as Record<string, unknown>)?.token.trim();
+    return token ? token : null;
+  } catch {
+    return null;
+  }
 }
 
 function accessTokenFromPayload(payload: Record<string, unknown>): string | null {
@@ -391,6 +404,22 @@ export async function proxyFloraApiRequest(request: NextRequest): Promise<Respon
       }
       body = new TextEncoder().encode(JSON.stringify({ refreshToken: cookieToken })).buffer;
       headers.set("content-type", "application/json");
+    } else if (!refreshTokenFromRequestBody(body)) {
+      // A browser refresh without both the HttpOnly cookie and an explicit token is terminal.
+      // Forwarding the empty body makes the upstream answer 400, which the client treats as a
+      // retryable protocol error and keeps the dead session alive forever.
+      const denied = new Headers({
+        "Cache-Control": "no-store",
+        "Content-Type": "application/json; charset=utf-8",
+      });
+      clearBrowserAuthCookies(denied);
+      return withProxyCors(
+        request,
+        new Response(JSON.stringify({ error: "Invalid or expired refresh token." }), {
+          status: 401,
+          headers: denied,
+        }),
+      );
     }
   }
   if (!body) {

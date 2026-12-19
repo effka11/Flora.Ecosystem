@@ -31,13 +31,20 @@ import {
   autoApprovePendingV2Devices,
   V2_AUTO_APPROVE_INTERVAL_MS,
 } from "@/lib/fscp/v2_auto_approve";
+import { forgetV2HistoryBackupSession } from "@/lib/fscp/v2_history_backup";
+import {
+  provisionV2DeviceForOwner,
+  subscribeV2ProvisioningEvents,
+} from "@/lib/fscp/v2_device_provisioning";
 import { getTelemetry } from "@flora/client-core/telemetry";
+import { fscpTransientRetryDelayMs } from "@/lib/fscp_transient_retry";
+import { setDeviceProofOwner } from "@/lib/fscp/v2_device_proof";
 
 /** Reasons that justify auto-opening the unlock modal without an explicit user click. */
 type SilentUnlockReason = "needs_restore" | "wrong_password" | "backup_not_found";
 
-/** How many passwordless retries the dashboard schedules after a `transient_error` (failure="transient"). */
-const FSCP_WEB_RETRY_DELAYS_MS = [2000, 5000];
+/** Background retry cadence while this browser is a pending v2 device awaiting D2D approval. */
+const V2_PROVISIONING_RETRY_INTERVAL_MS = 10_000;
 
 type CurrentUserValue = {
   me: MeResponse | null;
@@ -97,6 +104,10 @@ export function CurrentUserProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [fscpReady, setFscpReady] = useState(false);
   const [fscpV2Ready, setFscpV2Ready] = useState(false);
+  /** Normalized owner of an `fcs2` server detected by the resolve effect; drives background v2 provisioning. */
+  const [fcs2Owner, setFcs2Owner] = useState<string | null>(null);
+  /** Owner whose v2 device is currently pending activation; only pending devices get timed retries. */
+  const v2PendingOwnerRef = useRef<string | null>(null);
   const [fscpDeviceKeyId, setFscpDeviceKeyId] = useState<string | null>(null);
   /** Public identity of the last applied projection; a change invalidates the facade caches. */
   const fscpMaterialFingerprintRef = useRef<string | null>(null);
@@ -118,6 +129,7 @@ export function CurrentUserProvider({ children }: { children: ReactNode }) {
       // v2 handles and directed sessions bind to the device material the fingerprint names.
       forgetV2Facades();
       forgetV2SendSessions();
+      forgetV2HistoryBackupSession();
       fscpMaterialFingerprintRef.current = fingerprint;
     }
     setFscpReady(ready);
@@ -183,6 +195,11 @@ export function CurrentUserProvider({ children }: { children: ReactNode }) {
     void refresh();
   }, [refresh]);
 
+  useEffect(() => {
+    setDeviceProofOwner(me?.userUuid ?? null);
+    return () => setDeviceProofOwner(null);
+  }, [me?.userUuid]);
+
   const clearFscpRetryTimer = useCallback(() => {
     if (fscpRetryTimerRef.current !== null) {
       window.clearTimeout(fscpRetryTimerRef.current);
@@ -225,6 +242,8 @@ export function CurrentUserProvider({ children }: { children: ReactNode }) {
       clearFscpRetryTimer();
       applyFscpReadiness(null);
       setFscpV2Ready(false);
+      setFcs2Owner(null);
+      v2PendingOwnerRef.current = null;
       setFscpBootstrapError(null);
       setFscpStatus(null);
       setFscpFailure(null);
@@ -237,6 +256,8 @@ export function CurrentUserProvider({ children }: { children: ReactNode }) {
       clearFscpRetryTimer();
       applyFscpReadiness(null);
       setFscpV2Ready(false);
+      setFcs2Owner(null);
+      v2PendingOwnerRef.current = null;
       setFscpBootstrapError(null);
       setFscpStatus(null);
       setFscpFailure(null);
@@ -247,6 +268,8 @@ export function CurrentUserProvider({ children }: { children: ReactNode }) {
       fscpMaterialOwnerRef.current = ownerNorm;
       applyFscpReadiness(null);
       setFscpV2Ready(false);
+      setFcs2Owner(null);
+      v2PendingOwnerRef.current = null;
       // Новый пользователь — снова можно авто-открыть при необходимости.
       fscpUnlockDismissedRef.current = false;
     }
@@ -256,20 +279,31 @@ export function CurrentUserProvider({ children }: { children: ReactNode }) {
     setFscpBootstrapLoading(true);
     setFscpBootstrapError(null);
 
+    let resolveInFlight = false;
+    let lastFailureTransient = false;
+
     const openUnlockModalForReason = (reason: SilentUnlockReason) => {
       if (cancelledRef.current || fscpUnlockDismissedRef.current) return;
       getTelemetry().capture({ type: "unlock_prompt_shown", reason });
       setFscpUnlockOpen(true);
     };
 
+    const requestResolve = (retryAttempt: number) => {
+      if (cancelledRef.current || resolveInFlight) return;
+      resolveInFlight = true;
+      clearFscpRetryTimer();
+      void runResolve(retryAttempt).finally(() => {
+        resolveInFlight = false;
+      });
+    };
+
     const scheduleTransientRetry = (attempt: number) => {
       if (cancelledRef.current) return;
-      const delay = FSCP_WEB_RETRY_DELAYS_MS[attempt - 1];
-      if (delay === undefined) return; // человеческий предел ретраев исчерпан — оставить статичный баннер
+      clearFscpRetryTimer();
       fscpRetryTimerRef.current = window.setTimeout(() => {
         fscpRetryTimerRef.current = null;
-        if (!cancelledRef.current) void runResolve(attempt);
-      }, delay);
+        requestResolve(attempt);
+      }, fscpTransientRetryDelayMs(attempt));
     };
 
     // needs_restore: сначала одна молчаливая попытка доигранным паролем из логин-handoff
@@ -309,17 +343,21 @@ export function CurrentUserProvider({ children }: { children: ReactNode }) {
       getTelemetry().capture({ type: "login_handoff_used", ok });
       applyFscpBootstrapResult(bootstrap, cancelledRef);
 
-      if (ok) return;
+      if (ok) {
+        lastFailureTransient = false;
+        return;
+      }
       if (bootstrap.status === "wrong_password" || bootstrap.status === "backup_not_found") {
+        lastFailureTransient = false;
         openUnlockModalForReason(bootstrap.status);
         return;
       }
       // transient_error с failureClass="transient" → тихий баннер + ретрай, без модалки (пароль
       // уже потрачен — handoff single-use). failureClass="permanent" (kdf_failed/malformed) →
       // ни ретрая, ни модалки: спрашивать пароль ещё раз бессмысленно.
-      if (bootstrap.status === "transient_error" && bootstrap.failureClass === "transient") {
-        scheduleTransientRetry(1);
-      }
+      lastFailureTransient =
+        bootstrap.status === "transient_error" && bootstrap.failureClass === "transient";
+      if (lastFailureTransient) scheduleTransientRetry(1);
     }
 
     async function runResolve(retryAttempt: number) {
@@ -335,25 +373,39 @@ export function CurrentUserProvider({ children }: { children: ReactNode }) {
         const fcs2 = storedV2 || (await isFcs2Server(ownerNorm).catch(() => false));
         if (fcs2) {
           if (cancelledRef.current || !getAccessToken()) return;
+          lastFailureTransient = false;
           applyFscpReadiness(null);
+          setFcs2Owner(ownerNorm);
           setFscpV2Ready(storedV2);
           setFscpStatus(null);
           setFscpBootstrapError(null);
           setFscpUnlockOpen(false);
+          void provisionV2DeviceForOwner(ownerNorm)
+            .then((outcome) => {
+              if (outcome.kind === "pending") {
+                v2PendingOwnerRef.current = ownerNorm;
+              } else if (outcome.kind === "active") {
+                v2PendingOwnerRef.current = null;
+                setFscpV2Ready(true);
+              } else {
+                v2PendingOwnerRef.current = null;
+              }
+            })
+            .catch(() => undefined);
           return;
         }
+        setFcs2Owner(null);
+        v2PendingOwnerRef.current = null;
         setFscpV2Ready(false);
         const result = await resolveMaterial({ ownerUserUuid: ownerNorm });
         if (cancelledRef.current || !getAccessToken()) return;
         applyFscpBootstrapResult(result, cancelledRef);
 
+        const transient = result.status === "transient_error" && result.failureClass === "transient";
+        lastFailureTransient = transient;
         if (result.status === "needs_restore") {
           await handleNeedsRestore();
-        } else if (
-          result.status === "transient_error" &&
-          result.failureClass === "transient" &&
-          retryAttempt < FSCP_WEB_RETRY_DELAYS_MS.length
-        ) {
+        } else if (transient) {
           scheduleTransientRetry(retryAttempt + 1);
         }
       } catch (e) {
@@ -367,15 +419,97 @@ export function CurrentUserProvider({ children }: { children: ReactNode }) {
       }
     }
 
-    void runResolve(0);
+    const retryTransientOnForeground = () => {
+      if (cancelledRef.current || resolveInFlight || !lastFailureTransient) return;
+      requestResolve(1);
+    };
+    const onVisibilityChange = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+        retryTransientOnForeground();
+      }
+    };
+    window.addEventListener("focus", retryTransientOnForeground);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
+    requestResolve(0);
 
     return () => {
       cancelledRef.current = true;
       clearFscpRetryTimer();
+      window.removeEventListener("focus", retryTransientOnForeground);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, [me?.userUuid, applyFscpBootstrapResult, clearFscpRetryTimer, applyFscpReadiness]);
 
   const autoApproveOwnerUuid = me?.userUuid ?? null;
+
+  // Keep `fscpV2Ready` in sync with material changes applied by the automatic provisioning runtime.
+  useEffect(() => {
+    if (!fcs2Owner) return;
+    const owner = fcs2Owner;
+    let cancelled = false;
+    const off = subscribeV2ProvisioningEvents(owner, (event) => {
+      if (cancelled) return;
+      if (event === "pending") {
+        v2PendingOwnerRef.current = owner;
+        setFscpV2Ready(false);
+        return;
+      }
+      v2PendingOwnerRef.current = null;
+      void hasStoredV2Material(owner)
+        .then((has) => {
+          if (!cancelled) setFscpV2Ready(has);
+        })
+        .catch(() => undefined);
+    });
+    return () => {
+      cancelled = true;
+      off();
+    };
+  }, [fcs2Owner]);
+
+  // Retry automatic v2 provisioning while the device is not active yet: pending devices wait for
+  // another active device to approve them, and foreground/focus triggers catch the approved state.
+  useEffect(() => {
+    if (!fcs2Owner || fscpV2Ready) return;
+    const owner = fcs2Owner;
+    let cancelled = false;
+    const attempt = async () => {
+      try {
+        const outcome = await provisionV2DeviceForOwner(owner);
+        if (cancelled) return;
+        if (outcome.kind === "pending") {
+          v2PendingOwnerRef.current = owner;
+          return;
+        }
+        v2PendingOwnerRef.current = null;
+        if (outcome.kind === "active") {
+          const has = await hasStoredV2Material(owner).catch(() => false);
+          if (!cancelled) setFscpV2Ready(has);
+        }
+      } catch {
+        // Best-effort background provisioning; the bootstrap gate owns the visible fallback.
+      }
+    };
+    const onFocus = () => {
+      if (typeof document === "undefined" || document.visibilityState !== "hidden") void attempt();
+    };
+    const onVisibility = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "visible") void attempt();
+    };
+    const timer = window.setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      if (v2PendingOwnerRef.current === owner) void attempt();
+    }, V2_PROVISIONING_RETRY_INTERVAL_MS);
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [fcs2Owner, fscpV2Ready]);
 
   useEffect(() => {
     if (!autoApproveOwnerUuid || !fscpV2Ready) return;

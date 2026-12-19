@@ -35,6 +35,7 @@ import {
   type V2BootstrapSubmitInput,
   type V2BootstrapSubmitResult,
 } from "./v2_bootstrap_gate";
+import { getOrCreateV2DeviceUuid } from "./v2_device_identity";
 
 /** Injectable seams of the recovery flow; production uses the live clients. */
 export type V2RecoveryDeps = {
@@ -43,7 +44,7 @@ export type V2RecoveryDeps = {
   /** Code verification; defaults to {@link apiPasswordResetVerify}. */
   verify?: (resetToken: string, code: string) => Promise<PasswordResetVerifyResponse>;
   /** Password completion; defaults to {@link apiPasswordResetComplete}. */
-  complete?: (completionToken: string, newPassword: string) => Promise<void>;
+  complete?: (completionToken: string, newPassword: string, deviceUuid?: string) => Promise<void>;
   /** Fresh login after the password change; defaults to {@link apiLogin}. */
   login?: (email: string, password: string, twoFactorCode?: string) => Promise<LoginResult>;
   /** Gate submit; defaults to {@link submitV2Bootstrap}. */
@@ -110,7 +111,11 @@ export async function completeV2AccountRecoveryPassword(
   deps: V2RecoveryDeps = {},
 ): Promise<void> {
   requireNewPassword(newPassword);
-  await (deps.complete ?? apiPasswordResetComplete)(completionToken, newPassword);
+  await (deps.complete ?? apiPasswordResetComplete)(
+    completionToken,
+    newPassword,
+    getOrCreateV2DeviceUuid(),
+  );
 }
 
 /**

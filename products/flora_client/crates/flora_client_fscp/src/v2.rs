@@ -47,12 +47,12 @@ use fscp_client::v2::{
 pub use fscp_client::v2::{
     ActiveDeviceBundleV2, EnvelopeRecipientPolicyV2, EnvelopeSignerV2,
     FSCP_V2_DECRYPT_COMPROMISE_THRESHOLD, FscpV2SessionRole, FscpV2SessionState,
-    FscpV2SessionStatus, HandshakeInputV2, MessageReplayKeyV2, OpenedDmEnvelopeV2,
-    OwnEnvelopeRecipientV2, PersistedOutboundSendV2, PqxdhError, RatchetError, RatchetHeader,
-    RatchetPositionV2, RecipientEnvelopeInputV2, ResponderOneTimePreKey, SafetyNumberError,
-    SafetyNumberIdentityV2, SafetyNumberV2, SendAttemptOutcomeV2, SendRetryActionV2,
-    SenderDeviceStatusV2, SenderInboundStateV2, StateBackupError, StoredInboundResultV2,
-    VerifiedDmEnvelopeV2, decode_base64url_strict_v2, encode_base64url_v2,
+    FscpV2SessionStatus, HandshakeInputV2, InboundReplayKeysV2, MessageReplayKeyV2,
+    OpenedDmEnvelopeV2, OwnEnvelopeRecipientV2, PersistedOutboundSendV2, PqxdhError, RatchetError,
+    RatchetHeader, RatchetPositionV2, RecipientEnvelopeInputV2, ResponderOneTimePreKey,
+    SafetyNumberError, SafetyNumberIdentityV2, SafetyNumberV2, SendAttemptOutcomeV2,
+    SendRetryActionV2, SenderDeviceStatusV2, SenderInboundStateV2, StateBackupError,
+    StoredInboundResultV2, VerifiedDmEnvelopeV2, decode_base64url_strict_v2, encode_base64url_v2,
     open_verified_dm_envelope_v2, recipient_entry_for_device_v2,
     restore_session_from_ratchet_state_v2, safety_number_v2, verify_dm_envelope_v2,
 };
@@ -74,6 +74,12 @@ pub use fscp_client::v2::{
 use fscp_core::v2::EnvelopeErrorV2;
 pub use fscp_core::v2::{
     DeviceKeyRefV2, FSCP_V2_ML_DSA_65_PUBLIC_KEY_BYTES, conversation_uuid_dm_v2,
+};
+// The §3.4 device request proof header DTO and nonce length are kernel-owned; hosts draw the
+// nonce from their OS source and send the closed header object the server verifies.
+pub use fscp_core::v2::{
+    DeviceRequestProofHeaderV2, device_proof::DEVICE_REQUEST_PROOF_NONCE_BYTES_V2,
+    parse_device_request_proof_header_v2,
 };
 // The RNG trait and the key/ciphertext types the v2 orchestration signatures name. Adapters bound
 // their own RNG wrapper on the trait and name the crypto types through this crate, without adding

@@ -22,6 +22,7 @@ use std::path::PathBuf;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use flora_auth_contracts::TrustedDeviceVerifier as _;
 use flora_messaging::application::fscp_v2::types::{
     FscpV2ApproveOutcome, FscpV2ApproveWrite, FscpV2D2dEnvelopeWrite, FscpV2D2dStoreError,
     FscpV2DeviceBundleOutcome, FscpV2DeviceBundleWrite, FscpV2EpochIdentity,
@@ -29,7 +30,9 @@ use flora_messaging::application::fscp_v2::types::{
     FscpV2KeyBackupWrite, FscpV2StateTransition, FscpV2Store, FscpV2UnlockWrite,
     FscpV2UnlockWriteOutcome, FscpV2WriteOutcome,
 };
-use flora_messaging::infrastructure::FscpV2PgStore;
+use flora_messaging::infrastructure::{
+    FscpV2PgStore, FscpV2TrustedDeviceVerifier, apply_password_reset,
+};
 use flora_messaging_contracts::EpochStatusV2;
 use flora_shared::config::FloraConfig;
 use flora_shared::npgsql::NpgsqlConnectionString;
@@ -131,6 +134,7 @@ async fn cleanup(pool: &PgPool, user: Uuid) {
         "DELETE FROM flora_core.user_device_key_bundle_revisions_v2 WHERE user_uuid = $1",
         "DELETE FROM flora_core.user_device_keys_v2 WHERE user_uuid = $1",
         "DELETE FROM flora_core.user_device_approvals_v2 WHERE user_uuid = $1",
+        "DELETE FROM flora_core.user_trusted_reset_devices_v2 WHERE user_uuid = $1",
         "DELETE FROM flora_core.user_e2e_key_backups_v2 WHERE user_uuid = $1",
         "DELETE FROM flora_core.user_e2e_recovery_backups_v2 WHERE user_uuid = $1",
         "DELETE FROM flora_core.user_e2e_key_epochs_v2 WHERE user_uuid = $1",
@@ -356,6 +360,8 @@ async fn device_bundle_requires_the_approval_row_before_going_active() {
             bundle_canonical_json: pending_bundle.clone(),
             account_identity: None,
             active: false,
+            allow_unapproved_activation: false,
+            trust_on_activation: true,
             reap: Vec::new(),
             now,
         })
@@ -379,6 +385,8 @@ async fn device_bundle_requires_the_approval_row_before_going_active() {
             bundle_canonical_json: active_bundle.clone(),
             account_identity: Some(activation_identity()),
             active: true,
+            allow_unapproved_activation: false,
+            trust_on_activation: true,
             reap: Vec::new(),
             now,
         })
@@ -476,6 +484,8 @@ async fn device_bundle_requires_the_approval_row_before_going_active() {
             bundle_canonical_json: active_bundle.clone(),
             account_identity: Some(activation_identity()),
             active: true,
+            allow_unapproved_activation: false,
+            trust_on_activation: true,
             reap: Vec::new(),
             now,
         })
@@ -514,6 +524,8 @@ async fn device_bundle_requires_the_approval_row_before_going_active() {
             bundle_canonical_json: updated_bundle.clone(),
             account_identity: Some(activation_identity()),
             active: true,
+            allow_unapproved_activation: false,
+            trust_on_activation: true,
             reap: Vec::new(),
             now,
         })
@@ -851,6 +863,8 @@ async fn normal_rotation_locks_the_previous_primary_and_starts_the_new_epoch_at_
             bundle_canonical_json: r#"{"deviceUuid":"old-pending"}"#.into(),
             account_identity: None,
             active: false,
+            allow_unapproved_activation: false,
+            trust_on_activation: true,
             reap: Vec::new(),
             now,
         })
@@ -1046,6 +1060,8 @@ async fn normal_rotation_cas_miss_rolls_back_the_lock_and_the_revocation() {
             bundle_canonical_json: r#"{"deviceUuid":"old-pending"}"#.into(),
             account_identity: None,
             active: false,
+            allow_unapproved_activation: false,
+            trust_on_activation: true,
             reap: Vec::new(),
             now,
         })
@@ -1154,6 +1170,174 @@ async fn normal_rotation_cas_miss_rolls_back_the_lock_and_the_revocation() {
     .await
     .expect("state");
     assert_eq!(state, "Active");
+
+    cleanup(&pool, user).await;
+}
+
+#[tokio::test]
+async fn password_reset_revokes_devices_and_trusts_only_the_reset_device_until_rotation() {
+    if !enabled() {
+        eprintln!("skip: set FLORA_FCS2_PG=1");
+        return;
+    }
+    let pool = connect().await;
+    let user = Uuid::now_v7();
+    cleanup(&pool, user).await;
+    let verifier = FscpV2TrustedDeviceVerifier::new(pool.clone());
+    assert!(
+        verifier
+            .is_trusted_device(user, GENESIS_DEVICE)
+            .await
+            .expect("no primary epoch trusts the authenticated session")
+    );
+    set_state(&pool, user, "Active", false).await;
+    let store = FscpV2PgStore::new(pool.clone());
+    let created = store
+        .create_epoch(epoch_write(
+            user,
+            EPOCH,
+            identity(EPOCH, EpochStatusV2::Active, 101),
+        ))
+        .await
+        .expect("old primary");
+    assert!(matches!(created, FscpV2EpochWriteOutcome::Created));
+
+    let now = OffsetDateTime::now_utc();
+    let pending = store
+        .put_device_bundle(FscpV2DeviceBundleWrite {
+            user_uuid: user,
+            key_epoch_id: EPOCH,
+            device_uuid: NEW_DEVICE,
+            device_key_id: NEW_DEVICE_KEY,
+            bundle_revision: 1,
+            bundle_canonical_json: r#"{"deviceUuid":"reset-device"}"#.into(),
+            account_identity: None,
+            active: false,
+            allow_unapproved_activation: false,
+            trust_on_activation: true,
+            reap: Vec::new(),
+            now,
+        })
+        .await
+        .expect("pending reset device");
+    assert!(matches!(pending, FscpV2DeviceBundleOutcome::Written));
+    sqlx::query(
+        r#"
+        INSERT INTO flora_core.user_device_approvals_v2
+            (user_uuid, key_epoch_id, device_uuid, device_key_id,
+             approving_device_uuid,
+             new_device_signing_ed25519_public_key_base64_url,
+             new_device_signing_ml_dsa65_public_key_base64_url,
+             approval_signature_base64_url,
+             approval_ml_dsa65_signature_base64_url, approved_at)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        "#,
+    )
+    .bind(user)
+    .bind(EPOCH)
+    .bind(NEW_DEVICE)
+    .bind(NEW_DEVICE_KEY)
+    .bind(GENESIS_DEVICE)
+    .bind(key(APPROVED_ED25519_SEED))
+    .bind(key(APPROVED_ML_DSA_SEED))
+    .bind(key(APPROVED_SIGNATURE_ED25519_SEED))
+    .bind(key(APPROVED_SIGNATURE_ML_DSA_SEED))
+    .bind(now)
+    .execute(&pool)
+    .await
+    .expect("approval row");
+
+    apply_password_reset(&pool, user, Some(NEW_DEVICE))
+        .await
+        .expect("password reset hook");
+
+    let state: String = sqlx::query_scalar(
+        "SELECT state FROM flora_core.user_e2e_account_states WHERE user_uuid = $1",
+    )
+    .bind(user)
+    .fetch_one(&pool)
+    .await
+    .expect("state");
+    assert_eq!(state, "Locked");
+
+    let statuses: Vec<(String, Option<OffsetDateTime>)> = sqlx::query_as(
+        r#"
+        SELECT status, revoked_at
+        FROM flora_core.user_device_keys_v2
+        WHERE user_uuid = $1 AND key_epoch_id = $2
+        ORDER BY device_uuid
+        "#,
+    )
+    .bind(user)
+    .bind(EPOCH)
+    .fetch_all(&pool)
+    .await
+    .expect("devices");
+    assert_eq!(statuses.len(), 2);
+    for (status, revoked_at) in &statuses {
+        assert_eq!(status, "revoked");
+        assert!(revoked_at.is_some());
+    }
+    let approvals: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM flora_core.user_device_approvals_v2 WHERE user_uuid = $1",
+    )
+    .bind(user)
+    .fetch_one(&pool)
+    .await
+    .expect("approvals");
+    assert_eq!(approvals, 0, "approvals of revoked devices are removed");
+
+    assert!(
+        verifier
+            .is_trusted_device(user, NEW_DEVICE)
+            .await
+            .expect("reset device trust")
+    );
+    assert!(
+        !verifier
+            .is_trusted_device(user, GENESIS_DEVICE)
+            .await
+            .expect("old device trust")
+    );
+
+    let mut rotation = rotation_write(
+        user,
+        EPOCH,
+        EPOCH_ROTATED,
+        FscpV2StateTransition {
+            from: Some("Locked".into()),
+            to: "ActiveNewEpoch".into(),
+        },
+    );
+    rotation.genesis_device.device_uuid = NEW_DEVICE;
+    rotation.genesis_device.device_key_id = NEW_DEVICE_KEY;
+    rotation.genesis_device.bundle_canonical_json = r#"{"deviceUuid":"reset-device"}"#.into();
+    let rotated = store
+        .create_epoch(rotation)
+        .await
+        .expect("rotation by reset device");
+    assert!(matches!(rotated, FscpV2EpochWriteOutcome::Created));
+
+    let markers: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM flora_core.user_trusted_reset_devices_v2 WHERE user_uuid = $1",
+    )
+    .bind(user)
+    .fetch_one(&pool)
+    .await
+    .expect("reset markers");
+    assert_eq!(markers, 0, "the marker ends with the new primary epoch");
+    assert!(
+        verifier
+            .is_trusted_device(user, NEW_DEVICE)
+            .await
+            .expect("genesis trust")
+    );
+    assert!(
+        !verifier
+            .is_trusted_device(user, GENESIS_DEVICE)
+            .await
+            .expect("old genesis is not trusted in the new epoch")
+    );
 
     cleanup(&pool, user).await;
 }

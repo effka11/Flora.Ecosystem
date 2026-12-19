@@ -11,6 +11,7 @@
  */
 
 import {
+  clearFscpV2Store,
   fscpV2DecryptErrorText,
   FSCP_V2_FACADE_ERROR_CODES,
   FscpV2FacadeError,
@@ -25,6 +26,7 @@ import {
   type FscpV2SendRequest,
   type FscpV2SendRetryAction,
 } from "@flora/client-core/fscp/v2";
+export type { FscpV2ApproveDeviceRequestDto } from "@flora/client-core/fscp/v2";
 import { loadFscpWasm, type FscpWasmGlue } from "@flora/client-core/fscp/wasm";
 import { FSCP_V2_PRODUCTION_PROFILE_ID } from "./constants";
 import { FscpFacadeProfileError } from "./facade_error";
@@ -152,7 +154,20 @@ export function getV2Facade(ownerUserUuid: string): Promise<FscpV2Facade> {
 
 async function openV2Facade(owner: string): Promise<FscpV2Facade> {
   const glue = await (harness?.loadGlue ?? loadFscpWasm)();
-  return initFscpV2(glue, { ownerUserUuid: owner, profileId: FSCP_V2_PROFILE_ID });
+  const options = { ownerUserUuid: owner, profileId: FSCP_V2_PROFILE_ID };
+  try {
+    return await initFscpV2(glue, options);
+  } catch (error) {
+    if (!(error instanceof FscpV2FacadeError) || error.code !== FSCP_V2_FACADE_ERROR_CODES.store) {
+      throw error;
+    }
+    // The origin namespace holds one durable v2 envelope, AAD-bound to its owner. After an
+    // account switch the new account cannot read the previous one's document; drop it and open
+    // an empty store (v1 `loadStoredProfile` resets its namespace the same way). A failed clear
+    // (for example IndexedDB unavailable) propagates unchanged, so opening stays fail-closed.
+    await clearFscpV2Store(glue, FSCP_V2_PROFILE_ID);
+    return await initFscpV2(glue, options);
+  }
 }
 
 /** Generate (or read) the device material for `spec`, then persist it and return its state. */

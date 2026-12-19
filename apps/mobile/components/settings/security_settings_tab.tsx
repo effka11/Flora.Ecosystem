@@ -1,9 +1,13 @@
 import { isApiRequestError } from "@flora/client-core/api";
 import {
+  apiBeginChatProtectionChange,
   apiBeginEmailChange,
+  apiBeginNewDeviceApprovalChange,
   apiChangePassword,
   apiChangePhone,
+  apiConfirmChatProtectionChange,
   apiConfirmEmailChange,
+  apiConfirmNewDeviceApprovalChange,
   apiDeleteAccount,
   apiGetMe,
   apiGetSecurityStatus,
@@ -37,6 +41,12 @@ import {
   phoneValueForApi,
   type PhoneDraft,
 } from "@/lib/phone_number";
+import {
+  peekV2AccountPassword,
+  setV2AccountPassword,
+} from "@/lib/fscp/v2_account_password_store";
+import { getOrCreateStoredV2DeviceUuid } from "@/lib/fscp/v2_device_identity";
+import { reencryptV2BackupForPasswordChange } from "@/lib/fscp/v2_key_backup_password";
 import { floraColors, floraSpacing, kegl, sPx } from "@/lib/theme";
 import { useSPx } from "@/lib/flora_grid_provider";
 import { useSessionStore } from "@/stores/session_store";
@@ -195,6 +205,17 @@ export function SecuritySettingsTab({ searchQuery }: Props) {
   const [twoFactorEnabled, setTwoFactorEnabled] = useState(false);
   const [emailVerified, setEmailVerified] = useState(false);
   const [phoneVerified, setPhoneVerified] = useState(false);
+  const [requireNewDeviceApproval, setRequireNewDeviceApproval] = useState(false);
+  const [requireChatProtection, setRequireChatProtection] = useState(false);
+
+  const [approvalFormOpen, setApprovalFormOpen] = useState(false);
+  const [approvalTarget, setApprovalTarget] = useState<"history" | "chat">("history");
+  const [approvalStep, setApprovalStep] = useState<"confirm" | "code">("confirm");
+  const [approvalToken, setApprovalToken] = useState("");
+  const [approvalCode, setApprovalCode] = useState("");
+  const [approvalBusy, setApprovalBusy] = useState(false);
+  const [approvalError, setApprovalError] = useState<string | null>(null);
+  const [approvalSuccess, setApprovalSuccess] = useState<string | null>(null);
 
   const [twoFaOpen, setTwoFaOpen] = useState(false);
   const [recoveryOpen, setRecoveryOpen] = useState(false);
@@ -241,6 +262,8 @@ export function SecuritySettingsTab({ searchQuery }: Props) {
       setTwoFactorEnabled(status.twoFactorEnabled);
       setEmailVerified(status.emailVerified);
       setPhoneVerified(status.phoneVerified);
+      setRequireNewDeviceApproval(status.requireNewDeviceApproval);
+      setRequireChatProtection(status.requireChatProtectionFromUntrustedDevices);
     } catch {
       setTwoFactorEnabled(false);
     }
@@ -260,6 +283,92 @@ export function SecuritySettingsTab({ searchQuery }: Props) {
       setSessionsLoading(false);
     }
   }, []);
+
+  const resetApprovalForm = () => {
+    setApprovalStep("confirm");
+    setApprovalToken("");
+    setApprovalCode("");
+    setApprovalError(null);
+  };
+
+  const onToggleApprovalForm = (target: "history" | "chat") => {
+    setApprovalFormOpen((open) => {
+      if (open) resetApprovalForm();
+      return !(open && approvalTarget === target);
+    });
+    setApprovalTarget(target);
+    setApprovalSuccess(null);
+  };
+
+  const onBeginApprovalChange = async () => {
+    setApprovalError(null);
+    setApprovalSuccess(null);
+    setApprovalBusy(true);
+    try {
+      const deviceUuid = getOrCreateStoredV2DeviceUuid();
+      const result =
+        approvalTarget === "chat"
+          ? await apiBeginChatProtectionChange(!requireChatProtection, deviceUuid)
+          : await apiBeginNewDeviceApprovalChange(!requireNewDeviceApproval, deviceUuid);
+      setApprovalToken(result.changeToken);
+      setApprovalCode(result.devVerificationCode ?? "");
+      setApprovalStep("code");
+      const devHint = result.devVerificationCode
+        ? ` Код для разработки: ${result.devVerificationCode}`
+        : "";
+      setApprovalSuccess(`Код отправлен на ${savedEmail || "email аккаунта"}.${devHint}`);
+    } catch (e) {
+      setApprovalError(
+        isApiRequestError(e) || e instanceof Error
+          ? e.message
+          : "Не удалось отправить код подтверждения.",
+      );
+    } finally {
+      setApprovalBusy(false);
+    }
+  };
+
+  const onConfirmApprovalChange = async () => {
+    setApprovalError(null);
+    if (!approvalCode.trim()) {
+      setApprovalError("Введите код из письма.");
+      return;
+    }
+    setApprovalBusy(true);
+    try {
+      const deviceUuid = getOrCreateStoredV2DeviceUuid();
+      const enabled =
+        approvalTarget === "chat"
+          ? await apiConfirmChatProtectionChange(approvalToken, approvalCode.trim(), deviceUuid)
+          : await apiConfirmNewDeviceApprovalChange(approvalToken, approvalCode.trim(), deviceUuid);
+      if (approvalTarget === "chat") {
+        setRequireChatProtection(enabled);
+        if (enabled) setRequireNewDeviceApproval(true);
+      } else {
+        setRequireNewDeviceApproval(enabled || requireChatProtection);
+      }
+      setApprovalFormOpen(false);
+      resetApprovalForm();
+      setApprovalSuccess(
+        approvalTarget === "chat"
+          ? enabled
+            ? "Защита чатов от недоверенных устройств включена."
+            : "Защита чатов от недоверенных устройств отключена."
+          : enabled
+            ? "Защита истории чатов включена."
+            : "Защита истории чатов отключена.",
+      );
+      await loadSecurityMeta();
+    } catch (e) {
+      setApprovalError(
+        isApiRequestError(e) || e instanceof Error
+          ? e.message
+          : "Не удалось изменить настройку.",
+      );
+    } finally {
+      setApprovalBusy(false);
+    }
+  };
 
   useEffect(() => {
     void loadSecurityMeta();
@@ -310,6 +419,9 @@ export function SecuritySettingsTab({ searchQuery }: Props) {
     "ключ",
     "e2e",
     "шифрование",
+    "подтвержден",
+    "approval",
+    "доверен",
   );
   const sessionsVisible = matchesSearch(
     searchQuery,
@@ -488,11 +600,28 @@ export function SecuritySettingsTab({ searchQuery }: Props) {
     setPasswordBusy(true);
     try {
       await apiChangePassword(currentPassword, newPassword);
+      let backupWarning: string | null = null;
+      const ownerUuid = me?.userUuid?.trim();
+      if (ownerUuid) {
+        if (peekV2AccountPassword(ownerUuid) !== null) {
+          setV2AccountPassword(ownerUuid, newPassword);
+        }
+        try {
+          await reencryptV2BackupForPasswordChange(ownerUuid, currentPassword, newPassword);
+          const { rotateV2HistoryBackupForPasswordChange } = await import(
+            "@/lib/fscp/v2_history_backup"
+          );
+          await rotateV2HistoryBackupForPasswordChange(ownerUuid, currentPassword, newPassword);
+        } catch {
+          backupWarning =
+            "Пароль изменён, но не удалось обновить резервную копию ключей под новый пароль. Войдите на этом устройстве и повторите смену пароля или сохраните доступ к старому паролю.";
+        }
+      }
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
       setPasswordError(null);
-      setPasswordSuccess("Пароль изменён.");
+      setPasswordSuccess(backupWarning ?? "Пароль изменён.");
       await loadSessions();
     } catch (e) {
       setPasswordError(
@@ -795,6 +924,134 @@ export function SecuritySettingsTab({ searchQuery }: Props) {
                 </Text>
               </Pressable>
             </View>
+
+            <View style={ui.listCard}>
+              <View style={ui.listCardInfo}>
+                <View style={ui.titleRow}>
+                  <Text style={ui.listCardTitle}>Защита истории чатов</Text>
+                  {requireNewDeviceApproval ? (
+                    <View style={ui.outlineBadge}>
+                      <Text style={ui.outlineBadgeText}>включено</Text>
+                    </View>
+                  ) : null}
+                </View>
+                <Text style={ui.listCardDesc}>
+                  {requireChatProtection
+                    ? "Автоматически включена, пока действует защита чатов от недоверенных устройств."
+                    : requireNewDeviceApproval
+                      ? "Новое устройство не получает историю чатов до подтверждения с уже доверенного устройства. Если второго устройства нет, останется восстановление через email с потерей истории."
+                      : "По умолчанию выключено: новое устройство после ввода пароля получает историю чатов. Переключение подтверждается кодом на email и доступно только с доверенного устройства."}
+                </Text>
+              </View>
+              <Pressable
+                style={({ pressed }) => [ui.textAction, pressed && ui.pressed]}
+                onPress={() => onToggleApprovalForm("history")}
+                disabled={
+                  approvalBusy ||
+                  (requireChatProtection && !(approvalFormOpen && approvalTarget === "history"))
+                }
+              >
+                <Text style={ui.textActionPrimary}>
+                  {approvalFormOpen && approvalTarget === "history"
+                    ? "Отмена"
+                    : requireChatProtection
+                      ? "Недоступно"
+                      : requireNewDeviceApproval
+                        ? "Отключить"
+                        : "Включить"}
+                </Text>
+              </Pressable>
+            </View>
+            <View style={ui.listCard}>
+              <View style={ui.listCardInfo}>
+                <View style={ui.titleRow}>
+                  <Text style={ui.listCardTitle}>Защита чатов от недоверенных устройств</Text>
+                  {requireChatProtection ? (
+                    <View style={ui.outlineBadge}>
+                      <Text style={ui.outlineBadgeText}>включено</Text>
+                    </View>
+                  ) : null}
+                </View>
+                <Text style={ui.listCardDesc}>
+                  {requireChatProtection
+                    ? "Недоверенные устройства не могут читать и отправлять сообщения. Защита истории чатов включена и заблокирована."
+                    : "Если включено, недоверенные устройства не смогут читать и отправлять сообщения, а защита истории чатов включится автоматически."}
+                </Text>
+              </View>
+              <Pressable
+                style={({ pressed }) => [ui.textAction, pressed && ui.pressed]}
+                onPress={() => onToggleApprovalForm("chat")}
+                disabled={approvalBusy}
+              >
+                <Text style={ui.textActionPrimary}>
+                  {approvalFormOpen && approvalTarget === "chat"
+                    ? "Отмена"
+                    : requireChatProtection
+                      ? "Отключить"
+                      : "Включить"}
+                </Text>
+              </Pressable>
+            </View>
+            {approvalFormOpen ? (
+              <View style={ui.nestedForm}>
+                {approvalStep === "confirm" ? (
+                  <>
+                    <Text style={ui.sectionHint}>
+                      {approvalTarget === "chat"
+                        ? `${requireChatProtection ? "Отключаем" : "Включаем"} защиту чатов от недоверенных устройств. На email аккаунта придёт код.`
+                        : `${requireNewDeviceApproval ? "Отключаем" : "Включаем"} защиту истории чатов. На email аккаунта придёт код.`}
+                    </Text>
+                    <View style={ui.formActionsRow}>
+                      <Pressable
+                        style={({ pressed }) => [ui.softPrimaryButton, pressed && ui.pressed]}
+                        onPress={() => void onBeginApprovalChange()}
+                        disabled={approvalBusy}
+                      >
+                        {approvalBusy ? (
+                          <ActivityIndicator color={floraColors.greenLight} />
+                        ) : (
+                          <Text style={ui.softPrimaryButtonText}>Отправить код</Text>
+                        )}
+                      </Pressable>
+                    </View>
+                  </>
+                ) : (
+                  <>
+                    <TextInput
+                      style={ui.input}
+                      value={approvalCode}
+                      onChangeText={(v) => setApprovalCode(v.replace(/\D/g, "").slice(0, 6))}
+                      placeholder="Код из письма"
+                      keyboardType="number-pad"
+                      editable={!approvalBusy}
+                      placeholderTextColor={ph}
+                    />
+                    <View style={ui.formActionsRow}>
+                      <Pressable
+                        style={({ pressed }) => [ui.softPrimaryButton, pressed && ui.pressed]}
+                        onPress={() => void onConfirmApprovalChange()}
+                        disabled={approvalBusy}
+                      >
+                        {approvalBusy ? (
+                          <ActivityIndicator color={floraColors.greenLight} />
+                        ) : (
+                          <Text style={ui.softPrimaryButtonText}>Подтвердить</Text>
+                        )}
+                      </Pressable>
+                      <Pressable
+                        style={({ pressed }) => [ui.softMutedButton, pressed && ui.pressed]}
+                        onPress={() => setApprovalStep("confirm")}
+                        disabled={approvalBusy}
+                      >
+                        <Text style={ui.softMutedButtonText}>Назад</Text>
+                      </Pressable>
+                    </View>
+                  </>
+                )}
+              </View>
+            ) : null}
+            {approvalError ? <Text style={ui.feedbackError}>{approvalError}</Text> : null}
+            {approvalSuccess ? <Text style={ui.feedbackSuccess}>{approvalSuccess}</Text> : null}
 
             <View style={ui.listCard}>
               <View style={ui.listCardInfo}>

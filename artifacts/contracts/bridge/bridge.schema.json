@@ -1,15 +1,18 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "flora-bridge-contracts",
-  "description": "Command/event payloads of the native UI <-> flora-client-ffi bridge (ADR-22, next_architecture.md 8.1, documents/security/ffi_abi.md 1-4). Declares $defs only: the FFI transport envelope is #[repr(C)] and belongs to flora-client-ffi, numeric event/command kinds are ABI constants of the same crate. BridgeHandshake mirrors the published bridge_abi_version envelope field-for-field; every other DTO is camelCase and closed, with explicit nulls for absent values. Version 2 adds the async FSCP command surface and the host transport seam (transport.request/transport.response); the addition is additive: v1 kinds, payloads and layouts are unchanged. Version 3 adds the local material lifecycle (fscp.materialStatus/fscp.clearMaterial/fscp.wipeMaterial and the optional session.sign_out wipe); it is additive too: v2 kinds, payloads and layouts are unchanged. Version 4 adds the FCS-2 directed-session surface (fscp.v2.materialEnsure/establishOutbound/establishInbound/sendDm/receiveDm and the fscp.v2.material/session/sent/received events); it is additive as well: v3 kinds, payloads and layouts are unchanged. Version 5 adds the device-bundle read surface (fscp.v2.deviceBundles and the fscp.v2.bundles event): the public signed §3.2 pending and active UserDeviceKey bundles travel as JSON objects and private key material never crosses the bridge; it is additive too: v4 kinds, payloads and layouts are unchanged. Version 6 adds the safety-number v2 identity/request/result DTOs and the exact-wire send-retry request/result DTOs with their closed outcome and action vocabularies; it is additive too: v5 kinds, payloads and layouts are unchanged. Version 7 adds the device-approval signing surface (fscp.v2.signDeviceApproval and the fscp.v2.deviceApproval event) with the closed approver-status vocabulary; it is additive too: v6 kinds, payloads and layouts are unchanged. Version 8 adds the verified sender account identity and the D54 identity-binding verdict to the fscp.v2.received event; it is additive too: v7 kinds, payloads and layouts are unchanged. Version 9 adds the D2D recovery envelope apply surface (fscp.v2.applyD2dEnvelope and the fscp.v2.d2dApplied event) with the redacted recoveryRequestId and epochsApplied result; it is additive too: v8 kinds, payloads and layouts are unchanged. Version 10 adds the mobile-first v2 epoch bootstrap surface (fscp.v2.bootstrapEpoch and the fscp.v2.bootstrapOutcome event) with the postEpochs host transport operation; it is additive too: v9 kinds, payloads and layouts are unchanged. Version 11 adds the active-device D2D recovery source surface (fscp.v2.prepareD2dTarget and fscp.v2.sendD2dRecovery with the fscp.v2.d2dTargetPrepared and fscp.v2.d2dEnvelopeBuilt events) and the closed stored-device status vocabulary; it is additive too: v10 kinds, payloads and layouts are unchanged.",
-  "x-bridge-version": 11,
+  "description": "Command/event payloads of the native UI <-> flora-client-ffi bridge (ADR-22, next_architecture.md 8.1, documents/security/ffi_abi.md 1-4). Declares $defs only: the FFI transport envelope is #[repr(C)] and belongs to flora-client-ffi, numeric event/command kinds are ABI constants of the same crate. BridgeHandshake mirrors the published bridge_abi_version envelope field-for-field; every other DTO is camelCase and closed, with explicit nulls for absent values. Version 2 adds the async FSCP command surface and the host transport seam (transport.request/transport.response); the addition is additive: v1 kinds, payloads and layouts are unchanged. Version 3 adds the local material lifecycle (fscp.materialStatus/fscp.clearMaterial/fscp.wipeMaterial and the optional session.sign_out wipe); it is additive too: v2 kinds, payloads and layouts are unchanged. Version 4 adds the FCS-2 directed-session surface (fscp.v2.materialEnsure/establishOutbound/establishInbound/sendDm/receiveDm and the fscp.v2.material/session/sent/received events); it is additive as well: v3 kinds, payloads and layouts are unchanged. Version 5 adds the device-bundle read surface (fscp.v2.deviceBundles and the fscp.v2.bundles event): the public signed §3.2 pending and active UserDeviceKey bundles travel as JSON objects and private key material never crosses the bridge; it is additive too: v4 kinds, payloads and layouts are unchanged. Version 6 adds the safety-number v2 identity/request/result DTOs and the exact-wire send-retry request/result DTOs with their closed outcome and action vocabularies; it is additive too: v5 kinds, payloads and layouts are unchanged. Version 7 adds the device-approval signing surface (fscp.v2.signDeviceApproval and the fscp.v2.deviceApproval event) with the closed approver-status vocabulary; it is additive too: v6 kinds, payloads and layouts are unchanged. Version 8 adds the verified sender account identity and the D54 identity-binding verdict to the fscp.v2.received event; it is additive too: v7 kinds, payloads and layouts are unchanged. Version 9 adds the D2D recovery envelope apply surface (fscp.v2.applyD2dEnvelope and the fscp.v2.d2dApplied event) with the redacted recoveryRequestId and epochsApplied result; it is additive too: v8 kinds, payloads and layouts are unchanged. Version 10 adds the mobile-first v2 epoch bootstrap surface (fscp.v2.bootstrapEpoch and the fscp.v2.bootstrapOutcome event) with the postEpochs host transport operation; it is additive too: v9 kinds, payloads and layouts are unchanged. Version 11 adds the active-device D2D recovery source surface (fscp.v2.prepareD2dTarget and fscp.v2.sendD2dRecovery with the fscp.v2.d2dTargetPrepared and fscp.v2.d2dEnvelopeBuilt events) and the closed stored-device status vocabulary; it is additive too: v10 kinds, payloads and layouts are unchanged. Version 12 adds the password-bound bootstrap (fscp.v2.bootstrapEpochWithPassword), the password-based key-backup restore (fscp.v2.restoreKeyBackup) and the backup passphrase rotation (fscp.v2.rotateKeyBackupPassphrase) with the fscp.v2.backupOutcome event; the bridge carries the user's own password input only, and no stored credential, private key or backup plaintext crosses it. Version 13 adds the per-request device proof signing surface (fscp.v2.signDeviceProof and the fscp.v2.deviceProof event); the bridge carries the HTTP method, pathAndQuery and signature halves only, and private key material never crosses it. Version 14 adds the optional per-request device proof fields (method, pathAndQuery, deviceProof) to BridgeTransportRequestDto so core-orchestrated bootstrap and key-backup calls carry the same signed proof as host calls; it is additive too: v13 kinds, payloads and layouts are unchanged.",
+  "x-bridge-version": 14,
   "$defs": {
     "BridgeHandshake": {
       "title": "BridgeHandshake",
       "description": "Handshake payload of the bridge.handshake command: the ABI version the UI was built against plus its build id. Same shape as artifacts/contracts/bridge/bridge_abi_version.schema.json; an incompatible version is refused, never downgraded.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["bridge_abi_version", "ui_build_id"],
+      "required": [
+        "bridge_abi_version",
+        "ui_build_id"
+      ],
       "properties": {
         "bridge_abi_version": {
           "description": "ABI version of the bridge. Bumped on breaking command/event ABI changes; 1 is the first published version.",
@@ -29,48 +32,76 @@
       "title": "BridgeStateKind",
       "description": "State kinds a state.snapshot command may request. The set grows additively; the FFI ABI ignores kinds it does not know.",
       "type": "string",
-      "enum": ["session.state"]
+      "enum": [
+        "session.state"
+      ]
     },
     "BridgeSessionStatus": {
       "title": "BridgeSessionStatus",
       "description": "Discriminator of SessionStateDto; mirrors flora-client SessionState.",
       "type": "string",
-      "enum": ["anonymous", "twoFactorPending", "authenticated"]
+      "enum": [
+        "anonymous",
+        "twoFactorPending",
+        "authenticated"
+      ]
     },
     "BridgeCommandStatus": {
       "title": "BridgeCommandStatus",
       "description": "Outcome of one command. cancelled is produced by ffi_cancel for a request that had not completed.",
       "type": "string",
-      "enum": ["ok", "rejected", "cancelled"]
+      "enum": [
+        "ok",
+        "rejected",
+        "cancelled"
+      ]
     },
     "SessionStateDto": {
       "title": "SessionStateDto",
       "description": "Token-free session state delivered to the native UI (token_lifecycle.md 1). expiresAtMs, requiresProfileCompletion and twoFactorEnabled are non-null only for authenticated; challengeError is non-null only for twoFactorPending.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["status", "expiresAtMs", "requiresProfileCompletion", "twoFactorEnabled", "challengeError"],
+      "required": [
+        "status",
+        "expiresAtMs",
+        "requiresProfileCompletion",
+        "twoFactorEnabled",
+        "challengeError"
+      ],
       "properties": {
         "status": {
           "$ref": "#/$defs/BridgeSessionStatus"
         },
         "expiresAtMs": {
           "description": "Access-token expiry, milliseconds since the Unix epoch; null unless authenticated.",
-          "type": ["integer", "null"],
+          "type": [
+            "integer",
+            "null"
+          ],
           "format": "uint64",
           "minimum": 0,
           "maximum": 9007199254740991
         },
         "requiresProfileCompletion": {
           "description": "The account still has to complete its profile; null unless authenticated.",
-          "type": ["boolean", "null"]
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "twoFactorEnabled": {
           "description": "Second factor is enabled for the account; null unless authenticated.",
-          "type": ["boolean", "null"]
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "challengeError": {
           "description": "Rejected TOTP code message; null outside a pending two-factor challenge.",
-          "type": ["string", "null"],
+          "type": [
+            "string",
+            "null"
+          ],
           "maxLength": 512
         }
       }
@@ -80,7 +111,10 @@
       "description": "Delivery counters of the FFI event queue. Critical state coalescing is lossless (the current state replaces an older copy); droppable progress events are dropped by policy.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["criticalCoalesced", "droppableDropped"],
+      "required": [
+        "criticalCoalesced",
+        "droppableDropped"
+      ],
       "properties": {
         "criticalCoalesced": {
           "description": "How many critical events were superseded by a newer copy of the same kind.",
@@ -103,7 +137,9 @@
       "description": "Payload of the state.snapshot command: the state kinds the UI wants after an overflow, restart or generation mismatch.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["kinds"],
+      "required": [
+        "kinds"
+      ],
       "properties": {
         "kinds": {
           "description": "Requested state kinds; at least one, no duplicates.",
@@ -122,11 +158,19 @@
       "description": "Payload of the state.snapshot event: the generation the snapshot was taken at, the requested state and the delivery counters. A newer generation replaces the UI local state; requestId is null for snapshots the producer enqueued on its own.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["requestId", "generation", "sessionState", "dropCounters"],
+      "required": [
+        "requestId",
+        "generation",
+        "sessionState",
+        "dropCounters"
+      ],
       "properties": {
         "requestId": {
           "description": "request_id of the state.snapshot command, or null for an unsolicited snapshot.",
-          "type": ["integer", "null"],
+          "type": [
+            "integer",
+            "null"
+          ],
           "format": "uint64",
           "minimum": 0,
           "maximum": 9007199254740991
@@ -159,7 +203,12 @@
       "description": "Payload of the command.completed event: the request_id, its outcome and, for a rejection, a stable machine code plus a short diagnostic. error is for logs, never for display.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["requestId", "status", "errorCode", "error"],
+      "required": [
+        "requestId",
+        "status",
+        "errorCode",
+        "error"
+      ],
       "properties": {
         "requestId": {
           "description": "request_id the command was submitted with.",
@@ -173,14 +222,20 @@
         },
         "errorCode": {
           "description": "Stable negative FFI error code for a rejection; null when the command succeeded or was cancelled.",
-          "type": ["integer", "null"],
+          "type": [
+            "integer",
+            "null"
+          ],
           "format": "int32",
           "minimum": -2147483648,
           "maximum": 2147483647
         },
         "error": {
           "description": "Short diagnostic of the rejection; null when the command succeeded or was cancelled.",
-          "type": ["string", "null"],
+          "type": [
+            "string",
+            "null"
+          ],
           "maxLength": 256
         }
       }
@@ -203,7 +258,12 @@
       "title": "BridgeTransportOutcome",
       "description": "How the host transport call ended. ok means an HTTP response was received (status/body are then non-null); network, timeout and protocol are transport-level failures where no response exists.",
       "type": "string",
-      "enum": ["ok", "network", "timeout", "protocol"]
+      "enum": [
+        "ok",
+        "network",
+        "timeout",
+        "protocol"
+      ]
     },
     "BridgeFscpBootstrapStatus": {
       "title": "BridgeFscpBootstrapStatus",
@@ -225,13 +285,21 @@
       "title": "BridgeFscpPendingOperation",
       "description": "Operation still owed to the server after a non-ready resolve.",
       "type": "string",
-      "enum": ["publish", "sync_device_uuid"]
+      "enum": [
+        "publish",
+        "sync_device_uuid"
+      ]
     },
     "BridgeFscpFailureClass": {
       "title": "BridgeFscpFailureClass",
       "description": "How a restore/login-sync failure must be treated by the caller (FscpTransportFailureClass).",
       "type": "string",
-      "enum": ["transient", "wrong_password", "not_found", "permanent"]
+      "enum": [
+        "transient",
+        "wrong_password",
+        "not_found",
+        "permanent"
+      ]
     },
     "BridgeFscpBackupSkipReason": {
       "title": "BridgeFscpBackupSkipReason",
@@ -256,14 +324,25 @@
       "title": "BridgeFscpEpochStatus",
       "description": "Server epoch verdict. reUnlockRequired is a value, not an error: the session must re-unlock and restore from the key backup.",
       "type": "string",
-      "enum": ["accepted", "reUnlockRequired"]
+      "enum": [
+        "accepted",
+        "reUnlockRequired"
+      ]
     },
     "BridgeTransportRequestDto": {
       "title": "BridgeTransportRequestDto",
-      "description": "Payload of the transport.request event: the core asks the host to perform one server call. body is the JSON text of the request body (null for GET); subject is the normalized owner uuid for userAgreementKey and null for own-account operations. The host attaches credentials; no token ever enters this payload.",
+      "description": "Payload of the transport.request event: the core asks the host to perform one server call. body is the JSON text of the request body (null for GET); subject is the normalized owner uuid for userAgreementKey and null for own-account operations. method, pathAndQuery and deviceProof are non-null when the core orchestrates a device-proof route (bootstrap and key-backup): the host sends exactly that method and pathAndQuery and attaches deviceProof as the X-Flora-Device-Proof header. The host attaches credentials; no token ever enters this payload.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["transportId", "operation", "subject", "body"],
+      "required": [
+        "transportId",
+        "operation",
+        "subject",
+        "body",
+        "method",
+        "pathAndQuery",
+        "deviceProof"
+      ],
       "properties": {
         "transportId": {
           "description": "Process-unique id of this transport call; the host echoes it in transport.response.",
@@ -277,13 +356,40 @@
         },
         "subject": {
           "description": "Owner uuid for userAgreementKey; null for own-account operations.",
-          "type": ["string", "null"],
+          "type": [
+            "string",
+            "null"
+          ],
           "maxLength": 64
         },
         "body": {
           "description": "JSON text the host sends as the request body; null for GET operations.",
-          "type": ["string", "null"],
+          "type": [
+            "string",
+            "null"
+          ],
           "maxLength": 65536
+        },
+        "method": {
+          "description": "Uppercase HTTP method covered by the device proof; null when the call carries no proof.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pathAndQuery": {
+          "description": "Exact relative path and query covered by the device proof and to be sent on the wire; null when the call carries no proof.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "deviceProof": {
+          "description": "Serialized closed JSON object of the X-Flora-Device-Proof header; null when the call carries no proof.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       }
     },
@@ -292,7 +398,12 @@
       "description": "Payload of the transport.response command: the host reports the outcome of one transport.request. status and body are non-null only for outcome ok; a transport-level failure carries no response.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["transportId", "outcome", "status", "body"],
+      "required": [
+        "transportId",
+        "outcome",
+        "status",
+        "body"
+      ],
       "properties": {
         "transportId": {
           "description": "transportId of the transport.request this response answers.",
@@ -306,14 +417,20 @@
         },
         "status": {
           "description": "HTTP status of the response; null for transport-level failures.",
-          "type": ["integer", "null"],
+          "type": [
+            "integer",
+            "null"
+          ],
           "format": "uint16",
           "minimum": 100,
           "maximum": 599
         },
         "body": {
           "description": "Response body text; null for transport-level failures and empty bodies.",
-          "type": ["string", "null"],
+          "type": [
+            "string",
+            "null"
+          ],
           "maxLength": 65536
         }
       }
@@ -323,7 +440,12 @@
       "description": "Payload of the fscp.resolve command (resolveFscpMaterialOnDevice). accountPassword is a user input to the core, never echoed back in any event; null means the caller cannot restore yet.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["ownerUserUuid", "accountPassword", "preferBackupOverLocal", "forceRestoreFromBackupOnLogin"],
+      "required": [
+        "ownerUserUuid",
+        "accountPassword",
+        "preferBackupOverLocal",
+        "forceRestoreFromBackupOnLogin"
+      ],
       "properties": {
         "ownerUserUuid": {
           "description": "Owner account id; normalized inside the orchestration.",
@@ -333,7 +455,10 @@
         },
         "accountPassword": {
           "description": "Account password when the caller has one; null means cannot restore yet.",
-          "type": ["string", "null"],
+          "type": [
+            "string",
+            "null"
+          ],
           "maxLength": 1024
         },
         "preferBackupOverLocal": {
@@ -369,7 +494,10 @@
         },
         "accountPassword": {
           "description": "Account password when the caller has one; null means cannot restore yet.",
-          "type": ["string", "null"],
+          "type": [
+            "string",
+            "null"
+          ],
           "maxLength": 1024
         },
         "autoPublishOnMismatch": {
@@ -399,7 +527,10 @@
       "description": "Payload of the fscp.checkEpoch command: the last server epoch and sequence this client applied (client_state_envelope.md 6).",
       "type": "object",
       "additionalProperties": false,
-      "required": ["lastEpoch", "lastSequence"],
+      "required": [
+        "lastEpoch",
+        "lastSequence"
+      ],
       "properties": {
         "lastEpoch": {
           "description": "Last server epoch applied by the client.",
@@ -422,7 +553,14 @@
       "description": "Token-free outcome of one bootstrap resolve. Private key material never crosses the bridge: hasLocalMaterial reports existence only, and public keys are the published halves.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["status", "hasLocalMaterial", "localPubKey", "serverPubKey", "pendingOperation", "failure"],
+      "required": [
+        "status",
+        "hasLocalMaterial",
+        "localPubKey",
+        "serverPubKey",
+        "pendingOperation",
+        "failure"
+      ],
       "properties": {
         "status": {
           "$ref": "#/$defs/BridgeFscpBootstrapStatus"
@@ -433,12 +571,18 @@
         },
         "localPubKey": {
           "description": "base64url agreement public key derived from the local material; null without material.",
-          "type": ["string", "null"],
+          "type": [
+            "string",
+            "null"
+          ],
           "maxLength": 64
         },
         "serverPubKey": {
           "description": "Agreement public key published by the server; null when the account publishes none.",
-          "type": ["string", "null"],
+          "type": [
+            "string",
+            "null"
+          ],
           "maxLength": 64
         },
         "pendingOperation": {
@@ -470,7 +614,13 @@
       "description": "Payload of the fscp.bootstrap event, correlated with the fscp.resolve or fscp.syncOnLogin request_id. backupUploaded, backupSkippedReason and attempts are non-null only for syncOnLogin.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["requestId", "bootstrap", "backupUploaded", "backupSkippedReason", "attempts"],
+      "required": [
+        "requestId",
+        "bootstrap",
+        "backupUploaded",
+        "backupSkippedReason",
+        "attempts"
+      ],
       "properties": {
         "requestId": {
           "description": "request_id of the command that produced this outcome.",
@@ -484,7 +634,10 @@
         },
         "backupUploaded": {
           "description": "Whether a fresh backup was accepted; null for a plain resolve.",
-          "type": ["boolean", "null"]
+          "type": [
+            "boolean",
+            "null"
+          ]
         },
         "backupSkippedReason": {
           "description": "Why no backup was uploaded; null for a plain resolve or a successful upload.",
@@ -499,7 +652,10 @@
         },
         "attempts": {
           "description": "Retried attempts counted across a login sync; null for a plain resolve.",
-          "type": ["integer", "null"],
+          "type": [
+            "integer",
+            "null"
+          ],
           "format": "uint64",
           "minimum": 0,
           "maximum": 9007199254740991
@@ -511,7 +667,12 @@
       "description": "Payload of the fscp.epoch event, correlated with the fscp.checkEpoch request_id. epoch and sequence are the current server values.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["requestId", "status", "epoch", "sequence"],
+      "required": [
+        "requestId",
+        "status",
+        "epoch",
+        "sequence"
+      ],
       "properties": {
         "requestId": {
           "description": "request_id of the fscp.checkEpoch command.",
@@ -544,7 +705,9 @@
       "description": "Payload of the fscp.materialStatus and fscp.clearMaterial commands: the owner whose local profile is queried or erased. The profile itself never crosses the bridge.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["ownerUserUuid"],
+      "required": [
+        "ownerUserUuid"
+      ],
       "properties": {
         "ownerUserUuid": {
           "description": "Owner account id; normalized inside the core.",
@@ -559,7 +722,13 @@
       "description": "Payload of the fscp.material event, correlated with the fscp.materialStatus request_id. It reports existence and the server-assigned device id only; private key material never crosses the bridge.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["requestId", "ownerNorm", "hasLocalMaterial", "deviceUuidFromServer", "hasDevicePair"],
+      "required": [
+        "requestId",
+        "ownerNorm",
+        "hasLocalMaterial",
+        "deviceUuidFromServer",
+        "hasDevicePair"
+      ],
       "properties": {
         "requestId": {
           "description": "request_id of the fscp.materialStatus command.",
@@ -580,7 +749,10 @@
         },
         "deviceUuidFromServer": {
           "description": "Server-assigned device id carried by the profile; null without one.",
-          "type": ["string", "null"],
+          "type": [
+            "string",
+            "null"
+          ],
           "maxLength": 64
         },
         "hasDevicePair": {
@@ -594,7 +766,10 @@
       "description": "Optional payload of the session.sign_out command. wipeLocalMaterial erases the FSCP profile of ownerUserUuid, or every stored profile when ownerUserUuid is null; the command completes only after the erase. An empty payload keeps the v1 behavior: sign out without erasing local material.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["wipeLocalMaterial", "ownerUserUuid"],
+      "required": [
+        "wipeLocalMaterial",
+        "ownerUserUuid"
+      ],
       "properties": {
         "wipeLocalMaterial": {
           "description": "Erase local FSCP material as part of the sign-out.",
@@ -602,7 +777,10 @@
         },
         "ownerUserUuid": {
           "description": "Owner whose profile is erased; null erases every stored profile.",
-          "type": ["string", "null"],
+          "type": [
+            "string",
+            "null"
+          ],
           "maxLength": 64
         }
       }
@@ -612,7 +790,13 @@
       "description": "Payload of the fscp.v2.materialEnsure command (FCS2-5b): the device identity and the pre-key ids the v2 device material is generated for. The core stores the material once per device and epoch; a second call returns the stored ids unchanged. Private keys never cross the bridge.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["ownerUserUuid", "deviceUuid", "keyEpochId", "signedPreKeyId", "oneTimePreKeyIds"],
+      "required": [
+        "ownerUserUuid",
+        "deviceUuid",
+        "keyEpochId",
+        "signedPreKeyId",
+        "oneTimePreKeyIds"
+      ],
       "properties": {
         "ownerUserUuid": {
           "description": "Owner account id; normalized inside the core.",
@@ -645,7 +829,14 @@
       "description": "Payload of the fscp.v2.material event, correlated with the fscp.v2.materialEnsure request_id. It echoes the stored device identity and reports existence only; private key material never crosses the bridge.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["requestId", "ownerUserUuid", "deviceUuid", "keyEpochId", "deviceKeyId", "hasMaterial"],
+      "required": [
+        "requestId",
+        "ownerUserUuid",
+        "deviceUuid",
+        "keyEpochId",
+        "deviceKeyId",
+        "hasMaterial"
+      ],
       "properties": {
         "requestId": {
           "description": "request_id of the fscp.v2.materialEnsure command.",
@@ -699,7 +890,10 @@
         },
         "recipientOneTimePreKeyId": {
           "description": "Recipient one-time pre-key; null for the signed-pre-key fallback.",
-          "type": ["string", "null"]
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "ephemeralPublicKeyBase64Url": {
           "description": "Initiator ephemeral X25519 public key (base64url, 32 bytes).",
@@ -716,7 +910,11 @@
       "description": "Payload of the fscp.v2.establishOutbound command: the initiator side of one directed session against the recipient active bundle (JSON text, re-verified by the core). A repeated call derives a new session instead of resetting the stored ratchet.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["ownerUserUuid", "recipientDeviceBundleJson", "recipientOneTimePreKeyId"],
+      "required": [
+        "ownerUserUuid",
+        "recipientDeviceBundleJson",
+        "recipientOneTimePreKeyId"
+      ],
       "properties": {
         "ownerUserUuid": {
           "description": "Owner whose stored material signs the handshake.",
@@ -728,7 +926,10 @@
         },
         "recipientOneTimePreKeyId": {
           "description": "Recipient one-time pre-key to consume; null selects the signed-pre-key fallback.",
-          "type": ["string", "null"]
+          "type": [
+            "string",
+            "null"
+          ]
         }
       }
     },
@@ -786,7 +987,11 @@
       "description": "Payload of the fscp.v2.session event, correlated with the fscp.v2.establishOutbound or fscp.v2.establishInbound request_id. An outbound establishment returns the handshake block the first message must announce; an inbound one returns null.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["requestId", "sessionId", "handshake"],
+      "required": [
+        "requestId",
+        "sessionId",
+        "handshake"
+      ],
       "properties": {
         "requestId": {
           "description": "request_id of the establishment command.",
@@ -817,7 +1022,9 @@
       "description": "Payload of the fscp.v2.deviceBundles command: the owner whose device bundles the UI reads for the enrollment and approved states. The request carries no key material.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["ownerUserUuid"],
+      "required": [
+        "ownerUserUuid"
+      ],
       "properties": {
         "ownerUserUuid": {
           "description": "Owner account id; normalized inside the core.",
@@ -830,7 +1037,11 @@
       "description": "Payload of the fscp.v2.bundles event, correlated with the fscp.v2.deviceBundles command: the public signed §3.2 UserDeviceKey objects of this device. pendingBundle serves enrollment, activeBundle the approved state; private key material never crosses the bridge.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["requestId", "pendingBundle", "activeBundle"],
+      "required": [
+        "requestId",
+        "pendingBundle",
+        "activeBundle"
+      ],
       "properties": {
         "requestId": {
           "description": "request_id of the fscp.v2.deviceBundles command.",
@@ -854,7 +1065,11 @@
       "description": "One device as the recipient policy (fscp_v2.md 7.8) sees it: owner, device and the deviceKeyId of that device in its own epoch.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["userUuid", "deviceUuid", "deviceKeyId"],
+      "required": [
+        "userUuid",
+        "deviceUuid",
+        "deviceKeyId"
+      ],
       "properties": {
         "userUuid": {
           "description": "Owning user.",
@@ -875,7 +1090,13 @@
       "description": "One recipient of an outbound DM: the directed session to advance and, for the first message of an unacknowledged session, its handshake block.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["userUuid", "deviceUuid", "recipientDeviceKeyId", "sessionId", "handshake"],
+      "required": [
+        "userUuid",
+        "deviceUuid",
+        "recipientDeviceKeyId",
+        "sessionId",
+        "handshake"
+      ],
       "properties": {
         "userUuid": {
           "description": "Recipient user.",
@@ -975,11 +1196,17 @@
         },
         "senderDeviceKeyBundle": {
           "description": "Active-bundle copy attached to a handshake-bearing envelope; required exactly when a handshake is present, null otherwise.",
-          "type": ["object", "null"]
+          "type": [
+            "object",
+            "null"
+          ]
         },
         "frankTagBase64Url": {
           "description": "Base64url frank tag; null when the sender does not frank.",
-          "type": ["string", "null"]
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "senderDevices": {
           "description": "Active devices of the sender in the envelope epoch.",
@@ -1012,7 +1239,11 @@
       "description": "Payload of the fscp.v2.sent event, correlated with the fscp.v2.sendDm request_id. wire is the exact fscp2: string the core persisted for retry; the host uploads those bytes unchanged.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["requestId", "messageUuid", "wire"],
+      "required": [
+        "requestId",
+        "messageUuid",
+        "wire"
+      ],
       "properties": {
         "requestId": {
           "description": "request_id of the fscp.v2.sendDm command.",
@@ -1035,19 +1266,32 @@
       "title": "FscpV2ReceiveOutcome",
       "description": "Verdict of one inbound DM: opened (fresh wire decrypted and recorded), stored (exact replay of an accepted wire), dropped (ratchet position already consumed without a stored result) or rejected (refused before decryption).",
       "type": "string",
-      "enum": ["opened", "stored", "dropped", "rejected"]
+      "enum": [
+        "opened",
+        "stored",
+        "dropped",
+        "rejected"
+      ]
     },
     "FscpV2IdentityBindingVerdict": {
       "title": "FscpV2IdentityBindingVerdict",
       "description": "Successful D54 identity-binding verdict of a verified sender bundle: bound means the known anchor for (senderUserUuid, keyEpochId) matched; firstContact means no anchor existed yet. A rebind is never an event: it is a receive error.",
       "type": "string",
-      "enum": ["bound", "firstContact"]
+      "enum": [
+        "bound",
+        "firstContact"
+      ]
     },
     "FscpV2SenderDeviceStatus": {
       "title": "FscpV2SenderDeviceStatus",
       "description": "Registry status of the sender device as the host verified it (client mirror of the kernel vocabulary).",
       "type": "string",
-      "enum": ["active", "pending", "revoked", "unknown"]
+      "enum": [
+        "active",
+        "pending",
+        "revoked",
+        "unknown"
+      ]
     },
     "FscpV2ReceiveDmRequest": {
       "title": "FscpV2ReceiveDmRequest",
@@ -1127,11 +1371,17 @@
         },
         "plaintextJson": {
           "description": "Decrypted compact JSON text for opened and stored outcomes; null for dropped and rejected.",
-          "type": ["string", "null"]
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "rejection": {
           "description": "Short code or reason for a rejected outcome; null otherwise.",
-          "type": ["string", "null"]
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "identityVerdict": {
           "description": "D54 identity-binding verdict of the verified sender bundle: bound (the known anchor for senderUserUuid/keyEpochId matched) or firstContact (no anchor existed yet). Non-null exactly for an opened outcome whose wire carried a checked senderDeviceKeyBundle; null for a bundle-less wire, stored replay, duplicate, dropped or rejected outcome.",
@@ -1192,7 +1442,10 @@
       "description": "Payload of the fscp.v2.safetyNumber event, correlated with the fscp.v2.safetyNumber request_id. safetyNumber is the lowercase hex SHA-512 of the canonical identity preimage (fscp_v2.md 9): 128 characters, identical on both sides for different epochs; the 64-character v1 form is not accepted.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["requestId", "safetyNumber"],
+      "required": [
+        "requestId",
+        "safetyNumber"
+      ],
       "properties": {
         "requestId": {
           "description": "request_id of the fscp.v2.safetyNumber command.",
@@ -1215,7 +1468,11 @@
       "description": "Payload of the fscp.v2.safetyNumber command: the conversation and both identity pairs whose safety number the UI displays. The kernel sorts the identities by their public keys, so the argument order of first and second is irrelevant.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["conversationUuid", "first", "second"],
+      "required": [
+        "conversationUuid",
+        "first",
+        "second"
+      ],
       "properties": {
         "conversationUuid": {
           "description": "DM conversationUuid both identities are bound to.",
@@ -1247,7 +1504,12 @@
       "title": "FscpV2SendRetryAction",
       "description": "Retry decision of the kernel for one messageUuid (fscp_v2.md 7.16a, D37/D42): clearStored forgets the acked wire, retryPersistedWire re-uploads the exact stored fscp2: text, rebuild signs a new wire under newMessageUuid and fail stops with a stable code.",
       "type": "string",
-      "enum": ["clearStored", "retryPersistedWire", "rebuild", "fail"]
+      "enum": [
+        "clearStored",
+        "retryPersistedWire",
+        "rebuild",
+        "fail"
+      ]
     },
     "FscpV2SendRetryDto": {
       "title": "FscpV2SendRetryDto",
@@ -1275,7 +1537,10 @@
         },
         "code": {
           "description": "Stable failure code for the fail action; null otherwise.",
-          "type": ["string", "null"]
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "messageUuid": {
           "description": "messageUuid the decision was made for; an exact-wire retry keeps it stable.",
@@ -1283,11 +1548,17 @@
         },
         "newMessageUuid": {
           "description": "Fresh messageUuid assigned when the action rebuilds; null otherwise.",
-          "type": ["string", "null"]
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "wire": {
           "description": "Exact stored fscp2: wire to upload unchanged for retryPersistedWire; null for every other action.",
-          "type": ["string", "null"]
+          "type": [
+            "string",
+            "null"
+          ]
         }
       }
     },
@@ -1357,7 +1628,11 @@
       "title": "FscpV2DeviceApproverStatus",
       "description": "Registry lifecycle of the approving device (fail-closed mirror of the kernel DeviceApproveApproverStatusV2, fscp_v2.md 3.4): only active may approve another device; pending and revoked are refused, and any other literal is refused too.",
       "type": "string",
-      "enum": ["active", "pending", "revoked"]
+      "enum": [
+        "active",
+        "pending",
+        "revoked"
+      ]
     },
     "FscpV2SignDeviceApprovalRequest": {
       "title": "FscpV2SignDeviceApprovalRequest",
@@ -1486,7 +1761,10 @@
       "title": "FscpV2BootstrapStatus",
       "description": "Outcome status of the fscp.v2.bootstrapOutcome event: bootstrapped carries the new epoch id and no refusal code; rejected carries a closed refusal code and no epoch id (fscp_v2.md 3.5/3.6).",
       "type": "string",
-      "enum": ["bootstrapped", "rejected"]
+      "enum": [
+        "bootstrapped",
+        "rejected"
+      ]
     },
     "FscpV2BootstrapOutcomeCode": {
       "title": "FscpV2BootstrapOutcomeCode",
@@ -1570,10 +1848,16 @@
     },
     "FscpV2BootstrapOutcomeDto": {
       "title": "FscpV2BootstrapOutcomeDto",
-      "description": "Payload of the fscp.v2.bootstrapOutcome event, correlated with the fscp.v2.bootstrapEpoch request_id: bootstrapped means newKeyEpochId is present and code is null; rejected means code is present and newKeyEpochId is null. No passphrase, key or backup plaintext ever crosses the bridge.",
+      "description": "Payload of the fscp.v2.bootstrapOutcome event, correlated with the fscp.v2.bootstrapEpoch or fscp.v2.bootstrapEpochWithPassword request_id: bootstrapped means newKeyEpochId is present and code is null; rejected means code is present and newKeyEpochId is null. No passphrase, key or backup plaintext ever crosses the bridge.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["code", "newKeyEpochId", "ownerUserUuid", "requestId", "status"],
+      "required": [
+        "code",
+        "newKeyEpochId",
+        "ownerUserUuid",
+        "requestId",
+        "status"
+      ],
       "properties": {
         "code": {
           "description": "Closed refusal code for a rejected outcome; null for a bootstrapped outcome.",
@@ -1588,7 +1872,10 @@
         },
         "newKeyEpochId": {
           "description": "Created primary epoch for a bootstrapped outcome; null for a rejected outcome.",
-          "type": ["string", "null"]
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "ownerUserUuid": {
           "description": "Account owner the outcome belongs to.",
@@ -1610,7 +1897,11 @@
       "title": "FscpV2StoredDeviceStatus",
       "description": "Registry lifecycle of a device in one key epoch (mirror of the kernel FscpV2StoredDeviceStatus, fscp_v2.md 10.4): pending awaits approval, active is approved, revoked is closed; any other literal is refused.",
       "type": "string",
-      "enum": ["pending", "active", "revoked"]
+      "enum": [
+        "pending",
+        "active",
+        "revoked"
+      ]
     },
     "FscpV2PrepareD2dTargetRequest": {
       "title": "FscpV2PrepareD2dTargetRequest",
@@ -1631,11 +1922,17 @@
       "properties": {
         "approveRecord": {
           "description": "Device-approve v2 record of a pending target; null when the target needs none.",
-          "type": ["object", "null"]
+          "type": [
+            "object",
+            "null"
+          ]
         },
         "approverBundle": {
           "description": "Active public device bundle of the approving device; null when no approver is named.",
-          "type": ["object", "null"]
+          "type": [
+            "object",
+            "null"
+          ]
         },
         "approverStatus": {
           "description": "Registry lifecycle of the approving device; null exactly when approverBundle is null.",
@@ -1734,11 +2031,17 @@
       "properties": {
         "approveRecord": {
           "description": "Device-approve v2 record of a pending target; null when the target needs none.",
-          "type": ["object", "null"]
+          "type": [
+            "object",
+            "null"
+          ]
         },
         "approverBundle": {
           "description": "Active public device bundle of the approving device; null when no approver is named.",
-          "type": ["object", "null"]
+          "type": [
+            "object",
+            "null"
+          ]
         },
         "approverStatus": {
           "description": "Registry lifecycle of the approving device; null exactly when approverBundle is null.",
@@ -1813,6 +2116,313 @@
           "description": "request_id of the fscp.v2.sendD2dRecovery command.",
           "type": "integer",
           "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "FscpV2BootstrapFlowState": {
+      "title": "FscpV2BootstrapFlowState",
+      "description": "Account state the password-bound bootstrap drives (mirror of the kernel FscpV2BootstrapAccountStateV2 subset that needs no bridge step-up token): new account, locked recovery and active-new-epoch recovery.",
+      "type": "string",
+      "enum": [
+        "notInitialized",
+        "locked",
+        "activeNewEpoch"
+      ]
+    },
+    "FscpV2BootstrapEpochWithPasswordRequest": {
+      "title": "FscpV2BootstrapEpochWithPasswordRequest",
+      "description": "Payload of the fscp.v2.bootstrapEpochWithPassword command: the public genesis ids, the account FSM state and the user's own account password, which seals the first-epoch backup (D72/D40 amendment). accountPassword is input to the core only and never returned, logged or stored; no private key may cross the bridge.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "accountPassword",
+        "accountRecoverySessionId",
+        "accountState",
+        "backupKeyId",
+        "createdAt",
+        "deviceUuid",
+        "idempotencyKey",
+        "newKeyEpochId",
+        "oneTimePreKeyIds",
+        "ownerUserUuid",
+        "signedPreKeyId",
+        "updatedAt",
+        "uxConfirmationId"
+      ],
+      "properties": {
+        "accountPassword": {
+          "description": "User's own account password used as the backup passphrase; never logged or returned.",
+          "type": "string"
+        },
+        "accountRecoverySessionId": {
+          "description": "Fresh account-recovery session UUID for locked/activeNewEpoch; null for notInitialized.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "accountState": {
+          "description": "Account FSM state the bootstrap drives.",
+          "$ref": "#/$defs/FscpV2BootstrapFlowState"
+        },
+        "backupKeyId": {
+          "description": "backupKeyId of the first-epoch backup record.",
+          "type": "string"
+        },
+        "createdAt": {
+          "description": "createdAt of the new backup record (ISO-8601 UTC).",
+          "type": "string"
+        },
+        "deviceUuid": {
+          "description": "Genesis device of the new epoch.",
+          "type": "string"
+        },
+        "idempotencyKey": {
+          "description": "Caller-generated idempotency key; retries reuse it.",
+          "type": "string"
+        },
+        "newKeyEpochId": {
+          "description": "New primary v2 epoch to create.",
+          "type": "string"
+        },
+        "oneTimePreKeyIds": {
+          "description": "Signed one-time pre-key ids of the genesis device (0..=48, unique, distinct from the signed pre-key).",
+          "type": "array",
+          "maxItems": 48,
+          "uniqueItems": true,
+          "items": {
+            "type": "string"
+          }
+        },
+        "ownerUserUuid": {
+          "description": "Account owner; normalized inside the core.",
+          "type": "string"
+        },
+        "signedPreKeyId": {
+          "description": "Signed pre-key id of the genesis device.",
+          "type": "string"
+        },
+        "updatedAt": {
+          "description": "updatedAt of this write (ISO-8601 UTC).",
+          "type": "string"
+        },
+        "uxConfirmationId": {
+          "description": "Explicit UI confirmation id of the data-loss message.",
+          "type": "string"
+        }
+      }
+    },
+    "FscpV2RestoreKeyBackupRequest": {
+      "title": "FscpV2RestoreKeyBackupRequest",
+      "description": "Payload of the fscp.v2.restoreKeyBackup command: the owner, the current primary epoch and the user's own account password that opens the server key backup. The password is input to the core only; no private key or backup plaintext crosses the bridge.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ownerUserUuid",
+        "password",
+        "primaryKeyEpochId"
+      ],
+      "properties": {
+        "ownerUserUuid": {
+          "description": "Account owner; normalized inside the core.",
+          "type": "string"
+        },
+        "password": {
+          "description": "User's own account password that opens the stored key backup; never logged or returned.",
+          "type": "string"
+        },
+        "primaryKeyEpochId": {
+          "description": "Current primary v2 epoch the backup must belong to.",
+          "type": "string"
+        }
+      }
+    },
+    "FscpV2RotateKeyBackupPassphraseRequest": {
+      "title": "FscpV2RotateKeyBackupPassphraseRequest",
+      "description": "Payload of the fscp.v2.rotateKeyBackupPassphrase command: re-seal the stored key backup from the old account password to the new one after a password change. Both passwords are user input to the core only and never leave it in logs or results.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "newPassword",
+        "oldPassword",
+        "ownerUserUuid",
+        "updatedAt"
+      ],
+      "properties": {
+        "newPassword": {
+          "description": "New account password the backup is re-sealed under.",
+          "type": "string"
+        },
+        "oldPassword": {
+          "description": "Current account password that opens the stored backup.",
+          "type": "string"
+        },
+        "ownerUserUuid": {
+          "description": "Account owner; normalized inside the core.",
+          "type": "string"
+        },
+        "updatedAt": {
+          "description": "updatedAt of the re-sealed backup record (ISO-8601 UTC).",
+          "type": "string"
+        }
+      }
+    },
+    "FscpV2BackupOutcomeStatus": {
+      "title": "FscpV2BackupOutcomeStatus",
+      "description": "Outcome of a password-based key-backup restore or passphrase rotation.",
+      "type": "string",
+      "enum": [
+        "restored",
+        "rotated",
+        "missing",
+        "rejected"
+      ]
+    },
+    "FscpV2BackupOutcomeCode": {
+      "title": "FscpV2BackupOutcomeCode",
+      "description": "Closed refusal vocabulary of a rejected key-backup restore or rotation.",
+      "type": "string",
+      "enum": [
+        "unreadable",
+        "revisionBelowWatermark",
+        "revisionBelowPin",
+        "epochMismatch",
+        "revisionConflict",
+        "malformed",
+        "deviceMaterial",
+        "unknown"
+      ]
+    },
+    "FscpV2BackupOutcomeDto": {
+      "title": "FscpV2BackupOutcomeDto",
+      "description": "Payload of the fscp.v2.backupOutcome event, correlated with the fscp.v2.restoreKeyBackup or fscp.v2.rotateKeyBackupPassphrase request_id: restored carries epochsApplied, rotated carries backupRevision, missing carries neither, rejected carries a closed refusal code. No password, key or backup plaintext ever crosses the bridge.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "backupRevision",
+        "code",
+        "epochsApplied",
+        "ownerUserUuid",
+        "requestId",
+        "status"
+      ],
+      "properties": {
+        "backupRevision": {
+          "description": "New backupRevision written by a rotation; null otherwise.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "code": {
+          "description": "Closed refusal code for a rejected outcome; null otherwise.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FscpV2BackupOutcomeCode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "epochsApplied": {
+          "description": "Number of recovered epochs applied by a restore; null otherwise.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "ownerUserUuid": {
+          "description": "Account owner the outcome belongs to.",
+          "type": "string"
+        },
+        "requestId": {
+          "description": "request_id of the restore or rotate command.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "status": {
+          "description": "Closed outcome status.",
+          "$ref": "#/$defs/FscpV2BackupOutcomeStatus"
+        }
+      }
+    },
+    "FscpV2SignDeviceProofRequest": {
+      "title": "FscpV2SignDeviceProofRequest",
+      "description": "Payload of the fscp.v2.signDeviceProof command: sign one canonical per-request device proof (fscp_v2.md 3.4) with the stored active device signing keys. The host supplies the uppercase HTTP method and the exact pathAndQuery; the core generates its own timestamp and fresh nonce, and private keys never cross the bridge.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "method",
+        "ownerUserUuid",
+        "pathAndQuery"
+      ],
+      "properties": {
+        "method": {
+          "description": "Uppercase HTTP method bound into the proof preimage.",
+          "type": "string"
+        },
+        "ownerUserUuid": {
+          "description": "Account owner whose stored device material signs the proof.",
+          "type": "string"
+        },
+        "pathAndQuery": {
+          "description": "Exact request path and query string as sent on the wire.",
+          "type": "string"
+        }
+      }
+    },
+    "FscpV2DeviceProofDto": {
+      "title": "FscpV2DeviceProofDto",
+      "description": "Payload of the fscp.v2.deviceProof event, correlated with the fscp.v2.signDeviceProof request_id: the signing device, the signed timestamp and nonce, and both signature halves over the exact device-request-proof preimage. Private key material never crosses the bridge.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "deviceUuid",
+        "ed25519SignatureBase64Url",
+        "mlDsa65SignatureBase64Url",
+        "nonceBase64Url",
+        "requestId",
+        "timestampUnixSeconds"
+      ],
+      "properties": {
+        "deviceUuid": {
+          "description": "Device whose stored signing keys produced both halves.",
+          "type": "string"
+        },
+        "ed25519SignatureBase64Url": {
+          "description": "Ed25519 half of the proof signature (base64url).",
+          "type": "string"
+        },
+        "mlDsa65SignatureBase64Url": {
+          "description": "ML-DSA-65 half of the proof signature (base64url).",
+          "type": "string"
+        },
+        "nonceBase64Url": {
+          "description": "Base64url (no padding) of the 16-byte proof nonce.",
+          "type": "string"
+        },
+        "requestId": {
+          "description": "request_id of the fscp.v2.signDeviceProof command.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "timestampUnixSeconds": {
+          "description": "UTC Unix seconds covered by the proof.",
+          "type": "integer",
+          "format": "int64",
           "minimum": 0,
           "maximum": 9007199254740991
         }

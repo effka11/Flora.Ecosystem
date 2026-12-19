@@ -186,6 +186,28 @@ export const messageThreadCache = {
   },
 };
 
+/**
+ * Find the newest terminal decrypted row indexed by an exact wire prefix.
+ *
+ * The thread cache key is `messageUuid|wirePrefix` with the same 96-character wire prefix as
+ * {@link messageDecryptCacheKey}; the list preview uses it for own messages after a restart when
+ * the process-local send cache is empty. `undefined` when no terminal row carries that prefix.
+ */
+export function findDecryptedRowByWire(
+  wire: string | null | undefined,
+): ThreadBubbleItem | undefined {
+  const trimmed = wire?.trim() ?? "";
+  if (!trimmed) return undefined;
+  const suffix = `|${trimmed.slice(0, 96)}`;
+  let best: ThreadBubbleItem | undefined;
+  for (const [cacheKey, row] of wireDecryptCache) {
+    if (!cacheKey.endsWith(suffix)) continue;
+    if (row.decryptState !== "ok" && row.decryptState !== "failed") continue;
+    if (best === undefined || row.createdAt > best.createdAt) best = row;
+  }
+  return best;
+}
+
 export const messageThreadDecryptCache = {
   get(conversationUuid: string): ThreadBubbleItem[] | undefined {
     return conversationDecryptCache.get(conversationUuid);
@@ -277,6 +299,7 @@ export function hydrateDecryptWarm(threads: readonly PersistedWarmThread[]): voi
           isFromMe: entry.isFromMe,
           createdAt: entry.createdAt,
           decryptState: entry.decryptState,
+          decryptFailureKind: entry.decryptFailureKind,
           isRead: entry.isRead,
           senderUserUuid: entry.senderUserUuid,
           missingFrankReceipt: entry.missingFrankReceipt,

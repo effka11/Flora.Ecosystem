@@ -12,10 +12,16 @@
 
 use std::sync::Arc;
 
+use flora_auth_contracts::{DeviceApprovalPolicy, TrustedDeviceVerifier};
 use flora_messaging_contracts::{
-    AeadParamsDto, EpochSetManifestV2Dto, EpochStatusV2, FSCP_V2_MAX_BACKUP_BYTES,
-    GetKeyBackupV2ResponseDto, GetRecoveryBackupV2ResponseDto, KdfParamsDto, KeyBackupV2Dto,
-    KeyBackupWatermarkV2Dto, PutKeyBackupV2RequestDto, RecoveryBackupV2Dto,
+    AeadParamsDto, EpochSetManifestV2Dto, EpochStatusV2, FSCP_V2_HISTORY_BACKUP_FORMAT_VERSION,
+    FSCP_V2_HISTORY_KDF_MAX_ITERATIONS, FSCP_V2_HISTORY_KDF_MAX_MEMORY_KIB,
+    FSCP_V2_HISTORY_KDF_MIN_ITERATIONS, FSCP_V2_HISTORY_KDF_MIN_MEMORY_KIB,
+    FSCP_V2_HISTORY_KDF_PARALLELISM, FSCP_V2_HISTORY_NONCE_BYTES, FSCP_V2_HISTORY_SALT_BYTES,
+    FSCP_V2_MAX_BACKUP_BYTES, FSCP_V2_MAX_HISTORY_BACKUP_BYTES, GetHistoryBackupV2ResponseDto,
+    GetKeyBackupV2ResponseDto, GetRecoveryBackupV2ResponseDto, HistoryBackupRecordV2Dto,
+    KdfParamsDto, KeyBackupV2Dto, KeyBackupWatermarkV2Dto, PutKeyBackupV2RequestDto,
+    RecoveryBackupV2Dto,
 };
 use flora_shared::time_fmt::format_utc_millis;
 use fscp_core::v2::backup::{
@@ -23,6 +29,7 @@ use fscp_core::v2::backup::{
     epoch_set_hash_v2, recovery_aad_v2,
 };
 use fscp_core::v2::canonical::canonical_json_v2_bytes;
+use fscp_core::v2::ids::decode_base64url_strict_v2;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -30,8 +37,9 @@ use crate::application::fscp_v2::error::{
     FscpV2LifecycleReject, lifecycle_internal, reject_from_backup,
 };
 use crate::application::fscp_v2::types::{
-    FscpV2EpochIdentityWrite, FscpV2EpochRecord, FscpV2KeyBackupWrite, FscpV2RecoveryBackupWrite,
-    FscpV2Store, FscpV2WriteOutcome,
+    FscpV2EpochIdentityWrite, FscpV2EpochRecord, FscpV2HistoryBackupWrite,
+    FscpV2HistoryWriteOutcome, FscpV2KeyBackupWrite, FscpV2RecoveryBackupWrite, FscpV2Store,
+    FscpV2WriteOutcome,
 };
 use crate::infrastructure::E2eProofTokens;
 
@@ -47,11 +55,67 @@ struct ManifestEntry {
 pub struct FscpV2BackupService {
     store: Arc<dyn FscpV2Store>,
     tokens: Arc<E2eProofTokens>,
+    device_approval_policy: Option<Arc<dyn DeviceApprovalPolicy>>,
+    trusted_devices: Option<Arc<dyn TrustedDeviceVerifier>>,
 }
 
 impl FscpV2BackupService {
     pub fn new(store: Arc<dyn FscpV2Store>, tokens: Arc<E2eProofTokens>) -> Self {
-        Self { store, tokens }
+        Self {
+            store,
+            tokens,
+            device_approval_policy: None,
+            trusted_devices: None,
+        }
+    }
+
+    pub fn with_device_protection(
+        mut self,
+        policy: Option<Arc<dyn DeviceApprovalPolicy>>,
+        trusted_devices: Option<Arc<dyn TrustedDeviceVerifier>>,
+    ) -> Self {
+        self.device_approval_policy = policy;
+        self.trusted_devices = trusted_devices;
+        self
+    }
+
+    /// History protection (which chat protection implies) denies backup
+    /// ciphertext to untrusted devices; without protection the legacy
+    /// account-scoped read/write stays unchanged.
+    async fn require_protected_device(
+        &self,
+        user_uuid: Uuid,
+        device_uuid: Option<Uuid>,
+    ) -> Result<(), FscpV2LifecycleReject> {
+        let Some(policy) = &self.device_approval_policy else {
+            return Ok(());
+        };
+        let protected = policy
+            .requires_new_device_approval(user_uuid)
+            .await
+            .map_err(lifecycle_internal)?;
+        if !protected {
+            return Ok(());
+        }
+        let Some(device_uuid) = device_uuid else {
+            return Err(FscpV2LifecycleReject::Forbidden(
+                "deviceUuid is required while history protection is enabled.".into(),
+            ));
+        };
+        let trusted = match &self.trusted_devices {
+            Some(verifier) => verifier
+                .is_trusted_device(user_uuid, device_uuid)
+                .await
+                .map_err(lifecycle_internal)?,
+            None => false,
+        };
+        if trusted {
+            Ok(())
+        } else {
+            Err(FscpV2LifecycleReject::Forbidden(
+                "device is not trusted for history access.".into(),
+            ))
+        }
     }
 
     /// `GET .../key-backup` v2: opaque record текущей primary epoch + watermark.
@@ -59,6 +123,16 @@ impl FscpV2BackupService {
         &self,
         user_uuid: Uuid,
     ) -> Result<GetKeyBackupV2ResponseDto, FscpV2LifecycleReject> {
+        self.get_key_backup_for_device(user_uuid, None).await
+    }
+
+    pub async fn get_key_backup_for_device(
+        &self,
+        user_uuid: Uuid,
+        device_uuid: Option<Uuid>,
+    ) -> Result<GetKeyBackupV2ResponseDto, FscpV2LifecycleReject> {
+        self.require_protected_device(user_uuid, device_uuid)
+            .await?;
         let primary = self.primary_epoch(user_uuid).await?;
         let Some(stored) = self
             .store
@@ -89,6 +163,19 @@ impl FscpV2BackupService {
         request: PutKeyBackupV2RequestDto,
         now: OffsetDateTime,
     ) -> Result<(), FscpV2LifecycleReject> {
+        self.put_key_backup_for_device(user_uuid, request, now, None)
+            .await
+    }
+
+    pub async fn put_key_backup_for_device(
+        &self,
+        user_uuid: Uuid,
+        request: PutKeyBackupV2RequestDto,
+        now: OffsetDateTime,
+        device_uuid: Option<Uuid>,
+    ) -> Result<(), FscpV2LifecycleReject> {
+        self.require_protected_device(user_uuid, device_uuid)
+            .await?;
         let key_backup = &request.key_backup;
         if key_backup.user_uuid != user_uuid {
             return Err(FscpV2LifecycleReject::Forbidden(
@@ -180,6 +267,86 @@ impl FscpV2BackupService {
             .await
             .map_err(lifecycle_internal)?;
         map_key_write_outcome(outcome)
+    }
+
+    /// `GET .../history-backup` v2: one opaque encrypted-history record per account.
+    pub async fn get_history_backup(
+        &self,
+        user_uuid: Uuid,
+    ) -> Result<GetHistoryBackupV2ResponseDto, FscpV2LifecycleReject> {
+        self.get_history_backup_for_device(user_uuid, None).await
+    }
+
+    pub async fn get_history_backup_for_device(
+        &self,
+        user_uuid: Uuid,
+        device_uuid: Option<Uuid>,
+    ) -> Result<GetHistoryBackupV2ResponseDto, FscpV2LifecycleReject> {
+        self.require_protected_device(user_uuid, device_uuid)
+            .await?;
+        let Some(stored) = self
+            .store
+            .history_backup(user_uuid)
+            .await
+            .map_err(lifecycle_internal)?
+        else {
+            return Err(history_not_found());
+        };
+        let history_backup: HistoryBackupRecordV2Dto =
+            serde_json::from_str(&stored.record_canonical_json)
+                .map_err(|error| lifecycle_internal(format!("stored history backup: {error}")))?;
+        Ok(GetHistoryBackupV2ResponseDto { history_backup })
+    }
+
+    /// `PUT .../history-backup` v2: validate the opaque record, enforce CAS.
+    pub async fn put_history_backup(
+        &self,
+        user_uuid: Uuid,
+        record: HistoryBackupRecordV2Dto,
+        now: OffsetDateTime,
+    ) -> Result<(), FscpV2LifecycleReject> {
+        self.put_history_backup_for_device(user_uuid, record, now, None)
+            .await
+    }
+
+    pub async fn put_history_backup_for_device(
+        &self,
+        user_uuid: Uuid,
+        record: HistoryBackupRecordV2Dto,
+        now: OffsetDateTime,
+        device_uuid: Option<Uuid>,
+    ) -> Result<(), FscpV2LifecycleReject> {
+        self.require_protected_device(user_uuid, device_uuid)
+            .await?;
+        validate_history_record(&record, user_uuid)?;
+        let canonical = canonical_bytes(&record)?;
+        if canonical.len() > FSCP_V2_MAX_HISTORY_BACKUP_BYTES {
+            return Err(history_too_large());
+        }
+        let state = self
+            .store
+            .account_state(user_uuid)
+            .await
+            .map_err(lifecycle_internal)?;
+        reject_locked_or_frozen(state.as_ref(), false)?;
+        let record_canonical_json =
+            String::from_utf8(canonical).map_err(|error| lifecycle_internal(error.to_string()))?;
+        let outcome = self
+            .store
+            .put_history_backup(FscpV2HistoryBackupWrite {
+                user_uuid,
+                history_revision: record.history_revision,
+                history_backup_key_id: record.history_backup_key_id,
+                primary_key_epoch_id: record.primary_key_epoch_id,
+                record_canonical_json,
+                now,
+            })
+            .await
+            .map_err(lifecycle_internal)?;
+        match outcome {
+            FscpV2HistoryWriteOutcome::Written => Ok(()),
+            FscpV2HistoryWriteOutcome::RevisionConflict => Err(history_revision_conflict()),
+        }
     }
 
     /// `GET .../recovery-backup/{recoveryKeyId}` v2: только current record (D33);
@@ -369,6 +536,102 @@ impl FscpV2BackupService {
 
 fn not_found_recovery() -> FscpV2LifecycleReject {
     FscpV2LifecycleReject::Code(flora_messaging_contracts::FscpV2ErrorCode::RecoveryBackupNotFound)
+}
+
+fn history_malformed() -> FscpV2LifecycleReject {
+    FscpV2LifecycleReject::LegacyCode {
+        code: "messaging.e2e.history_backup.malformed",
+        status: 400,
+    }
+}
+
+fn history_unsupported_version() -> FscpV2LifecycleReject {
+    FscpV2LifecycleReject::LegacyCode {
+        code: "messaging.e2e.history_backup.unsupported_version",
+        status: 400,
+    }
+}
+
+fn history_kdf_not_allowed() -> FscpV2LifecycleReject {
+    FscpV2LifecycleReject::LegacyCode {
+        code: "messaging.e2e.history_backup.kdf_not_allowed",
+        status: 400,
+    }
+}
+
+fn history_too_large() -> FscpV2LifecycleReject {
+    FscpV2LifecycleReject::LegacyCode {
+        code: "messaging.e2e.history_backup.too_large",
+        status: 413,
+    }
+}
+
+fn history_revision_conflict() -> FscpV2LifecycleReject {
+    FscpV2LifecycleReject::LegacyCode {
+        code: "messaging.e2e.history_backup.revision_conflict",
+        status: 409,
+    }
+}
+
+fn history_not_found() -> FscpV2LifecycleReject {
+    FscpV2LifecycleReject::LegacyCode {
+        code: "messaging.e2e.history_backup.not_found",
+        status: 404,
+    }
+}
+
+fn validate_history_record(
+    record: &HistoryBackupRecordV2Dto,
+    user_uuid: Uuid,
+) -> Result<(), FscpV2LifecycleReject> {
+    if record.version != FSCP_V2_HISTORY_BACKUP_FORMAT_VERSION
+        || record.history_format_version != FSCP_V2_HISTORY_BACKUP_FORMAT_VERSION
+    {
+        return Err(history_unsupported_version());
+    }
+    if record.user_uuid != user_uuid {
+        return Err(FscpV2LifecycleReject::Forbidden(
+            "historyBackup.userUuid does not match the authenticated user.".into(),
+        ));
+    }
+    if record.history_revision == 0
+        || record.history_backup_key_id.is_nil()
+        || record.primary_key_epoch_id.is_nil()
+    {
+        return Err(history_malformed());
+    }
+    let kdf = &record.kdf;
+    if kdf.name != "argon2id"
+        || !(FSCP_V2_HISTORY_KDF_MIN_MEMORY_KIB..=FSCP_V2_HISTORY_KDF_MAX_MEMORY_KIB)
+            .contains(&kdf.memory_ki_b)
+        || !(FSCP_V2_HISTORY_KDF_MIN_ITERATIONS..=FSCP_V2_HISTORY_KDF_MAX_ITERATIONS)
+            .contains(&kdf.iterations)
+        || kdf.parallelism != FSCP_V2_HISTORY_KDF_PARALLELISM
+    {
+        return Err(history_kdf_not_allowed());
+    }
+    let salt =
+        decode_base64url_strict_v2(&kdf.salt_base64_url).map_err(|_| history_kdf_not_allowed())?;
+    if salt.len() != FSCP_V2_HISTORY_SALT_BYTES {
+        return Err(history_kdf_not_allowed());
+    }
+    if record.aead.name != "xchacha20-poly1305" {
+        return Err(history_malformed());
+    }
+    let nonce = decode_base64url_strict_v2(&record.aead.nonce_base64_url)
+        .map_err(|_| history_malformed())?;
+    if nonce.len() != FSCP_V2_HISTORY_NONCE_BYTES {
+        return Err(history_malformed());
+    }
+    let ciphertext = decode_base64url_strict_v2(&record.ciphertext_base64_url)
+        .map_err(|_| history_malformed())?;
+    if ciphertext.is_empty() || ciphertext.len() > FSCP_V2_MAX_HISTORY_BACKUP_BYTES {
+        return Err(history_too_large());
+    }
+    if record.created_at.trim().is_empty() || record.updated_at.trim().is_empty() {
+        return Err(history_malformed());
+    }
+    Ok(())
 }
 
 /// v1-паритетные FSM-отказы `PUT` (в §16 v2 отдельных кодов для них нет).

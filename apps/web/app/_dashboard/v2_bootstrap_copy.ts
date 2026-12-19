@@ -36,6 +36,45 @@ export const RECOVERY_STATE_UNSUPPORTED =
 export const RECOVERY_SESSION_INVALID =
   "Сессия восстановления недействительна. Перезагрузите страницу.";
 
+/** Automatic v2 provisioning/status copy (no secrets cross here). */
+export const AUTO_PASSPHRASE_HINT =
+  "Резервная копия ключей шифруется паролем аккаунта и не сохраняется на этом устройстве.";
+export const RESTORE_PASSWORD_TEXT =
+  "Введите пароль аккаунта, чтобы открыть резервную копию ключей и восстановить сообщения на этом устройстве.";
+export const BOOTSTRAP_PASSWORD_TEXT =
+  "Введите пароль аккаунта, чтобы создать резервную копию ключей для переноса на другие устройства.";
+export const PROVISIONING_TEXT = "Настраиваем шифрование сообщений…";
+export const AWAITING_DEVICE_TEXT =
+  "Ожидаем подтверждения с другого устройства этого аккаунта. Подключение произойдёт автоматически.";
+export const ENROLL_STEP_UP_TEXT =
+  "Введите пароль аккаунта, чтобы автоматически подтвердить это устройство.";
+export const NO_SECOND_DEVICE_HINT =
+  "Если другого устройства нет, восстановите доступ через email. Старые сообщения после этого станут недоступны.";
+export const RECOVER_ACCESS_ACTION = "Восстановить доступ";
+export function v2ProvisioningFailureMessage(stage: string, code: string | null): string {
+  if (code === null) return GENERIC_FAILURE;
+  switch (code) {
+    case "revoked":
+      return "Это устройство отозвано. Войдите с другого устройства или восстановите доступ.";
+    case "rekey-required":
+      return "Локальные ключи устарели. Перезагрузите страницу или восстановите доступ.";
+    case "active-local-missing":
+      return "Ключи этого браузера не найдены. Очистите данные сайта и войдите снова.";
+    case "pending-material-mismatch":
+      return "Не удалось сопоставить ключи устройства. Очистите данные сайта и войдите снова.";
+    case "approval_not_found":
+      return "Устройство ещё не подтверждено. Повторите попытку позже.";
+    case "backup":
+      return "Не удалось открыть резервную копию ключей паролем аккаунта. Проверьте пароль или восстановите доступ через email.";
+    case "stepUpRequired":
+      return "Подтверждение устарело. Введите пароль аккаунта ещё раз.";
+    default:
+      return stage === "state" || stage === "bundle" || stage === "recovery"
+        ? GENERIC_FAILURE
+        : GENERIC_FAILURE;
+  }
+}
+
 /** Russian message of one kernel rejection; the generic text covers codes this bridge does not know. */
 export function v2BootstrapRejectedMessage(code: string): string {
   switch (code) {

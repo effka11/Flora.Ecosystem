@@ -1,6 +1,11 @@
 export { ApiRequestError, isApiRequestError, isNetworkError, isUpgradeRequired, parseApiError, parseApiErrorBody, parseApiErrorMessage, throwApiRequestError } from "./errors.js";
 export type { ParsedApiError } from "./errors.js";
 export {
+  DEVICE_PROOF_HEADER,
+  isDeviceProofProtectedPath,
+  normalizeDeviceProofPath,
+} from "./device_proof.js";
+export {
   configureApiClient,
   primeApiBaseUrl,
   getApiClientConfig,

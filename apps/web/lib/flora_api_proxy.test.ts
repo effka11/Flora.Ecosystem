@@ -142,6 +142,60 @@ test("auth proxy keeps refresh credentials out of browser-readable storage", asy
       assert.match(clearedHost, /Max-Age=0/);
     });
 
+    await t.test("rejects a browser refresh without cookie or token and clears cookies", async () => {
+      let calledUpstream = false;
+      globalThis.fetch = (async () => {
+        calledUpstream = true;
+        return Response.json({});
+      }) as typeof fetch;
+
+      const response = await proxyFloraApiRequest(
+        new NextRequest("https://social.flora.example/api/auth/refresh", {
+          method: "POST",
+          body: "{}",
+          headers: {
+            "content-type": "application/json",
+            cookie: "flora_csrf=old-csrf",
+            origin: "https://social.flora.example",
+          },
+        }),
+      );
+
+      assert.equal(response.status, 401);
+      assert.equal(calledUpstream, false);
+      const setCookies = response.headers.getSetCookie();
+      assert.ok(setCookies.some((c) => c.startsWith("flora_refresh=") && /Max-Age=0/.test(c)));
+      assert.ok(setCookies.some((c) => c.startsWith("flora_csrf=") && /Max-Age=0/.test(c)));
+      const payload = (await response.json()) as Record<string, unknown>;
+      assert.equal(payload.error, "Invalid or expired refresh token.");
+    });
+
+    await t.test("forwards an explicit browser token refresh when the cookie is absent", async () => {
+      let forwardedBody: unknown;
+      globalThis.fetch = (async (_input, init) => {
+        forwardedBody = await new Response(init?.body).json();
+        return Response.json({
+          accessToken: "next-access-token",
+          refreshToken: "http-only",
+          expiresAt: "2030-01-01T00:15:00Z",
+        });
+      }) as typeof fetch;
+
+      const response = await proxyFloraApiRequest(
+        new NextRequest("https://social.flora.example/api/auth/refresh", {
+          method: "POST",
+          body: JSON.stringify({ refreshToken: "legacy-token" }),
+          headers: {
+            "content-type": "application/json",
+            origin: "https://social.flora.example",
+          },
+        }),
+      );
+
+      assert.equal(response.status, 200);
+      assert.deepEqual(forwardedBody, { refreshToken: "legacy-token" });
+    });
+
     await t.test("expires the cookie when refresh authorization fails", async () => {
       globalThis.fetch = (async () =>
         Response.json({ error: "unauthorized" }, { status: 401 })) as typeof fetch;
@@ -634,6 +688,46 @@ test("bootstraps a CSRF cookie for pre-existing sessions", async () => {
     );
     assert.equal(denied.status, 403);
     assert.equal(upstreamCalls, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalUpstream === undefined) delete process.env.FLORA_API_UPSTREAM;
+    else process.env.FLORA_API_UPSTREAM = originalUpstream;
+  }
+});
+
+test("forwards the FCS-2 per-request device proof header upstream", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalUpstream = process.env.FLORA_API_UPSTREAM;
+  process.env.FLORA_API_UPSTREAM = "https://flora-api.internal";
+
+  try {
+    let upstreamProof: string | null = null;
+    let upstreamCookie: string | null = null;
+    globalThis.fetch = (async (_input, init) => {
+      const headers = new Headers(init?.headers);
+      upstreamProof = headers.get("x-flora-device-proof");
+      upstreamCookie = headers.get("cookie");
+      return Response.json({ historyBackup: null });
+    }) as typeof fetch;
+
+    const proof = '{"deviceUuid":"device-1"}';
+    const response = await proxyFloraApiRequest(
+      new NextRequest(
+        "https://social.flora.example/api/messaging/e2e/history-backup?deviceUuid=device-1",
+        {
+          method: "GET",
+          headers: {
+            authorization: "Bearer access-token",
+            cookie: "flora_refresh=session-id.secret",
+            "x-flora-device-proof": proof,
+          },
+        },
+      ),
+    );
+
+    assert.equal(response.status, 200);
+    assert.equal(upstreamProof, proof);
+    assert.equal(upstreamCookie, null);
   } finally {
     globalThis.fetch = originalFetch;
     if (originalUpstream === undefined) delete process.env.FLORA_API_UPSTREAM;

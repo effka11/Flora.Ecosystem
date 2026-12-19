@@ -39,6 +39,7 @@ export type V2TextSendMessageDeps = V2TextSendDeps &
     sleep?: (ms: number) => Promise<void>;
     nowIso?: () => string;
     newUuid?: () => string;
+    captureHistory?: (ownerUserUuid: string, wire: string, plaintext: unknown) => void;
   }>;
 
 /** The host must satisfy the send composition and the retry report. */
@@ -74,6 +75,7 @@ export function createV2TextSendMessage(
       ...(deps.sleep !== undefined ? { sleep: deps.sleep } : {}),
       ...(deps.nowIso !== undefined ? { nowIso: deps.nowIso } : {}),
       ...(deps.newUuid !== undefined ? { newUuid: deps.newUuid } : {}),
+      ...(deps.captureHistory !== undefined ? { captureHistory: deps.captureHistory } : {}),
     });
     return flow.sendWithRetry(params);
   };

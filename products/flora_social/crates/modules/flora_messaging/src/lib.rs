@@ -34,6 +34,15 @@ use crate::infrastructure::{
 
 pub use crate::application::MessagingMediaSigning as MessagingMediaSigner;
 
+/// Auth port: whether `device_uuid` is an active device of the user's primary v2 epoch.
+#[cfg(feature = "fcs2")]
+#[must_use]
+pub fn trusted_device_verifier(
+    pool: PgPool,
+) -> Arc<dyn flora_auth_contracts::TrustedDeviceVerifier> {
+    Arc::new(infrastructure::FscpV2TrustedDeviceVerifier::new(pool))
+}
+
 /// Re-export FSCP validator for callers that historically used `flora_messaging::fscp`.
 pub use fscp_core as fscp;
 pub use password_reset_hook::password_reset_hook;
@@ -132,6 +141,7 @@ pub fn compose(
         media_signing,
         None,
         None,
+        None,
     )
 }
 
@@ -157,6 +167,7 @@ pub fn compose_with_step_up(
     media_signing: Option<flora_shared::media_signing::MediaSigningHost>,
     step_up: Option<Arc<dyn flora_auth_contracts::StepUpTokenVerifier>>,
     recovery_session: Option<Arc<dyn flora_auth_contracts::AccountRecoverySessionVerifier>>,
+    device_approval_policy: Option<Arc<dyn flora_auth_contracts::DeviceApprovalPolicy>>,
 ) -> MessagingModule {
     let cleanup_pool = pool.clone();
     let repo = Arc::new(MessagingRepo::new(pool.clone()));
@@ -212,11 +223,27 @@ pub fn compose_with_step_up(
     let fscp_v2_store: Arc<dyn crate::application::fscp_v2::types::FscpV2Store> =
         Arc::new(infrastructure::FscpV2PgStore::new(pool.clone()));
     #[cfg(feature = "fcs2")]
-    let fscp_v2_send = Arc::new(crate::application::fscp_v2::FscpV2SendService::new(
+    let trusted_device_verifier: Arc<dyn flora_auth_contracts::TrustedDeviceVerifier> = Arc::new(
+        infrastructure::FscpV2TrustedDeviceVerifier::new(pool.clone()),
+    );
+    #[cfg(feature = "fcs2")]
+    let fscp_v2_proof = Arc::new(crate::application::fscp_v2::FscpV2DeviceProofService::new(
         fscp_v2_store.clone(),
-        messages_access.clone(),
-        franking.clone(),
+        device_approval_policy.clone(),
+        Some(trusted_device_verifier.clone()),
     ));
+    #[cfg(feature = "fcs2")]
+    let fscp_v2_send = Arc::new(
+        crate::application::fscp_v2::FscpV2SendService::new(
+            fscp_v2_store.clone(),
+            messages_access.clone(),
+            franking.clone(),
+        )
+        .with_device_protection(
+            device_approval_policy.clone(),
+            Some(trusted_device_verifier.clone()),
+        ),
+    );
     #[cfg(feature = "fcs2")]
     let conversations = Arc::new(conversations.with_fscp_v2(fscp_v2_send));
     #[cfg(not(feature = "fcs2"))]
@@ -291,10 +318,16 @@ pub fn compose_with_step_up(
                     fscp_v2_store.clone(),
                 )),
                 #[cfg(feature = "fcs2")]
-                fscp_v2_backup: Arc::new(crate::application::fscp_v2::FscpV2BackupService::new(
-                    fscp_v2_store.clone(),
-                    proof_tokens.clone(),
-                )),
+                fscp_v2_backup: Arc::new(
+                    crate::application::fscp_v2::FscpV2BackupService::new(
+                        fscp_v2_store.clone(),
+                        proof_tokens.clone(),
+                    )
+                    .with_device_protection(
+                        device_approval_policy.clone(),
+                        Some(trusted_device_verifier.clone()),
+                    ),
+                ),
                 #[cfg(feature = "fcs2")]
                 fscp_v2_epochs: Arc::new(crate::application::fscp_v2::FscpV2EpochService::new(
                     fscp_v2_store.clone(),
@@ -307,12 +340,18 @@ pub fn compose_with_step_up(
                     proof_tokens.clone(),
                 )),
                 #[cfg(feature = "fcs2")]
-                fscp_v2_devices: Arc::new(crate::application::fscp_v2::FscpV2DeviceService::new(
-                    fscp_v2_store.clone(),
-                    proof_tokens,
-                    step_up,
-                    Arc::new(infrastructure::AutoApproveConsents::new()),
-                )),
+                fscp_v2_devices: Arc::new(
+                    crate::application::fscp_v2::FscpV2DeviceService::new(
+                        fscp_v2_store.clone(),
+                        proof_tokens,
+                        step_up,
+                        Arc::new(infrastructure::AutoApproveConsents::new()),
+                    )
+                    .with_device_approval_policy(device_approval_policy)
+                    .with_trusted_device_verifier(Some(trusted_device_verifier.clone())),
+                ),
+                #[cfg(feature = "fcs2")]
+                fscp_v2_proof,
                 #[cfg(feature = "fcs2")]
                 fscp_v2_d2d: Arc::new(crate::application::fscp_v2::FscpV2D2dService::new(
                     fscp_v2_store,

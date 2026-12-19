@@ -29,15 +29,14 @@ use flora_client::{Rng, TransportError};
 use flora_client_fscp::v2::{SecureRandom, encode_base64url_v2};
 use flora_client_fscp::v2_bootstrap::{
     AEAD_NONCE_BYTES, BackupAccountIdentityKeysV2, BackupSealParamsV2, CryptoError,
-    FscpV2BootstrapAccountStateV2, FscpV2BootstrapError, FscpV2BootstrapVault,
-    FscpV2EpochBootstrapOutcomeV2, FscpV2EpochBootstrapV2, RootKey, RotationDevicePublicKeysV2,
-    RotationOneTimePreKeyV2, bootstrap_epoch_v2, classify_epoch_rotation_code_v2,
-    retry_pending_epoch_bootstrap_v2,
+    FscpV2BootstrapError, FscpV2BootstrapVault, FscpV2EpochBootstrapOutcomeV2,
+    FscpV2EpochBootstrapV2, RootKey, RotationDevicePublicKeysV2, RotationOneTimePreKeyV2,
+    bootstrap_epoch_v2, classify_epoch_rotation_code_v2, retry_pending_epoch_bootstrap_v2,
 };
 // Re-exported so the FFI layer maps the refusal vocabulary through this crate without a direct
 // `flora-client-fscp` edge.
-pub use flora_client_fscp::v2_bootstrap::EpochRotationRejectV2;
-use flora_client_fscp::v2_material::FscpV2DeviceMaterialSpecV2;
+pub use flora_client_fscp::v2_bootstrap::{EpochRotationRejectV2, FscpV2BootstrapAccountStateV2};
+use flora_client_fscp::v2_material::{FscpV2DeviceMaterialSpecV2, FscpV2DeviceMaterialV2};
 use flora_client_fscp::v2_rotation::{FscpV2EpochApi, FscpV2EpochPostOutcomeV2};
 use serde_json::Value;
 use uuid::Uuid;
@@ -47,6 +46,7 @@ use crate::fscp_v2::{NativeV2StoreError, NativeV2Stores};
 use crate::rng::NativeCryptoRng;
 use crate::transport::{
     FscpTransportFailure, FscpTransportOperation, FscpTransportResponse, HostTransport,
+    device_request_proof_for_operation,
 };
 
 /// Argon2id salt length of the first-epoch backup (`fscp_v2.md` §10.1).
@@ -56,10 +56,12 @@ const ROOT_KEY_BYTES: usize = 32;
 /// Passphrase seed length: 32 random bytes encode to 43 unpadded base64url characters.
 const PASSPHRASE_SEED_BYTES: usize = 32;
 
-/// Closed input of [`bootstrap_epoch_v2_native`]: the public genesis ids and timestamps.
+/// Closed input of [`bootstrap_epoch_v2_native`]: the public genesis ids, the account FSM
+/// state and timestamps, plus the optional user-supplied backup password.
 ///
-/// The owner comes from the bound store; no secret, passphrase or token field exists.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The owner comes from the bound store. `account_password` is user input only: it is wiped
+/// on drop and [`Debug`] never prints it.
+#[derive(Clone, PartialEq, Eq)]
 pub struct NativeV2BootstrapRequest {
     /// Genesis device of the new epoch.
     pub device_uuid: Uuid,
@@ -79,6 +81,88 @@ pub struct NativeV2BootstrapRequest {
     pub created_at: String,
     /// `updatedAt` of this write (ISO-8601 UTC).
     pub updated_at: String,
+    /// Account FSM state the bootstrap drives.
+    pub account_state: FscpV2BootstrapAccountStateV2,
+    /// Fresh account-recovery session for `locked`/`activeNewEpoch`; null for `notInitialized`.
+    pub account_recovery_session_id: Option<Uuid>,
+    /// User's own account password to seal the first backup; `None` draws a random passphrase.
+    account_password: Option<Zeroizing<String>>,
+}
+
+impl NativeV2BootstrapRequest {
+    /// Build the public genesis request fields of a `notInitialized` bootstrap.
+    #[allow(clippy::too_many_arguments)]
+    #[must_use]
+    pub fn new(
+        device_uuid: Uuid,
+        new_key_epoch_id: Uuid,
+        idempotency_key: Uuid,
+        ux_confirmation_id: Uuid,
+        signed_pre_key_id: Uuid,
+        one_time_pre_key_ids: Vec<Uuid>,
+        backup_key_id: Uuid,
+        created_at: String,
+        updated_at: String,
+    ) -> Self {
+        Self {
+            device_uuid,
+            new_key_epoch_id,
+            idempotency_key,
+            ux_confirmation_id,
+            signed_pre_key_id,
+            one_time_pre_key_ids,
+            backup_key_id,
+            created_at,
+            updated_at,
+            account_state: FscpV2BootstrapAccountStateV2::NotInitialized,
+            account_recovery_session_id: None,
+            account_password: None,
+        }
+    }
+
+    /// Set the account FSM state and the fresh recovery session for `locked`/`activeNewEpoch`.
+    #[must_use]
+    pub fn with_account_state(
+        mut self,
+        account_state: FscpV2BootstrapAccountStateV2,
+        account_recovery_session_id: Option<Uuid>,
+    ) -> Self {
+        self.account_state = account_state;
+        self.account_recovery_session_id = account_recovery_session_id;
+        self
+    }
+
+    /// Seal the first backup under the user's account password; the buffer is wiped on drop.
+    #[must_use]
+    pub fn with_account_password(mut self, password: Option<String>) -> Self {
+        self.account_password = password.map(Zeroizing::new);
+        self
+    }
+}
+
+impl core::fmt::Debug for NativeV2BootstrapRequest {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("NativeV2BootstrapRequest")
+            .field("device_uuid", &self.device_uuid)
+            .field("new_key_epoch_id", &self.new_key_epoch_id)
+            .field("idempotency_key", &self.idempotency_key)
+            .field("ux_confirmation_id", &self.ux_confirmation_id)
+            .field("signed_pre_key_id", &self.signed_pre_key_id)
+            .field("one_time_pre_key_ids", &self.one_time_pre_key_ids)
+            .field("backup_key_id", &self.backup_key_id)
+            .field("created_at", &self.created_at)
+            .field("updated_at", &self.updated_at)
+            .field("account_state", &self.account_state)
+            .field(
+                "account_recovery_session_id",
+                &self.account_recovery_session_id,
+            )
+            .field(
+                "account_password",
+                &self.account_password.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
+    }
 }
 
 /// Outcome of one native bootstrap call.
@@ -112,19 +196,32 @@ pub enum NativeV2BootstrapError {
 /// The kernel's [`FscpV2EpochApi`] over one [`HostTransport`].
 struct NativeV2EpochApi<'a, T: HostTransport + ?Sized> {
     transport: &'a T,
+    /// Stored device material that signs the per-request proof, when the device is known.
+    material: Option<&'a FscpV2DeviceMaterialV2>,
 }
 
 impl<'a, T: HostTransport + ?Sized> NativeV2EpochApi<'a, T> {
-    fn new(transport: &'a T) -> Self {
-        Self { transport }
+    fn new(transport: &'a T, material: Option<&'a FscpV2DeviceMaterialV2>) -> Self {
+        Self {
+            transport,
+            material,
+        }
     }
 }
 
 impl<T: HostTransport + ?Sized> FscpV2EpochApi for NativeV2EpochApi<'_, T> {
     async fn post_epochs(&self, body: &Value) -> Result<FscpV2EpochPostOutcomeV2, TransportError> {
+        let proof = self.material.and_then(|material| {
+            device_request_proof_for_operation(material, FscpTransportOperation::EpochsPost)
+        });
         let response = self
             .transport
-            .request(FscpTransportOperation::EpochsPost, None, Some(body))
+            .request_with_proof(
+                FscpTransportOperation::EpochsPost,
+                None,
+                Some(body),
+                proof.as_ref(),
+            )
             .await
             .map_err(|failure| match failure {
                 FscpTransportFailure::Network => TransportError::Network,
@@ -207,22 +304,29 @@ where
     let owner = store.owner_norm().to_owned();
     let user_uuid =
         Uuid::parse_str(&owner).map_err(|_| NativeV2BootstrapError::Malformed("owner"))?;
-    let api = NativeV2EpochApi::new(transport);
 
     if store.get_pending_bootstrap(&owner).await?.is_some() {
+        let material = store.device_material()?;
+        let api = NativeV2EpochApi::new(transport, material.as_deref());
         let outcome = retry_pending_epoch_bootstrap_v2(&api, store, &owner)
             .await
             .map_err(NativeV2BootstrapError::Bootstrap)?;
         return Ok(outcome_from_kernel(outcome));
     }
 
-    if let Some(reject) = FscpV2BootstrapAccountStateV2::NotInitialized
-        .check_proof_presence(None, None)
+    if let Some(reject) = request
+        .account_state
+        .check_proof_presence(request.account_recovery_session_id, None)
         .map_err(|error| {
             NativeV2BootstrapError::Bootstrap(FscpV2BootstrapError::Bootstrap(error))
         })?
     {
         return Ok(NativeV2BootstrapOutcome::Rejected(reject));
+    }
+    if let Some(password) = &request.account_password
+        && password.trim().is_empty()
+    {
+        return Err(NativeV2BootstrapError::Malformed("accountPassword"));
     }
 
     // A bootstrap starts a fresh device/epoch: any material of an earlier attempt must not leak
@@ -236,6 +340,7 @@ where
         one_time_pre_key_ids: request.one_time_pre_key_ids.clone(),
     };
     let material = store.ensure_device_material(&spec)?;
+    let api = NativeV2EpochApi::new(transport, Some(material.as_ref()));
 
     let mut rng = NativeV2SecureRandom(NativeCryptoRng);
     let mut root = [0_u8; ROOT_KEY_BYTES];
@@ -243,11 +348,19 @@ where
         .map_err(|_| NativeV2BootstrapError::Malformed("random"))?;
     let root_key = RootKey::from_bytes(root);
 
-    // Client-only backup passphrase (D40): generated here, never returned, wiped on drop.
-    let mut passphrase_seed = Zeroizing::new([0_u8; PASSPHRASE_SEED_BYTES]);
-    rng.fill_bytes(&mut passphrase_seed[..])
-        .map_err(|_| NativeV2BootstrapError::Malformed("random"))?;
-    let passphrase = Zeroizing::new(encode_base64url_v2(&passphrase_seed[..]));
+    // Backup passphrase (D40/D72): the account password when supplied, otherwise a random
+    // client-only passphrase; never returned and wiped on drop.
+    let generated_passphrase;
+    let passphrase: &str = match &request.account_password {
+        Some(password) => password.as_str(),
+        None => {
+            let mut passphrase_seed = Zeroizing::new([0_u8; PASSPHRASE_SEED_BYTES]);
+            rng.fill_bytes(&mut passphrase_seed[..])
+                .map_err(|_| NativeV2BootstrapError::Malformed("random"))?;
+            generated_passphrase = Zeroizing::new(encode_base64url_v2(&passphrase_seed[..]));
+            generated_passphrase.as_str()
+        }
+    };
 
     let mut salt = [0_u8; BACKUP_SALT_BYTES];
     rng.fill_bytes(&mut salt)
@@ -297,17 +410,17 @@ where
     let params = FscpV2EpochBootstrapV2 {
         owner_user_uuid: &owner,
         user_uuid,
-        account_state: FscpV2BootstrapAccountStateV2::NotInitialized,
+        account_state: request.account_state,
         new_key_epoch_id: request.new_key_epoch_id,
         idempotency_key: request.idempotency_key,
         ux_confirmation_id: request.ux_confirmation_id,
-        account_recovery_session_id: None,
+        account_recovery_session_id: request.account_recovery_session_id,
         step_up_token: None,
         identity,
         root_key: &root_key,
         device: &device,
         signer: material.as_ref(),
-        passphrase: passphrase.as_str(),
+        passphrase,
         seal: &seal,
         backup_key_id: request.backup_key_id,
         created_at: &request.created_at,
@@ -410,6 +523,9 @@ mod tests {
             backup_key_id: uuid(BACKUP_KEY),
             created_at: "2026-12-17T10:11:12.123Z".to_owned(),
             updated_at: "2026-12-17T10:11:12.125Z".to_owned(),
+            account_state: FscpV2BootstrapAccountStateV2::NotInitialized,
+            account_recovery_session_id: None,
+            account_password: None,
         }
     }
 

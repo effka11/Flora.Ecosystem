@@ -71,6 +71,8 @@ export const FSCP_V2_FACADE_ERROR_CODES = Object.freeze({
   approve: 12,
   /** The device-to-device recovery preparation or send failed (`WebFscpV2FacadeErrorCode::D2d`). */
   d2d: 13,
+  /** A password-based key backup restore or passphrase rotation failed. */
+  backup: 14,
 } as const);
 
 /** Union of the known stable v2 codes; a newer wasm build may report a number outside it. */
@@ -372,7 +374,7 @@ export type FscpV2BootstrapRequest = Readonly<{
   signedPreKeyId: string;
   /** One-time pre-key ids of the genesis device, in the order given. */
   oneTimePreKeyIds: string[];
-  /** Client-only backup passphrase. */
+  /** Backup passphrase (the account password on Flora). */
   passphrase: string;
   /** 16-byte Argon2id salt of the first-epoch backup. */
   saltBase64Url: string;
@@ -462,6 +464,20 @@ export type FscpV2ApproveDeviceRequestDto = Readonly<{
   approvalMlDsa65SignatureBase64Url: string;
 }>;
 
+/** Answer of {@link FscpV2Facade.signDeviceProof}, mirroring `WebV2DeviceRequestProof`. */
+export type FscpV2DeviceRequestProof = Readonly<{
+  /** Device that signed the proof. */
+  deviceUuid: string;
+  /** UTC Unix timestamp in seconds covered by the signature. */
+  timestampUnixSeconds: number;
+  /** Base64url (no padding) of the 16-byte nonce. */
+  nonceBase64Url: string;
+  /** Ed25519 half of the hybrid signature (base64url). */
+  ed25519SignatureBase64Url: string;
+  /** ML-DSA-65 half of the hybrid signature (base64url). */
+  mlDsa65SignatureBase64Url: string;
+}>;
+
 /**
  * Input of {@link FscpV2Facade.prepareD2dTarget}, mirroring `FscpV2D2dTargetRequest`.
  *
@@ -517,6 +533,61 @@ export type FscpV2D2dSendRequest = Readonly<
 >;
 
 /**
+ * Input of {@link FscpV2Facade.applyD2dEnvelope}, mirroring `WebV2ApplyD2dRequest`.
+ *
+ * Closed camelCase object: the stored envelope and verified source bundle plus the server
+ * expiry and current Unix seconds for the local fail-closed TTL check.
+ */
+export type FscpV2ApplyD2dRequest = Readonly<{
+  /** Recovery request this envelope answers. */
+  recoveryRequestId: string;
+  /** Active source device that sealed the envelope. */
+  sourceDeviceUuid: string;
+  /** Server expiry of the stored envelope as Unix seconds. */
+  expiresAtUnixSeconds: number;
+  /** Current time as Unix seconds. */
+  nowUnixSeconds: number;
+  /** Stored `DeviceToDeviceRecoveryEnvelopeV2` object. */
+  envelope: Record<string, unknown>;
+  /** Verified public active bundle of the source device. */
+  sourceBundle: Record<string, unknown>;
+}>;
+
+/** Answer of {@link FscpV2Facade.applyD2dEnvelope}, mirroring `WebV2D2dApplied`. */
+export type FscpV2D2dApplied = Readonly<{
+  /** Recovery request the applied envelope carried. */
+  recoveryRequestId: string;
+  /** Number of epochs whose material was applied. */
+  epochsApplied: number;
+}>;
+
+/** Input of {@link FscpV2Facade.restoreKeyBackup}. */
+export type FscpV2RestoreBackupRequest = Readonly<{
+  /** Account password that opens the server key backup. */
+  password: string;
+  /** Current primary epoch reported by the device registry. */
+  primaryKeyEpochId: string;
+}>;
+
+/** Answer of {@link FscpV2Facade.restoreKeyBackup}. */
+export type FscpV2BackupRestored = Readonly<{
+  /** Primary epoch the restored backup belongs to. */
+  primaryKeyEpochId: string;
+  /** Number of restored key epochs. */
+  epochsApplied: number;
+}>;
+
+/** Input of {@link FscpV2Facade.rotateKeyBackupPassphrase}. */
+export type FscpV2RotateBackupPassphraseRequest = Readonly<{
+  /** Current passphrase opening the stored backup. */
+  oldPassword: string;
+  /** New passphrase sealing the stored backup. */
+  newPassword: string;
+  /** `updatedAt` of the new outer record (ISO timestamp). */
+  updatedAt: string;
+}>;
+
+/**
  * Typed session surface: durability, persistence, device material, establishment, DM I/O, the
  * one-time first-epoch bootstrap, device approval and device-to-device recovery.
  */
@@ -532,6 +603,12 @@ export type FscpV2Facade = {
    * re-signed), ready as `senderDeviceKeyBundle`.
    */
   deviceBundle(): Record<string, unknown>;
+  /** The §3.2 pending bundle of the stored device with its full one-time pre-key pool. */
+  pendingDeviceBundle(): Record<string, unknown>;
+  /** The §3.2 active bundle of the stored device with its full one-time pre-key pool. */
+  activeDeviceBundle(): Record<string, unknown>;
+  /** Open and atomically apply one verified §10.4 D2D recovery envelope. */
+  applyD2dEnvelope(request: FscpV2ApplyD2dRequest): Promise<FscpV2D2dApplied>;
   /**
    * Establish the initiator side against `bundle`; `oneTimePreKeyId` selects the recipient
    * one-time pre-key (`null` for the signed-pre-key fallback).
@@ -568,6 +645,8 @@ export type FscpV2Facade = {
   ): Promise<FscpV2SendRetryAction>;
   /** Sign the §3.4 approval of a new device with the active approving device (synchronous). */
   approveDevice(request: FscpV2ApproveDeviceRequest): FscpV2ApproveDeviceRequestDto;
+  /** Sign one canonical per-request device proof with this device's active signing keys. */
+  signDeviceProof(method: string, pathAndQuery: string): FscpV2DeviceRequestProof;
   /** Prepare the D2D target bundle and fingerprint of a recovery attempt. */
   prepareD2dTarget(request: FscpV2D2dTargetRequest): Promise<FscpV2D2dTargetPrepared>;
   /** Send a D2D recovery request; answers the open `DeviceToDeviceRecoveryEnvelopeV2` object. */
@@ -578,6 +657,12 @@ export type FscpV2Facade = {
   bootstrapEpoch(request: FscpV2BootstrapRequest): Promise<FscpV2BootstrapOutcome>;
   /** Drop a persisted bootstrap attempt without touching the local history. */
   discardPendingBootstrap(): Promise<void>;
+  /** Open the server key backup with the account password and apply its epochs/sessions. */
+  restoreKeyBackup(request: FscpV2RestoreBackupRequest): Promise<FscpV2BackupRestored>;
+  /** Re-seal the server key backup under a new passphrase; `null` when no record exists. */
+  rotateKeyBackupPassphrase(
+    request: FscpV2RotateBackupPassphraseRequest,
+  ): Promise<number | null>;
   /** Local plaintext of an own send keyed by its message id, or `null` when the store has none. */
   ownPlaintext(messageUuid: string): Promise<FscpV2OwnPlaintext | null>;
   /** Same lookup keyed by the wire the caller holds, or `null` when the store has none. */
@@ -729,6 +814,72 @@ function parseJsonObject(raw: string, what: string): Record<string, unknown> {
 /** Parse the §3.3 envelope-copy bundle answer into its raw JSON object. */
 function parseDeviceBundle(raw: string): Record<string, unknown> {
   return parseJsonObject(raw, "device bundle");
+}
+
+/** Parse the closed `{ recoveryRequestId, epochsApplied }` D2D apply answer. */
+function parseBackupRestored(raw: string): FscpV2BackupRestored {
+  const record = parseJsonObject(raw, "backup restore answer");
+  if (
+    !hasClosedKeys(record, ["primaryKeyEpochId", "epochsApplied"]) ||
+    typeof record.primaryKeyEpochId !== "string" ||
+    typeof record.epochsApplied !== "number" ||
+    !Number.isInteger(record.epochsApplied) ||
+    record.epochsApplied < 0
+  ) {
+    throw malformedAnswer("backup restore answer");
+  }
+  return {
+    primaryKeyEpochId: record.primaryKeyEpochId,
+    epochsApplied: record.epochsApplied,
+  };
+}
+
+function parseRotateBackupPassphraseAnswer(raw: string): number | null {
+  const record = parseJsonObject(raw, "backup passphrase rotation answer");
+  if (!hasClosedKeys(record, ["backupRevision"])) {
+    throw malformedAnswer("backup passphrase rotation answer");
+  }
+  const value = record.backupRevision;
+  if (value === null) return null;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+    throw malformedAnswer("backup passphrase rotation answer");
+  }
+  return value;
+}
+
+function parseD2dApplied(raw: string): FscpV2D2dApplied {
+  const record = parseJsonObject(raw, "device-to-device apply answer");
+  if (
+    !hasClosedKeys(record, ["recoveryRequestId", "epochsApplied"]) ||
+    typeof record.recoveryRequestId !== "string" ||
+    typeof record.epochsApplied !== "number" ||
+    !Number.isInteger(record.epochsApplied) ||
+    record.epochsApplied < 0
+  ) {
+    throw malformedAnswer("device-to-device apply answer");
+  }
+  return { recoveryRequestId: record.recoveryRequestId, epochsApplied: record.epochsApplied };
+}
+
+/** Serialize the six closed camelCase fields of a D2D apply request. */
+function serializeApplyD2dRequest(request: FscpV2ApplyD2dRequest): string {
+  if (!isPlainObject(request.envelope) || !isPlainObject(request.sourceBundle)) {
+    throw malformedRequest("device-to-device apply");
+  }
+  if (
+    !Number.isInteger(request.expiresAtUnixSeconds) ||
+    !Number.isInteger(request.nowUnixSeconds)
+  ) {
+    throw malformedRequest("device-to-device apply time");
+  }
+  return JSON.stringify({
+    recoveryRequestId: request.recoveryRequestId,
+    sourceDeviceUuid: request.sourceDeviceUuid,
+    expiresAtUnixSeconds: request.expiresAtUnixSeconds,
+    nowUnixSeconds: request.nowUnixSeconds,
+    envelope: request.envelope,
+    sourceBundle: request.sourceBundle,
+  });
 }
 
 /** Serialize the five closed camelCase handshake fields; an absent optional is null. */
@@ -1195,6 +1346,42 @@ function parseApproveDeviceDto(raw: string): FscpV2ApproveDeviceRequestDto {
   };
 }
 
+/** Exact closed key set of a device request proof answer. */
+const DEVICE_REQUEST_PROOF_KEYS = [
+  "deviceUuid",
+  "timestampUnixSeconds",
+  "nonceBase64Url",
+  "ed25519SignatureBase64Url",
+  "mlDsa65SignatureBase64Url",
+] as const;
+
+/**
+ * Parse the closed device request proof answer, rejecting a non-object, a missing/extra key and a
+ * value of the wrong JSON type.
+ */
+function parseDeviceRequestProof(raw: string): FscpV2DeviceRequestProof {
+  const what = "device request proof";
+  const record = parseJsonObject(raw, what);
+  if (
+    !hasClosedKeys(record, DEVICE_REQUEST_PROOF_KEYS) ||
+    typeof record.deviceUuid !== "string" ||
+    typeof record.timestampUnixSeconds !== "number" ||
+    !Number.isInteger(record.timestampUnixSeconds) ||
+    typeof record.nonceBase64Url !== "string" ||
+    typeof record.ed25519SignatureBase64Url !== "string" ||
+    typeof record.mlDsa65SignatureBase64Url !== "string"
+  ) {
+    throw malformedAnswer(what);
+  }
+  return {
+    deviceUuid: record.deviceUuid,
+    timestampUnixSeconds: record.timestampUnixSeconds,
+    nonceBase64Url: record.nonceBase64Url,
+    ed25519SignatureBase64Url: record.ed25519SignatureBase64Url,
+    mlDsa65SignatureBase64Url: record.mlDsa65SignatureBase64Url,
+  };
+}
+
 /** Exact closed key set of a prepared D2D target answer. */
 const D2D_TARGET_PREPARED_KEYS = ["deviceUuid", "deviceKeyId", "fingerprintHex"] as const;
 
@@ -1235,6 +1422,12 @@ function createFacade(raw: FscpWasmV2Handle, glue: FscpWasmGlue): FscpV2Facade {
     ensureMaterial: (spec) =>
       guarded(() => parseMaterialState(raw.ensure_material(serializeMaterialSpec(spec)))),
     deviceBundle: () => guarded(() => parseDeviceBundle(raw.device_bundle())),
+    pendingDeviceBundle: () => guarded(() => parseDeviceBundle(raw.pending_device_bundle())),
+    activeDeviceBundle: () => guarded(() => parseDeviceBundle(raw.active_device_bundle())),
+    applyD2dEnvelope: (request) =>
+      guardedAsync(async () =>
+        parseD2dApplied(raw.apply_d2d_envelope(serializeApplyD2dRequest(request))),
+      ),
     establishOutbound: (bundle, oneTimePreKeyId) =>
       guardedAsync(async () =>
         parseEstablished(
@@ -1269,6 +1462,8 @@ function createFacade(raw: FscpWasmV2Handle, glue: FscpWasmGlue): FscpV2Facade {
       guarded(() =>
         parseApproveDeviceDto(raw.approve_device(serializeApproveDeviceRequest(request))),
       ),
+    signDeviceProof: (method, pathAndQuery) =>
+      guarded(() => parseDeviceRequestProof(raw.sign_device_proof(method, pathAndQuery))),
     prepareD2dTarget: (request) =>
       guardedAsync(async () =>
         parseD2dTargetPrepared(await raw.prepare_d2d_target(serializeD2dTargetRequest(request))),
@@ -1283,6 +1478,29 @@ function createFacade(raw: FscpWasmV2Handle, glue: FscpWasmGlue): FscpV2Facade {
         parseBootstrapOutcome(await raw.bootstrap_epoch(serializeBootstrapRequest(request))),
       ),
     discardPendingBootstrap: () => guardedAsync(() => raw.bootstrap_discard()),
+    restoreKeyBackup: (request) =>
+      guardedAsync(async () =>
+        parseBackupRestored(
+          await raw.restore_key_backup(
+            JSON.stringify({
+              password: request.password,
+              primaryKeyEpochId: request.primaryKeyEpochId,
+            }),
+          ),
+        ),
+      ),
+    rotateKeyBackupPassphrase: (request) =>
+      guardedAsync(async () =>
+        parseRotateBackupPassphraseAnswer(
+          await raw.rotate_key_backup_passphrase(
+            JSON.stringify({
+              oldPassword: request.oldPassword,
+              newPassword: request.newPassword,
+              updatedAt: request.updatedAt,
+            }),
+          ),
+        ),
+      ),
     ownPlaintext: (messageUuid) =>
       guardedAsync(async () => parseOwnPlaintextAnswer(await raw.own_plaintext(messageUuid))),
     ownPlaintextForWire: (wire) =>
@@ -1300,6 +1518,20 @@ function createFacade(raw: FscpWasmV2Handle, glue: FscpWasmGlue): FscpV2Facade {
 export function newFscpV2(glue: FscpWasmGlue, ownerUserUuid: string): FscpV2Facade {
   const Handle = requireV2Handle(glue);
   return createFacade(guarded(() => new Handle(ownerUserUuid)), glue);
+}
+
+/**
+ * Remove the durable `fscp.v2` envelope of `profileId` from the origin namespace.
+ *
+ * The host calls this only after opening a foreign or unreadable durable store failed; the
+ * namespace holds one envelope AAD-bound to its owner, so the previous account's document is
+ * dropped before the current account starts from an empty store.
+ */
+export async function clearFscpV2Store(
+  glue: FscpWasmGlue,
+  profileId: string,
+): Promise<void> {
+  await guardedAsync(() => glue.fscp_v2_store_clear(profileId));
 }
 
 /**

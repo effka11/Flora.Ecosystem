@@ -102,8 +102,13 @@ import { messageDecryptCacheKey } from "@/lib/use_thread_message_decrypt";
 import { PagerOverlayScroll } from "@/lib/pager_flash_list_scroll";
 import { openGroupChat } from "@/lib/open_group_chat";
 import { createV2Preview } from "@/lib/fscp/v2_preview";
+import {
+  captureV2HistoryBackupPlaintext,
+  lookupV2HistoryBackupPlaintext,
+} from "@/lib/fscp/v2_history_backup";
 import { provisionV2DeviceForOwner } from "@/lib/fscp/v2_device_provisioning";
 import { v2ProvisioningBanner, v2ProvisioningOwnsEncryption } from "@/lib/fscp/v2_provisioning_status";
+import { resolveActiveDeviceUuid } from "@/lib/fscp/v2_runtime";
 import { floraV2Runtime } from "@/lib/fscp/v2_runtime_expo";
 import { useMessagesListPreviewDecrypt } from "@/lib/use_messages_list_preview_decrypt";
 
@@ -384,6 +389,27 @@ export default function MessagesScreen() {
     }
   }, [needsPassword, tabFocused]);
 
+  const [v2ListActiveDeviceUuid, setV2ListActiveDeviceUuid] = useState<string | null>(null);
+  useEffect(() => {
+    setV2ListActiveDeviceUuid(null);
+  }, [me?.userUuid]);
+  useEffect(() => {
+    const owner = me?.userUuid?.trim() ?? "";
+    if (!owner || !tabFocused) return;
+    let cancelled = false;
+    void resolveActiveDeviceUuid({
+      ownerUserUuid: owner,
+      host: () => floraV2Runtime.host(),
+    })
+      .then((deviceUuid) => {
+        if (!cancelled && deviceUuid !== null) setV2ListActiveDeviceUuid(deviceUuid);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [me?.userUuid, tabFocused]);
+
   const query = useQuery({
     queryKey: ["conversations"],
     queryFn: () => apiGetConversations(),
@@ -416,11 +442,19 @@ export default function MessagesScreen() {
         ? createV2Preview({
             ownerUserUuid: me.userUuid,
             host: () => floraV2Runtime.host(),
+            lookupHistoryPlaintext: (wire) => lookupV2HistoryBackupPlaintext(me.userUuid, wire),
+            onPlaintext: (wire, plaintext) =>
+              captureV2HistoryBackupPlaintext(me.userUuid, wire, plaintext),
           })
         : undefined,
     [me?.userUuid],
   );
-  const previews = useMessagesListPreviewDecrypt(items, me?.userUuid, previewV2);
+  const previews = useMessagesListPreviewDecrypt(
+    items,
+    me?.userUuid,
+    previewV2,
+    v2ListActiveDeviceUuid,
+  );
 
   useEffect(() => {
     if (!groupsQuery.isSuccess || !groupsQuery.data) return;

@@ -40,6 +40,8 @@ mod async_engine;
 #[cfg(feature = "fcs2")]
 mod fscp_v2_jobs;
 mod runtime;
+#[cfg(feature = "fcs2")]
+mod state_store;
 
 pub use abi::{
     FFI_ABI_VERSION, FFI_ASYNC_INFLIGHT_LIMIT, FFI_BACKPRESSURE, FFI_BUFFER_TOO_SMALL,
@@ -434,6 +436,20 @@ mod tests {
             );
             assert_ne!(id, 0, "event kind 22 is a defined subscription bit");
             assert_eq!(flora_ffi_unsubscribe(id), FFI_OK);
+            let backup = flora_ffi_subscribe(
+                event_mask(event_kind::FSCP_V2_BACKUP_OUTCOME),
+                Some(noop),
+                std::ptr::null_mut(),
+            );
+            assert_ne!(backup, 0, "event kind 23 is a defined subscription bit");
+            assert_eq!(flora_ffi_unsubscribe(backup), FFI_OK);
+            let proof = flora_ffi_subscribe(
+                event_mask(event_kind::FSCP_V2_DEVICE_PROOF),
+                Some(noop),
+                std::ptr::null_mut(),
+            );
+            assert_ne!(proof, 0, "event kind 24 is a defined subscription bit");
+            assert_eq!(flora_ffi_unsubscribe(proof), FFI_OK);
             let previous = flora_ffi_subscribe(
                 event_mask(event_kind::FSCP_V2_D2D_TARGET_PREPARED),
                 Some(noop),
@@ -442,9 +458,9 @@ mod tests {
             assert_ne!(previous, 0, "event kind 21 is a defined subscription bit");
             assert_eq!(flora_ffi_unsubscribe(previous), FFI_OK);
             assert_eq!(
-                flora_ffi_subscribe(1 << 22, Some(noop), std::ptr::null_mut()),
+                flora_ffi_subscribe(1 << 24, Some(noop), std::ptr::null_mut()),
                 0,
-                "event kind 23 is undefined"
+                "event kind 25 is undefined"
             );
         });
     }
@@ -2376,7 +2392,7 @@ mod tests {
                     "the preview reuses the receive bridge DTO"
                 );
 
-                // The command table gained kinds 24 and 25; 19 stays in it and 26 is outside.
+                // The command table gained kinds 24–28; 19 stays in it and 29 is outside.
                 let retry = serde_json::json!({
                     "ownerUserUuid": sent.facts_a.user_uuid,
                     "messageUuid": MESSAGE_UUID,
@@ -2389,7 +2405,7 @@ mod tests {
                 );
                 let frames = wait_for_completion(607);
                 assert_eq!(frames_of(&frames, event_kind::FSCP_V2_SEND_RETRY).len(), 1);
-                assert_eq!(command(26, 608, b"{}"), FFI_UNSUPPORTED_KIND);
+                assert_eq!(command(29, 608, b"{}"), FFI_UNSUPPORTED_KIND);
             });
         }
 
@@ -2728,6 +2744,90 @@ mod tests {
         }
 
         #[test]
+        fn the_sign_device_proof_command_returns_the_signed_proof() {
+            scoped(|| {
+                assert_eq!(handshake(1), FFI_OK);
+                poll_frames();
+                let facts = ensure(531, A_USER, A_DEVICE, A_EPOCH, A_SIGNED_PRE_KEY);
+                let request = serde_json::json!({
+                    "ownerUserUuid": A_USER,
+                    "method": "POST",
+                    "pathAndQuery": "/api/messaging/e2e/history-backup?deviceUuid=abc",
+                });
+                assert_eq!(
+                    command(
+                        command_kind::FSCP_V2_SIGN_DEVICE_PROOF,
+                        532,
+                        &payload(&request)
+                    ),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(532);
+                let events = frames_of(&frames, event_kind::FSCP_V2_DEVICE_PROOF);
+                assert_eq!(events.len(), 1, "one device-proof event per command");
+                assert_eq!(events[0]["requestId"].as_u64(), Some(532));
+                assert_eq!(events[0]["deviceUuid"], facts.device_uuid);
+                assert!(events[0]["timestampUnixSeconds"].as_u64().is_some());
+                let nonce = decode_base64url_strict_v2(
+                    events[0]["nonceBase64Url"].as_str().expect("nonce"),
+                )
+                .expect("the nonce decodes");
+                assert_eq!(nonce.len(), 16);
+                let ed25519 = decode_base64url_strict_v2(
+                    events[0]["ed25519SignatureBase64Url"]
+                        .as_str()
+                        .expect("ed25519 half"),
+                )
+                .expect("the ed25519 half decodes");
+                assert_eq!(ed25519.len(), 64);
+                let ml_dsa65 = decode_base64url_strict_v2(
+                    events[0]["mlDsa65SignatureBase64Url"]
+                        .as_str()
+                        .expect("ml-dsa-65 half"),
+                )
+                .expect("the ml-dsa-65 half decodes");
+                assert_eq!(ml_dsa65.len(), 3309);
+                assert!(
+                    events[0].get("signingEd25519SecretKeyBase64Url").is_none(),
+                    "no private-key material crosses the bridge"
+                );
+                assert_eq!(
+                    completion_for(&frames, 532).expect("completion")["status"],
+                    "ok"
+                );
+            });
+        }
+
+        #[test]
+        fn signing_a_device_proof_without_material_is_rejected() {
+            scoped(|| {
+                assert_eq!(handshake(1), FFI_OK);
+                poll_frames();
+                let request = serde_json::json!({
+                    "ownerUserUuid": C_USER,
+                    "method": "GET",
+                    "pathAndQuery": "/api/messaging/e2e/history-backup",
+                });
+                assert_eq!(
+                    command(
+                        command_kind::FSCP_V2_SIGN_DEVICE_PROOF,
+                        533,
+                        &payload(&request)
+                    ),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(533);
+                assert!(
+                    frames_of(&frames, event_kind::FSCP_V2_DEVICE_PROOF).is_empty(),
+                    "a refused proof produces no result event"
+                );
+                let completion = completion_for(&frames, 533).expect("completion");
+                assert_eq!(completion["status"], "rejected");
+                assert_eq!(completion["errorCode"], FFI_FSCP_ERROR);
+            });
+        }
+
+        #[test]
         fn a_pending_approving_device_is_rejected_without_an_event() {
             scoped(|| {
                 assert_eq!(handshake(1), FFI_OK);
@@ -2791,9 +2891,9 @@ mod tests {
             scoped(|| {
                 assert_eq!(handshake(1), FFI_OK);
                 assert_eq!(
-                    command(26, 71, b"{}"),
+                    command(29, 71, b"{}"),
                     FFI_UNSUPPORTED_KIND,
-                    "the command table ends at fscp.v2.sendD2dRecovery"
+                    "the command table ends at fscp.v2.rotateKeyBackupPassphrase"
                 );
                 assert_eq!(FFI_MAX_PAYLOAD, 256 * 1024);
                 let oversized = vec![b'x'; FFI_MAX_PAYLOAD + 1];

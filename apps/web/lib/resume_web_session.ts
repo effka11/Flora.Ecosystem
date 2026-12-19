@@ -1,5 +1,6 @@
 import type { SessionSnapshot } from "@flora/client-core/auth";
 import {
+  apiGetMe,
   authPublicFetchUrl,
   hasPendingProfileSetup,
   saveSession,
@@ -16,6 +17,8 @@ export type ResumeWebSessionDeps = {
   probeRefresh: () => Promise<Response>;
   saveSession: (raw: unknown) => void;
   hasPendingProfileSetup: () => boolean;
+  /** Confirms the stored access is accepted by the API, not just present on disk. */
+  verifySession: () => Promise<void>;
 };
 
 const defaultDeps: ResumeWebSessionDeps = {
@@ -24,6 +27,9 @@ const defaultDeps: ResumeWebSessionDeps = {
   probeRefresh: probeRefreshCookie,
   saveSession,
   hasPendingProfileSetup,
+  verifySession: async () => {
+    await apiGetMe();
+  },
 };
 
 let visitGeneration = 0;
@@ -81,12 +87,12 @@ async function resumeStored(deps: ResumeWebSessionDeps): Promise<ResumeWebSessio
   await syncQuiet(deps);
   const after = await readSessionOrNull(deps);
   if (!hasRefresh(after)) return "login";
-  if (hasAccess(after)) return destination(deps);
+  if (hasLiveAccess(after)) return verifyAndResolve(deps);
   await syncQuiet(deps);
   const retried = await readSessionOrNull(deps);
   if (!hasRefresh(retried)) return "login";
-  if (!hasAccess(retried)) return "hold";
-  return destination(deps);
+  if (!hasLiveAccess(retried)) return "hold";
+  return verifyAndResolve(deps);
 }
 
 async function resumeFromCookie(deps: ResumeWebSessionDeps): Promise<ResumeWebSessionResult> {
@@ -109,7 +115,22 @@ async function resumeFromCookie(deps: ResumeWebSessionDeps): Promise<ResumeWebSe
     return "login";
   }
   const saved = await readSessionOrNull(deps);
-  if (!hasRefresh(saved) || !hasAccess(saved)) return "login";
+  if (!hasRefresh(saved) || !hasLiveAccess(saved)) return "login";
+  return verifyAndResolve(deps);
+}
+
+/**
+ * Presence on disk and a future expiresAt do not prove the session is usable: it may be
+ * revoked, or the refresh cookie may already be gone. A rejected probe keeps the stored
+ * record for a transient retry but never auto-opens the dashboard (login form instead).
+ */
+async function verifyAndResolve(deps: ResumeWebSessionDeps): Promise<ResumeWebSessionResult> {
+  try {
+    await deps.verifySession();
+  } catch {
+    const after = await readSessionOrNull(deps);
+    return hasRefresh(after) ? "hold" : "login";
+  }
   return destination(deps);
 }
 
@@ -133,9 +154,13 @@ function hasRefresh(snapshot: SessionSnapshot | null): boolean {
   return Boolean(snapshot?.session?.refresh);
 }
 
-function hasAccess(snapshot: SessionSnapshot | null): boolean {
+function hasLiveAccess(snapshot: SessionSnapshot | null): boolean {
   const access = snapshot?.session?.accessToken;
-  return typeof access === "string" && access.trim().length > 0;
+  if (typeof access !== "string" || access.trim().length === 0) return false;
+  const expiresAt = snapshot?.session?.expiresAt;
+  if (typeof expiresAt !== "string" || expiresAt.trim().length === 0) return false;
+  const expiresAtMs = Date.parse(expiresAt);
+  return Number.isFinite(expiresAtMs) && expiresAtMs > Date.now();
 }
 
 function destination(deps: ResumeWebSessionDeps): "feed" | "profile" {

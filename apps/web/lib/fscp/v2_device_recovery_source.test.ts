@@ -125,6 +125,9 @@ function freshLog(): FacadeLog {
 
 type FakeFacadeOptions = Readonly<{
   deviceBundle?: () => Record<string, unknown>;
+  pendingDeviceBundle?: () => Record<string, unknown>;
+  activeDeviceBundle?: () => Record<string, unknown>;
+  applyD2dEnvelope?: () => Promise<{ recoveryRequestId: string; epochsApplied: number }>;
   approveDevice?: (request: FscpV2ApproveDeviceRequest) => FscpV2ApproveDeviceRequestDto;
   prepareD2dTarget?: (request: FscpV2D2dTargetRequest) => Promise<FscpV2D2dTargetPrepared>;
   sendD2dRecovery?: (request: FscpV2D2dSendRequest) => Promise<Record<string, unknown>>;
@@ -144,6 +147,12 @@ function makeFakeFacade(log: FacadeLog, options: FakeFacadeOptions = {}): FscpV2
       log.deviceBundleCalls += 1;
       return options.deviceBundle ? options.deviceBundle() : { deviceKeyId: OWN_KEY };
     },
+    pendingDeviceBundle: () =>
+      options.pendingDeviceBundle ? options.pendingDeviceBundle() : unexpected("pendingDeviceBundle"),
+    activeDeviceBundle: () =>
+      options.activeDeviceBundle ? options.activeDeviceBundle() : unexpected("activeDeviceBundle"),
+    applyD2dEnvelope: async () =>
+      options.applyD2dEnvelope ? await options.applyD2dEnvelope() : unexpected("applyD2dEnvelope"),
     establishOutbound: async () => unexpected("establishOutbound"),
     establishInbound: async () => unexpected("establishInbound"),
     sendDm: async () => unexpected("sendDm"),
@@ -156,6 +165,7 @@ function makeFakeFacade(log: FacadeLog, options: FakeFacadeOptions = {}): FscpV2
       log.approveRequests.push(request);
       return options.approveDevice ? options.approveDevice(request) : APPROVE_DTO;
     },
+    signDeviceProof: () => unexpected("signDeviceProof"),
     prepareD2dTarget: async (request) => {
       log.order.push("prepare");
       log.prepareRequests.push(request);
@@ -171,6 +181,8 @@ function makeFakeFacade(log: FacadeLog, options: FakeFacadeOptions = {}): FscpV2
     setTransport: () => unexpected("setTransport"),
     bootstrapEpoch: async () => unexpected("bootstrapEpoch"),
     discardPendingBootstrap: async () => unexpected("discardPendingBootstrap"),
+    restoreKeyBackup: async () => unexpected("restoreKeyBackup"),
+    rotateKeyBackupPassphrase: async () => unexpected("rotateKeyBackupPassphrase"),
     ownPlaintext: async () => unexpected("ownPlaintext"),
     ownPlaintextForWire: async () => unexpected("ownPlaintextForWire"),
     free: () => undefined,

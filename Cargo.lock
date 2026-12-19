@@ -1472,7 +1472,9 @@ dependencies = [
  "flora-client-native",
  "serde",
  "serde_json",
+ "thiserror 2.0.18",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -1526,6 +1528,7 @@ dependencies = [
  "fscp-crypto",
  "getrandom 0.3.4",
  "ml-dsa",
+ "serde",
  "serde_json",
  "thiserror 2.0.18",
  "uuid",

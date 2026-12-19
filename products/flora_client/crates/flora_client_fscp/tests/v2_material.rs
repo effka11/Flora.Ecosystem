@@ -14,6 +14,10 @@ use flora_client_fscp::v2_material::{
 };
 use fscp_client::v2::{EnvelopeSignerV2, FSCP_V2_MAX_ONE_TIME_PREKEYS, PendingDeviceBundleV2};
 use fscp_core::v2::bundle::{ACCOUNT_DEVICE_BINDING_DOMAIN, DEVICE_KEY_BUNDLE_DOMAIN};
+use fscp_core::v2::device_proof::{
+    DEVICE_REQUEST_PROOF_NONCE_BYTES_V2, DeviceRequestProofFieldsV2,
+    device_request_proof_preimage_v2,
+};
 use fscp_core::v2::{
     canonical_json_v2, canonical_json_v2_bytes, decode_base64url_strict_v2, device_key_id_v2,
     encode_base64url_v2, verify_active_device_bundle_v2, verify_hybrid_signature_v2,
@@ -571,4 +575,79 @@ fn one_time_pre_key_publics_are_empty_for_an_empty_pool() {
 
     assert_eq!(material.one_time_pre_key_count(), 0);
     assert!(material.one_time_pre_key_publics().is_empty());
+}
+
+#[test]
+fn device_request_proof_signs_the_canonical_preimage() {
+    let material = deterministic_material(false);
+    let nonce = [0x5Au8; DEVICE_REQUEST_PROOF_NONCE_BYTES_V2];
+    let timestamp = 1_800_000_000_i64;
+    let method = "POST";
+    let path_and_query = "/api/messaging/e2e/history-backup?deviceUuid=abc";
+
+    let halves = material
+        .sign_device_request_proof(method, path_and_query, timestamp, &nonce)
+        .expect("signed proof");
+    let nonce_base64_url = encode_base64url_v2(&nonce);
+    let preimage = device_request_proof_preimage_v2(&DeviceRequestProofFieldsV2 {
+        method,
+        path_and_query,
+        timestamp_unix_seconds: timestamp,
+        nonce_base64_url: &nonce_base64_url,
+    })
+    .expect("proof preimage");
+    let public = material.signing_public_key();
+    let ed25519_signature: [u8; 64] = decode_base64url_strict_v2(&halves.ed25519_base64_url)
+        .expect("Ed25519 signature base64url")
+        .try_into()
+        .expect("64-byte Ed25519 signature");
+    let ml_dsa_signature =
+        decode_base64url_strict_v2(&halves.ml_dsa65_base64_url).expect("ML-DSA-65 signature");
+    verify_hybrid_signature_v2(
+        &public.ed25519_public_key,
+        &public.ml_dsa_65_public_key,
+        preimage.as_bytes(),
+        &ed25519_signature,
+        &ml_dsa_signature,
+    )
+    .expect("proof signature verifies");
+
+    let other_preimage = device_request_proof_preimage_v2(&DeviceRequestProofFieldsV2 {
+        method,
+        path_and_query: "/api/messaging/e2e/history-backup?deviceUuid=other",
+        timestamp_unix_seconds: timestamp,
+        nonce_base64_url: &nonce_base64_url,
+    })
+    .expect("other proof preimage");
+    assert!(
+        verify_hybrid_signature_v2(
+            &public.ed25519_public_key,
+            &public.ml_dsa_65_public_key,
+            other_preimage.as_bytes(),
+            &ed25519_signature,
+            &ml_dsa_signature,
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn device_request_proof_rejects_malformed_inputs() {
+    let material = deterministic_material(false);
+    let nonce = [0x11u8; DEVICE_REQUEST_PROOF_NONCE_BYTES_V2];
+    assert!(
+        material
+            .sign_device_request_proof("POST", "/api/x", 1, &[0u8; 15])
+            .is_err()
+    );
+    assert!(
+        material
+            .sign_device_request_proof("post", "/api/x", 1, &nonce)
+            .is_err()
+    );
+    assert!(
+        material
+            .sign_device_request_proof("POST", "api/x", 1, &nonce)
+            .is_err()
+    );
 }

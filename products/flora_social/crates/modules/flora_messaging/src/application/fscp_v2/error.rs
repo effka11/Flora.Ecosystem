@@ -14,6 +14,8 @@ pub enum FscpV2SendReject {
     Wire(FscpV2ErrorCode),
     /// `MessagesAccess` запретил пару (403, без §16-кода).
     RecipientForbidden,
+    /// Chat protection from untrusted devices forbids this sender device (403).
+    UntrustedDeviceForbidden,
     /// Tagged send без franking-подписи (503, как v1).
     SigningUnavailable,
     /// Ошибка хранилища/внутренняя инварианта (500).
@@ -25,7 +27,10 @@ impl FscpV2SendReject {
     pub fn code(&self) -> Option<FscpV2ErrorCode> {
         match self {
             Self::Wire(code) => Some(*code),
-            Self::RecipientForbidden | Self::SigningUnavailable | Self::Internal(_) => None,
+            Self::RecipientForbidden
+            | Self::UntrustedDeviceForbidden
+            | Self::SigningUnavailable
+            | Self::Internal(_) => None,
         }
     }
 }

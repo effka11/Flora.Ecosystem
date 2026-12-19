@@ -9,7 +9,9 @@
 use std::collections::BTreeMap;
 use std::collections::{HashMap, HashSet, VecDeque};
 #[cfg(feature = "fcs2")]
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(feature = "fcs2")]
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use flora_client_bridge_contracts::{
     BridgeCommandStatus, BridgeHandshake, BridgeSessionStatus, BridgeTransportOutcome,
@@ -20,11 +22,13 @@ use flora_client_bridge_contracts::{
 };
 #[cfg(feature = "fcs2")]
 use flora_client_bridge_contracts::{
-    FscpV2ApplyD2dEnvelopeRequest, FscpV2BootstrapEpochRequest, FscpV2DeviceBundlesRequest,
+    FscpV2ApplyD2dEnvelopeRequest, FscpV2BootstrapEpochRequest,
+    FscpV2BootstrapEpochWithPasswordRequest, FscpV2DeviceBundlesRequest,
     FscpV2EstablishInboundRequest, FscpV2EstablishOutboundRequest, FscpV2MaterialEnsureRequest,
-    FscpV2PrepareD2dTargetRequest, FscpV2ReceiveDmRequest, FscpV2SafetyNumberRequest,
+    FscpV2PrepareD2dTargetRequest, FscpV2ReceiveDmRequest, FscpV2RestoreKeyBackupRequest,
+    FscpV2RotateKeyBackupPassphraseRequest, FscpV2SafetyNumberRequest,
     FscpV2SendD2dRecoveryRequest, FscpV2SendDmRequest, FscpV2SendRetryRequest,
-    FscpV2SignDeviceApprovalRequest,
+    FscpV2SignDeviceApprovalRequest, FscpV2SignDeviceProofRequest,
 };
 #[cfg(feature = "fcs2")]
 use flora_client_native::{FSCP_V2_MAX_ONE_TIME_PREKEYS, NativeV2Stores, normalize_owner};
@@ -94,7 +98,7 @@ pub(crate) struct Runtime {
     /// runtime lock: `ffi_command` stays non-blocking while a session is established. The map is
     /// owned here because `session.sign_out` is what wipes it.
     #[cfg(feature = "fcs2")]
-    v2_stores: BTreeMap<String, Arc<Mutex<NativeV2Stores>>>,
+    v2_stores: BTreeMap<String, Arc<V2StoreSlot>>,
 }
 
 impl Runtime {
@@ -122,7 +126,7 @@ impl Runtime {
     /// The worker clones the `Arc` and releases the runtime lock before running the job, so a
     /// long establishment never blocks `ffi_command` or `ffi_poll_events`.
     #[cfg(feature = "fcs2")]
-    pub(crate) fn v2_store(&mut self, owner_user_uuid: &str) -> Option<Arc<Mutex<NativeV2Stores>>> {
+    pub(crate) fn v2_store(&mut self, owner_user_uuid: &str) -> Option<Arc<V2StoreSlot>> {
         let owner_norm = normalize_owner(owner_user_uuid);
         if owner_norm.is_empty() {
             return None;
@@ -131,24 +135,43 @@ impl Runtime {
             return Some(Arc::clone(store));
         }
         let store = NativeV2Stores::new(&owner_norm).ok()?;
-        let store = Arc::new(Mutex::new(store));
-        self.v2_stores.insert(owner_norm, Arc::clone(&store));
-        Some(store)
+        let slot = Arc::new(V2StoreSlot::new(owner_norm.clone(), store));
+        self.v2_stores.insert(owner_norm, Arc::clone(&slot));
+        Some(slot)
+    }
+
+    /// The already-created FCS-2 store slot of `owner_user_uuid`, without creating one.
+    #[cfg(feature = "fcs2")]
+    pub(crate) fn v2_store_existing(&self, owner_user_uuid: &str) -> Option<Arc<V2StoreSlot>> {
+        self.v2_stores
+            .get(&normalize_owner(owner_user_uuid))
+            .cloned()
     }
 
     /// Drop the FCS-2 store(s) of a wiped profile: one owner, or every owner when `owner` is
     /// `None`.
     ///
-    /// Removing the store drops the device material and every session it holds. A job already
-    /// running keeps its clone and finishes on a detached store, so a later command starts from
-    /// empty material instead of half-erased state.
+    /// Removing the store drops the device material and every session it holds; the sealed blob
+    /// on disk is removed as well, and a running job holding a clone marks the slot wiped so its
+    /// completion cannot write the erased state back. A later command starts from empty material
+    /// instead of half-erased state.
     #[cfg(feature = "fcs2")]
     fn wipe_v2_stores(&mut self, owner: Option<&str>) {
         match owner {
             Some(owner) => {
-                self.v2_stores.remove(&normalize_owner(owner));
+                let key = normalize_owner(owner);
+                if let Some(slot) = self.v2_stores.remove(&key) {
+                    slot.mark_wiped();
+                }
+                crate::state_store::delete_owner(&key);
             }
-            None => self.v2_stores.clear(),
+            None => {
+                for slot in self.v2_stores.values() {
+                    slot.mark_wiped();
+                }
+                self.v2_stores.clear();
+                crate::state_store::delete_all();
+            }
         }
     }
 
@@ -335,12 +358,28 @@ impl Runtime {
                 self.submit_async(request_id, payload, parse_v2_bootstrap_epoch)
             }
             #[cfg(feature = "fcs2")]
+            command_kind::FSCP_V2_BOOTSTRAP_EPOCH_WITH_PASSWORD => {
+                self.submit_async(request_id, payload, parse_v2_bootstrap_epoch_with_password)
+            }
+            #[cfg(feature = "fcs2")]
+            command_kind::FSCP_V2_RESTORE_KEY_BACKUP => {
+                self.submit_async(request_id, payload, parse_v2_restore_key_backup)
+            }
+            #[cfg(feature = "fcs2")]
+            command_kind::FSCP_V2_ROTATE_KEY_BACKUP_PASSPHRASE => {
+                self.submit_async(request_id, payload, parse_v2_rotate_key_backup_passphrase)
+            }
+            #[cfg(feature = "fcs2")]
             command_kind::FSCP_V2_PREPARE_D2D_TARGET => {
                 self.submit_async(request_id, payload, parse_v2_prepare_d2d_target)
             }
             #[cfg(feature = "fcs2")]
             command_kind::FSCP_V2_SEND_D2D_RECOVERY => {
                 self.submit_async(request_id, payload, parse_v2_send_d2d_recovery)
+            }
+            #[cfg(feature = "fcs2")]
+            command_kind::FSCP_V2_SIGN_DEVICE_PROOF => {
+                self.submit_async(request_id, payload, parse_v2_sign_device_proof)
             }
             command_kind::TRANSPORT_RESPONSE => self.transport_response(request_id, payload),
             #[cfg(test)]
@@ -828,7 +867,110 @@ impl Runtime {
     ) -> Option<Arc<Mutex<NativeV2Stores>>> {
         self.v2_stores
             .get(&normalize_owner(owner_user_uuid))
-            .cloned()
+            .map(|slot| slot.store_arc())
+    }
+}
+
+/// One owner's FCS-2 store plus its durable sealed-state lifecycle.
+///
+/// The slot adds hydration from the host sealed storage before the first v2 command of this
+/// process and a flush after every mutating command. The worker is single-threaded, so the
+/// `hydrate_lock` only guards direct callers and tests; the store itself keeps its own mutex so
+/// v2 jobs never hold the runtime lock.
+#[cfg(feature = "fcs2")]
+pub(crate) struct V2StoreSlot {
+    owner_norm: String,
+    store: Arc<Mutex<NativeV2Stores>>,
+    hydrated: AtomicBool,
+    hydrate_lock: Mutex<()>,
+    wiped: AtomicBool,
+}
+
+#[cfg(feature = "fcs2")]
+impl V2StoreSlot {
+    fn new(owner_norm: String, store: NativeV2Stores) -> Self {
+        Self {
+            owner_norm,
+            store: Arc::new(Mutex::new(store)),
+            hydrated: AtomicBool::new(false),
+            hydrate_lock: Mutex::new(()),
+            wiped: AtomicBool::new(false),
+        }
+    }
+
+    pub(crate) fn lock_store(&self) -> MutexGuard<'_, NativeV2Stores> {
+        self.store.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[cfg(test)]
+    fn store_arc(&self) -> Arc<Mutex<NativeV2Stores>> {
+        Arc::clone(&self.store)
+    }
+
+    pub(crate) fn mark_wiped(&self) {
+        self.wiped.store(true, Ordering::Release);
+    }
+
+    fn is_wiped(&self) -> bool {
+        self.wiped.load(Ordering::Acquire)
+    }
+
+    fn is_hydrated(&self) -> bool {
+        self.hydrated.load(Ordering::Acquire)
+    }
+
+    /// Restore the sealed state of this owner once per process before the first v2 job.
+    ///
+    /// Without configured host storage the store stays process-local. A present but unreadable
+    /// or foreign blob fails closed and leaves `hydrated` false so no empty state overwrites it.
+    pub(crate) fn ensure_hydrated(&self) -> Result<(), String> {
+        if self.is_hydrated() {
+            return Ok(());
+        }
+        let _guard = self
+            .hydrate_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if self.is_hydrated() {
+            return Ok(());
+        }
+        if self.is_wiped() || !crate::state_store::is_enabled() {
+            self.hydrated.store(true, Ordering::Release);
+            return Ok(());
+        }
+        if let Some(plaintext) = crate::state_store::load(&self.owner_norm).map_err(String::from)? {
+            let restored =
+                NativeV2Stores::from_persisted_json(&self.owner_norm, plaintext.as_slice())
+                    .map_err(|error| format!("sealed v2 state could not be restored: {error}"))?;
+            *self.lock_store() = restored;
+        }
+        self.hydrated.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    /// Seal and write this owner's current store after a v2 job.
+    ///
+    /// A no-op when host storage is not configured, the store was never hydrated, or logout
+    /// already wiped the slot; export and file I/O run without the runtime lock. A logout that
+    /// lands while the seal is in flight removes the file it just wrote.
+    pub(crate) fn persist_if_loaded(&self) -> Result<(), String> {
+        if !crate::state_store::is_enabled() || self.is_wiped() || !self.is_hydrated() {
+            return Ok(());
+        }
+        let document = {
+            let store = self.lock_store();
+            store
+                .export_persisted_json()
+                .map_err(|error| format!("v2 state could not be serialized: {error}"))?
+        };
+        if self.is_wiped() {
+            return Ok(());
+        }
+        crate::state_store::save(&self.owner_norm, document.as_bytes()).map_err(String::from)?;
+        if self.is_wiped() {
+            crate::state_store::delete_owner(&self.owner_norm);
+        }
+        Ok(())
     }
 }
 
@@ -937,6 +1079,13 @@ fn parse_v2_sign_device_approval(payload: &[u8]) -> Option<AsyncJob> {
 }
 
 #[cfg(feature = "fcs2")]
+fn parse_v2_sign_device_proof(payload: &[u8]) -> Option<AsyncJob> {
+    serde_json::from_slice::<FscpV2SignDeviceProofRequest>(payload)
+        .ok()
+        .map(AsyncJob::V2SignDeviceProof)
+}
+
+#[cfg(feature = "fcs2")]
 fn parse_v2_apply_d2d_envelope(payload: &[u8]) -> Option<AsyncJob> {
     serde_json::from_slice::<FscpV2ApplyD2dEnvelopeRequest>(payload)
         .ok()
@@ -957,6 +1106,39 @@ fn parse_v2_bootstrap_epoch(payload: &[u8]) -> Option<AsyncJob> {
         return None;
     }
     Some(AsyncJob::V2BootstrapEpoch(request))
+}
+
+/// Parse the password-bound bootstrap request; its one-time pre-key pool keeps the §3.3 cap
+/// and uniqueness the generated `Vec` does not express (the schema enforces both).
+#[cfg(feature = "fcs2")]
+fn parse_v2_bootstrap_epoch_with_password(payload: &[u8]) -> Option<AsyncJob> {
+    let request =
+        serde_json::from_slice::<FscpV2BootstrapEpochWithPasswordRequest>(payload).ok()?;
+    let pool = &request.one_time_pre_key_ids;
+    if pool.len() > FSCP_V2_MAX_ONE_TIME_PREKEYS {
+        return None;
+    }
+    let mut seen = HashSet::with_capacity(pool.len());
+    if !pool.iter().all(|id| seen.insert(id.as_str())) {
+        return None;
+    }
+    Some(AsyncJob::V2BootstrapEpochWithPassword(request))
+}
+
+/// Parse the closed password-based key-backup restore request.
+#[cfg(feature = "fcs2")]
+fn parse_v2_restore_key_backup(payload: &[u8]) -> Option<AsyncJob> {
+    serde_json::from_slice::<FscpV2RestoreKeyBackupRequest>(payload)
+        .ok()
+        .map(AsyncJob::V2RestoreKeyBackup)
+}
+
+/// Parse the closed key-backup passphrase rotation request.
+#[cfg(feature = "fcs2")]
+fn parse_v2_rotate_key_backup_passphrase(payload: &[u8]) -> Option<AsyncJob> {
+    serde_json::from_slice::<FscpV2RotateKeyBackupPassphraseRequest>(payload)
+        .ok()
+        .map(AsyncJob::V2RotateKeyBackupPassphrase)
 }
 
 /// Parse the closed D2D target prepare request; the approver pair invariant is validated here so

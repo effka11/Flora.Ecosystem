@@ -1,4 +1,9 @@
 import { ApiRequestError, parseApiError, throwApiRequestError } from "../api/errors.js";
+import {
+  DEVICE_PROOF_HEADER,
+  isDeviceProofProtectedPath,
+  normalizeDeviceProofPath,
+} from "./device_proof.js";
 import type { ClientIdentity, SessionRecord, SessionStore } from "./types.js";
 import {
   SessionRefreshCoordinator,
@@ -19,6 +24,17 @@ export type ApiClientConfig = {
   runRefreshExclusive?: RunRefreshExclusive;
   /** Enables re-sending R1 after an ambiguous response. Defaults to false. */
   retrySafeRefreshBackend?: boolean;
+  /**
+   * Optional FCS-2 per-request device proof value for `X-Flora-Device-Proof`.
+   *
+   * Called for messaging paths on every network attempt with the uppercase method and the
+   * exact relative `pathAndQuery`; `null` or a thrown error leaves the request unsigned so
+   * the server rejects a protected route fail-closed.
+   */
+  deviceProofHeader?: (
+    method: string,
+    pathAndQuery: string,
+  ) => Promise<string | null> | string | null;
 };
 
 let _config: ApiClientConfig | null = null;
@@ -63,6 +79,27 @@ function buildHeaders(token: string | null, extra?: RequestInit["headers"]): Hea
   h.set("X-Flora-Client", `${clientIdentity.platform}/${clientIdentity.appVersion}`);
   if (token) h.set("Authorization", `Bearer ${token}`);
   return h;
+}
+
+/** Attach the device proof of one messaging request; an already present header wins. */
+async function attachDeviceProofHeader(
+  headers: Headers,
+  method: string,
+  pathAndQuery: string,
+): Promise<void> {
+  if (headers.has(DEVICE_PROOF_HEADER)) return;
+  const { deviceProofHeader } = getApiClientConfig();
+  if (deviceProofHeader === undefined) return;
+  if (!isDeviceProofProtectedPath(pathAndQuery)) return;
+  let value: string | null;
+  try {
+    value = await deviceProofHeader(method.toUpperCase(), normalizeDeviceProofPath(pathAndQuery));
+  } catch {
+    value = null;
+  }
+  if (typeof value === "string" && value.trim().length > 0) {
+    headers.set(DEVICE_PROOF_HEADER, value);
+  }
 }
 
 const DEFAULT_ACCESS_SKEW_MS = 120_000;
@@ -297,11 +334,15 @@ export async function authFetch(
     return apiUrl(p);
   };
 
-  const doFetch = (t: string) =>
-    fetchImpl(resolveUrl(path), {
+  const requestMethod = (init.method ?? "GET").toUpperCase();
+  const doFetch = async (t: string): Promise<Response> => {
+    const headers = buildHeaders(t, init.headers);
+    await attachDeviceProofHeader(headers, requestMethod, path);
+    return fetchImpl(resolveUrl(path), {
       ...init,
-      headers: buildHeaders(t, init.headers),
+      headers,
     });
+  };
 
   let r = await doFetch(token);
   if (r.status === 426) {
@@ -400,12 +441,15 @@ export async function authPostForm(path: string, form: FormData): Promise<unknow
     "X-Flora-Client": `${clientIdentity.platform}/${clientIdentity.appVersion}`,
   });
 
-  const doFetch = (accessToken: string) =>
-    fetchImpl(apiUrl(path), {
+  const doFetch = async (accessToken: string): Promise<Response> => {
+    const headers = new Headers(multipartHeaders(accessToken));
+    await attachDeviceProofHeader(headers, "POST", path);
+    return fetchImpl(apiUrl(path), {
       method: "POST",
       body: form,
-      headers: multipartHeaders(accessToken),
+      headers,
     });
+  };
 
   let r = await doFetch(token);
   if (r.status === 426) {

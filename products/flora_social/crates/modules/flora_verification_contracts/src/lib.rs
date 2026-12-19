@@ -14,6 +14,14 @@ pub const KIND_EMAIL_REGISTRATION: i32 = 0;
 pub const KIND_EMAIL_CHANGE: i32 = 1;
 /// `VerificationChallengeKind.EmailPasswordReset`.
 pub const KIND_EMAIL_PASSWORD_RESET: i32 = 2;
+/// Email confirmation of switching new-device approval off.
+pub const KIND_NEW_DEVICE_APPROVAL_DISABLE: i32 = 3;
+/// Email confirmation of switching new-device approval on.
+pub const KIND_NEW_DEVICE_APPROVAL_ENABLE: i32 = 4;
+/// Email confirmation of switching chat protection from untrusted devices off.
+pub const KIND_CHAT_PROTECTION_DISABLE: i32 = 5;
+/// Email confirmation of switching chat protection from untrusted devices on.
+pub const KIND_CHAT_PROTECTION_ENABLE: i32 = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
@@ -34,6 +42,7 @@ pub struct ChallengeBeginResult {
 #[derive(Debug, Clone)]
 pub struct ChallengeValidateResult {
     pub status: ChallengeValidateStatus,
+    pub kind: Option<i32>,
     pub target: Option<String>,
     pub subject_user_uuid: Option<Uuid>,
 }

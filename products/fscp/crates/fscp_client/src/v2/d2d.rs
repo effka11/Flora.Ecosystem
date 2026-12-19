@@ -821,6 +821,19 @@ pub struct D2dEpochMaterialV2 {
 }
 
 impl D2dEpochMaterialV2 {
+    /// Project an already-opened §10.1 key-backup plaintext into the epoch
+    /// material an atomic store apply consumes.
+    ///
+    /// `open_backup_v2` has validated the plaintext shape, limits and
+    /// commitment; this helper reads the same fields as D2D recovery.
+    ///
+    /// # Errors
+    ///
+    /// [`D2dRecoveryError::EnvelopeRejected`] for a missing or malformed epoch.
+    pub fn from_backup_plaintext_v2(plaintext: &Value) -> Result<Vec<Self>, D2dRecoveryError> {
+        epoch_material(plaintext)
+    }
+
     /// Account identity Ed25519 private half.
     #[must_use]
     pub fn ed25519_private_key(&self) -> &[u8] {

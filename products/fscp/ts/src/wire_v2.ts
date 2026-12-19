@@ -45,15 +45,14 @@ export function isFscpV2WirePayload(wire: string | null | undefined): boolean {
   return typeof wire === "string" && wire.trim().startsWith(FSCP_WIRE_PREFIX_V2);
 }
 
-/**
- * Reads the top-level sender facts of an `fscp2:` wire.
- *
- * Returns `null` for a non-v2 wire, an undecodable body, JSON that is not a plain object, or a
- * missing/blank sender id. Both ids are trimmed; the function never throws.
- */
-export function readV2WireSenderFacts(
-  wire: string | null | undefined,
-): V2WireSenderFacts | null {
+/** One `recipients[]` device pair as the top-level wire exposes it. */
+export type V2WireRecipientDevice = Readonly<{
+  userUuid: string;
+  deviceUuid: string;
+}>;
+
+/** Decodes an `fscp2:` wire to its top-level JSON object, or `null` when unusable. */
+function readV2WireEnvelope(wire: string | null | undefined): Record<string, unknown> | null {
   if (typeof wire !== "string") {
     return null;
   }
@@ -75,7 +74,20 @@ export function readV2WireSenderFacts(
     return null;
   }
 
-  if (!isRecord(parsed)) {
+  return isRecord(parsed) ? parsed : null;
+}
+
+/**
+ * Reads the top-level sender facts of an `fscp2:` wire.
+ *
+ * Returns `null` for a non-v2 wire, an undecodable body, JSON that is not a plain object, or a
+ * missing/blank sender id. Both ids are trimmed; the function never throws.
+ */
+export function readV2WireSenderFacts(
+  wire: string | null | undefined,
+): V2WireSenderFacts | null {
+  const parsed = readV2WireEnvelope(wire);
+  if (parsed === null) {
     return null;
   }
 
@@ -88,4 +100,34 @@ export function readV2WireSenderFacts(
     senderUserUuid: senderUserUuid.trim(),
     senderDeviceUuid: senderDeviceUuid.trim(),
   };
+}
+
+/**
+ * Reads the top-level `recipients[]` device pairs of an `fscp2:` wire.
+ *
+ * Returns `null` for a non-v2 wire, an undecodable/non-object body, a missing or non-array
+ * `recipients` field, or any entry without non-blank `userUuid` and `deviceUuid` strings.
+ * Entry order is preserved; both ids are trimmed; the function never throws.
+ */
+export function readV2WireRecipientDevices(
+  wire: string | null | undefined,
+): readonly V2WireRecipientDevice[] | null {
+  const parsed = readV2WireEnvelope(wire);
+  if (parsed === null) {
+    return null;
+  }
+
+  const { recipients } = parsed;
+  if (!Array.isArray(recipients)) {
+    return null;
+  }
+
+  const devices: V2WireRecipientDevice[] = [];
+  for (const entry of recipients) {
+    if (!isRecord(entry) || !isNonBlankString(entry.userUuid) || !isNonBlankString(entry.deviceUuid)) {
+      return null;
+    }
+    devices.push({ userUuid: entry.userUuid.trim(), deviceUuid: entry.deviceUuid.trim() });
+  }
+  return devices;
 }

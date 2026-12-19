@@ -30,7 +30,7 @@ pub use e2e_tokens::{DeviceApprovalClaims, E2eProofTokens};
 pub use franking::{FrankingRepo, InsertFrankReceipt, StoredFrankReceipt};
 pub use fscp_epoch_watermarks::{FscpEpochWatermarkError, advance_watermark_tx, load_watermark};
 #[cfg(feature = "fcs2")]
-pub use fscp_v2::FscpV2PgStore;
+pub use fscp_v2::{FscpV2PgStore, FscpV2TrustedDeviceVerifier};
 #[cfg(feature = "fcs2")]
 pub use fscp_v2_organizer::FscpV2OrganizerDeviceRegistry;
 #[cfg(feature = "fcs2")]

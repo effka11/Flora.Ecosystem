@@ -302,6 +302,10 @@ import { createV2SafetyService } from "@/lib/fscp/v2_safety_service";
 import { createV2SafetyStateStorage } from "@/lib/fscp/v2_safety_state_storage";
 import type { V2SafetyViewState } from "@/lib/fscp/v2_safety_ui";
 import { createV2TextSendMessage } from "@/lib/fscp/v2_send_message";
+import {
+  captureV2HistoryBackupPlaintext,
+  lookupV2HistoryBackupPlaintext,
+} from "@/lib/fscp/v2_history_backup";
 import { createV2SenderFactsResolver } from "@/lib/fscp/v2_sender_facts";
 import { createV2ThreadReceive } from "@/lib/fscp/v2_thread_receive";
 import { createV2ThreadProvisioningRetry } from "@/lib/fscp/v2_thread_provisioning_core";
@@ -1799,6 +1803,9 @@ export function ThreadScreen({
       host: () => floraV2Runtime.host(),
       senderFacts,
       onIdentity: (info) => recordV2IdentityWarning(ownerUserUuid, info),
+      lookupHistoryPlaintext: (wire) => lookupV2HistoryBackupPlaintext(ownerUserUuid, wire),
+      onPlaintext: (wire, plaintext) =>
+        captureV2HistoryBackupPlaintext(ownerUserUuid, wire, plaintext),
     });
     return createV2OwnReceive({ ownerUserUuid: me.userUuid, base });
   }, [me?.userUuid]);
@@ -1975,7 +1982,12 @@ export function ThreadScreen({
   }, [listData]);
 
   const hasDecryptFailures = useMemo(
-    () => !blocked && decrypted.some((row) => row.decryptState === "failed"),
+    () =>
+      !blocked &&
+      decrypted.some(
+        (row) =>
+          row.decryptState === "failed" && row.decryptFailureKind !== "own_other_device",
+      ),
     [blocked, decrypted],
   );
 
@@ -3201,7 +3213,9 @@ export function ThreadScreen({
         sendMessage: (params) => {
           const host = floraV2Runtime.host();
           if (!host) throw new Error("FCS-2 runtime is not available.");
-          return createV2TextSendMessage(host).sendMessage(params);
+          return createV2TextSendMessage(host, {
+            captureHistory: captureV2HistoryBackupPlaintext,
+          }).sendMessage(params);
         },
       });
       v2DmSendRef.current = v2Send;

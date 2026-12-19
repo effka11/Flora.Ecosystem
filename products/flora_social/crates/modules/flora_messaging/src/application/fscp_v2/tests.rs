@@ -6,7 +6,7 @@
 //! подписи, поэтому re-sign не нужен; финальные accepted-кейсы идут на исходном
 //! подписанном wire.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -38,12 +38,13 @@ use crate::application::fscp_v2::types::{
     BoxFuture, FscpV2AcceptedSend, FscpV2AccountState, FscpV2ActiveDevice, FscpV2ApproveOutcome,
     FscpV2ApproveWrite, FscpV2D2dEnvelopeWrite, FscpV2D2dStoreError, FscpV2DeviceBundleOutcome,
     FscpV2DeviceBundleWrite, FscpV2DeviceRecord, FscpV2EpochIdentity, FscpV2EpochRecord,
-    FscpV2EpochWrite, FscpV2EpochWriteOutcome, FscpV2Idempotency, FscpV2KeyBackupWrite,
-    FscpV2LeaseKey, FscpV2LeaseRow, FscpV2PendingDevice, FscpV2PersistOutcome,
-    FscpV2RecoveryBackupWrite, FscpV2ReserveLease, FscpV2ReserveOutcome, FscpV2RetainedBundle,
-    FscpV2StateTransition, FscpV2Store, FscpV2StoredApproval, FscpV2StoredD2dEnvelope,
-    FscpV2StoredKeyBackup, FscpV2StoredRecoveryBackup, FscpV2StoredSend, FscpV2UnlockWrite,
-    FscpV2UnlockWriteOutcome, FscpV2WriteOutcome,
+    FscpV2EpochWrite, FscpV2EpochWriteOutcome, FscpV2HistoryBackupWrite, FscpV2HistoryWriteOutcome,
+    FscpV2Idempotency, FscpV2KeyBackupWrite, FscpV2LeaseKey, FscpV2LeaseRow, FscpV2PendingDevice,
+    FscpV2PersistOutcome, FscpV2RecoveryBackupWrite, FscpV2ReserveLease, FscpV2ReserveOutcome,
+    FscpV2RetainedBundle, FscpV2StateTransition, FscpV2Store, FscpV2StoredApproval,
+    FscpV2StoredD2dEnvelope, FscpV2StoredHistoryBackup, FscpV2StoredKeyBackup,
+    FscpV2StoredRecoveryBackup, FscpV2StoredSend, FscpV2UnlockWrite, FscpV2UnlockWriteOutcome,
+    FscpV2WriteOutcome,
 };
 use crate::application::fscp_v2::unlock::UNLOCK_V2_IDEMPOTENCY_SCOPE;
 use crate::application::test_ports::{
@@ -395,12 +396,15 @@ pub(super) struct FakeState {
     epoch_owners: HashMap<Uuid, Uuid>,
     key_backups: HashMap<Uuid, FscpV2StoredKeyBackup>,
     recovery_backups: HashMap<Uuid, FscpV2StoredRecoveryBackup>,
+    history_backups: HashMap<Uuid, FscpV2StoredHistoryBackup>,
     /// `(idempotencyKey) -> (userUuid, operation, bodyHash)`.
     idempotency: HashMap<Uuid, (Uuid, String, String)>,
     approvals: BTreeMap<(Uuid, Uuid, Uuid), FscpV2ApproveWrite>,
     pending_created: HashMap<(Uuid, Uuid, Uuid), OffsetDateTime>,
     envelopes: HashMap<(Uuid, Uuid, Uuid), FscpV2StoredD2dEnvelope>,
     envelope_bodies: HashMap<Uuid, String>,
+    /// Consumed per-request device proof nonces `(user, device, nonce)`.
+    proof_nonces: BTreeSet<(Uuid, Uuid, String)>,
     /// Test clock of the D2D envelope TTL (`None` → wall clock, as in production).
     d2d_now: Option<OffsetDateTime>,
     /// Injected store failure for the recipient device-list read.
@@ -816,6 +820,41 @@ impl FscpV2Store for FakeStore {
         Box::pin(
             async move { Ok(self.with(|state| state.recovery_backups.get(&user_uuid).cloned())) },
         )
+    }
+
+    fn history_backup<'a>(
+        &'a self,
+        user_uuid: Uuid,
+    ) -> BoxFuture<'a, Result<Option<FscpV2StoredHistoryBackup>, String>> {
+        Box::pin(
+            async move { Ok(self.with(|state| state.history_backups.get(&user_uuid).cloned())) },
+        )
+    }
+
+    fn put_history_backup<'a>(
+        &'a self,
+        write: FscpV2HistoryBackupWrite,
+    ) -> BoxFuture<'a, Result<FscpV2HistoryWriteOutcome, String>> {
+        Box::pin(async move {
+            Ok(self.with(|state| {
+                let stored_revision = state
+                    .history_backups
+                    .get(&write.user_uuid)
+                    .map(|stored| stored.history_revision)
+                    .unwrap_or(0);
+                if write.history_revision != stored_revision + 1 {
+                    return FscpV2HistoryWriteOutcome::RevisionConflict;
+                }
+                state.history_backups.insert(
+                    write.user_uuid,
+                    FscpV2StoredHistoryBackup {
+                        history_revision: write.history_revision,
+                        record_canonical_json: write.record_canonical_json,
+                    },
+                );
+                FscpV2HistoryWriteOutcome::Written
+            }))
+        })
     }
 
     fn put_key_backup<'a>(
@@ -1362,27 +1401,31 @@ impl FscpV2Store for FakeStore {
                                 return FscpV2DeviceBundleOutcome::PendingLimitExceeded;
                             }
                             let key = (write.user_uuid, write.key_epoch_id, write.device_uuid);
-                            let Some(approval) = state.approvals.get(&key) else {
-                                return FscpV2DeviceBundleOutcome::ApprovalMissing;
-                            };
-                            let approved = (
-                                approval
-                                    .new_device_signing_ed25519_public_key_base64_url
-                                    .clone(),
-                                approval
-                                    .new_device_signing_ml_dsa65_public_key_base64_url
-                                    .clone(),
-                            );
-                            let bundle = registry::bundle_value(&write.bundle_canonical_json)
-                                .expect("bundle json");
-                            let (ed25519, ml_dsa) =
-                                registry::bundle_signing_keys(&bundle).expect("bundle keys");
-                            if approval.device_key_id != write.device_key_id
-                                || ed25519
-                                    != decode_base64url_strict_v2(&approved.0).unwrap_or_default()
-                                || ml_dsa
-                                    != decode_base64url_strict_v2(&approved.1).unwrap_or_default()
-                                || write.account_identity.is_none()
+                            let approval_ok = state.approvals.get(&key).is_some_and(|approval| {
+                                let approved = (
+                                    approval
+                                        .new_device_signing_ed25519_public_key_base64_url
+                                        .clone(),
+                                    approval
+                                        .new_device_signing_ml_dsa65_public_key_base64_url
+                                        .clone(),
+                                );
+                                let bundle = registry::bundle_value(&write.bundle_canonical_json)
+                                    .expect("bundle json");
+                                let (ed25519, ml_dsa) =
+                                    registry::bundle_signing_keys(&bundle).expect("bundle keys");
+                                approval.device_key_id == write.device_key_id
+                                    && ed25519
+                                        == decode_base64url_strict_v2(&approved.0)
+                                            .unwrap_or_default()
+                                    && ml_dsa
+                                        == decode_base64url_strict_v2(&approved.1)
+                                            .unwrap_or_default()
+                                    && write.account_identity.is_some()
+                            });
+                            if !approval_ok
+                                && !(write.allow_unapproved_activation
+                                    && write.account_identity.is_some())
                             {
                                 return FscpV2DeviceBundleOutcome::ApprovalMissing;
                             }
@@ -1573,6 +1616,23 @@ impl FscpV2Store for FakeStore {
                     .get(&(user_uuid, key_epoch_id, target_device_uuid))
                     .filter(|stored| stored.expires_at > now)
                     .cloned()
+            }))
+        })
+    }
+
+    fn consume_device_request_nonce<'a>(
+        &'a self,
+        user_uuid: Uuid,
+        device_uuid: Uuid,
+        nonce_base64_url: &'a str,
+        _expires_at: OffsetDateTime,
+        _now: OffsetDateTime,
+    ) -> BoxFuture<'a, Result<bool, String>> {
+        Box::pin(async move {
+            Ok(self.with(|state| {
+                state
+                    .proof_nonces
+                    .insert((user_uuid, device_uuid, nonce_base64_url.to_owned()))
             }))
         })
     }
@@ -3335,4 +3395,4 @@ fn get_device_bundle_fails_closed_on_broken_stored_json() {
 }
 
 #[path = "lifecycle_tests.rs"]
-mod lifecycle_tests;
+pub(super) mod lifecycle_tests;

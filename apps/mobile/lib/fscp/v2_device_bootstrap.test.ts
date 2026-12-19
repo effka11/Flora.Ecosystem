@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type {
   FscpV2BootstrapEpochRequest,
+  FscpV2BootstrapEpochWithPasswordRequest,
   FscpV2BootstrapOutcomeDto,
 } from "../../modules/flora_client_ffi/src/bridge";
 import {
@@ -254,5 +255,138 @@ describe("bootstrapV2DeviceForOwner", () => {
     expect(uniqueIds.size).toBe(21);
     expect(new Date(request.createdAt).toISOString()).toBe(request.createdAt);
     expect(request.updatedAt).toBe(request.createdAt);
+  });
+
+  it("seals the first backup with the account password when one is supplied", async () => {
+    const requests: FscpV2BootstrapEpochWithPasswordRequest[] = [];
+    const bootstrapEpochWithPassword = vi.fn(
+      async (request: FscpV2BootstrapEpochWithPasswordRequest) => {
+        requests.push(request);
+        return outcome({ ownerUserUuid: request.ownerUserUuid });
+      },
+    );
+    const bootstrapEpoch = vi.fn(async () => outcome());
+    const commands = { bootstrapEpoch, bootstrapEpochWithPassword };
+
+    await expect(
+      bootstrapV2DeviceForOwner(OWNER_USER_UUID, {
+        commands,
+        deviceUuid: () => DEVICE_UUID,
+        newUuid: sequenceUuid("id"),
+        nowIso: () => TIMESTAMP,
+        accountPassword: "  account password  ",
+      }),
+    ).resolves.toEqual({ kind: "bootstrapped", newKeyEpochId: EPOCH_ID });
+
+    expect(bootstrapEpoch).not.toHaveBeenCalled();
+    expect(bootstrapEpochWithPassword).toHaveBeenCalledTimes(1);
+    const request = requests[0]!;
+    expect(Object.keys(request).sort()).toEqual([
+      "accountPassword",
+      "accountRecoverySessionId",
+      "accountState",
+      "backupKeyId",
+      "createdAt",
+      "deviceUuid",
+      "idempotencyKey",
+      "newKeyEpochId",
+      "oneTimePreKeyIds",
+      "ownerUserUuid",
+      "signedPreKeyId",
+      "updatedAt",
+      "uxConfirmationId",
+    ]);
+    expect(request.ownerUserUuid).toBe(OWNER_USER_UUID);
+    expect(request.deviceUuid).toBe(DEVICE_UUID);
+    expect(request.createdAt).toBe(TIMESTAMP);
+    expect(request.updatedAt).toBe(TIMESTAMP);
+    expect(request.accountPassword).toBe("  account password  ");
+    expect(request.accountState).toBe("notInitialized");
+    expect(request.accountRecoverySessionId).toBeNull();
+  });
+
+  it("passes a locked account state with the trimmed recovery session", async () => {
+    const requests: FscpV2BootstrapEpochWithPasswordRequest[] = [];
+    const commands = {
+      bootstrapEpoch: vi.fn(async () => outcome()),
+      bootstrapEpochWithPassword: vi.fn(
+        async (request: FscpV2BootstrapEpochWithPasswordRequest) => {
+          requests.push(request);
+          return outcome({ ownerUserUuid: request.ownerUserUuid });
+        },
+      ),
+    };
+
+    await expect(
+      bootstrapV2DeviceForOwner(OWNER_USER_UUID, {
+        commands,
+        deviceUuid: () => DEVICE_UUID,
+        newUuid: sequenceUuid("id"),
+        nowIso: () => TIMESTAMP,
+        accountPassword: "account-password",
+        accountState: "locked",
+        accountRecoverySessionId: "  recovery-session  ",
+      }),
+    ).resolves.toEqual({ kind: "bootstrapped", newKeyEpochId: EPOCH_ID });
+
+    expect(requests[0]?.accountState).toBe("locked");
+    expect(requests[0]?.accountRecoverySessionId).toBe("recovery-session");
+  });
+
+  it("fails params when locked or activeNewEpoch has no recovery session", async () => {
+    for (const accountState of ["locked", "activeNewEpoch"] as const) {
+      const commands = {
+        bootstrapEpoch: vi.fn(async () => outcome()),
+        bootstrapEpochWithPassword: vi.fn(async () => outcome()),
+      };
+
+      await expect(
+        bootstrapV2DeviceForOwner(OWNER_USER_UUID, {
+          commands,
+          deviceUuid: () => DEVICE_UUID,
+          newUuid: sequenceUuid("id"),
+          nowIso: () => TIMESTAMP,
+          accountPassword: "account-password",
+          accountState,
+        }),
+      ).resolves.toEqual({ kind: "failed", code: "params" });
+      expect(commands.bootstrapEpochWithPassword).not.toHaveBeenCalled();
+      expect(commands.bootstrapEpoch).not.toHaveBeenCalled();
+    }
+  });
+
+  it("fails when the password-bound command is unavailable", async () => {
+    const commands = { bootstrapEpoch: vi.fn(async () => outcome()) };
+
+    await expect(
+      bootstrapV2DeviceForOwner(OWNER_USER_UUID, {
+        commands,
+        deviceUuid: () => DEVICE_UUID,
+        newUuid: sequenceUuid("id"),
+        nowIso: () => TIMESTAMP,
+        accountPassword: "account-password",
+      }),
+    ).resolves.toEqual({ kind: "failed", code: null });
+    expect(commands.bootstrapEpoch).not.toHaveBeenCalled();
+  });
+
+  it("falls back to the random-passphrase bootstrap for a blank account password", async () => {
+    const bootstrapEpochWithPassword = vi.fn(async () => outcome());
+    const commands = {
+      bootstrapEpoch: vi.fn(async () => outcome()),
+      bootstrapEpochWithPassword,
+    };
+
+    await expect(
+      bootstrapV2DeviceForOwner(OWNER_USER_UUID, {
+        commands,
+        deviceUuid: () => DEVICE_UUID,
+        newUuid: sequenceUuid("id"),
+        nowIso: () => TIMESTAMP,
+        accountPassword: "   ",
+      }),
+    ).resolves.toEqual({ kind: "bootstrapped", newKeyEpochId: EPOCH_ID });
+    expect(commands.bootstrapEpoch).toHaveBeenCalledTimes(1);
+    expect(bootstrapEpochWithPassword).not.toHaveBeenCalled();
   });
 });

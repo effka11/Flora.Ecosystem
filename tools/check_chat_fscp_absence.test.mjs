@@ -211,6 +211,7 @@ test("gate surface: chat file list, allowlists and forbidden symbols are populat
     [
       "@/lib/fscp/facade",
       "@/lib/fscp/v2_facade",
+      "@/lib/fscp/v2_history_backup",
       "@/lib/fscp/v2_identity_warning_events",
       "@/lib/fscp/v2_media_message",
       "@/lib/fscp/v2_safety_number_identity",
@@ -326,10 +327,23 @@ test("non-chat: gate surface is populated", () => {
     [...NON_CHAT_ALLOWED_SPECIFIERS],
     [
       "@/lib/fscp/facade",
+      "@/lib/fscp/fcs2_server_probe",
+      "@/lib/fscp/v2_account_password_store",
+      "@/lib/fscp/v2_auto_approve",
+      "@/lib/fscp/v2_auto_approve_consent",
+      "@/lib/fscp/v2_auto_bootstrap",
+      "@/lib/fscp/v2_backup_passphrase",
       "@/lib/fscp/v2_bootstrap_gate",
       "@/lib/fscp/v2_bootstrap_recovery",
       "@/lib/fscp/v2_device_identity",
+      "@/lib/fscp/v2_device_proof",
+      "@/lib/fscp/v2_device_provisioning",
+      "@/lib/fscp/v2_device_recovery_source",
       "@/lib/fscp/v2_facade",
+      "@/lib/fscp/v2_history_backup",
+      "@/lib/fscp/v2_history_backup_key_store",
+      "@/lib/fscp/v2_key_backup_password",
+      "@/lib/fscp/v2_step_up_store",
     ],
   );
 });

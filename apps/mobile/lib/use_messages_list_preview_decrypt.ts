@@ -1,8 +1,11 @@
 import type { MsgConversationDto } from "@flora/client-core/contracts";
 import { isFscpV2WirePayload, isFscpWirePayload } from "@flora/client-core/fscp";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { FSCP_OWN_OTHER_DEVICE_TEXT } from "@/lib/fscp/decrypt_text";
+import { isV2OwnMessageFromOtherDevice } from "@/lib/fscp/v2_own_failure";
 import { mapIdleSliced, type IdleSlicedDeps } from "@/lib/idle_scroll_gate";
 import { useFscpStore } from "@/stores/fscp_store";
+import { findDecryptedRowByWire } from "@/stores/message_thread_cache";
 import { messagePreviewCache, messagePreviewKey } from "@/stores/message_preview_cache";
 
 export type MessagesListPreviewDecryptOne = (item: MsgConversationDto) => Promise<string>;
@@ -75,6 +78,7 @@ export function warmMessagesListPreviews(
 /** Render-state inputs of one list-preview decrypt, shared by the hook and its tests. */
 export type MessagesListPreviewDecryptState = Readonly<{
   viewerUserUuid: string | undefined;
+  currentDeviceUuid?: string | null;
   fscpReady: boolean;
   hasMaterial: boolean;
   decryptPreview: (encryptedPayload: string, viewerUserUuid: string) => Promise<string | null>;
@@ -101,7 +105,27 @@ export async function decryptConversationPreview(
   if (!isFscpWirePayload(enc)) return enc;
   if (isFscpV2WirePayload(enc)) {
     if (!state.previewV2) return "…";
-    return (await state.previewV2(enc)) ?? "…";
+    const preview = await state.previewV2(enc);
+    if (preview !== null) return preview;
+    if (item.lastMessageIsFromMe) {
+      const cached = findDecryptedRowByWire(enc);
+      if (cached?.decryptState === "ok") {
+        const cachedText = cached.previewText.trim() || cached.text.trim();
+        if (cachedText) return cachedText;
+      }
+      if (
+        cached?.decryptFailureKind === "own_other_device" ||
+        isV2OwnMessageFromOtherDevice({
+          isFromMe: true,
+          wire: enc,
+          viewerUserUuid: state.viewerUserUuid,
+          currentDeviceUuid: state.currentDeviceUuid,
+        })
+      ) {
+        return FSCP_OWN_OTHER_DEVICE_TEXT;
+      }
+    }
+    return "…";
   }
   if (!state.viewerUserUuid || !state.fscpReady || !state.hasMaterial) {
     return "Расшифровка…";
@@ -114,6 +138,7 @@ export function useMessagesListPreviewDecrypt(
   conversations: MsgConversationDto[],
   viewerUserUuid: string | undefined,
   previewV2?: (wire: string) => Promise<string | null>,
+  currentDeviceUuid?: string | null,
 ) {
   const fscpReady = useFscpStore((s) => s.status === "ready");
   const material = useFscpStore((s) => s.material);
@@ -122,6 +147,7 @@ export function useMessagesListPreviewDecrypt(
   const [previews, setPreviews] = useState<Record<string, string>>({});
   const prevViewerRef = useRef(viewerUserUuid);
   const prevFscpReadyRef = useRef(fscpReady);
+  const prevDeviceRef = useRef(currentDeviceUuid);
 
   useEffect(() => {
     if (prevViewerRef.current !== viewerUserUuid) {
@@ -140,16 +166,24 @@ export function useMessagesListPreviewDecrypt(
     }
   }, [fscpReady]);
 
+  useEffect(() => {
+    if (prevDeviceRef.current !== currentDeviceUuid) {
+      prevDeviceRef.current = currentDeviceUuid;
+      messagePreviewCache.clear();
+    }
+  }, [currentDeviceUuid]);
+
   const decryptOne = useCallback(
     (item: MsgConversationDto): Promise<string> =>
       decryptConversationPreview(item, {
         viewerUserUuid,
+        currentDeviceUuid,
         fscpReady,
         hasMaterial: material !== null,
         decryptPreview,
         previewV2,
       }),
-    [decryptPreview, fscpReady, material, previewV2, viewerUserUuid],
+    [currentDeviceUuid, decryptPreview, fscpReady, material, previewV2, viewerUserUuid],
   );
 
   useEffect(() => {

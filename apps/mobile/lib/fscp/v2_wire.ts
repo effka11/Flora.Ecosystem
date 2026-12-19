@@ -8,6 +8,8 @@
 
 export {
   isFscpV2WirePayload,
+  readV2WireRecipientDevices,
   readV2WireSenderFacts,
+  type V2WireRecipientDevice,
   type V2WireSenderFacts,
 } from "@flora/client-core/fscp";

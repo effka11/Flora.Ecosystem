@@ -14,6 +14,7 @@ describe("v2ProvisioningOwnsEncryption", () => {
       { kind: "pending" },
       { kind: "active" },
       { kind: "already-active" },
+      { kind: "password-required", purpose: "restore" },
     ];
     for (const result of owned) {
       expect(v2ProvisioningOwnsEncryption(result)).toBe(true);
@@ -46,6 +47,12 @@ describe("v2ProvisioningBanner", () => {
     });
   });
 
+  it("offers a password prompt verdict for a policy-off device without a stashed password", () => {
+    expect(v2ProvisioningBanner({ kind: "password-required", purpose: "restore" })).toEqual({
+      text: "Для доступа к истории сообщений нужен пароль аккаунта. Войдите заново, чтобы восстановить ключи.",
+    });
+  });
+
   it("shows nothing for an active device and for non-v2 verdicts", () => {
     expect(v2ProvisioningBanner({ kind: "active" })).toBeNull();
     expect(v2ProvisioningBanner({ kind: "already-active" })).toBeNull();
@@ -58,6 +65,9 @@ describe("v2ThreadBlockedText", () => {
   it("explains the web bootstrap and approval steps", () => {
     expect(v2ThreadBlockedText({ kind: "needs-bootstrap" })).toContain("веб-версии Flora");
     expect(v2ThreadBlockedText({ kind: "pending" })).toContain("ожидает подтверждения");
+    expect(v2ThreadBlockedText({ kind: "password-required", purpose: "restore" })).toContain(
+      "Войдите заново с паролем аккаунта",
+    );
     expect(v2ThreadBlockedText(null)).toBe(
       "Расшифровка недоступна. Нажмите, чтобы ввести пароль и восстановить ключи.",
     );

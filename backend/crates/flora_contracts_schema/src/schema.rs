@@ -30,14 +30,17 @@ use crate::generated::bridge_contracts::{
     BridgeHandshake, BridgeTransportRequestDto, BridgeTransportResponseDto, CommandResultDto,
     DropCountersDto, FscpBootstrapEventDto, FscpBootstrapResultDto, FscpCheckEpochRequest,
     FscpEpochEventDto, FscpMaterialEventDto, FscpMaterialRequest, FscpResolveRequest,
-    FscpSyncOnLoginRequest, FscpV2ApplyD2dEnvelopeRequest, FscpV2BootstrapEpochRequest,
+    FscpSyncOnLoginRequest, FscpV2ApplyD2dEnvelopeRequest, FscpV2BackupOutcomeDto,
+    FscpV2BootstrapEpochRequest, FscpV2BootstrapEpochWithPasswordRequest,
     FscpV2BootstrapOutcomeDto, FscpV2BootstrapStatus, FscpV2DeviceApprovalDto,
-    FscpV2DeviceBundlesDto, FscpV2DeviceBundlesRequest, FscpV2EstablishInboundRequest,
-    FscpV2EstablishOutboundRequest, FscpV2HandshakeDto, FscpV2MaterialEnsureRequest,
-    FscpV2MaterialStateDto, FscpV2PrepareD2dTargetRequest, FscpV2ReceiveDmRequest,
-    FscpV2ReceivedDto, FscpV2SafetyIdentityDto, FscpV2SafetyNumberDto, FscpV2SafetyNumberRequest,
-    FscpV2SendD2dRecoveryRequest, FscpV2SendDmRequest, FscpV2SendRetryDto, FscpV2SendRetryRequest,
-    FscpV2SentDto, FscpV2SessionDto, FscpV2SignDeviceApprovalRequest,
+    FscpV2DeviceBundlesDto, FscpV2DeviceBundlesRequest, FscpV2DeviceProofDto,
+    FscpV2EstablishInboundRequest, FscpV2EstablishOutboundRequest, FscpV2HandshakeDto,
+    FscpV2MaterialEnsureRequest, FscpV2MaterialStateDto, FscpV2PrepareD2dTargetRequest,
+    FscpV2ReceiveDmRequest, FscpV2ReceivedDto, FscpV2RestoreKeyBackupRequest,
+    FscpV2RotateKeyBackupPassphraseRequest, FscpV2SafetyIdentityDto, FscpV2SafetyNumberDto,
+    FscpV2SafetyNumberRequest, FscpV2SendD2dRecoveryRequest, FscpV2SendDmRequest,
+    FscpV2SendRetryDto, FscpV2SendRetryRequest, FscpV2SentDto, FscpV2SessionDto,
+    FscpV2SignDeviceApprovalRequest, FscpV2SignDeviceProofRequest,
     FscpV2d2dAppliedDto as FscpV2D2dAppliedDto,
     FscpV2d2dEnvelopeBuiltDto as FscpV2D2dEnvelopeBuiltDto,
     FscpV2d2dTargetPreparedDto as FscpV2D2dTargetPreparedDto, SessionSignOutRequest,
@@ -138,6 +141,15 @@ pub const BRIDGE_TRANSPORT_REQUEST_POST_EPOCHS_GREEN: &str =
 /// `BridgeTransportRequestDto` with a negative `transportId`; must be rejected.
 pub const BRIDGE_TRANSPORT_REQUEST_NEGATIVE_ID: &str =
     "artifacts/contracts/bridge/fixtures/bridge_transport_request.red.negative_id.json";
+/// Valid `BridgeTransportRequestDto` carrying the per-request device proof fields.
+pub const BRIDGE_TRANSPORT_REQUEST_DEVICE_PROOF_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/bridge_transport_request.device_proof.green.json";
+/// `BridgeTransportRequestDto` with an undeclared field; must be rejected.
+pub const BRIDGE_TRANSPORT_REQUEST_UNKNOWN_FIELD: &str =
+    "artifacts/contracts/bridge/fixtures/bridge_transport_request.red.unknown_field.json";
+/// `BridgeTransportRequestDto` with a non-string proof field; must be rejected.
+pub const BRIDGE_TRANSPORT_REQUEST_BAD_PROOF_TYPE: &str =
+    "artifacts/contracts/bridge/fixtures/bridge_transport_request.red.bad_proof_type.json";
 /// Valid `BridgeTransportResponseDto`.
 pub const BRIDGE_TRANSPORT_RESPONSE_GREEN: &str =
     "artifacts/contracts/bridge/fixtures/bridge_transport_response.green.json";
@@ -323,6 +335,24 @@ pub const FSCP_V2_DEVICE_APPROVAL_UNKNOWN_FIELD: &str =
 /// `FscpV2DeviceApprovalDto` with a negative request id; must be rejected.
 pub const FSCP_V2_DEVICE_APPROVAL_NEGATIVE_REQUEST_ID: &str =
     "artifacts/contracts/bridge/fixtures/fscp_v2_device_approval.red.negative_request_id.json";
+/// Valid `FscpV2SignDeviceProofRequest` (owner, uppercase method and exact pathAndQuery).
+pub const FSCP_V2_SIGN_DEVICE_PROOF_REQUEST_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_sign_device_proof_request.green.json";
+/// `FscpV2SignDeviceProofRequest` with an undeclared field; must be rejected.
+pub const FSCP_V2_SIGN_DEVICE_PROOF_REQUEST_UNKNOWN_FIELD: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_sign_device_proof_request.red.unknown_field.json";
+/// `FscpV2SignDeviceProofRequest` without `pathAndQuery`; must be rejected.
+pub const FSCP_V2_SIGN_DEVICE_PROOF_REQUEST_MISSING_PATH: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_sign_device_proof_request.red.missing_path.json";
+/// Valid `FscpV2DeviceProofDto` (both proof signature halves and the signed nonce).
+pub const FSCP_V2_DEVICE_PROOF_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_device_proof.green.json";
+/// `FscpV2DeviceProofDto` with an undeclared (private-key-shaped) field; must be rejected.
+pub const FSCP_V2_DEVICE_PROOF_UNKNOWN_FIELD: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_device_proof.red.unknown_field.json";
+/// `FscpV2DeviceProofDto` with a negative request id; must be rejected.
+pub const FSCP_V2_DEVICE_PROOF_NEGATIVE_REQUEST_ID: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_device_proof.red.negative_request_id.json";
 /// Valid `FscpV2ApplyD2dEnvelopeRequest` (owner, ids, expiry, envelope and public source bundle).
 pub const FSCP_V2_APPLY_D2D_ENVELOPE_REQUEST_GREEN: &str =
     "artifacts/contracts/bridge/fixtures/fscp_v2_apply_d2d_envelope_request.green.json";
@@ -457,6 +487,54 @@ pub const FSCP_V2_D2D_ENVELOPE_BUILT_NON_OBJECT_ENVELOPE: &str =
     "artifacts/contracts/bridge/fixtures/fscp_v2_d2d_envelope_built.red.non_object_envelope.json";
 /// `FscpV2D2dEnvelopeBuiltDto` with a blank recovery request id; must be rejected.
 pub const FSCP_V2_D2D_ENVELOPE_BUILT_BLANK_RECOVERY_REQUEST_ID: &str = "artifacts/contracts/bridge/fixtures/fscp_v2_d2d_envelope_built.red.blank_recovery_request_id.json";
+/// Valid `FscpV2BootstrapEpochWithPasswordRequest` (not-initialized bootstrap).
+pub const FSCP_V2_BOOTSTRAP_EPOCH_WITH_PASSWORD_REQUEST_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_bootstrap_epoch_with_password_request.green.json";
+/// `FscpV2BootstrapEpochWithPasswordRequest` missing `accountPassword`; must be rejected.
+pub const FSCP_V2_BOOTSTRAP_EPOCH_WITH_PASSWORD_REQUEST_MISSING_FIELD: &str = "artifacts/contracts/bridge/fixtures/fscp_v2_bootstrap_epoch_with_password_request.red.missing_field.json";
+/// `FscpV2BootstrapEpochWithPasswordRequest` with an undeclared field; must be rejected.
+pub const FSCP_V2_BOOTSTRAP_EPOCH_WITH_PASSWORD_REQUEST_UNKNOWN_FIELD: &str = "artifacts/contracts/bridge/fixtures/fscp_v2_bootstrap_epoch_with_password_request.red.unknown_field.json";
+/// `FscpV2BootstrapEpochWithPasswordRequest` with an undeclared state; must be rejected.
+pub const FSCP_V2_BOOTSTRAP_EPOCH_WITH_PASSWORD_REQUEST_UNKNOWN_STATE: &str = "artifacts/contracts/bridge/fixtures/fscp_v2_bootstrap_epoch_with_password_request.red.unknown_state.json";
+/// Valid `FscpV2RestoreKeyBackupRequest`.
+pub const FSCP_V2_RESTORE_KEY_BACKUP_REQUEST_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_restore_key_backup_request.green.json";
+/// `FscpV2RestoreKeyBackupRequest` missing `password`; must be rejected.
+pub const FSCP_V2_RESTORE_KEY_BACKUP_REQUEST_MISSING_PASSWORD: &str = "artifacts/contracts/bridge/fixtures/fscp_v2_restore_key_backup_request.red.missing_password.json";
+/// `FscpV2RestoreKeyBackupRequest` with an undeclared field; must be rejected.
+pub const FSCP_V2_RESTORE_KEY_BACKUP_REQUEST_UNKNOWN_FIELD: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_restore_key_backup_request.red.unknown_field.json";
+/// Valid `FscpV2RotateKeyBackupPassphraseRequest`.
+pub const FSCP_V2_ROTATE_KEY_BACKUP_PASSPHRASE_REQUEST_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_rotate_key_backup_passphrase_request.green.json";
+/// `FscpV2RotateKeyBackupPassphraseRequest` missing `newPassword`; must be rejected.
+pub const FSCP_V2_ROTATE_KEY_BACKUP_PASSPHRASE_REQUEST_MISSING_NEW_PASSWORD: &str = "artifacts/contracts/bridge/fixtures/fscp_v2_rotate_key_backup_passphrase_request.red.missing_new_password.json";
+/// `FscpV2RotateKeyBackupPassphraseRequest` with an undeclared field; must be rejected.
+pub const FSCP_V2_ROTATE_KEY_BACKUP_PASSPHRASE_REQUEST_UNKNOWN_FIELD: &str = "artifacts/contracts/bridge/fixtures/fscp_v2_rotate_key_backup_passphrase_request.red.unknown_field.json";
+/// Valid restored `FscpV2BackupOutcomeDto`.
+pub const FSCP_V2_BACKUP_OUTCOME_RESTORED_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_backup_outcome.restored.green.json";
+/// Valid rotated `FscpV2BackupOutcomeDto`.
+pub const FSCP_V2_BACKUP_OUTCOME_ROTATED_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_backup_outcome.rotated.green.json";
+/// Valid missing `FscpV2BackupOutcomeDto`.
+pub const FSCP_V2_BACKUP_OUTCOME_MISSING_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_backup_outcome.missing.green.json";
+/// Valid rejected `FscpV2BackupOutcomeDto`.
+pub const FSCP_V2_BACKUP_OUTCOME_REJECTED_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_backup_outcome.rejected.green.json";
+/// `FscpV2BackupOutcomeDto` with an undeclared status; must be rejected.
+pub const FSCP_V2_BACKUP_OUTCOME_UNKNOWN_STATUS: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_backup_outcome.red.unknown_status.json";
+/// `FscpV2BackupOutcomeDto` with an undeclared refusal code; must be rejected.
+pub const FSCP_V2_BACKUP_OUTCOME_UNKNOWN_CODE: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_backup_outcome.red.unknown_code.json";
+/// `FscpV2BackupOutcomeDto` with a negative revision; must be rejected.
+pub const FSCP_V2_BACKUP_OUTCOME_NEGATIVE_REVISION: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_backup_outcome.red.negative_revision.json";
+/// `FscpV2BackupOutcomeDto` missing a required field; must be rejected.
+pub const FSCP_V2_BACKUP_OUTCOME_MISSING_FIELD: &str =
+    "artifacts/contracts/bridge/fixtures/fscp_v2_backup_outcome.red.missing_field.json";
 /// Generated `FscpContractsManifest` schema.
 pub const FSCP_CONTRACTS_SCHEMA: &str = "artifacts/contracts/fscp-contracts.schema.json";
 
@@ -1047,12 +1125,23 @@ const JS_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 /// `fscp.v2.received` event; version 9 the D2D recovery envelope apply surface
 /// (`fscp.v2.applyD2dEnvelope`/`fscp.v2.d2dApplied`); version 11 the active-device D2D
 /// target/recovery source surface (`fscp.v2.prepareD2dTarget`/`fscp.v2.sendD2dRecovery` and
-/// the `fscp.v2.d2dTargetPrepared`/`fscp.v2.d2dEnvelopeBuilt` events).
-const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 46] = [
+/// the `fscp.v2.d2dTargetPrepared`/`fscp.v2.d2dEnvelopeBuilt` events); version 12 the
+/// password-bound bootstrap, key-backup restore and passphrase rotation surface
+/// (`fscp.v2.bootstrapEpochWithPassword`, `fscp.v2.restoreKeyBackup`,
+/// `fscp.v2.rotateKeyBackupPassphrase` and `fscp.v2.backupOutcome`).
+const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 52] = [
     ("BridgeHandshake", &["bridge_abi_version", "ui_build_id"]),
     (
         "BridgeTransportRequestDto",
-        &["body", "operation", "subject", "transportId"],
+        &[
+            "body",
+            "deviceProof",
+            "method",
+            "operation",
+            "pathAndQuery",
+            "subject",
+            "transportId",
+        ],
     ),
     (
         "BridgeTransportResponseDto",
@@ -1136,8 +1225,37 @@ const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 46] = [
         ],
     ),
     (
+        "FscpV2BackupOutcomeDto",
+        &[
+            "backupRevision",
+            "code",
+            "epochsApplied",
+            "ownerUserUuid",
+            "requestId",
+            "status",
+        ],
+    ),
+    (
         "FscpV2BootstrapEpochRequest",
         &[
+            "backupKeyId",
+            "createdAt",
+            "deviceUuid",
+            "idempotencyKey",
+            "newKeyEpochId",
+            "oneTimePreKeyIds",
+            "ownerUserUuid",
+            "signedPreKeyId",
+            "updatedAt",
+            "uxConfirmationId",
+        ],
+    ),
+    (
+        "FscpV2BootstrapEpochWithPasswordRequest",
+        &[
+            "accountPassword",
+            "accountRecoverySessionId",
+            "accountState",
             "backupKeyId",
             "createdAt",
             "deviceUuid",
@@ -1186,6 +1304,17 @@ const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 46] = [
         &["activeBundle", "pendingBundle", "requestId"],
     ),
     ("FscpV2DeviceBundlesRequest", &["ownerUserUuid"]),
+    (
+        "FscpV2DeviceProofDto",
+        &[
+            "deviceUuid",
+            "ed25519SignatureBase64Url",
+            "mlDsa65SignatureBase64Url",
+            "nonceBase64Url",
+            "requestId",
+            "timestampUnixSeconds",
+        ],
+    ),
     (
         "FscpV2DeviceRefDto",
         &["deviceKeyId", "deviceUuid", "userUuid"],
@@ -1279,6 +1408,14 @@ const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 46] = [
             "requestId",
             "senderIdentity",
         ],
+    ),
+    (
+        "FscpV2RestoreKeyBackupRequest",
+        &["ownerUserUuid", "password", "primaryKeyEpochId"],
+    ),
+    (
+        "FscpV2RotateKeyBackupPassphraseRequest",
+        &["newPassword", "oldPassword", "ownerUserUuid", "updatedAt"],
     ),
     (
         "FscpV2SafetyIdentityDto",
@@ -1377,6 +1514,10 @@ const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 46] = [
         ],
     ),
     (
+        "FscpV2SignDeviceProofRequest",
+        &["method", "ownerUserUuid", "pathAndQuery"],
+    ),
+    (
         "SessionSignOutRequest",
         &["ownerUserUuid", "wipeLocalMaterial"],
     ),
@@ -1397,7 +1538,7 @@ const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 46] = [
     ("StateSnapshotRequest", &["kinds"]),
 ];
 /// The bridge command/event `$defs` enums and their closed vocabularies, in declaration order.
-const BRIDGE_ENUMS: [(&str, &[&str]); 19] = [
+const BRIDGE_ENUMS: [(&str, &[&str]); 22] = [
     ("BridgeCommandStatus", &["ok", "rejected", "cancelled"]),
     (
         "BridgeFscpBackupSkipReason",
@@ -1461,6 +1602,27 @@ const BRIDGE_ENUMS: [(&str, &[&str]); 19] = [
         &["ok", "network", "timeout", "protocol"],
     ),
     (
+        "FscpV2BackupOutcomeCode",
+        &[
+            "unreadable",
+            "revisionBelowWatermark",
+            "revisionBelowPin",
+            "epochMismatch",
+            "revisionConflict",
+            "malformed",
+            "deviceMaterial",
+            "unknown",
+        ],
+    ),
+    (
+        "FscpV2BackupOutcomeStatus",
+        &["restored", "rotated", "missing", "rejected"],
+    ),
+    (
+        "FscpV2BootstrapFlowState",
+        &["notInitialized", "locked", "activeNewEpoch"],
+    ),
+    (
         "FscpV2BootstrapOutcomeCode",
         &[
             "notAllowed",
@@ -1507,7 +1669,7 @@ const BRIDGE_ENUMS: [(&str, &[&str]); 19] = [
     ),
 ];
 /// Bridge counter fields: non-negative `uint64` inside the JS safe-integer range.
-const BRIDGE_COUNTERS: [(&str, &str); 29] = [
+const BRIDGE_COUNTERS: [(&str, &str); 33] = [
     ("BridgeTransportRequestDto", "transportId"),
     ("BridgeTransportResponseDto", "transportId"),
     ("CommandResultDto", "requestId"),
@@ -1521,6 +1683,9 @@ const BRIDGE_COUNTERS: [(&str, &str); 29] = [
     ("FscpEpochEventDto", "requestId"),
     ("FscpEpochEventDto", "sequence"),
     ("FscpMaterialEventDto", "requestId"),
+    ("FscpV2BackupOutcomeDto", "backupRevision"),
+    ("FscpV2BackupOutcomeDto", "epochsApplied"),
+    ("FscpV2BackupOutcomeDto", "requestId"),
     ("FscpV2BootstrapOutcomeDto", "requestId"),
     ("FscpV2D2dAppliedDto", "epochsApplied"),
     ("FscpV2D2dAppliedDto", "requestId"),
@@ -1528,6 +1693,7 @@ const BRIDGE_COUNTERS: [(&str, &str); 29] = [
     ("FscpV2D2dTargetPreparedDto", "requestId"),
     ("FscpV2DeviceApprovalDto", "requestId"),
     ("FscpV2DeviceBundlesDto", "requestId"),
+    ("FscpV2DeviceProofDto", "requestId"),
     ("FscpV2MaterialStateDto", "requestId"),
     ("FscpV2ReceivedDto", "requestId"),
     ("FscpV2SafetyNumberDto", "requestId"),
@@ -2165,11 +2331,14 @@ fn defs_of<'a>(source: &str, schema: &'a Value) -> Result<&'a serde_json::Map<St
 /// device-bundle read surface, version 6 the safety-number v2 and exact-wire send-retry
 /// surface, version 6 the safety-number v2 and exact-wire send-retry
 /// surfaces, version 7 the device-approval signing surface, version 9 the D2D recovery
-/// envelope apply surface and version 11 the active-device D2D target/recovery source
-/// surface, without touching an earlier kind, field or layout.
+/// envelope apply surface, version 11 the active-device D2D target/recovery source
+/// surface and version 12 the password-bound bootstrap, key-backup restore and passphrase
+/// rotation surface, version 13 the per-request device proof signing surface and version 14 the
+/// per-request device proof fields of the host transport request, without touching an earlier
+/// kind, field or layout.
 fn assert_bridge_contract(schema: &Value) -> Result<()> {
-    if schema.get("x-bridge-version").and_then(Value::as_u64) != Some(11) {
-        bail!("{BRIDGE_SCHEMA}: x-bridge-version must be 11");
+    if schema.get("x-bridge-version").and_then(Value::as_u64) != Some(14) {
+        bail!("{BRIDGE_SCHEMA}: x-bridge-version must be 14");
     }
     let defs = defs_of(BRIDGE_SCHEMA, schema)?;
     let mut inventory = BRIDGE_OBJECT_FIELDS
@@ -2286,8 +2455,10 @@ fn assert_bridge_contract(schema: &Value) -> Result<()> {
     assert_bridge_device_bundles(defs)?;
     assert_bridge_safety_and_retry(defs)?;
     assert_bridge_device_approval(defs)?;
+    assert_bridge_device_proof(defs)?;
     assert_bridge_d2d_recovery(defs)?;
     assert_bridge_d2d_source(defs)?;
+    assert_bridge_backup_surface(defs)?;
     Ok(())
 }
 
@@ -2534,6 +2705,70 @@ fn assert_bridge_device_approval(defs: &serde_json::Map<String, Value>) -> Resul
     Ok(())
 }
 
+/// The per-request device proof signing surface (bridge v13): the request names the owner,
+/// uppercase method and exact pathAndQuery only, and the event carries the signing device,
+/// signed timestamp/nonce and both base64url signature halves; no private key may name a field
+/// (`ffi_abi.md` §2.4, `fscp_v2.md` §3.4).
+fn assert_bridge_device_proof(defs: &serde_json::Map<String, Value>) -> Result<()> {
+    for field in ["method", "ownerUserUuid", "pathAndQuery"] {
+        let property = property_of(BRIDGE_SCHEMA, defs, "FscpV2SignDeviceProofRequest", field)?;
+        if property.get("type").and_then(Value::as_str) != Some("string") || declares_null(property)
+        {
+            bail!(
+                "{BRIDGE_SCHEMA}: $defs.FscpV2SignDeviceProofRequest.{field} must be a non-nullable string"
+            );
+        }
+    }
+    for field in [
+        "deviceUuid",
+        "nonceBase64Url",
+        "ed25519SignatureBase64Url",
+        "mlDsa65SignatureBase64Url",
+    ] {
+        let property = property_of(BRIDGE_SCHEMA, defs, "FscpV2DeviceProofDto", field)?;
+        if property.get("type").and_then(Value::as_str) != Some("string") || declares_null(property)
+        {
+            bail!(
+                "{BRIDGE_SCHEMA}: $defs.FscpV2DeviceProofDto.{field} must be a non-nullable string"
+            );
+        }
+    }
+    let timestamp = property_of(
+        BRIDGE_SCHEMA,
+        defs,
+        "FscpV2DeviceProofDto",
+        "timestampUnixSeconds",
+    )?;
+    if timestamp.get("type").and_then(Value::as_str) != Some("integer")
+        || timestamp.get("format").and_then(Value::as_str) != Some("int64")
+        || timestamp.get("minimum").and_then(Value::as_u64) != Some(0)
+        || timestamp.get("maximum").and_then(Value::as_u64) != Some(JS_SAFE_INTEGER)
+    {
+        bail!(
+            "{BRIDGE_SCHEMA}: $defs.FscpV2DeviceProofDto.timestampUnixSeconds must be non-negative Unix seconds inside the JS safe-integer range"
+        );
+    }
+    for name in ["FscpV2SignDeviceProofRequest", "FscpV2DeviceProofDto"] {
+        let definition = schema_def(BRIDGE_SCHEMA, defs, name)?;
+        let properties = definition
+            .get("properties")
+            .and_then(Value::as_object)
+            .with_context(|| {
+                format!("{BRIDGE_SCHEMA}: $defs.{name}.properties must be an object")
+            })?;
+        for field in properties.keys() {
+            let lower = field.to_ascii_lowercase();
+            if lower.contains("private") || lower.contains("passphrase") || lower.contains("backup")
+            {
+                bail!(
+                    "{BRIDGE_SCHEMA}: $defs.{name}.{field} must not carry private key material, a passphrase or backup plaintext (ffi_abi.md §6)"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The D2D recovery envelope apply surface (`FCS2-3b`): the sealed envelope and the verified
 /// public source bundle travel as non-nullable JSON objects, the expiry is non-negative Unix
 /// seconds and the result carries only the server-visible recovery id and applied epoch count
@@ -2686,6 +2921,112 @@ fn assert_bridge_d2d_source(defs: &serde_json::Map<String, Value>) -> Result<()>
         bail!(
             "{BRIDGE_SCHEMA}: $defs.FscpV2D2dEnvelopeBuiltDto.recoveryRequestId must be a non-empty string"
         );
+    }
+    Ok(())
+}
+
+/// The password-backed key-backup surface (bridge v12): the bootstrap state is the closed
+/// FSM subset, the password fields are user input only (never credentials of the bridge) and
+/// the backup outcome keeps the nullable epoch/revision/refusal-code fields explicit
+/// (`ffi_abi.md` §2.4, §6, `fscp_v2.md` §3.4).
+fn assert_bridge_backup_surface(defs: &serde_json::Map<String, Value>) -> Result<()> {
+    let state = property_of(
+        BRIDGE_SCHEMA,
+        defs,
+        "FscpV2BootstrapEpochWithPasswordRequest",
+        "accountState",
+    )?;
+    if state.get("$ref").and_then(Value::as_str) != Some("#/$defs/FscpV2BootstrapFlowState") {
+        bail!(
+            "{BRIDGE_SCHEMA}: $defs.FscpV2BootstrapEpochWithPasswordRequest.accountState must reference FscpV2BootstrapFlowState"
+        );
+    }
+    let pre_keys = property_of(
+        BRIDGE_SCHEMA,
+        defs,
+        "FscpV2BootstrapEpochWithPasswordRequest",
+        "oneTimePreKeyIds",
+    )?;
+    if pre_keys.get("type").and_then(Value::as_str) != Some("array")
+        || pre_keys.get("maxItems").and_then(Value::as_u64) != Some(48)
+        || pre_keys.get("uniqueItems") != Some(&Value::Bool(true))
+        || pre_keys
+            .get("items")
+            .and_then(|items| items.get("type"))
+            .and_then(Value::as_str)
+            != Some("string")
+    {
+        bail!(
+            "{BRIDGE_SCHEMA}: $defs.FscpV2BootstrapEpochWithPasswordRequest.oneTimePreKeyIds must be a unique string array capped at 48"
+        );
+    }
+    let recovery_session = property_of(
+        BRIDGE_SCHEMA,
+        defs,
+        "FscpV2BootstrapEpochWithPasswordRequest",
+        "accountRecoverySessionId",
+    )?;
+    if !declares_nullable_string(recovery_session) {
+        bail!(
+            "{BRIDGE_SCHEMA}: $defs.FscpV2BootstrapEpochWithPasswordRequest.accountRecoverySessionId must be a string or null"
+        );
+    }
+    let bootstrap_password = property_of(
+        BRIDGE_SCHEMA,
+        defs,
+        "FscpV2BootstrapEpochWithPasswordRequest",
+        "accountPassword",
+    )?;
+    if bootstrap_password.get("type").and_then(Value::as_str) != Some("string")
+        || declares_null(bootstrap_password)
+    {
+        bail!(
+            "{BRIDGE_SCHEMA}: $defs.FscpV2BootstrapEpochWithPasswordRequest.accountPassword must be a non-nullable string"
+        );
+    }
+    for (name, field) in [
+        ("FscpV2RestoreKeyBackupRequest", "password"),
+        ("FscpV2RotateKeyBackupPassphraseRequest", "oldPassword"),
+        ("FscpV2RotateKeyBackupPassphraseRequest", "newPassword"),
+    ] {
+        let property = property_of(BRIDGE_SCHEMA, defs, name, field)?;
+        if property.get("type").and_then(Value::as_str) != Some("string") || declares_null(property)
+        {
+            bail!("{BRIDGE_SCHEMA}: $defs.{name}.{field} must be a non-nullable string");
+        }
+    }
+    for (name, field) in [
+        ("FscpV2RestoreKeyBackupRequest", "ownerUserUuid"),
+        ("FscpV2RestoreKeyBackupRequest", "primaryKeyEpochId"),
+        ("FscpV2RotateKeyBackupPassphraseRequest", "ownerUserUuid"),
+        ("FscpV2RotateKeyBackupPassphraseRequest", "updatedAt"),
+        ("FscpV2BackupOutcomeDto", "ownerUserUuid"),
+    ] {
+        let property = property_of(BRIDGE_SCHEMA, defs, name, field)?;
+        if property.get("type").and_then(Value::as_str) != Some("string") || declares_null(property)
+        {
+            bail!("{BRIDGE_SCHEMA}: $defs.{name}.{field} must be a non-nullable string");
+        }
+    }
+    let outcome_status = property_of(BRIDGE_SCHEMA, defs, "FscpV2BackupOutcomeDto", "status")?;
+    if outcome_status.get("$ref").and_then(Value::as_str)
+        != Some("#/$defs/FscpV2BackupOutcomeStatus")
+    {
+        bail!(
+            "{BRIDGE_SCHEMA}: $defs.FscpV2BackupOutcomeDto.status must reference FscpV2BackupOutcomeStatus"
+        );
+    }
+    let outcome_code = property_of(BRIDGE_SCHEMA, defs, "FscpV2BackupOutcomeDto", "code")?;
+    if !declares_null(outcome_code) || !refers_to(outcome_code, "FscpV2BackupOutcomeCode") {
+        bail!(
+            "{BRIDGE_SCHEMA}: $defs.FscpV2BackupOutcomeDto.code must allow FscpV2BackupOutcomeCode or null"
+        );
+    }
+    for field in ["epochsApplied", "backupRevision"] {
+        let property = property_of(BRIDGE_SCHEMA, defs, "FscpV2BackupOutcomeDto", field)?;
+        if !declares_null(property) {
+            bail!("{BRIDGE_SCHEMA}: $defs.FscpV2BackupOutcomeDto.{field} must allow null");
+        }
     }
     Ok(())
 }
@@ -3765,6 +4106,10 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
             BRIDGE_TRANSPORT_REQUEST_POST_EPOCHS_GREEN,
         ),
         (
+            "BridgeTransportRequestDto",
+            BRIDGE_TRANSPORT_REQUEST_DEVICE_PROOF_GREEN,
+        ),
+        (
             "BridgeTransportResponseDto",
             BRIDGE_TRANSPORT_RESPONSE_GREEN,
         ),
@@ -3817,6 +4162,11 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
         ),
         ("FscpV2DeviceApprovalDto", FSCP_V2_DEVICE_APPROVAL_GREEN),
         (
+            "FscpV2SignDeviceProofRequest",
+            FSCP_V2_SIGN_DEVICE_PROOF_REQUEST_GREEN,
+        ),
+        ("FscpV2DeviceProofDto", FSCP_V2_DEVICE_PROOF_GREEN),
+        (
             "FscpV2ApplyD2dEnvelopeRequest",
             FSCP_V2_APPLY_D2D_ENVELOPE_REQUEST_GREEN,
         ),
@@ -3845,6 +4195,34 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
             "FscpV2D2dEnvelopeBuiltDto",
             FSCP_V2_D2D_ENVELOPE_BUILT_GREEN,
         ),
+        (
+            "FscpV2BootstrapEpochWithPasswordRequest",
+            FSCP_V2_BOOTSTRAP_EPOCH_WITH_PASSWORD_REQUEST_GREEN,
+        ),
+        (
+            "FscpV2RestoreKeyBackupRequest",
+            FSCP_V2_RESTORE_KEY_BACKUP_REQUEST_GREEN,
+        ),
+        (
+            "FscpV2RotateKeyBackupPassphraseRequest",
+            FSCP_V2_ROTATE_KEY_BACKUP_PASSPHRASE_REQUEST_GREEN,
+        ),
+        (
+            "FscpV2BackupOutcomeDto",
+            FSCP_V2_BACKUP_OUTCOME_RESTORED_GREEN,
+        ),
+        (
+            "FscpV2BackupOutcomeDto",
+            FSCP_V2_BACKUP_OUTCOME_ROTATED_GREEN,
+        ),
+        (
+            "FscpV2BackupOutcomeDto",
+            FSCP_V2_BACKUP_OUTCOME_MISSING_GREEN,
+        ),
+        (
+            "FscpV2BackupOutcomeDto",
+            FSCP_V2_BACKUP_OUTCOME_REJECTED_GREEN,
+        ),
     ] {
         accept_instance(BRIDGE_SCHEMA, schema, definition, fixture)?;
     }
@@ -3857,6 +4235,7 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
     accept_fixture::<DropCountersDto>(DROP_COUNTERS_GREEN)?;
     accept_fixture::<BridgeTransportRequestDto>(BRIDGE_TRANSPORT_REQUEST_GREEN)?;
     accept_fixture::<BridgeTransportRequestDto>(BRIDGE_TRANSPORT_REQUEST_POST_EPOCHS_GREEN)?;
+    accept_fixture::<BridgeTransportRequestDto>(BRIDGE_TRANSPORT_REQUEST_DEVICE_PROOF_GREEN)?;
     accept_fixture::<BridgeTransportResponseDto>(BRIDGE_TRANSPORT_RESPONSE_GREEN)?;
     accept_fixture::<FscpResolveRequest>(FSCP_RESOLVE_REQUEST_GREEN)?;
     accept_fixture::<FscpSyncOnLoginRequest>(FSCP_SYNC_ON_LOGIN_REQUEST_GREEN)?;
@@ -3886,6 +4265,8 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
     accept_fixture::<FscpV2SendRetryDto>(FSCP_V2_SEND_RETRY_GREEN)?;
     accept_fixture::<FscpV2SignDeviceApprovalRequest>(FSCP_V2_SIGN_DEVICE_APPROVAL_REQUEST_GREEN)?;
     accept_fixture::<FscpV2DeviceApprovalDto>(FSCP_V2_DEVICE_APPROVAL_GREEN)?;
+    accept_fixture::<FscpV2SignDeviceProofRequest>(FSCP_V2_SIGN_DEVICE_PROOF_REQUEST_GREEN)?;
+    accept_fixture::<FscpV2DeviceProofDto>(FSCP_V2_DEVICE_PROOF_GREEN)?;
     accept_fixture::<FscpV2ApplyD2dEnvelopeRequest>(FSCP_V2_APPLY_D2D_ENVELOPE_REQUEST_GREEN)?;
     accept_fixture::<FscpV2D2dAppliedDto>(FSCP_V2_D2D_APPLIED_GREEN)?;
     accept_fixture::<FscpV2BootstrapEpochRequest>(FSCP_V2_BOOTSTRAP_EPOCH_REQUEST_GREEN)?;
@@ -3895,6 +4276,29 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
     accept_fixture::<FscpV2D2dTargetPreparedDto>(FSCP_V2_D2D_TARGET_PREPARED_GREEN)?;
     accept_fixture::<FscpV2SendD2dRecoveryRequest>(FSCP_V2_SEND_D2D_RECOVERY_REQUEST_GREEN)?;
     accept_fixture::<FscpV2D2dEnvelopeBuiltDto>(FSCP_V2_D2D_ENVELOPE_BUILT_GREEN)?;
+    accept_fixture::<FscpV2BootstrapEpochWithPasswordRequest>(
+        FSCP_V2_BOOTSTRAP_EPOCH_WITH_PASSWORD_REQUEST_GREEN,
+    )?;
+    accept_fixture::<FscpV2RestoreKeyBackupRequest>(FSCP_V2_RESTORE_KEY_BACKUP_REQUEST_GREEN)?;
+    accept_fixture::<FscpV2RotateKeyBackupPassphraseRequest>(
+        FSCP_V2_ROTATE_KEY_BACKUP_PASSPHRASE_REQUEST_GREEN,
+    )?;
+    accept_fixture::<FscpV2BackupOutcomeDto>(FSCP_V2_BACKUP_OUTCOME_RESTORED_GREEN)?;
+    accept_fixture::<FscpV2BackupOutcomeDto>(FSCP_V2_BACKUP_OUTCOME_ROTATED_GREEN)?;
+    accept_fixture::<FscpV2BackupOutcomeDto>(FSCP_V2_BACKUP_OUTCOME_MISSING_GREEN)?;
+    accept_fixture::<FscpV2BackupOutcomeDto>(FSCP_V2_BACKUP_OUTCOME_REJECTED_GREEN)?;
+    for fixture in [
+        FSCP_V2_BACKUP_OUTCOME_RESTORED_GREEN,
+        FSCP_V2_BACKUP_OUTCOME_ROTATED_GREEN,
+        FSCP_V2_BACKUP_OUTCOME_MISSING_GREEN,
+        FSCP_V2_BACKUP_OUTCOME_REJECTED_GREEN,
+    ] {
+        let outcome = serde_json::from_value::<FscpV2BackupOutcomeDto>(read_json(fixture)?)
+            .with_context(|| format!("{fixture}: green backup outcome must decode"))?;
+        if !backup_outcome_consistent(&outcome) {
+            bail!("{fixture}: green backup outcome violates the status/code invariant");
+        }
+    }
     for fixture in [
         FSCP_V2_BOOTSTRAP_OUTCOME_BOOTSTRAPPED_GREEN,
         FSCP_V2_BOOTSTRAP_OUTCOME_REJECTED_GREEN,
@@ -4039,6 +4443,16 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
             "BridgeTransportRequestDto",
             BRIDGE_TRANSPORT_REQUEST_NEGATIVE_ID,
             "transport ids are non-negative",
+        ),
+        (
+            "BridgeTransportRequestDto",
+            BRIDGE_TRANSPORT_REQUEST_UNKNOWN_FIELD,
+            "transport requests are closed and carry no private key",
+        ),
+        (
+            "BridgeTransportRequestDto",
+            BRIDGE_TRANSPORT_REQUEST_BAD_PROOF_TYPE,
+            "device proof request fields are nullable strings",
         ),
         (
             "BridgeTransportResponseDto",
@@ -4207,6 +4621,26 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
             "request ids are non-negative",
         ),
         (
+            "FscpV2SignDeviceProofRequest",
+            FSCP_V2_SIGN_DEVICE_PROOF_REQUEST_UNKNOWN_FIELD,
+            "the device proof request is closed and carries no private key",
+        ),
+        (
+            "FscpV2SignDeviceProofRequest",
+            FSCP_V2_SIGN_DEVICE_PROOF_REQUEST_MISSING_PATH,
+            "every device proof request field is required",
+        ),
+        (
+            "FscpV2DeviceProofDto",
+            FSCP_V2_DEVICE_PROOF_UNKNOWN_FIELD,
+            "the device proof event is closed and carries no private key",
+        ),
+        (
+            "FscpV2DeviceProofDto",
+            FSCP_V2_DEVICE_PROOF_NEGATIVE_REQUEST_ID,
+            "request ids are non-negative",
+        ),
+        (
             "FscpV2ApplyD2dEnvelopeRequest",
             FSCP_V2_APPLY_D2D_ENVELOPE_REQUEST_UNKNOWN_FIELD,
             "the D2D envelope request is closed and carries no private key",
@@ -4351,6 +4785,61 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
             FSCP_V2_D2D_ENVELOPE_BUILT_BLANK_RECOVERY_REQUEST_ID,
             "the recoveryRequestId is a non-empty string",
         ),
+        (
+            "FscpV2BootstrapEpochWithPasswordRequest",
+            FSCP_V2_BOOTSTRAP_EPOCH_WITH_PASSWORD_REQUEST_UNKNOWN_FIELD,
+            "the password-bound bootstrap request is closed and carries no private key",
+        ),
+        (
+            "FscpV2BootstrapEpochWithPasswordRequest",
+            FSCP_V2_BOOTSTRAP_EPOCH_WITH_PASSWORD_REQUEST_MISSING_FIELD,
+            "every password-bound bootstrap request field is required",
+        ),
+        (
+            "FscpV2BootstrapEpochWithPasswordRequest",
+            FSCP_V2_BOOTSTRAP_EPOCH_WITH_PASSWORD_REQUEST_UNKNOWN_STATE,
+            "the bootstrap flow-state vocabulary is closed",
+        ),
+        (
+            "FscpV2RestoreKeyBackupRequest",
+            FSCP_V2_RESTORE_KEY_BACKUP_REQUEST_UNKNOWN_FIELD,
+            "the restore backup request is closed and carries no passphrase",
+        ),
+        (
+            "FscpV2RestoreKeyBackupRequest",
+            FSCP_V2_RESTORE_KEY_BACKUP_REQUEST_MISSING_PASSWORD,
+            "every restore backup request field is required",
+        ),
+        (
+            "FscpV2RotateKeyBackupPassphraseRequest",
+            FSCP_V2_ROTATE_KEY_BACKUP_PASSPHRASE_REQUEST_UNKNOWN_FIELD,
+            "the rotate passphrase request is closed and carries no private key",
+        ),
+        (
+            "FscpV2RotateKeyBackupPassphraseRequest",
+            FSCP_V2_ROTATE_KEY_BACKUP_PASSPHRASE_REQUEST_MISSING_NEW_PASSWORD,
+            "every rotate passphrase request field is required",
+        ),
+        (
+            "FscpV2BackupOutcomeDto",
+            FSCP_V2_BACKUP_OUTCOME_UNKNOWN_STATUS,
+            "the backup outcome status vocabulary is closed",
+        ),
+        (
+            "FscpV2BackupOutcomeDto",
+            FSCP_V2_BACKUP_OUTCOME_UNKNOWN_CODE,
+            "the backup outcome refusal code vocabulary is closed",
+        ),
+        (
+            "FscpV2BackupOutcomeDto",
+            FSCP_V2_BACKUP_OUTCOME_NEGATIVE_REVISION,
+            "backup revisions are non-negative",
+        ),
+        (
+            "FscpV2BackupOutcomeDto",
+            FSCP_V2_BACKUP_OUTCOME_MISSING_FIELD,
+            "the backup outcome always carries its fields explicitly",
+        ),
     ] {
         reject_instance(BRIDGE_SCHEMA, schema, definition, fixture, why)?;
     }
@@ -4478,6 +4967,22 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
     )?;
     reject_fixture::<FscpV2DeviceApprovalDto>(
         FSCP_V2_DEVICE_APPROVAL_NEGATIVE_REQUEST_ID,
+        "request ids are non-negative",
+    )?;
+    reject_fixture::<FscpV2SignDeviceProofRequest>(
+        FSCP_V2_SIGN_DEVICE_PROOF_REQUEST_UNKNOWN_FIELD,
+        "the device proof request is closed and carries no private key",
+    )?;
+    reject_fixture::<FscpV2SignDeviceProofRequest>(
+        FSCP_V2_SIGN_DEVICE_PROOF_REQUEST_MISSING_PATH,
+        "every device proof request field is required",
+    )?;
+    reject_fixture::<FscpV2DeviceProofDto>(
+        FSCP_V2_DEVICE_PROOF_UNKNOWN_FIELD,
+        "the device proof event is closed and carries no private key",
+    )?;
+    reject_fixture::<FscpV2DeviceProofDto>(
+        FSCP_V2_DEVICE_PROOF_NEGATIVE_REQUEST_ID,
         "request ids are non-negative",
     )?;
     reject_fixture::<FscpV2ApplyD2dEnvelopeRequest>(
@@ -4617,6 +5122,50 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
     reject_fixture::<FscpV2D2dEnvelopeBuiltDto>(
         FSCP_V2_D2D_ENVELOPE_BUILT_BLANK_RECOVERY_REQUEST_ID,
         "the recoveryRequestId is a non-empty string",
+    )?;
+    reject_fixture::<FscpV2BootstrapEpochWithPasswordRequest>(
+        FSCP_V2_BOOTSTRAP_EPOCH_WITH_PASSWORD_REQUEST_UNKNOWN_FIELD,
+        "the password-bound bootstrap request is closed and carries no private key",
+    )?;
+    reject_fixture::<FscpV2BootstrapEpochWithPasswordRequest>(
+        FSCP_V2_BOOTSTRAP_EPOCH_WITH_PASSWORD_REQUEST_MISSING_FIELD,
+        "every password-bound bootstrap request field is required",
+    )?;
+    reject_fixture::<FscpV2BootstrapEpochWithPasswordRequest>(
+        FSCP_V2_BOOTSTRAP_EPOCH_WITH_PASSWORD_REQUEST_UNKNOWN_STATE,
+        "the bootstrap flow-state vocabulary is closed",
+    )?;
+    reject_fixture::<FscpV2RestoreKeyBackupRequest>(
+        FSCP_V2_RESTORE_KEY_BACKUP_REQUEST_UNKNOWN_FIELD,
+        "the restore backup request is closed and carries no passphrase",
+    )?;
+    reject_fixture::<FscpV2RestoreKeyBackupRequest>(
+        FSCP_V2_RESTORE_KEY_BACKUP_REQUEST_MISSING_PASSWORD,
+        "every restore backup request field is required",
+    )?;
+    reject_fixture::<FscpV2RotateKeyBackupPassphraseRequest>(
+        FSCP_V2_ROTATE_KEY_BACKUP_PASSPHRASE_REQUEST_UNKNOWN_FIELD,
+        "the rotate passphrase request is closed and carries no private key",
+    )?;
+    reject_fixture::<FscpV2RotateKeyBackupPassphraseRequest>(
+        FSCP_V2_ROTATE_KEY_BACKUP_PASSPHRASE_REQUEST_MISSING_NEW_PASSWORD,
+        "every rotate passphrase request field is required",
+    )?;
+    reject_fixture::<FscpV2BackupOutcomeDto>(
+        FSCP_V2_BACKUP_OUTCOME_UNKNOWN_STATUS,
+        "the backup outcome status vocabulary is closed",
+    )?;
+    reject_fixture::<FscpV2BackupOutcomeDto>(
+        FSCP_V2_BACKUP_OUTCOME_UNKNOWN_CODE,
+        "the backup outcome refusal code vocabulary is closed",
+    )?;
+    reject_fixture::<FscpV2BackupOutcomeDto>(
+        FSCP_V2_BACKUP_OUTCOME_NEGATIVE_REVISION,
+        "backup revisions are non-negative",
+    )?;
+    reject_fixture::<FscpV2BackupOutcomeDto>(
+        FSCP_V2_BACKUP_OUTCOME_MISSING_FIELD,
+        "the backup outcome always carries its fields explicitly",
     )?;
     // `state_snapshot_request.red.empty_kinds.json` is rejected by the schema only: typify has
     // no `minItems` for a `Vec`, so the generated type accepts an empty list and the FFI
@@ -5253,6 +5802,34 @@ fn bootstrap_outcome_consistent(outcome: &FscpV2BootstrapOutcomeDto) -> bool {
         }
         FscpV2BootstrapStatus::Rejected => {
             outcome.new_key_epoch_id.is_none() && outcome.code.is_some()
+        }
+    }
+}
+
+/// The closed backup outcome invariant (`ffi_abi.md` §2.4, bridge v12): `restored` carries
+/// only `epochsApplied`, `rotated` carries only `backupRevision`, `missing` carries neither
+/// and `rejected` carries a refusal code with neither counter.
+fn backup_outcome_consistent(outcome: &FscpV2BackupOutcomeDto) -> bool {
+    match outcome.status {
+        crate::generated::bridge_contracts::FscpV2BackupOutcomeStatus::Restored => {
+            outcome.epochs_applied.is_some()
+                && outcome.backup_revision.is_none()
+                && outcome.code.is_none()
+        }
+        crate::generated::bridge_contracts::FscpV2BackupOutcomeStatus::Rotated => {
+            outcome.epochs_applied.is_none()
+                && outcome.backup_revision.is_some()
+                && outcome.code.is_none()
+        }
+        crate::generated::bridge_contracts::FscpV2BackupOutcomeStatus::Missing => {
+            outcome.epochs_applied.is_none()
+                && outcome.backup_revision.is_none()
+                && outcome.code.is_none()
+        }
+        crate::generated::bridge_contracts::FscpV2BackupOutcomeStatus::Rejected => {
+            outcome.epochs_applied.is_none()
+                && outcome.backup_revision.is_none()
+                && outcome.code.is_some()
         }
     }
 }

@@ -339,6 +339,21 @@ pub fn web_v2_platform(profile_id: &str) -> SealedV2Platform<WebCryptoV2Sealer, 
     )
 }
 
+/// Remove the sealed `fscp.v2` envelope of `profile_id` from this origin namespace.
+///
+/// The namespace holds one envelope, AAD-bound to its owner. The host calls this only after
+/// opening the durable store for another owner failed (account switch or an unreadable
+/// document), so the next `open` starts from an empty store instead of failing forever, like
+/// the v1 profile store drops a foreign document on account switch.
+#[cfg(target_arch = "wasm32")]
+pub(super) async fn clear_v2_store(profile_id: &str) -> Result<(), WebFscpV2StoreError> {
+    let mut store = IdbStateStore::open(profile_id)
+        .await
+        .map_err(map_store_error)?;
+    store.remove(FSCP_V2_KIND).await.map_err(map_store_error)?;
+    Ok(())
+}
+
 fn map_store_error(error: StateStoreError) -> WebFscpV2StoreError {
     match error {
         StateStoreError::Envelope(inner) => WebFscpV2StoreError::Envelope(inner),

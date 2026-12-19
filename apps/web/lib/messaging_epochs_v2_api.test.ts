@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { ApiRequestError } from "@/lib/authorized_fetch";
 import type { E2eV2Fetch } from "./messaging_e2e_v2_api.js";
-import { postEpochsV2, type PostEpochsV2Result } from "./messaging_epochs_v2_api.js";
+import { postEpochsV2, putV2DeviceBundleV2, type PostEpochsV2Result } from "./messaging_epochs_v2_api.js";
 
 const IDEMPOTENCY = "77777777-7777-4777-8777-777777777777";
 const UX_CONFIRMATION = "88888888-8888-4888-8888-888888888888";
@@ -206,4 +206,71 @@ test("postEpochsV2 keeps the status when a refusal carries no code", async () =>
     assert.equal(error.code, undefined);
     return true;
   });
+});
+
+// ── putV2DeviceBundleV2 ──────────────────────────────────────────────────────
+
+test("putV2DeviceBundleV2 PUTs the bundle verbatim to the encoded device path", async () => {
+  const bundle = { version: 2, bundleRevision: 1, deviceKeyId: DEVICE_KEY };
+  const { fetchImpl, calls } = recordingFetch(() => emptyNoContent());
+
+  const result = await putV2DeviceBundleV2(
+    { keyEpochId: " epoch/1 ", deviceUuid: " device/1 ", bundle },
+    fetchImpl,
+  );
+
+  assert.deepEqual(result, { ok: true });
+  assert.equal(calls.length, 1);
+  assert.equal(
+    calls[0]?.path,
+    `/api/messaging/e2e/epochs/${encodeURIComponent("epoch/1")}` +
+      `/devices/${encodeURIComponent("device/1")}/bundle`,
+  );
+  assert.equal(calls[0]?.method, "PUT");
+  assert.equal(calls[0]?.headers["content-type"], "application/json");
+  assert.equal(calls[0]?.rawBody, JSON.stringify(bundle));
+  assert.deepEqual(calls[0]?.body, bundle);
+});
+
+test("putV2DeviceBundleV2 maps a revision conflict to status and code", async () => {
+  const { fetchImpl } = recordingFetch(() =>
+    jsonResponse(
+      {
+        code: "messaging.e2e.devices.bundle_revision_conflict",
+        error: "conflict",
+      },
+      409,
+    ),
+  );
+
+  const result = await putV2DeviceBundleV2(
+    { keyEpochId: EPOCH, deviceUuid: DEVICE_KEY, bundle: {} },
+    fetchImpl,
+  );
+
+  assert.deepEqual(result, {
+    ok: false,
+    status: 409,
+    code: "messaging.e2e.devices.bundle_revision_conflict",
+  });
+});
+
+test("putV2DeviceBundleV2 returns null code for a non-json refusal and propagates transport throws", async () => {
+  const { fetchImpl } = recordingFetch(() => new Response("bad gateway", { status: 502 }));
+  assert.deepEqual(
+    await putV2DeviceBundleV2({ keyEpochId: EPOCH, deviceUuid: DEVICE_KEY, bundle: {} }, fetchImpl),
+    { ok: false, status: 502, code: null },
+  );
+
+  const failure = new Error("offline");
+  await assert.rejects(
+    () =>
+      putV2DeviceBundleV2(
+        { keyEpochId: EPOCH, deviceUuid: DEVICE_KEY, bundle: {} },
+        async () => {
+          throw failure;
+        },
+      ),
+    (error: unknown) => error === failure,
+  );
 });

@@ -16,9 +16,33 @@ import {
   takeClientMessageKey,
 } from "@/lib/message_birth_registry";
 import { isFscpV2WirePayload } from "@/lib/fscp/v2_wire";
+import { isV2OwnMessageFromOtherDevice } from "@/lib/fscp/v2_own_failure";
 import { messageThreadDecryptCache } from "@/stores/message_thread_cache";
 
 const DECRYPT_BATCH = 4;
+
+type FailedRowContext = Readonly<{
+  viewerUserUuid?: string;
+  currentDeviceUuid?: string | null;
+}>;
+
+function failedRowKindFor(
+  m: MsgMessageDto,
+  context: FailedRowContext | undefined,
+): ThreadBubbleItem["decryptFailureKind"] {
+  if (
+    context === undefined ||
+    !isV2OwnMessageFromOtherDevice({
+      isFromMe: m.isFromMe,
+      wire: m.encryptedPayload,
+      viewerUserUuid: context.viewerUserUuid,
+      currentDeviceUuid: context.currentDeviceUuid,
+    })
+  ) {
+    return undefined;
+  }
+  return "own_other_device";
+}
 
 /**
  * Окно готовности треда и размер первой волны расшифровки: столько новейших
@@ -137,7 +161,11 @@ function buildDecryptingRow(m: MsgMessageDto, isGroupChat: boolean): ThreadBubbl
  * Used for a v1 decrypt error and for an `fscp2:` wire the hook cannot open through the
  * v2 receive seam.
  */
-function buildFailedRow(m: MsgMessageDto, isGroupChat: boolean): ThreadBubbleItem {
+function buildFailedRow(
+  m: MsgMessageDto,
+  isGroupChat: boolean,
+  failureKind?: ThreadBubbleItem["decryptFailureKind"],
+): ThreadBubbleItem {
   return {
     messageUuid: m.messageUuid,
     clientMessageKey: takeClientMessageKey(m.messageUuid) ?? m.messageUuid,
@@ -148,6 +176,7 @@ function buildFailedRow(m: MsgMessageDto, isGroupChat: boolean): ThreadBubbleIte
     isFromMe: m.isFromMe,
     createdAt: m.createdAt,
     decryptState: "failed",
+    ...(failureKind === undefined ? {} : { decryptFailureKind: failureKind }),
     isRead: m.isRead,
     senderUserUuid: m.senderUserUuid,
     missingFrankReceipt: missingFrankReceiptFromDto(m, isGroupChat),
@@ -284,6 +313,7 @@ function withMessageMeta(
   row: ThreadBubbleItem,
   m: MsgMessageDto,
   isGroupChat: boolean,
+  context?: FailedRowContext,
 ): ThreadBubbleItem {
   const optimistic = isOptimisticPayloadSentinel(m.encryptedPayload);
   const sendStatus = optimistic ? ("sending" as const) : undefined;
@@ -291,6 +321,10 @@ function withMessageMeta(
   const senderUserUuid = m.senderUserUuid ?? row.senderUserUuid;
   const clientMessageKey =
     row.clientMessageKey ?? takeClientMessageKey(m.messageUuid) ?? m.messageUuid;
+  const failureKind =
+    row.decryptState === "failed"
+      ? (failedRowKindFor(m, context) ?? row.decryptFailureKind)
+      : undefined;
   // Identity-preserving merge: мета не изменилась — возвращаем тот же объект.
   // На этом держится memo пузырей: refetch/слияние «без изменений» не должно
   // перерисовать ни одной ячейки (раньше клонировали всегда, и каждая волна
@@ -304,12 +338,13 @@ function withMessageMeta(
     row.missingFrankReceipt === missingFrankReceipt &&
     row.clientMessageKey === clientMessageKey &&
     row.sendStatus === sendStatus &&
+    row.decryptFailureKind === failureKind &&
     row.previewText != null &&
     row.imageBlocks != null
   ) {
     return row;
   }
-  return normalizeRow({
+  const next: ThreadBubbleItem = {
     ...row,
     messageUuid: m.messageUuid,
     isFromMe: m.isFromMe,
@@ -319,22 +354,29 @@ function withMessageMeta(
     missingFrankReceipt,
     clientMessageKey,
     sendStatus,
-  });
+  };
+  if (failureKind === undefined) {
+    delete next.decryptFailureKind;
+  } else {
+    next.decryptFailureKind = failureKind;
+  }
+  return normalizeRow(next);
 }
 
 function resolveRowForMessage(
   m: MsgMessageDto,
   currentByUuid: Map<string, ThreadBubbleItem>,
   isGroupChat: boolean,
+  context?: FailedRowContext,
 ): ThreadBubbleItem {
   const cacheKey = messageDecryptCacheKey(m);
   const wireCached = messageThreadDecryptCache.getMessage(cacheKey);
   if (wireCached && isRowTerminal(wireCached)) {
-    return withMessageMeta(wireCached, m, isGroupChat);
+    return withMessageMeta(wireCached, m, isGroupChat, context);
   }
   const prev = currentByUuid.get(m.messageUuid);
   if (prev && isRowTerminal(prev)) {
-    return withMessageMeta(prev, m, isGroupChat);
+    return withMessageMeta(prev, m, isGroupChat, context);
   }
   // Уже decrypting — переиспользуем строку: placeholder не рисует мету,
   // а стабильная identity не даёт merge'у ре-рендерить ячейки вьюпорта.
@@ -346,12 +388,13 @@ function rowsFromWireCache(
   conversationUuid: string,
   messages: MsgMessageDto[],
   isGroupChat: boolean,
+  context?: FailedRowContext,
 ): ThreadBubbleItem[] | null {
   const cached = messageThreadDecryptCache.get(conversationUuid);
   if (!cached || !isConversationFullyResolved(messages, cached)) return null;
   const sameOrder = messages.every((m, i) => cached[i]?.messageUuid === m.messageUuid);
   return sameOrder
-    ? messages.map((m, i) => withMessageMeta(cached[i]!, m, isGroupChat))
+    ? messages.map((m, i) => withMessageMeta(cached[i]!, m, isGroupChat, context))
     : null;
 }
 
@@ -359,9 +402,10 @@ function rowsMergingCurrent(
   messages: MsgMessageDto[],
   current: ThreadBubbleItem[],
   isGroupChat: boolean,
+  context?: FailedRowContext,
 ): ThreadBubbleItem[] {
   const byUuid = new Map(current.map((row) => [row.messageUuid, row]));
-  return messages.map((m) => resolveRowForMessage(m, byUuid, isGroupChat));
+  return messages.map((m) => resolveRowForMessage(m, byUuid, isGroupChat, context));
 }
 
 /**
@@ -542,9 +586,13 @@ export function useThreadMessageDecrypt({
 
   const [rows, setRows] = useState<ThreadBubbleItem[]>(() => {
     if (!conversationUuid || messages.length === 0) return [];
+    const context: FailedRowContext = {
+      viewerUserUuid,
+      currentDeviceUuid: v2ActiveDeviceUuid,
+    };
     return (
-      rowsFromWireCache(conversationUuid, messages, isGroupChat) ??
-      rowsMergingCurrent(messages, [], isGroupChat)
+      rowsFromWireCache(conversationUuid, messages, isGroupChat, context) ??
+      rowsMergingCurrent(messages, [], isGroupChat, context)
     );
   });
 
@@ -571,10 +619,15 @@ export function useThreadMessageDecrypt({
       }
     }
 
+    const failureContext: FailedRowContext = {
+      viewerUserUuid,
+      currentDeviceUuid: v2ActiveDeviceUuid,
+    };
     const conversationCached = rowsFromWireCache(
       conversationUuid,
       currentMessages,
       isGroupChat,
+      failureContext,
     );
     if (conversationCached) {
       // Все строки совпали по identity — setRows не нужен (лишний ре-рендер
@@ -596,7 +649,12 @@ export function useThreadMessageDecrypt({
     prevFscpDecryptKeyRef.current = fscpDecryptKey;
 
     if (messagesKeyChanged || fscpKeyChanged || v2DeviceActivated) {
-      const seeded = rowsMergingCurrent(currentMessages, rowsRef.current, isGroupChat);
+      const seeded = rowsMergingCurrent(
+        currentMessages,
+        rowsRef.current,
+        isGroupChat,
+        failureContext,
+      );
       // Все строки совпали по identity (тёплое повторное открытие) — коммит
       // не нужен, иначе весь вьюпорт ячеек ре-рендерится впустую.
       const prev = rowsRef.current;
@@ -607,7 +665,12 @@ export function useThreadMessageDecrypt({
         rowsRef.current = seeded;
       }
     } else {
-      const merged = rowsMergingCurrent(currentMessages, rowsRef.current, isGroupChat);
+      const merged = rowsMergingCurrent(
+        currentMessages,
+        rowsRef.current,
+        isGroupChat,
+        failureContext,
+      );
       const changed = merged.some((row, i) => row !== rowsRef.current[i]);
       if (changed) {
         setRows(merged);
@@ -680,7 +743,7 @@ export function useThreadMessageDecrypt({
             // расшифровывалась второй раз.
             const freshCached = messageThreadDecryptCache.getMessage(cacheKey);
             if (freshCached && isRowTerminal(freshCached)) {
-              next[index] = withMessageMeta(freshCached, m, isGroupChat);
+              next[index] = withMessageMeta(freshCached, m, isGroupChat, failureContext);
               return;
             }
             if (enc && isFscpV2WirePayload(enc)) {
@@ -690,15 +753,15 @@ export function useThreadMessageDecrypt({
               const receiveV2Wire = receiveV2WireRef.current;
               if (!receiveV2Wire) {
                 if (!fscpReady) return;
-                row = buildFailedRow(m, isGroupChat);
+                row = buildFailedRow(m, isGroupChat, failedRowKindFor(m, failureContext));
               } else {
                 try {
                   const plain = await receiveV2Wire(m);
                   row = plain
                     ? rowFromPlaintext(m, plain, isGroupChat)
-                    : buildFailedRow(m, isGroupChat);
+                    : buildFailedRow(m, isGroupChat, failedRowKindFor(m, failureContext));
                 } catch {
-                  row = buildFailedRow(m, isGroupChat);
+                  row = buildFailedRow(m, isGroupChat, failedRowKindFor(m, failureContext));
                 }
               }
             } else if (enc && isDecryptableFscpWire(enc)) {
@@ -711,7 +774,7 @@ export function useThreadMessageDecrypt({
                 );
                 row = rowFromPlaintext(m, plain, isGroupChat);
               } catch {
-                row = buildFailedRow(m, isGroupChat);
+                row = buildFailedRow(m, isGroupChat, failedRowKindFor(m, failureContext));
               }
             } else if (isOptimisticPayloadSentinel(enc)) {
               const cached = messageThreadDecryptCache.getMessage(cacheKey);

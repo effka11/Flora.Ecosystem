@@ -67,6 +67,7 @@ const RECEIVE_REQUEST: FscpV2ReceiveRequest = {
 /** Calls the fake handle records, asserted per test. */
 type FakeCalls = {
   opened: Array<readonly [profileId: string, ownerUserUuid: string]>;
+  cleared: string[];
   order: string[];
   persistCalls: number;
   freeCalls: number;
@@ -76,6 +77,8 @@ type FakeCalls = {
 };
 
 type FakeOptions = Readonly<{
+  /** Errors thrown by successive static `open` calls; an absent slot opens successfully. */
+  openErrors?: ReadonlyArray<unknown>;
   material?: (specJson: string) => string;
   send?: (requestJson: string) => string;
   receive?: (requestJson: string) => string;
@@ -106,7 +109,7 @@ function checkedReceiveOutcome(
 }
 
 function freshCalls(): FakeCalls {
-  return { opened: [], order: [], persistCalls: 0, freeCalls: 0, retries: [] };
+  return { opened: [], cleared: [], order: [], persistCalls: 0, freeCalls: 0, retries: [] };
 }
 
 /**
@@ -119,6 +122,8 @@ function makeV2Class(calls: FakeCalls, options: FakeOptions): FscpWasmGlue["Fscp
 
     static async open(profileId: string, ownerUserUuid: string): Promise<FakeV2Handle> {
       calls.opened.push([profileId, ownerUserUuid] as const);
+      const failure = options.openErrors?.[calls.opened.length - 1];
+      if (failure !== undefined) throw failure;
       return new FakeV2Handle(ownerUserUuid);
     }
 
@@ -138,6 +143,18 @@ function makeV2Class(calls: FakeCalls, options: FakeOptions): FscpWasmGlue["Fscp
 
     device_bundle(): string {
       throw new Error("device_bundle is not exercised by this test");
+    }
+
+    pending_device_bundle(): string {
+      throw new Error("pending_device_bundle is not exercised by this test");
+    }
+
+    active_device_bundle(): string {
+      throw new Error("active_device_bundle is not exercised by this test");
+    }
+
+    apply_d2d_envelope(): string {
+      throw new Error("apply_d2d_envelope is not exercised by this test");
     }
 
     async establish_outbound(): Promise<string> {
@@ -190,6 +207,14 @@ function makeV2Class(calls: FakeCalls, options: FakeOptions): FscpWasmGlue["Fscp
       throw new Error("bootstrap_discard is not exercised by this test");
     }
 
+    async restore_key_backup(_requestJson: string): Promise<string> {
+      throw new Error("restore_key_backup is not exercised by this test");
+    }
+
+    async rotate_key_backup_passphrase(_requestJson: string): Promise<string> {
+      throw new Error("rotate_key_backup_passphrase is not exercised by this test");
+    }
+
     async own_plaintext(): Promise<string | null> {
       throw new Error("own_plaintext is not exercised by this test");
     }
@@ -200,6 +225,10 @@ function makeV2Class(calls: FakeCalls, options: FakeOptions): FscpWasmGlue["Fscp
 
     approve_device(): string {
       throw new Error("approve_device is not exercised by this test");
+    }
+
+    sign_device_proof(): string {
+      throw new Error("sign_device_proof is not exercised by this test");
     }
 
     async prepare_d2d_target(): Promise<string> {
@@ -223,7 +252,7 @@ function unused(): never {
 }
 
 /** Minimal `FscpWasmGlue` exposing only the v2 handle class the wrapper reads. */
-function makeGlue(handle: FscpWasmGlue["FscpV2Handle"]): FscpWasmGlue {
+function makeGlue(handle: FscpWasmGlue["FscpV2Handle"], calls: FakeCalls): FscpWasmGlue {
   return {
     default: unused,
     fscp_abi_version: unused,
@@ -231,6 +260,9 @@ function makeGlue(handle: FscpWasmGlue["FscpV2Handle"]): FscpWasmGlue {
     fscp_open_dm_envelope: unused,
     fscp_safety_number: unused,
     fscp_safety_number_v2: unused,
+    fscp_v2_store_clear: async (profileId: string) => {
+      calls.cleared.push(profileId);
+    },
     fscp_replay_gate_new: unused,
     fscp_profile_load: unused,
     fscp_profile_persist: unused,
@@ -269,7 +301,7 @@ function makeGlue(handle: FscpWasmGlue["FscpV2Handle"]): FscpWasmGlue {
 
 /** Install a fresh harness and return its call log. */
 function install(calls: FakeCalls, options: FakeOptions = {}): FakeCalls {
-  const glue = makeGlue(makeV2Class(calls, options));
+  const glue = makeGlue(makeV2Class(calls, options), calls);
   setFscpV2FacadeHarnessForTests({ loadGlue: async () => glue });
   return calls;
 }
@@ -286,6 +318,52 @@ test("getV2Facade normalizes the owner and opens one facade on social.web.v2", a
 
   assert.equal(FSCP_V2_PROFILE_ID, "social.web.v2");
   assert.deepEqual(calls.opened, [[FSCP_V2_PROFILE_ID, OWNER]]);
+});
+
+test("getV2Facade clears and retries once when the durable store holds a foreign envelope", async () => {
+  const calls = install(freshCalls(), { openErrors: [FSCP_V2_FACADE_ERROR_CODES.store] });
+
+  const facade = await getV2Facade(OWNER);
+
+  assert.equal(facade.isDurable(), true);
+  assert.deepEqual(calls.opened, [
+    [FSCP_V2_PROFILE_ID, OWNER],
+    [FSCP_V2_PROFILE_ID, OWNER],
+  ]);
+  assert.deepEqual(calls.cleared, [FSCP_V2_PROFILE_ID]);
+});
+
+test("getV2Facade keeps a non-store open failure and does not clear the store", async () => {
+  const calls = install(freshCalls(), {
+    openErrors: [FSCP_V2_FACADE_ERROR_CODES.material],
+  });
+
+  await assert.rejects(getV2Facade(OWNER), (error: unknown) => {
+    assert.ok(error instanceof FscpV2FacadeError);
+    assert.equal(error.code, FSCP_V2_FACADE_ERROR_CODES.material);
+    return true;
+  });
+  assert.equal(calls.opened.length, 1);
+  assert.deepEqual(calls.cleared, []);
+});
+
+test("getV2Facade rejects without retrying when clearing the foreign envelope fails", async () => {
+  const calls = freshCalls();
+  const glue = makeGlue(makeV2Class(calls, { openErrors: [1] }), calls);
+  const clearing = {
+    ...glue,
+    fscp_v2_store_clear: async () => {
+      throw 1;
+    },
+  };
+  setFscpV2FacadeHarnessForTests({ loadGlue: async () => clearing });
+
+  await assert.rejects(getV2Facade(OWNER), (error: unknown) => {
+    assert.ok(error instanceof FscpV2FacadeError);
+    assert.equal(error.code, FSCP_V2_FACADE_ERROR_CODES.store);
+    return true;
+  });
+  assert.equal(calls.opened.length, 1);
 });
 
 test("getV2Facade rejects an empty owner with invalid-owner", async () => {

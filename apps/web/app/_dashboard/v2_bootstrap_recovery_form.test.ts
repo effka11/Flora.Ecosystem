@@ -70,22 +70,21 @@ test("the email step asks for the address and explains the code and the new pass
   assert.equal(html.includes("Восстановить доступ"), false);
 });
 
-test("the code step collects the code, both passwords and the passphrase", async () => {
+test("the code step collects the code and both passwords; the passphrase is automatic", async () => {
   const html = await render({ initialStep: "code" });
 
   const codeInput = html.match(/<input[^>]*autocomplete="one-time-code"[^>]*>/i);
   assert.ok(codeInput, "one-time-code input is rendered");
   assert.match(html, /Код из сообщения/);
 
-  assert.equal((html.match(/type="password"/g) ?? []).length, 4);
-  assert.equal((html.match(/autocomplete="new-password"/gi) ?? []).length, 4);
+  assert.equal((html.match(/type="password"/g) ?? []).length, 2);
+  assert.equal((html.match(/autocomplete="new-password"/gi) ?? []).length, 2);
   assert.match(html, /Новый пароль/);
   assert.match(html, /Повторите новый пароль/);
-  assert.match(html, /Парольная фраза/);
-  assert.match(html, /Повторите парольную фразу/);
+  assert.equal(html.includes("Повторите парольную фразу"), false);
+  assert.match(html, /Резервная копия ключей шифруется паролем аккаунта/);
 
   assertDataLossAcknowledgement(html);
-  assert.match(html, /Парольная фраза не сохраняется на сервере/);
   assert.match(html, /Восстановить доступ/);
   assert.equal(html.includes("Код из приложения"), false);
 });

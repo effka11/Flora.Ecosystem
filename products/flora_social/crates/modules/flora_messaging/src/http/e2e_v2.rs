@@ -10,18 +10,20 @@
 
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{Extension, Path, State};
+use axum::extract::{Extension, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use flora_messaging_contracts::{
     ApproveDeviceV2RequestDto, AutoApproveConsentV2RequestDto, CreateEpochV2RequestDto,
-    FscpV2ErrorCode, PostDeviceRecoveryEnvelopeRequestDto, PreKeyLeaseRequestV2Dto,
-    PutKeyBackupV2RequestDto, RecoveryBackupV2Dto, UnlockCompleteV2RequestDto, UserDeviceKeyV2Dto,
+    FscpV2ErrorCode, HistoryBackupRecordV2Dto, PostDeviceRecoveryEnvelopeRequestDto,
+    PreKeyLeaseRequestV2Dto, PutKeyBackupV2RequestDto, RecoveryBackupV2Dto,
+    UnlockCompleteV2RequestDto, UserDeviceKeyV2Dto,
 };
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::application::fscp_v2::{FscpV2LeaseReject, FscpV2LifecycleReject};
+use crate::application::fscp_v2::{FscpV2LeaseReject, FscpV2LifecycleReject, VerifiedV2Device};
+use crate::http::device_proof::DeviceProofContext;
 use crate::http::{CurrentUser, MessagingState};
 
 // ── Pre-key lease (3a-2a) ───────────────────────────────────────────────────
@@ -61,13 +63,99 @@ fn lease_request_invalid(error: String) -> Response {
     code_response(FscpV2ErrorCode::DevicesPreKeyLeaseRequestInvalid, error)
 }
 
-// ── Backup / recovery (§10) ─────────────────────────────────────────────────
+// ── Backup / recovery (§10) ──────────────────────────────────────────────
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceUuidQuery {
+    #[serde(default, alias = "device_uuid")]
+    pub device_uuid: Option<String>,
+}
+
+fn optional_device_uuid(raw: Option<&str>) -> Result<Option<Uuid>, Response> {
+    match raw.map(str::trim).filter(|value| !value.is_empty()) {
+        None => Ok(None),
+        Some(value) => Uuid::parse_str(value).map(Some).map_err(|_| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "error": "deviceUuid must be a valid UUID."
+                })),
+            )
+                .into_response()
+        }),
+    }
+}
+
+fn forbidden_proof(message: &'static str) -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(serde_json::json!({ "error": message })),
+    )
+        .into_response()
+}
+
+fn verified_proof(
+    proof: Option<&Extension<DeviceProofContext>>,
+) -> Result<Option<VerifiedV2Device>, Response> {
+    match proof {
+        None => Ok(None),
+        Some(Extension(context)) if !context.enforced => Ok(None),
+        Some(Extension(context)) => context
+            .verified
+            .map(Some)
+            .ok_or_else(|| forbidden_proof("Device proof is required.")),
+    }
+}
+
+fn require_bound_proof(
+    proof: Option<&Extension<DeviceProofContext>>,
+    expected_device_uuid: Uuid,
+    mismatch_message: &'static str,
+) -> Result<Option<VerifiedV2Device>, Response> {
+    let Some(verified) = verified_proof(proof)? else {
+        return Ok(None);
+    };
+    if verified.device_uuid != expected_device_uuid {
+        return Err(forbidden_proof(mismatch_message));
+    }
+    Ok(Some(verified))
+}
+
+fn resolve_backup_device_uuid(
+    raw_query: Option<&str>,
+    proof: Option<&Extension<DeviceProofContext>>,
+) -> Result<Option<Uuid>, Response> {
+    let requested = optional_device_uuid(raw_query)?;
+    let Some(verified) = verified_proof(proof)? else {
+        return Ok(requested);
+    };
+    if let Some(requested) = requested {
+        if requested != verified.device_uuid {
+            return Err(forbidden_proof(
+                "deviceUuid does not match the verified device.",
+            ));
+        }
+    }
+    Ok(Some(verified.device_uuid))
+}
 
 pub async fn get_key_backup(
     State(state): State<MessagingState>,
     Extension(user): Extension<CurrentUser>,
+    Query(query): Query<DeviceUuidQuery>,
+    proof: Option<Extension<DeviceProofContext>>,
 ) -> Response {
-    match state.fscp_v2_backup.get_key_backup(user.0).await {
+    let device_uuid = match resolve_backup_device_uuid(query.device_uuid.as_deref(), proof.as_ref())
+    {
+        Ok(device_uuid) => device_uuid,
+        Err(response) => return response,
+    };
+    match state
+        .fscp_v2_backup
+        .get_key_backup_for_device(user.0, device_uuid)
+        .await
+    {
         Ok(dto) => Json(dto).into_response(),
         Err(reject) => lifecycle_reject(reject),
     }
@@ -76,15 +164,69 @@ pub async fn get_key_backup(
 pub async fn put_key_backup(
     State(state): State<MessagingState>,
     Extension(user): Extension<CurrentUser>,
+    Query(query): Query<DeviceUuidQuery>,
+    proof: Option<Extension<DeviceProofContext>>,
     body: Result<Json<PutKeyBackupV2RequestDto>, JsonRejection>,
 ) -> Response {
+    let device_uuid = match resolve_backup_device_uuid(query.device_uuid.as_deref(), proof.as_ref())
+    {
+        Ok(device_uuid) => device_uuid,
+        Err(response) => return response,
+    };
     let request = match body {
         Ok(Json(request)) => request,
         Err(rejection) => return body_rejected("key-backup", rejection),
     };
     match state
         .fscp_v2_backup
-        .put_key_backup(user.0, request, OffsetDateTime::now_utc())
+        .put_key_backup_for_device(user.0, request, OffsetDateTime::now_utc(), device_uuid)
+        .await
+    {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(reject) => lifecycle_reject(reject),
+    }
+}
+
+pub async fn get_history_backup(
+    State(state): State<MessagingState>,
+    Extension(user): Extension<CurrentUser>,
+    Query(query): Query<DeviceUuidQuery>,
+    proof: Option<Extension<DeviceProofContext>>,
+) -> Response {
+    let device_uuid = match resolve_backup_device_uuid(query.device_uuid.as_deref(), proof.as_ref())
+    {
+        Ok(device_uuid) => device_uuid,
+        Err(response) => return response,
+    };
+    match state
+        .fscp_v2_backup
+        .get_history_backup_for_device(user.0, device_uuid)
+        .await
+    {
+        Ok(dto) => Json(dto).into_response(),
+        Err(reject) => lifecycle_reject(reject),
+    }
+}
+
+pub async fn put_history_backup(
+    State(state): State<MessagingState>,
+    Extension(user): Extension<CurrentUser>,
+    Query(query): Query<DeviceUuidQuery>,
+    proof: Option<Extension<DeviceProofContext>>,
+    body: Result<Json<HistoryBackupRecordV2Dto>, JsonRejection>,
+) -> Response {
+    let device_uuid = match resolve_backup_device_uuid(query.device_uuid.as_deref(), proof.as_ref())
+    {
+        Ok(device_uuid) => device_uuid,
+        Err(response) => return response,
+    };
+    let record = match body {
+        Ok(Json(record)) => record,
+        Err(rejection) => return body_rejected("history-backup", rejection),
+    };
+    match state
+        .fscp_v2_backup
+        .put_history_backup_for_device(user.0, record, OffsetDateTime::now_utc(), device_uuid)
         .await
     {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
@@ -216,12 +358,20 @@ pub async fn approve_device(
     State(state): State<MessagingState>,
     Extension(user): Extension<CurrentUser>,
     Path((key_epoch_id, device_uuid)): Path<(Uuid, Uuid)>,
+    proof: Option<Extension<DeviceProofContext>>,
     body: Result<Json<ApproveDeviceV2RequestDto>, JsonRejection>,
 ) -> Response {
     let request = match body {
         Ok(Json(request)) => request,
         Err(rejection) => return body_rejected("approve", rejection),
     };
+    if let Err(response) = require_bound_proof(
+        proof.as_ref(),
+        request.approving_device_uuid,
+        "Device proof does not match approvingDeviceUuid.",
+    ) {
+        return response;
+    }
     match state
         .fscp_v2_devices
         .approve(
@@ -245,12 +395,20 @@ pub async fn register_auto_approve_consent(
     State(state): State<MessagingState>,
     Extension(user): Extension<CurrentUser>,
     Path((key_epoch_id, device_uuid)): Path<(Uuid, Uuid)>,
+    proof: Option<Extension<DeviceProofContext>>,
     body: Result<Json<AutoApproveConsentV2RequestDto>, JsonRejection>,
 ) -> Response {
     let request = match body {
         Ok(Json(request)) => request,
         Err(rejection) => return body_rejected("auto-approve-consent", rejection),
     };
+    if let Err(response) = require_bound_proof(
+        proof.as_ref(),
+        device_uuid,
+        "Device proof does not match the deviceUuid in the route.",
+    ) {
+        return response;
+    }
     match state
         .fscp_v2_devices
         .register_auto_approve_consent(
@@ -327,12 +485,44 @@ pub async fn post_recovery_envelope(
     State(state): State<MessagingState>,
     Extension(user): Extension<CurrentUser>,
     Path((key_epoch_id, device_uuid)): Path<(Uuid, Uuid)>,
+    proof: Option<Extension<DeviceProofContext>>,
     body: Result<Json<PostDeviceRecoveryEnvelopeRequestDto>, JsonRejection>,
 ) -> Response {
     let request = match body {
         Ok(Json(request)) => request,
         Err(rejection) => return body_rejected("recover-key", rejection),
     };
+    let verified = match verified_proof(proof.as_ref()) {
+        Ok(verified) => verified,
+        Err(response) => return response,
+    };
+    if let Some(verified) = verified {
+        if let Some(source) = request
+            .envelope
+            .get("sourceDeviceUuid")
+            .and_then(serde_json::Value::as_str)
+        {
+            let matches = Uuid::parse_str(source.trim())
+                .map(|source_uuid| source_uuid == verified.device_uuid)
+                .unwrap_or(false);
+            if !matches {
+                return forbidden_proof(
+                    "Device proof does not match the recovery envelope source.",
+                );
+            }
+        }
+        match state
+            .fscp_v2_proof
+            .is_trusted(user.0, verified.device_uuid)
+            .await
+        {
+            Ok(true) => {}
+            Ok(false) => {
+                return forbidden_proof("Source device is not trusted for device recovery.");
+            }
+            Err(reject) => return crate::http::device_proof::rejection_response(reject),
+        }
+    }
     match state
         .fscp_v2_d2d
         .post_envelope(user.0, key_epoch_id, device_uuid, request)
@@ -347,7 +537,15 @@ pub async fn get_recovery_envelope(
     State(state): State<MessagingState>,
     Extension(user): Extension<CurrentUser>,
     Path((key_epoch_id, device_uuid)): Path<(Uuid, Uuid)>,
+    proof: Option<Extension<DeviceProofContext>>,
 ) -> Response {
+    if let Err(response) = require_bound_proof(
+        proof.as_ref(),
+        device_uuid,
+        "Device proof does not match the deviceUuid in the route.",
+    ) {
+        return response;
+    }
     match state
         .fscp_v2_d2d
         .get_envelope(user.0, key_epoch_id, device_uuid)
@@ -392,4 +590,117 @@ fn body_rejected(scope: &str, rejection: JsonRejection) -> Response {
         Json(serde_json::json!({ "error": format!("{scope}: {rejection}") })),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backup_device_uuid_uses_verified_device_and_rejects_query_mismatch() {
+        let user = Uuid::now_v7();
+        let verified = Uuid::now_v7();
+        let other = Uuid::now_v7();
+        let verified_string = verified.to_string();
+        let other_string = other.to_string();
+        let context = Extension(DeviceProofContext {
+            verified: Some(VerifiedV2Device {
+                user_uuid: user,
+                device_uuid: verified,
+            }),
+            enforced: true,
+        });
+
+        assert_eq!(
+            resolve_backup_device_uuid(None, None).expect("legacy"),
+            None
+        );
+        assert_eq!(
+            resolve_backup_device_uuid(Some("not-a-uuid"), None)
+                .expect_err("invalid")
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            resolve_backup_device_uuid(Some(&other_string), None).expect("legacy query"),
+            Some(other)
+        );
+        assert_eq!(
+            resolve_backup_device_uuid(None, Some(&context)).expect("verified"),
+            Some(verified)
+        );
+        assert_eq!(
+            resolve_backup_device_uuid(Some(&verified_string), Some(&context)).expect("matching"),
+            Some(verified)
+        );
+        assert_eq!(
+            resolve_backup_device_uuid(Some(&other_string), Some(&context))
+                .expect_err("mismatch")
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+
+        let missing = Extension(DeviceProofContext {
+            verified: None,
+            enforced: true,
+        });
+        assert_eq!(
+            resolve_backup_device_uuid(None, Some(&missing))
+                .expect_err("missing")
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+
+    #[test]
+    fn trust_grant_proof_must_match_the_bound_device() {
+        let user = Uuid::now_v7();
+        let expected = Uuid::now_v7();
+        let other = Uuid::now_v7();
+        let matching = Extension(DeviceProofContext {
+            verified: Some(VerifiedV2Device {
+                user_uuid: user,
+                device_uuid: expected,
+            }),
+            enforced: true,
+        });
+
+        assert!(
+            require_bound_proof(Some(&matching), expected, "mismatch")
+                .expect("matching")
+                .is_some()
+        );
+        assert_eq!(
+            require_bound_proof(Some(&matching), other, "mismatch")
+                .expect_err("mismatch")
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+
+        let missing = Extension(DeviceProofContext {
+            verified: None,
+            enforced: true,
+        });
+        assert_eq!(
+            require_bound_proof(Some(&missing), expected, "mismatch")
+                .expect_err("missing")
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+
+        assert!(
+            require_bound_proof(None, expected, "mismatch")
+                .expect("legacy")
+                .is_none()
+        );
+        let not_enforced = Extension(DeviceProofContext {
+            verified: None,
+            enforced: false,
+        });
+        assert!(
+            require_bound_proof(Some(&not_enforced), expected, "mismatch")
+                .expect("legacy")
+                .is_none()
+        );
+    }
 }

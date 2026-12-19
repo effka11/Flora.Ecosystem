@@ -28,6 +28,8 @@ mod fscp;
 #[cfg(feature = "fcs2")]
 mod fscp_v2;
 #[cfg(feature = "fcs2")]
+mod fscp_v2_backup;
+#[cfg(feature = "fcs2")]
 mod fscp_v2_bootstrap;
 mod rng;
 mod telemetry;
@@ -43,18 +45,24 @@ pub use fscp::{
 pub use fscp_v2::{
     NativeV2D2dApplySummary, NativeV2D2dError, NativeV2D2dPreparedTarget,
     NativeV2D2dRecoveryEnvelope, NativeV2D2dSendRequest, NativeV2D2dTargetRequest,
-    NativeV2DeviceApproval, NativeV2DeviceBundles, NativeV2DeviceRef, NativeV2Handshake,
-    NativeV2InboundSessionRequest, NativeV2ReceiveDmRequest, NativeV2ReceiveDmV2,
-    NativeV2SafetyIdentity, NativeV2SafetyNumberError, NativeV2SendAttemptOutcome,
-    NativeV2SendDmRequest, NativeV2SendRecipient, NativeV2SendRetryAction,
-    NativeV2SendRetryDecision, NativeV2SenderDeviceStatus, NativeV2SessionError,
-    NativeV2SignDeviceApproval, NativeV2StoreError, NativeV2Stores, prepare_d2d_target_v2_native,
-    safety_number_v2_hex,
+    NativeV2DeviceApproval, NativeV2DeviceBundles, NativeV2DeviceRef, NativeV2DeviceRequestProof,
+    NativeV2Handshake, NativeV2InboundSessionRequest, NativeV2ReceiveDmRequest,
+    NativeV2ReceiveDmV2, NativeV2SafetyIdentity, NativeV2SafetyNumberError,
+    NativeV2SendAttemptOutcome, NativeV2SendDmRequest, NativeV2SendRecipient,
+    NativeV2SendRetryAction, NativeV2SendRetryDecision, NativeV2SenderDeviceStatus,
+    NativeV2SessionError, NativeV2SignDeviceApproval, NativeV2StoreError, NativeV2Stores,
+    prepare_d2d_target_v2_native, safety_number_v2_hex,
+};
+#[cfg(feature = "fcs2")]
+pub use fscp_v2_backup::{
+    NativeV2BackupError, NativeV2BackupRefusal, NativeV2BackupRestoreOutcome,
+    NativeV2BackupRotateOutcome, restore_key_backup_v2_native,
+    rotate_key_backup_passphrase_v2_native,
 };
 #[cfg(feature = "fcs2")]
 pub use fscp_v2_bootstrap::{
-    EpochRotationRejectV2, NativeV2BootstrapError, NativeV2BootstrapOutcome,
-    NativeV2BootstrapRequest, bootstrap_epoch_v2_native,
+    EpochRotationRejectV2, FscpV2BootstrapAccountStateV2, NativeV2BootstrapError,
+    NativeV2BootstrapOutcome, NativeV2BootstrapRequest, bootstrap_epoch_v2_native,
 };
 // The §3.3 one-time pre-key cap the bridge runtime validates before a bootstrap is enqueued.
 #[cfg(feature = "fcs2")]
@@ -75,8 +83,8 @@ pub use rng::{NativeCryptoRng, NativeRng};
 pub use telemetry::{NativeTelemetry, NativeTelemetryCounters};
 pub use token_store::MemoryTokenStore;
 pub use transport::{
-    FscpTransportFailure, FscpTransportOperation, FscpTransportResponse, HostTransport,
-    NativeE2eApi,
+    FscpTransportFailure, FscpTransportOperation, FscpTransportResponse, HostRequestProof,
+    HostTransport, NativeE2eApi,
 };
 
 // The FSCP outcome vocabulary the FFI host surface reports (bridge DTOs are built from these

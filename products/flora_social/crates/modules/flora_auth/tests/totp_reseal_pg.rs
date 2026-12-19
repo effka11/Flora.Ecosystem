@@ -21,12 +21,13 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use flora_auth::application::login::{LoginError, LoginService, SessionHints};
 use flora_auth::application::refresh_binding::RefreshBindingStore;
 use flora_auth::application::register::{RegisterService, RegisterVerifyError};
-use flora_auth::application::security::SecurityService;
+use flora_auth::application::security::{SecurityMutationError, SecurityService};
 use flora_auth::application::totp_reseal::{ResealStats, TotpResealConfig, run_cycle};
 use flora_auth::infrastructure::auth_key_ring::AuthKeyRing;
 use flora_auth::infrastructure::jwt::JwtOptions;
@@ -34,6 +35,7 @@ use flora_auth::infrastructure::password::hash_password;
 use flora_auth::infrastructure::repo::AuthRepo;
 use flora_auth::infrastructure::totp::current_totp_code;
 use flora_auth::infrastructure::totp_at_rest::TotpAtRest;
+use flora_auth_contracts::TrustedDeviceVerifier;
 use flora_shared::config::FloraConfig;
 use flora_shared::npgsql::NpgsqlConnectionString;
 use flora_users_contracts::{
@@ -41,7 +43,8 @@ use flora_users_contracts::{
 };
 use flora_verification_contracts::{
     BoxFuture, ChallengeBeginResult, ChallengeValidateResult, ChallengeValidateStatus,
-    VerificationChallengePort,
+    KIND_CHAT_PROTECTION_DISABLE, KIND_CHAT_PROTECTION_ENABLE, KIND_NEW_DEVICE_APPROVAL_DISABLE,
+    KIND_NEW_DEVICE_APPROVAL_ENABLE, VerificationChallengePort,
 };
 use sqlx::PgPool;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
@@ -464,7 +467,12 @@ async fn setup_then_worker_then_enable_confirms_sealed_secret() {
     let pool = connect().await;
     let repo = Arc::new(AuthRepo::new(pool.clone()));
     let at_rest = Arc::new(at_rest(&[("k1", 11)], "k1"));
-    let security = SecurityService::new(repo.clone(), Arc::new(NoVerification), at_rest.clone());
+    let security = SecurityService::new(
+        repo.clone(),
+        Arc::new(NoVerification),
+        at_rest.clone(),
+        None,
+    );
     let user_uuid = insert_account(&pool, None, false).await;
     if has_foreign_totp_rows(&pool, &[user_uuid]).await {
         assert_skipped(&[user_uuid]);
@@ -588,6 +596,7 @@ impl VerificationChallengePort for AcceptingVerification {
         Box::pin(async {
             Ok(ChallengeValidateResult {
                 status: ChallengeValidateStatus::Success,
+                kind: None,
                 target: None,
                 subject_user_uuid: None,
             })
@@ -759,4 +768,334 @@ async fn dpop_registration_without_binding_capacity_leaves_no_refresh_session() 
     );
 
     cleanup(&pool, &[account]).await;
+}
+
+// --- Optional new-device approval setting: email confirmation and trusted device gate ---
+
+struct TrustFlag(AtomicBool);
+
+impl TrustedDeviceVerifier for TrustFlag {
+    fn is_trusted_device<'a>(
+        &'a self,
+        _user_uuid: Uuid,
+        _device_uuid: Uuid,
+    ) -> flora_auth_contracts::BoxFuture<'a, Result<bool, String>> {
+        let trusted = self.0.load(Ordering::SeqCst);
+        Box::pin(async move { Ok(trusted) })
+    }
+}
+
+struct RecordingApprovalVerification {
+    token: Uuid,
+    kind: i32,
+    target: String,
+    subject: Uuid,
+    begun: Mutex<Vec<(i32, String, Option<Uuid>)>>,
+}
+
+impl VerificationChallengePort for RecordingApprovalVerification {
+    fn begin(
+        &self,
+        kind: i32,
+        target: &str,
+        subject_user_uuid: Option<Uuid>,
+    ) -> BoxFuture<'_, Result<ChallengeBeginResult, String>> {
+        let recorded = (kind, target.to_owned(), subject_user_uuid);
+        let token = self.token;
+        Box::pin(async move {
+            self.begun
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push(recorded);
+            Ok(ChallengeBeginResult {
+                token,
+                expires_at_utc: OffsetDateTime::now_utc() + Duration::minutes(15),
+                dev_code: None,
+            })
+        })
+    }
+
+    fn validate(
+        &self,
+        token: Uuid,
+        _code_plain: &str,
+    ) -> BoxFuture<'_, Result<ChallengeValidateResult, String>> {
+        let (expected_token, kind, target, subject) =
+            (self.token, self.kind, self.target.clone(), self.subject);
+        Box::pin(async move {
+            if token != expected_token {
+                return Ok(ChallengeValidateResult {
+                    status: ChallengeValidateStatus::NotFound,
+                    kind: None,
+                    target: None,
+                    subject_user_uuid: None,
+                });
+            }
+            Ok(ChallengeValidateResult {
+                status: ChallengeValidateStatus::Success,
+                kind: Some(kind),
+                target: Some(target),
+                subject_user_uuid: Some(subject),
+            })
+        })
+    }
+
+    fn cancel(&self, _token: Uuid) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[tokio::test]
+async fn new_device_approval_toggle_requires_trusted_device_and_email_code() {
+    if !enabled() {
+        return;
+    }
+    let pool = connect().await;
+    let user_uuid = insert_account(&pool, None, false).await;
+    let repo = Arc::new(AuthRepo::new(pool.clone()));
+    let trust = Arc::new(TrustFlag(AtomicBool::new(true)));
+    let token = Uuid::now_v7();
+    let verification = Arc::new(RecordingApprovalVerification {
+        token,
+        kind: KIND_NEW_DEVICE_APPROVAL_ENABLE,
+        target: email_for(user_uuid),
+        subject: user_uuid,
+        begun: Mutex::new(Vec::new()),
+    });
+    let security = SecurityService::new(
+        Arc::clone(&repo),
+        Arc::clone(&verification) as Arc<dyn VerificationChallengePort>,
+        at_rest(&[("k1", 11)], "k1").into(),
+        Some(Arc::clone(&trust) as Arc<dyn TrustedDeviceVerifier>),
+    );
+    let device_uuid = Uuid::now_v7();
+
+    let begun = security
+        .begin_new_device_approval_change(user_uuid, device_uuid, true)
+        .await
+        .expect("trusted device can request the email code");
+    assert_eq!(begun.change_token, token.to_string());
+    assert_eq!(
+        verification
+            .begun
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .as_slice(),
+        &[(
+            KIND_NEW_DEVICE_APPROVAL_ENABLE,
+            email_for(user_uuid),
+            Some(user_uuid)
+        )]
+    );
+
+    let enabled = security
+        .confirm_new_device_approval_change(user_uuid, device_uuid, &token.to_string(), "123456")
+        .await
+        .expect("confirm toggles the setting");
+    assert!(enabled);
+    let stored: bool = sqlx::query_scalar(
+        "SELECT require_new_device_approval FROM flora_core.user_accounts WHERE user_uuid = $1",
+    )
+    .bind(user_uuid)
+    .fetch_one(&pool)
+    .await
+    .expect("stored setting");
+    assert!(stored);
+    assert!(
+        security
+            .status(user_uuid)
+            .await
+            .expect("status")
+            .require_new_device_approval
+    );
+
+    trust.0.store(false, Ordering::SeqCst);
+    let refused = security
+        .begin_new_device_approval_change(user_uuid, Uuid::now_v7(), false)
+        .await
+        .expect_err("an untrusted device cannot change the setting");
+    assert!(matches!(refused, SecurityMutationError::Forbidden(_)));
+    let refused_confirm = security
+        .confirm_new_device_approval_change(user_uuid, Uuid::now_v7(), &token.to_string(), "123456")
+        .await
+        .expect_err("an untrusted device cannot confirm the setting");
+    assert!(matches!(
+        refused_confirm,
+        SecurityMutationError::Forbidden(_)
+    ));
+
+    trust.0.store(true, Ordering::SeqCst);
+    let disabled_check = SecurityService::new(
+        repo,
+        Arc::new(RecordingApprovalVerification {
+            token,
+            kind: KIND_NEW_DEVICE_APPROVAL_DISABLE,
+            target: email_for(user_uuid),
+            subject: user_uuid,
+            begun: Mutex::new(Vec::new()),
+        }) as Arc<dyn VerificationChallengePort>,
+        at_rest(&[("k1", 11)], "k1").into(),
+        Some(trust as Arc<dyn TrustedDeviceVerifier>),
+    );
+    assert!(
+        !disabled_check
+            .confirm_new_device_approval_change(
+                user_uuid,
+                device_uuid,
+                &token.to_string(),
+                "123456",
+            )
+            .await
+            .expect("disable confirm")
+    );
+    let stored: bool = sqlx::query_scalar(
+        "SELECT require_new_device_approval FROM flora_core.user_accounts WHERE user_uuid = $1",
+    )
+    .bind(user_uuid)
+    .fetch_one(&pool)
+    .await
+    .expect("stored setting");
+    assert!(!stored);
+
+    cleanup(&pool, &[user_uuid]).await;
+}
+
+#[tokio::test]
+async fn chat_protection_implies_and_locks_history_protection_and_restores_true() {
+    if !enabled() {
+        return;
+    }
+    let pool = connect().await;
+    let user_uuid = insert_account(&pool, None, false).await;
+    let repo = Arc::new(AuthRepo::new(pool.clone()));
+    let trust = Arc::new(TrustFlag(AtomicBool::new(true)));
+    let device_uuid = Uuid::now_v7();
+    let email = email_for(user_uuid);
+
+    let history_token = Uuid::now_v7();
+    let history_verification = Arc::new(RecordingApprovalVerification {
+        token: history_token,
+        kind: KIND_NEW_DEVICE_APPROVAL_ENABLE,
+        target: email.clone(),
+        subject: user_uuid,
+        begun: Mutex::new(Vec::new()),
+    });
+    let history_security = SecurityService::new(
+        Arc::clone(&repo),
+        Arc::clone(&history_verification) as Arc<dyn VerificationChallengePort>,
+        at_rest(&[("k1", 11)], "k1").into(),
+        Some(Arc::clone(&trust) as Arc<dyn TrustedDeviceVerifier>),
+    );
+    history_security
+        .begin_new_device_approval_change(user_uuid, device_uuid, true)
+        .await
+        .expect("enable history protection");
+    assert!(
+        history_security
+            .confirm_new_device_approval_change(
+                user_uuid,
+                device_uuid,
+                &history_token.to_string(),
+                "123456"
+            )
+            .await
+            .expect("confirm history protection")
+    );
+
+    let chat_enable_token = Uuid::now_v7();
+    let chat_enable = SecurityService::new(
+        Arc::clone(&repo),
+        Arc::new(RecordingApprovalVerification {
+            token: chat_enable_token,
+            kind: KIND_CHAT_PROTECTION_ENABLE,
+            target: email.clone(),
+            subject: user_uuid,
+            begun: Mutex::new(Vec::new()),
+        }) as Arc<dyn VerificationChallengePort>,
+        at_rest(&[("k1", 11)], "k1").into(),
+        Some(Arc::clone(&trust) as Arc<dyn TrustedDeviceVerifier>),
+    );
+    chat_enable
+        .begin_chat_protection_change(user_uuid, device_uuid, true)
+        .await
+        .expect("enable chat protection");
+    assert!(
+        chat_enable
+            .confirm_chat_protection_change(
+                user_uuid,
+                device_uuid,
+                &chat_enable_token.to_string(),
+                "123456"
+            )
+            .await
+            .expect("confirm chat protection")
+    );
+    let status = chat_enable.status(user_uuid).await.expect("status");
+    assert!(status.require_chat_protection_from_untrusted_devices);
+    assert!(status.require_new_device_approval);
+    let stored_history: bool = sqlx::query_scalar(
+        "SELECT require_new_device_approval FROM flora_core.user_accounts WHERE user_uuid = $1",
+    )
+    .bind(user_uuid)
+    .fetch_one(&pool)
+    .await
+    .expect("stored history");
+    assert!(
+        stored_history,
+        "stored history protection keeps its own value"
+    );
+
+    let blocked = chat_enable
+        .begin_new_device_approval_change(user_uuid, device_uuid, false)
+        .await
+        .expect_err("history protection is locked while chat protection is on");
+    assert!(matches!(blocked, SecurityMutationError::BadRequest(_)));
+    assert!(matches!(
+        chat_enable
+            .confirm_new_device_approval_change(
+                user_uuid,
+                device_uuid,
+                &history_token.to_string(),
+                "123456"
+            )
+            .await,
+        Err(SecurityMutationError::BadRequest(_))
+    ));
+
+    let chat_disable_token = Uuid::now_v7();
+    let chat_disable = SecurityService::new(
+        Arc::clone(&repo),
+        Arc::new(RecordingApprovalVerification {
+            token: chat_disable_token,
+            kind: KIND_CHAT_PROTECTION_DISABLE,
+            target: email,
+            subject: user_uuid,
+            begun: Mutex::new(Vec::new()),
+        }) as Arc<dyn VerificationChallengePort>,
+        at_rest(&[("k1", 11)], "k1").into(),
+        Some(trust as Arc<dyn TrustedDeviceVerifier>),
+    );
+    chat_disable
+        .begin_chat_protection_change(user_uuid, device_uuid, false)
+        .await
+        .expect("disable chat protection");
+    assert!(
+        !chat_disable
+            .confirm_chat_protection_change(
+                user_uuid,
+                device_uuid,
+                &chat_disable_token.to_string(),
+                "123456"
+            )
+            .await
+            .expect("confirm chat disable")
+    );
+    let status = chat_disable.status(user_uuid).await.expect("status");
+    assert!(!status.require_chat_protection_from_untrusted_devices);
+    assert!(
+        status.require_new_device_approval,
+        "history protection restores the state it had before chat protection"
+    );
+
+    cleanup(&pool, &[user_uuid]).await;
 }

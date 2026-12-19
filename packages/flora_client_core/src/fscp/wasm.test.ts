@@ -286,6 +286,7 @@ function glue(overrides: Partial<FscpWasmGlue> = {}): FscpWasmGlue {
     fscp_profile_persist: async () => JSON.stringify({ revision: 1 }),
     fscp_profile_clear: async () => undefined,
     fscp_profile_clear_all: async () => undefined,
+    fscp_v2_store_clear: async () => undefined,
     fscp_create_key_backup: async () => JSON.stringify(KEY_BACKUP_PAYLOAD),
     fscp_restore_key_backup: async () => RESTORE_RESULT,
     fscp_bootstrap_key_backup_plaintext: async () => BOOTSTRAP_SUMMARY,
@@ -2164,6 +2165,7 @@ describe("the checked-in artifact matches this wrapper", () => {
     "fscp_safety_number_v2",
     "fscp_sync_on_login",
     "fscp_transport_set",
+    "fscp_v2_store_clear",
   ] as const;
 
   it("declares every export the wrapper calls", () => {

@@ -67,7 +67,9 @@ typedef enum flora_ffi_event_kind {
     FLORA_FFI_EVENT_FSCP_V2_D2D_APPLIED = 19,
     FLORA_FFI_EVENT_FSCP_V2_BOOTSTRAP_OUTCOME = 20,
     FLORA_FFI_EVENT_FSCP_V2_D2D_TARGET_PREPARED = 21,
-    FLORA_FFI_EVENT_FSCP_V2_D2D_ENVELOPE_BUILT = 22
+    FLORA_FFI_EVENT_FSCP_V2_D2D_ENVELOPE_BUILT = 22,
+    FLORA_FFI_EVENT_FSCP_V2_BACKUP_OUTCOME = 23,
+    FLORA_FFI_EVENT_FSCP_V2_DEVICE_PROOF = 24
 } flora_ffi_event_kind;
 
 typedef enum flora_ffi_command_kind {
@@ -95,7 +97,11 @@ typedef enum flora_ffi_command_kind {
     FLORA_FFI_COMMAND_FSCP_V2_APPLY_D2D_ENVELOPE = 22,
     FLORA_FFI_COMMAND_FSCP_V2_BOOTSTRAP_EPOCH = 23,
     FLORA_FFI_COMMAND_FSCP_V2_PREPARE_D2D_TARGET = 24,
-    FLORA_FFI_COMMAND_FSCP_V2_SEND_D2D_RECOVERY = 25
+    FLORA_FFI_COMMAND_FSCP_V2_SEND_D2D_RECOVERY = 25,
+    FLORA_FFI_COMMAND_FSCP_V2_BOOTSTRAP_EPOCH_WITH_PASSWORD = 26,
+    FLORA_FFI_COMMAND_FSCP_V2_RESTORE_KEY_BACKUP = 27,
+    FLORA_FFI_COMMAND_FSCP_V2_ROTATE_KEY_BACKUP_PASSPHRASE = 28,
+    FLORA_FFI_COMMAND_FSCP_V2_SIGN_DEVICE_PROOF = 29
 } flora_ffi_command_kind;
 
 /* Fixed prefix of every event frame; payload follows at offset 24. */
@@ -125,6 +131,31 @@ int32_t flora_ffi_poll_events(uint8_t *buffer, size_t capacity, size_t *out_writ
 int32_t flora_ffi_command(uint32_t kind, uint64_t request_id, const uint8_t *payload, size_t len);
 
 int32_t flora_ffi_cancel(uint64_t request_id);
+
+/* Host-sealed durable FCS-2 state. The host supplies seal/unseal callbacks backed by its
+ * platform keystore (AndroidKeyStore AES-256-GCM) and a private directory. `seal`/`unseal`
+ * return status 0 with a malloc'd buffer in `*out`/`*out_len`, status 1 when unseal refuses the
+ * blob (tampered, foreign owner or wrong key) and any other status on an internal failure; the
+ * caller releases every returned buffer with `free_bytes`. */
+typedef int32_t (*flora_ffi_seal_callback)(const uint8_t *owner, size_t owner_len,
+                                           const uint8_t *plain, size_t plain_len,
+                                           uint8_t **out, size_t *out_len);
+
+typedef int32_t (*flora_ffi_unseal_callback)(const uint8_t *owner, size_t owner_len,
+                                             const uint8_t *sealed, size_t sealed_len,
+                                             uint8_t **out, size_t *out_len);
+
+typedef void (*flora_ffi_free_bytes_callback)(uint8_t *bytes, size_t len);
+
+typedef struct flora_ffi_state_host {
+    flora_ffi_seal_callback seal;
+    flora_ffi_unseal_callback unseal;
+    flora_ffi_free_bytes_callback free_bytes;
+} flora_ffi_state_host;
+
+int32_t flora_ffi_set_state_host(const flora_ffi_state_host *host);
+
+int32_t flora_ffi_set_state_dir(const uint8_t *path, size_t len);
 
 #ifdef __cplusplus
 } /* extern "C" */

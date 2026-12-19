@@ -6,6 +6,8 @@
     "apps/_shared"
   ],
   "files": [
+    "apps/mobile/lib/fscp/v2_ffi_transport.test.ts",
+    "apps/mobile/lib/fscp/v2_ffi_transport.ts",
     "apps/mobile/modules/flora_client_ffi/android/src/main/java/expo/modules/floraclientffi/FloraClientFfiFrames.kt",
     "apps/mobile/modules/flora_client_ffi/android/src/main/java/expo/modules/floraclientffi/FloraClientFfiModule.kt",
     "apps/mobile/modules/flora_client_ffi/android/src/main/java/expo/modules/floraclientffi/FloraClientFfiNative.kt",

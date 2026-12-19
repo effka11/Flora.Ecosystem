@@ -1,7 +1,10 @@
 import {
   apiUrl,
   ApiRequestError,
+  DEVICE_PROOF_HEADER,
   getApiClientConfig,
+  isDeviceProofProtectedPath,
+  normalizeDeviceProofPath,
   refreshSessionIfPossible,
   rejectUploadUnauthorized,
 } from "@flora/client-core/api";
@@ -51,9 +54,26 @@ export async function uploadMultipartFile(params: {
     });
   };
   const uploadOnce = async () => {
-    const { session, clientIdentity } = getApiClientConfig();
+    const { session, clientIdentity, deviceProofHeader } = getApiClientConfig();
     const token = await session.getAccessToken();
     if (!token) throw new ApiRequestError(401, "Сессия истекла. Войдите снова.");
+
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${token}`,
+      Accept: "application/json",
+      "X-Flora-Client": `${clientIdentity.platform}/${clientIdentity.appVersion}`,
+    };
+    if (isDeviceProofProtectedPath(params.path) && deviceProofHeader !== undefined) {
+      let proof: string | null = null;
+      try {
+        proof = await deviceProofHeader("POST", normalizeDeviceProofPath(params.path));
+      } catch {
+        proof = null;
+      }
+      if (typeof proof === "string" && proof.trim().length > 0) {
+        headers[DEVICE_PROOF_HEADER] = proof;
+      }
+    }
 
     assertExpoFileUpload(params.file);
     const result = await params.file.upload(apiUrl(params.path), {
@@ -62,11 +82,7 @@ export async function uploadMultipartFile(params: {
       fieldName: params.fieldName ?? "file",
       mimeType: params.mimeType ?? "application/octet-stream",
       parameters: params.parameters,
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: "application/json",
-        "X-Flora-Client": `${clientIdentity.platform}/${clientIdentity.appVersion}`,
-      },
+      headers,
     });
 
     if (result.status >= 200 && result.status < 300) {

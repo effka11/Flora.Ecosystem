@@ -2,11 +2,13 @@
  * Portable v2 device-provisioning choreographer for login.
  *
  * Drives one installation through the v2 device lifecycle over the injected host and HTTP fetch:
- * check the local material and the server lifecycle status, enroll a pending bundle when the
- * server does not know this device, apply the device-to-device recovery envelope when the store
- * is waiting and finally upload the active bundle. An already-active device, an unbootstrapped
- * account and every terminal refusal are reported as stable verdicts; nothing here throws, logs
- * secrets or retries.
+ * credit: check the local material and the server lifecycle status, enroll a pending bundle when the
+ * server does not know this device, and then follow the account's new-device approval policy: when
+ * approval is off, restore the server key backup with the account password and publish the active
+ * bundle directly; when approval is on, apply the device-to-device recovery envelope when the store
+ * is waiting and upload the active bundle after approval. An already-active device, an
+ * unbootstrapped account, a missing password and every terminal refusal are reported as stable
+ * verdicts; nothing here throws, logs secrets or retries.
  *
  * Only the injected ports touch the outside world: the lazy host (`FscpV2Host`) and the
  * fetch-shaped seam (`deps.fetchImpl`, `authFetch` by default inside the host adapters). The
@@ -20,7 +22,7 @@ import type { V2DeviceBootstrapResult } from "./v2_device_bootstrap";
 import { createV2DeviceHost } from "./v2_device_host";
 import { createV2DeviceLinking } from "./v2_device_linking_core";
 import { createV2DeviceRecovery } from "./v2_device_recovery";
-import { getV2EnrollmentPrimaryEpoch } from "./v2_enrollment_api";
+import { getV2EnrollmentPrimaryEpoch, putV2PendingBundle } from "./v2_enrollment_api";
 import { getV2DeviceBundle, getV2RecoveryEnvelope } from "./v2_recovery_api";
 
 /** Terminal verdict of one provisioning attempt; `failed` never carries an exception or a body. */
@@ -30,6 +32,7 @@ export type V2DeviceProvisioningResult =
   | { kind: "pending" }
   | { kind: "active" }
   | { kind: "needs-bootstrap" }
+  | { kind: "password-required"; purpose: "restore" }
   | {
       kind: "failed";
       stage:
@@ -38,6 +41,7 @@ export type V2DeviceProvisioningResult =
         | "enroll"
         | "epoch"
         | "bootstrap"
+        | "backup"
         | "recovery"
         | "activate"
         | "unexpected";
@@ -51,6 +55,10 @@ export type V2DeviceProvisioningDeps = Readonly<{
   fetchImpl?: (path: string, init?: RequestInit) => Promise<Response>;
   /** Creates the first v2 epoch for an account that has none; absent keeps `needs-bootstrap`. */
   bootstrapEpoch?: (ownerUserUuid: string, deviceUuid: string) => Promise<V2DeviceBootstrapResult>;
+  /** Auth-owned new-device approval setting; omitted or failing means approval is required. */
+  getRequireNewDeviceApproval?: (ownerUserUuid: string) => Promise<boolean>;
+  /** In-memory account password stashed by the login/account-recovery flow. */
+  getAccountPassword?: (ownerUserUuid: string) => string | null;
 }>;
 
 type V2DeviceProvisioningStage = Extract<
@@ -207,6 +215,23 @@ export function createV2DeviceProvisioning(deps: V2DeviceProvisioningDeps): {
         }
         if (read.found) {
           if (read.status === "active") {
+            // An untrusted active device becomes trusted after approval; retry the key-backup
+            // restore on the next provisioning pass once the password is still in memory.
+            const password = deps.getAccountPassword?.(owner) ?? null;
+            if (password !== null && password.trim().length > 0) {
+              try {
+                const restored = await host.restoreKeyBackup({
+                  ownerUserUuid: owner,
+                  password,
+                  primaryKeyEpochId: primaryKeyEpochId,
+                });
+                if (restored.status === "restored") {
+                  // Key material is now available for decrypting old messages.
+                }
+              } catch {
+                // Still untrusted or backup missing: stay active without history keys.
+              }
+            }
             return { kind: "already-active" };
           }
           if (read.status === "revoked") {
@@ -250,6 +275,67 @@ export function createV2DeviceProvisioning(deps: V2DeviceProvisioningDeps): {
       }
 
       const epoch = keyEpochId;
+
+      // New-device approval policy: fail-closed when the read is absent or broken. When the
+      // account does not require approval, the account password opens the server key backup
+      // and the active bundle is published without waiting for another trusted device.
+      let requireApproval = true;
+      if (deps.getRequireNewDeviceApproval !== undefined) {
+        try {
+          const value = await deps.getRequireNewDeviceApproval(owner);
+          requireApproval = typeof value === "boolean" ? value : true;
+        } catch {
+          requireApproval = true;
+        }
+      }
+      if (!requireApproval) {
+        const password = deps.getAccountPassword?.(owner) ?? null;
+        if (password === null || password.trim().length === 0) {
+          return { kind: "password-required", purpose: "restore" };
+        }
+        let restored: Awaited<ReturnType<FscpV2Host["restoreKeyBackup"]>>;
+        try {
+          restored = await host.restoreKeyBackup({
+            ownerUserUuid: owner,
+            password,
+            primaryKeyEpochId: epoch,
+          });
+        } catch {
+          return failed("backup", null);
+        }
+        if (restored.status === "missing") {
+          return failed("backup", "missing");
+        }
+        if (restored.status === "rejected") {
+          return failed("backup", restored.code ?? "unknown");
+        }
+        if (restored.status !== "restored") {
+          return failed("backup", null);
+        }
+        let bundlesAfterRestore: FscpV2DeviceBundlesDto;
+        try {
+          bundlesAfterRestore = await host.deviceBundles(owner);
+        } catch {
+          return failed("activate", null);
+        }
+        const activeBundle = bundlesAfterRestore.activeBundle;
+        if (!isRecord(activeBundle)) {
+          return failed("activate", "malformed");
+        }
+        try {
+          const uploaded = await putV2PendingBundle(
+            { keyEpochId: epoch, deviceUuid: device, bundle: activeBundle },
+            deps.fetchImpl,
+          );
+          if (uploaded.ok) {
+            return { kind: "active" };
+          }
+          return failed("activate", uploaded.code ?? `status_${uploaded.status}`);
+        } catch {
+          return failed("activate", null);
+        }
+      }
+
       const recovered = await recovery.recover({
         ownerUserUuid: owner,
         keyEpochId: epoch,

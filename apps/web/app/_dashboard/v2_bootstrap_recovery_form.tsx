@@ -9,16 +9,15 @@ import {
   startV2AccountRecovery,
   verifyV2AccountRecoveryCode,
 } from "@/lib/fscp/v2_bootstrap_recovery";
+import { getV2Facade } from "@/lib/fscp/v2_facade";
 import { getOrCreateV2DeviceUuid } from "@/lib/fscp/v2_device_identity";
 import { msgGetE2EState } from "@/lib/messaging_api";
 import {
   ACKNOWLEDGEMENT_REQUIRED,
+  AUTO_PASSPHRASE_HINT,
   DATA_LOSS_TEXT,
   EMAIL_REQUIRED,
   GENERIC_FAILURE,
-  PASSPHRASE_HINT,
-  PASSPHRASE_MISMATCH,
-  PASSPHRASE_REQUIRED,
   RECOVERY_CODE_REQUIRED,
   RECOVERY_PASSWORD_MISMATCH,
   RECOVERY_PASSWORD_REQUIRED,
@@ -72,9 +71,10 @@ function safeThrownMessage(thrown: unknown, secrets: readonly string[]): string 
  *
  * Replaces the staged `recovery-required` status: starts the v1 password reset, verifies the code,
  * sets the new password, logs in on the fresh session and hands the issued completion token to
- * {@link bootstrapAfterAccountRecovery}. The completion token, the code, both passwords and the
- * passphrase live in component state only: nothing is logged, persisted or built into an error
- * text, and every secret is dropped on success, close and step change.
+ * {@link bootstrapAfterAccountRecovery}. The completion token, the code and both passwords live in
+ * component state only: nothing is logged, persisted or built into an error text, and every secret
+ * is dropped on success, close and step change. The new account password becomes the backup
+ * passphrase of the new epoch (never rendered) and is sealed through the bootstrap call.
  */
 export function V2BootstrapRecoveryForm({
   ownerUserUuid,
@@ -89,8 +89,6 @@ export function V2BootstrapRecoveryForm({
   const codeId = useId();
   const newPasswordId = useId();
   const passwordConfirmationId = useId();
-  const passphraseId = useId();
-  const passphraseConfirmationId = useId();
   const twoFactorId = useId();
 
   const [step, setStep] = useState<Step>(initialStep);
@@ -101,8 +99,6 @@ export function V2BootstrapRecoveryForm({
   const [code, setCode] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [passwordConfirmation, setPasswordConfirmation] = useState("");
-  const [passphrase, setPassphrase] = useState("");
-  const [passphraseConfirmation, setPassphraseConfirmation] = useState("");
   const [acknowledged, setAcknowledged] = useState(false);
   const [twoFactorRequired, setTwoFactorRequired] = useState(false);
   const [twoFactorCode, setTwoFactorCode] = useState("");
@@ -117,8 +113,6 @@ export function V2BootstrapRecoveryForm({
     setCode("");
     setNewPassword("");
     setPasswordConfirmation("");
-    setPassphrase("");
-    setPassphraseConfirmation("");
     setTwoFactorRequired(false);
     setTwoFactorCode("");
     setDevCodeHint(null);
@@ -150,8 +144,6 @@ export function V2BootstrapRecoveryForm({
       setPasswordCompleted(false);
       setNewPassword("");
       setPasswordConfirmation("");
-      setPassphrase("");
-      setPassphraseConfirmation("");
       setAcknowledged(false);
       setTwoFactorRequired(false);
       setTwoFactorCode("");
@@ -186,14 +178,6 @@ export function V2BootstrapRecoveryForm({
       setError(RECOVERY_PASSWORD_MISMATCH);
       return;
     }
-    if (passphrase.trim().length === 0) {
-      setError(PASSPHRASE_REQUIRED);
-      return;
-    }
-    if (passphraseConfirmation !== passphrase) {
-      setError(PASSPHRASE_MISMATCH);
-      return;
-    }
     if (!acknowledged) {
       setError(ACKNOWLEDGEMENT_REQUIRED);
       return;
@@ -203,8 +187,6 @@ export function V2BootstrapRecoveryForm({
       code,
       newPassword,
       passwordConfirmation,
-      passphrase,
-      passphraseConfirmation,
       resetToken,
       completionToken,
       twoFactorCode,
@@ -257,17 +239,22 @@ export function V2BootstrapRecoveryForm({
         return;
       }
 
+      // The recovery sets a new account password: it becomes the client-only backup
+      // passphrase of the new epoch (option 1), so a later device can restore it.
       const result = await bootstrapAfterAccountRecovery({
         state: e2e.state,
         ownerUserUuid,
         deviceUuid: getOrCreateV2DeviceUuid(),
-        passphrase,
+        passphrase: newPassword,
         uxConfirmationId: crypto.randomUUID(),
         accountRecoverySessionId: sessionToken,
       });
 
       switch (result.status) {
         case "bootstrapped":
+          getV2Facade(ownerUserUuid)
+            .then((facade) => facade.persist())
+            .catch(() => undefined);
           clearSecrets();
           onCompleted();
           return;
@@ -395,40 +382,6 @@ export function V2BootstrapRecoveryForm({
           }}
         />
       </div>
-      <div className={styles.field}>
-        <label className={styles.label} htmlFor={passphraseId}>
-          Парольная фраза
-        </label>
-        <input
-          id={passphraseId}
-          type="password"
-          className={styles.input}
-          value={passphrase}
-          disabled={busy}
-          autoComplete="new-password"
-          onChange={(event) => {
-            setPassphrase(event.target.value);
-            if (error) setError(null);
-          }}
-        />
-      </div>
-      <div className={styles.field}>
-        <label className={styles.label} htmlFor={passphraseConfirmationId}>
-          Повторите парольную фразу
-        </label>
-        <input
-          id={passphraseConfirmationId}
-          type="password"
-          className={styles.input}
-          value={passphraseConfirmation}
-          disabled={busy}
-          autoComplete="new-password"
-          onChange={(event) => {
-            setPassphraseConfirmation(event.target.value);
-            if (error) setError(null);
-          }}
-        />
-      </div>
       {twoFactorRequired ? (
         <div className={styles.field}>
           <label className={styles.label} htmlFor={twoFactorId}>
@@ -450,7 +403,7 @@ export function V2BootstrapRecoveryForm({
           />
         </div>
       ) : null}
-      <p className={styles.hint}>{PASSPHRASE_HINT}</p>
+      <p className={styles.hint}>{AUTO_PASSPHRASE_HINT}</p>
       <div className={styles.consent}>
         <input
           id={acknowledgementId}

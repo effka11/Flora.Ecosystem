@@ -41,7 +41,12 @@ export type V2BootstrapGateAction =
   | "bootstrap-step-up"
   | "recovery-required"
   | "wait"
-  | "frozen";
+  | "frozen"
+  | "provisioning"
+  | "awaiting-device"
+  | "enroll-step-up"
+  | "provision-password"
+  | "provisioning-error";
 
 /**
  * Map the account state and the local v2 material onto the gate action.
@@ -115,6 +120,8 @@ export type V2BootstrapSubmitInput = {
   uxConfirmationId: string;
   /** Fresh account-recovery session for `locked`/`active_new_epoch`. */
   accountRecoverySessionId?: string;
+  /** Pre-acquired fresh step-up token for `active`; skips the password exchange when present. */
+  stepUpToken?: string;
   password?: string;
   twoFactorCode?: string;
 };
@@ -188,15 +195,25 @@ export async function submitV2Bootstrap(
       return fromBootstrapOutcome(outcome);
     }
     case "active": {
-      const password = input.password;
-      if (password === undefined || password.trim().length === 0) {
-        return invalidInput("Введите пароль.");
-      }
-      const stepUp = await (deps.requestStepUp ?? apiRequestStepUp)(password, input.twoFactorCode);
-      if (isStepUpTwoFactorChallenge(stepUp)) {
-        return stepUp.error === undefined
-          ? { status: "requiresTwoFactor" }
-          : { status: "requiresTwoFactor", error: stepUp.error };
+      const providedToken = input.stepUpToken?.trim() ?? "";
+      let stepUpToken: string;
+      if (providedToken.length > 0) {
+        stepUpToken = providedToken;
+      } else {
+        const password = input.password;
+        if (password === undefined || password.trim().length === 0) {
+          return invalidInput("Введите пароль.");
+        }
+        const stepUp = await (deps.requestStepUp ?? apiRequestStepUp)(
+          password,
+          input.twoFactorCode,
+        );
+        if (isStepUpTwoFactorChallenge(stepUp)) {
+          return stepUp.error === undefined
+            ? { status: "requiresTwoFactor" }
+            : { status: "requiresTwoFactor", error: stepUp.error };
+        }
+        stepUpToken = stepUp.stepUpToken;
       }
       const outcome = await (deps.bootstrap ?? bootstrapV2Epoch)({
         ownerUserUuid,
@@ -204,7 +221,7 @@ export async function submitV2Bootstrap(
         uxConfirmationId,
         deviceUuid,
         oneTimePreKeyIds,
-        stepUpToken: stepUp.stepUpToken,
+        stepUpToken,
       });
       return fromBootstrapOutcome(outcome);
     }

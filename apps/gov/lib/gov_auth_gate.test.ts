@@ -18,7 +18,13 @@ const OTP = "123456";
 const SAME_ADDRESS_ERROR = "Новый email совпадает с текущим.";
 
 function security(emailVerified: boolean): SecurityStatusDto {
-  return { twoFactorEnabled: false, emailVerified, phoneVerified: false };
+  return {
+    twoFactorEnabled: false,
+    emailVerified,
+    phoneVerified: false,
+    requireNewDeviceApproval: false,
+    requireChatProtectionFromUntrustedDevices: false,
+  };
 }
 
 type RecordedCall = { name: string; args: unknown[] };

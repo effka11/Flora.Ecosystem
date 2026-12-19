@@ -11,6 +11,8 @@
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
+use flora_auth_contracts::{DeviceApprovalPolicy, TrustedDeviceVerifier};
+
 use flora_messaging_contracts::{FSCP_V2_RETAINED_BUNDLE_REVISION_WINDOW_SECONDS, PreKeyStateV2};
 use flora_users_contracts::MessagesAccess;
 use fscp_core::v2::bundle::verify_active_device_bundle_v2;
@@ -60,6 +62,8 @@ pub struct FscpV2SendService {
     store: Arc<dyn FscpV2Store>,
     messages_access: Arc<dyn MessagesAccess>,
     franking: Arc<FrankingService>,
+    device_approval_policy: Option<Arc<dyn DeviceApprovalPolicy>>,
+    trusted_devices: Option<Arc<dyn TrustedDeviceVerifier>>,
 }
 
 impl FscpV2SendService {
@@ -72,6 +76,47 @@ impl FscpV2SendService {
             store,
             messages_access,
             franking,
+            device_approval_policy: None,
+            trusted_devices: None,
+        }
+    }
+
+    pub fn with_device_protection(
+        mut self,
+        policy: Option<Arc<dyn DeviceApprovalPolicy>>,
+        trusted_devices: Option<Arc<dyn TrustedDeviceVerifier>>,
+    ) -> Self {
+        self.device_approval_policy = policy;
+        self.trusted_devices = trusted_devices;
+        self
+    }
+
+    async fn require_chat_sender_trusted(
+        &self,
+        user_uuid: Uuid,
+        device_uuid: Uuid,
+    ) -> Result<(), FscpV2SendReject> {
+        let Some(policy) = &self.device_approval_policy else {
+            return Ok(());
+        };
+        let protected = policy
+            .requires_chat_protection(user_uuid)
+            .await
+            .map_err(FscpV2SendReject::Internal)?;
+        if !protected {
+            return Ok(());
+        }
+        let trusted = match &self.trusted_devices {
+            Some(verifier) => verifier
+                .is_trusted_device(user_uuid, device_uuid)
+                .await
+                .map_err(FscpV2SendReject::Internal)?,
+            None => false,
+        };
+        if trusted {
+            Ok(())
+        } else {
+            Err(FscpV2SendReject::UntrustedDeviceForbidden)
         }
     }
 
@@ -122,6 +167,8 @@ impl FscpV2SendService {
         if !sender_records.iter().any(FscpV2DeviceRecord::is_active) {
             return Err(malformed());
         }
+        self.require_chat_sender_trusted(sender_user_uuid, envelope.sender_device_uuid)
+            .await?;
 
         // §7.7b freshness (non-replay).
         let skew_ms = unix_millis(now).saturating_sub(envelope.created_at_unix_millis);

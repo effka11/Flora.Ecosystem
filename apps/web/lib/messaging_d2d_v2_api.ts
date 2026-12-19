@@ -21,7 +21,7 @@
  */
 
 import { throwApiRequestError } from "@flora/client-core/api";
-import type { FscpV2ApproveDeviceRequestDto } from "@flora/client-core/fscp/v2";
+import type { FscpV2ApproveDeviceRequestDto } from "@/lib/fscp/v2_facade";
 import { authorizedFetch } from "@/lib/authorized_fetch";
 import type { E2eV2Fetch, UserDeviceRefV2 } from "./messaging_e2e_v2_api";
 
@@ -71,6 +71,19 @@ export type V2RecoveryEnvelopePosted = Readonly<{
   recoveryRequestId: string;
   expiresAt: string;
 }>;
+
+/** Result of the recovery-envelope read: absent while waiting, the parsed record, or `404`. */
+export type V2RecoveryEnvelopeReadV2 =
+  | Readonly<{ found: false }>
+  | Readonly<{
+      found: true;
+      envelope: Record<string, unknown>;
+      sourceDeviceUuid: string;
+      recoveryRequestId: string;
+      createdAt: string;
+      expiresAt: string;
+      expiresAtUnixSeconds: number;
+    }>;
 
 const APPROVAL_RECORD_KEYS = [
   "approvingDeviceUuid",
@@ -361,6 +374,54 @@ export async function postV2ApproveDeviceV2(
     return throwApiRequestError(response);
   }
   return parseApproveResponseV2(await readJson(response), targetDeviceUuid);
+}
+
+/** Read the stored D2D recovery envelope of the addressed target device; `404` answers `found: false`. */
+export async function getV2RecoveryEnvelopeV2(
+  params: Readonly<{ keyEpochId: string; deviceUuid: string }>,
+  fetchImpl: E2eV2Fetch = authorizedFetch,
+): Promise<V2RecoveryEnvelopeReadV2> {
+  const path =
+    `/api/messaging/e2e/epochs/${encodeSegment(params.keyEpochId)}` +
+    `/devices/${encodeSegment(params.deviceUuid)}/recover-key`;
+  const response = await fetchImpl(path, { method: "GET" });
+  if (response.status === 404) {
+    return { found: false };
+  }
+  if (!response.ok) {
+    return throwApiRequestError(response);
+  }
+  const raw = await readJson(response);
+  if (!isRecord(raw)) {
+    throw new Error("FCS2 v2 D2D API: recovery envelope response must be a JSON object.");
+  }
+  const { envelope, sourceDeviceUuid, recoveryRequestId, createdAt, expiresAt } = raw;
+  if (
+    !isRecord(envelope) ||
+    typeof sourceDeviceUuid !== "string" ||
+    sourceDeviceUuid.trim().length === 0 ||
+    typeof recoveryRequestId !== "string" ||
+    recoveryRequestId.trim().length === 0 ||
+    typeof createdAt !== "string" ||
+    createdAt.trim().length === 0 ||
+    typeof expiresAt !== "string" ||
+    expiresAt.trim().length === 0
+  ) {
+    throw new Error("FCS2 v2 D2D API: recovery envelope response is malformed.");
+  }
+  const expiresAtMs = Date.parse(expiresAt);
+  if (!Number.isFinite(expiresAtMs)) {
+    throw new Error("FCS2 v2 D2D API: recovery envelope expiresAt is not a date.");
+  }
+  return {
+    found: true,
+    envelope,
+    sourceDeviceUuid,
+    recoveryRequestId,
+    createdAt,
+    expiresAt,
+    expiresAtUnixSeconds: Math.floor(expiresAtMs / 1000),
+  };
 }
 
 /** POST the signed D2D recovery envelope of one target device. */

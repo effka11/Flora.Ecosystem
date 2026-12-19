@@ -1129,6 +1129,12 @@ export type FscpWasmV2Handle = {
   persist(): Promise<void>;
   ensure_material(specJson: string): string;
   device_bundle(): string;
+  /** The §3.2 pending bundle of the stored device with its full one-time pre-key pool. */
+  pending_device_bundle(): string;
+  /** The §3.2 active bundle of the stored device with its full one-time pre-key pool. */
+  active_device_bundle(): string;
+  /** Open and atomically apply one verified §10.4 D2D recovery envelope. */
+  apply_d2d_envelope(requestJson: string): string;
   establish_outbound(
     bundleJson: string,
     recipientOneTimePreKeyId?: string | null,
@@ -1156,6 +1162,10 @@ export type FscpWasmV2Handle = {
   bootstrap_epoch(requestJson: string): Promise<string>;
   /** Drop a persisted bootstrap attempt without touching the local history. */
   bootstrap_discard(): Promise<void>;
+  /** Restore the account key backup with the account password. */
+  restore_key_backup(requestJson: string): Promise<string>;
+  /** Re-seal the server key backup under a new passphrase. */
+  rotate_key_backup_passphrase(requestJson: string): Promise<string>;
   /**
    * Plaintext this device persisted when it sent `messageUuid`, or `null` when it holds none.
    *
@@ -1168,6 +1178,8 @@ export type FscpWasmV2Handle = {
   own_plaintext_for_wire(wire: string): Promise<string | null>;
   /** Sign the §3.4 approval of a new device; answers the closed approve-device JSON. */
   approve_device(requestJson: string): string;
+  /** Sign one canonical per-request device proof; answers the closed proof JSON. */
+  sign_device_proof(method: string, path_and_query: string): string;
   /** Prepare the D2D target bundle and fingerprint; answers the closed target JSON. */
   prepare_d2d_target(requestJson: string): Promise<string>;
   /** Send a D2D recovery request; answers the `DeviceToDeviceRecoveryEnvelopeV2` JSON. */
@@ -1215,6 +1227,11 @@ export type FscpWasmGlue = {
     ed25519PublicKeyB: string,
     mlDsa65PublicKeyB: string,
   ): string;
+  /**
+   * Remove the durable `fscp.v2` envelope of the origin namespace. Used after a durable open for
+   * another account failed; present only in the `fscp,fcs2` artifact.
+   */
+  fscp_v2_store_clear(profileId: string): Promise<void>;
   /** Fresh replay/freshness store for the gated read. */
   fscp_replay_gate_new(): FscpWasmReplayGate;
   fscp_profile_load(paramsJson: string): Promise<string | null>;
@@ -2343,7 +2360,10 @@ function assertFscpWasmGlue(module: unknown): FscpWasmGlue {
       null,
     );
   }
-  if (typeof candidate.fscp_safety_number_v2 !== "function") {
+  if (
+    typeof candidate.fscp_safety_number_v2 !== "function" ||
+    typeof candidate.fscp_v2_store_clear !== "function"
+  ) {
     throw new FscpFacadeError(
       "flora-client-web: the FSCP artifact was built without the `fcs2` feature; " +
         "rebuild it with `--features fscp,fcs2`",

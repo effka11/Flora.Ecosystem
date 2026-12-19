@@ -6,6 +6,7 @@ import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import { fscpStatusNeedsPassword, useCurrentUser } from "@/app/_dashboard/current_user_context";
 import { profileDisplayName } from "@/app/_dashboard/user_display";
 import { useFloraPageTitleOverride } from "@/app/_shared/use_flora_document_title";
+import { FLORA_TITLE_SEPARATOR } from "@/lib/flora_document_title";
 import emptyHintStyles from "@/app/_shared/empty_page_hint.module.css";
 import { PostMoreMenuRect } from "@/app/_shared/post_more_menu_rect";
 import postMoreMenuStyles from "@/app/_shared/post_more_menu.module.css";
@@ -38,6 +39,7 @@ import {
 import { getV2Facade } from "@/lib/fscp/v2_facade";
 import { v2OwnIdentityFromDeviceBundle } from "@/lib/fscp/v2_safety_number_identity";
 import { sendV2DmWithRetry } from "@/lib/fscp/v2_send_flow";
+import { captureV2HistoryBackupPlaintext } from "@/lib/fscp/v2_history_backup";
 import { sendMediaDmV2, type V2MediaSource } from "@/lib/fscp/v2_media_message";
 import { fetchGroupRecipientRefs } from "@/lib/chat_fscp/group_recipient_refs";
 import { requestV2BootstrapGate } from "@/lib/chat_fscp/v2_bootstrap_trigger";
@@ -3449,6 +3451,7 @@ function MessagesChatInner() {
           {
             flowDeps: {
               sendWire: (wire) => msgSendMessageToUser(myUuid, selectedOtherUuid, wire),
+              captureHistory: captureV2HistoryBackupPlaintext,
             },
           },
         );
@@ -3564,7 +3567,10 @@ function MessagesChatInner() {
             plaintext: outgoingPayload,
             recipientUserUuid: selectedOtherUuid,
           },
-          { sendWire: (wire) => msgSendMessageToUser(myUuid, selectedOtherUuid, wire) },
+          {
+            sendWire: (wire) => msgSendMessageToUser(myUuid, selectedOtherUuid, wire),
+            captureHistory: captureV2HistoryBackupPlaintext,
+          },
         );
         if (v2.kind === "sent") {
           result = { kind: "sent", sent: v2.sent, wire: null };
@@ -4437,12 +4443,15 @@ function MessagesChatInner() {
               </header>
 
               {threadError ? <p className={styles.messagesError}>{threadError}</p> : null}
-              {openChatHeader.kind === "dm" && fscpStatus === "transient_error" ? (
+              {openChatHeader.kind === "dm" &&
+              fscpStatus === "transient_error" &&
+              !localE2eReady ? (
                 // Транзиент/сбой окружения — баннер, НЕ сырая строка ошибки ядра и НЕ модалка пароля
                 // (см. план fscp_restore_reliability, дефект 5): дашборд уже тихо повторяет резолв.
+                // Рабочие локальные ключи не сопровождаются баннером о метаданных.
                 <p className={styles.messagesError}>
                   {fscpFailure === "transient"
-                    ? "Проверяем ключи шифрования — временные проблемы с сетью, повторяем попытку автоматически."
+                    ? `Проверяем ключи шифрования${FLORA_TITLE_SEPARATOR}временные проблемы с сетью, повторяем попытку автоматически.`
                     : "Ключи шифрования временно недоступны из-за ошибки окружения на этом устройстве."}
                 </p>
               ) : (openChatHeader.kind === "dm" || openChatHeader.kind === "group") &&

@@ -520,6 +520,104 @@ pub async fn lock_account(pool: &PgPool, user_uuid: Uuid) -> Result<(), String> 
     Ok(())
 }
 
+/// Password reset completed: lock the account, revoke every v2 device and
+/// remember the resetting device as trusted until the next primary epoch.
+///
+/// All writes share one transaction under the same advisory lock scope as
+/// `create_epoch`, so a concurrent epoch rotation cannot leave a fresh epoch
+/// with revoked genesis material. The new-device approval setting lives in
+/// Auth's `user_accounts` and is deliberately untouched.
+pub async fn apply_password_reset(
+    pool: &PgPool,
+    user_uuid: Uuid,
+    reset_device_uuid: Option<Uuid>,
+) -> Result<(), String> {
+    let now = OffsetDateTime::now_utc();
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("fscp-v2:epochs:{user_uuid}"))
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let state: Option<String> = sqlx::query_scalar(
+        r#"
+        SELECT state
+        FROM flora_core.user_e2e_account_states
+        WHERE user_uuid = $1
+        FOR UPDATE
+        "#,
+    )
+    .bind(user_uuid)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    if state
+        .as_deref()
+        .is_some_and(should_set_locked_after_password_reset)
+    {
+        sqlx::query(
+            r#"
+            UPDATE flora_core.user_e2e_account_states
+            SET state = 'Locked', updated_at = $2
+            WHERE user_uuid = $1
+            "#,
+        )
+        .bind(user_uuid)
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    }
+
+    sqlx::query(
+        r#"
+        UPDATE flora_core.user_device_keys_v2
+        SET status = 'revoked', revoked_at = $2, updated_at = $2
+        WHERE user_uuid = $1 AND status <> 'revoked'
+        "#,
+    )
+    .bind(user_uuid)
+    .bind(now)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+
+    sqlx::query("DELETE FROM flora_core.user_device_approvals_v2 WHERE user_uuid = $1")
+        .bind(user_uuid)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if let Some(device_uuid) = reset_device_uuid {
+        sqlx::query(
+            r#"
+            INSERT INTO flora_core.user_trusted_reset_devices_v2
+                (user_uuid, device_uuid, trusted_at)
+            VALUES ($1, $2, $3)
+            ON CONFLICT (user_uuid) DO UPDATE SET
+                device_uuid = EXCLUDED.device_uuid,
+                trusted_at = EXCLUDED.trusted_at
+            "#,
+        )
+        .bind(user_uuid)
+        .bind(device_uuid)
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    } else {
+        sqlx::query("DELETE FROM flora_core.user_trusted_reset_devices_v2 WHERE user_uuid = $1")
+            .bind(user_uuid)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 /// Pure policy for password-reset / e2e lock transitions (unit-tested).
 pub fn should_set_locked_after_password_reset(state: &str) -> bool {
     matches!(state, "Active" | "ActiveNewEpoch")

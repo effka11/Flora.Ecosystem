@@ -21,6 +21,7 @@ import {
   normalizeOwnerNorm,
 } from "./fscp/legacy_sources";
 import { webFscpKeyStorage } from "./fscp/storage";
+import { clearV2BackupPassphrase } from "./fscp/v2_backup_passphrase";
 
 /** Remove the legacy flat keys of the pre-profile layout (migration leftovers). */
 export function clearFscpLegacyFlatKeys(): void {
@@ -47,6 +48,11 @@ export async function resetFscpLocalProfile(ownerUserUuid: string): Promise<void
     facadeError = error;
   }
   await webFscpKeyStorage.clearProfile(owner);
+  try {
+    await clearV2BackupPassphrase(owner);
+  } catch {
+    // Best-effort: the vault may be unavailable; the profile wipe still runs.
+  }
   clearFscpLegacyFlatKeys();
   if (facadeError !== null) throw facadeError;
 }

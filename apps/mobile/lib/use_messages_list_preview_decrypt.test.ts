@@ -1,6 +1,8 @@
 import type { MsgConversationDto } from "@flora/client-core/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { messagePreviewCache, messagePreviewKey } from "@/stores/message_preview_cache";
+import { messageThreadCache, messageThreadDecryptCache } from "@/stores/message_thread_cache";
+import { FSCP_OWN_OTHER_DEVICE_TEXT } from "@/lib/fscp/decrypt_text";
 import {
   decryptConversationPreview,
   type MessagesListPreviewDecryptState,
@@ -69,6 +71,7 @@ const alwaysSettled = {
 
 afterEach(() => {
   messagePreviewCache.clear();
+  messageThreadCache.clear();
 });
 
 describe("warmMessagesListPreviews", () => {
@@ -195,6 +198,15 @@ describe("warmMessagesListPreviews", () => {
 describe("decryptConversationPreview", () => {
   const V1_WIRE = "fscp1:AAECAwQFBgc";
   const V2_WIRE = "fscp2:AAECAwQFBgc";
+  const OWN_OTHER_DEVICE_WIRE = `fscp2:${Buffer.from(
+    JSON.stringify({
+      version: 2,
+      senderUserUuid: "viewer-1",
+      senderDeviceUuid: "web-device",
+      recipients: [{ userUuid: "peer-1", deviceUuid: "peer-device" }],
+    }),
+    "utf8",
+  ).toString("base64url")}`;
 
   function decryptState(
     overrides: Partial<MessagesListPreviewDecryptState> = {},
@@ -252,6 +264,102 @@ describe("decryptConversationPreview", () => {
     );
 
     expect(text).toBe("…");
+  });
+
+  it("returns the own-other-device placeholder for an unreadable own v2 row", async () => {
+    const text = await decryptConversationPreview(
+      conversation("c1", {
+        lastMessageEncryptedForMe: OWN_OTHER_DEVICE_WIRE,
+        lastMessageIsFromMe: true,
+      }),
+      decryptState({
+        currentDeviceUuid: "phone-device",
+        previewV2: async () => null,
+      }),
+    );
+
+    expect(text).toBe(FSCP_OWN_OTHER_DEVICE_TEXT);
+  });
+
+  it("keeps the generic placeholder when the own row names this device as a recipient", async () => {
+    const wireWithCurrentDevice = `fscp2:${Buffer.from(
+      JSON.stringify({
+        version: 2,
+        senderUserUuid: "viewer-1",
+        senderDeviceUuid: "web-device",
+        recipients: [{ userUuid: "viewer-1", deviceUuid: "phone-device" }],
+      }),
+      "utf8",
+    ).toString("base64url")}`;
+    const text = await decryptConversationPreview(
+      conversation("c1", {
+        lastMessageEncryptedForMe: wireWithCurrentDevice,
+        lastMessageIsFromMe: true,
+      }),
+      decryptState({
+        currentDeviceUuid: "phone-device",
+        previewV2: async () => null,
+      }),
+    );
+
+    expect(text).toBe("…");
+  });
+
+  it("keeps the generic placeholder for an incoming wire without a current device", async () => {
+    const text = await decryptConversationPreview(
+      conversation("c1", {
+        lastMessageEncryptedForMe: OWN_OTHER_DEVICE_WIRE,
+        lastMessageIsFromMe: true,
+      }),
+      decryptState({ currentDeviceUuid: null, previewV2: async () => null }),
+    );
+
+    expect(text).toBe("…");
+  });
+
+  it("uses the decrypted thread cache for an own message after a restart", async () => {
+    const m = {
+      messageUuid: "m-own",
+      text: "phone own message",
+      previewText: "phone own message",
+      imageBlocks: [],
+      isFromMe: true,
+      createdAt: "2026-12-18T10:00:00.000Z",
+      decryptState: "ok" as const,
+    };
+    messageThreadDecryptCache.setMessage(`m-own|${OWN_OTHER_DEVICE_WIRE.slice(0, 96)}`, m);
+
+    const text = await decryptConversationPreview(
+      conversation("c1", {
+        lastMessageEncryptedForMe: OWN_OTHER_DEVICE_WIRE,
+        lastMessageIsFromMe: true,
+      }),
+      decryptState({ currentDeviceUuid: "phone-device", previewV2: async () => null }),
+    );
+
+    expect(text).toBe("phone own message");
+  });
+
+  it("uses the cached own-other-device failure kind without reprobing the wire sender", async () => {
+    const m = {
+      messageUuid: "m-own",
+      text: "",
+      previewText: "",
+      imageBlocks: [],
+      isFromMe: true,
+      createdAt: "2026-12-18T10:00:00.000Z",
+      decryptState: "failed" as const,
+      decryptFailureKind: "own_other_device" as const,
+    };
+    const wire = `fscp2:${Buffer.from("{}", "utf8").toString("base64url")}`;
+    messageThreadDecryptCache.setMessage(`m-own|${wire.slice(0, 96)}`, m);
+
+    const text = await decryptConversationPreview(
+      conversation("c1", { lastMessageEncryptedForMe: wire, lastMessageIsFromMe: true }),
+      decryptState({ currentDeviceUuid: "phone-device", previewV2: async () => null }),
+    );
+
+    expect(text).toBe(FSCP_OWN_OTHER_DEVICE_TEXT);
   });
 
   it("keeps a v1 wire on the v1 preview and ignores the seam", async () => {

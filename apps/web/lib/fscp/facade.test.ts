@@ -438,6 +438,18 @@ function installV2Harness(options: FakeV2Options = {}): FakeV2 {
       throw new Error("device_bundle must not be called by the v1 branch");
     }
 
+    pending_device_bundle(): string {
+      throw new Error("pending_device_bundle must not be called by the v1 branch");
+    }
+
+    active_device_bundle(): string {
+      throw new Error("active_device_bundle must not be called by the v1 branch");
+    }
+
+    apply_d2d_envelope(): string {
+      throw new Error("apply_d2d_envelope must not be called by the v1 branch");
+    }
+
     async establish_outbound(): Promise<string> {
       return "{}";
     }
@@ -482,6 +494,14 @@ function installV2Harness(options: FakeV2Options = {}): FakeV2 {
       throw new Error("bootstrap_discard must not be called by the v1 branch");
     }
 
+    async restore_key_backup(_requestJson: string): Promise<string> {
+      throw new Error("restore_key_backup must not be called by the v1 branch");
+    }
+
+    async rotate_key_backup_passphrase(_requestJson: string): Promise<string> {
+      throw new Error("rotate_key_backup_passphrase must not be called by the v1 branch");
+    }
+
     async own_plaintext(messageUuid: string): Promise<string | null> {
       ownLookups.push(["uuid", messageUuid] as const);
       if (!options.own) throw new Error("own_plaintext must not be called by this test");
@@ -496,6 +516,10 @@ function installV2Harness(options: FakeV2Options = {}): FakeV2 {
 
     approve_device(): string {
       throw new Error("approve_device must not be called by the v1 branch");
+    }
+
+    sign_device_proof(): string {
+      throw new Error("sign_device_proof must not be called by the v1 branch");
     }
 
     async prepare_d2d_target(): Promise<string> {
@@ -527,6 +551,7 @@ function installV2Harness(options: FakeV2Options = {}): FakeV2 {
     fscp_profile_persist: unused,
     fscp_profile_clear: unused,
     fscp_profile_clear_all: unused,
+    fscp_v2_store_clear: unused,
     fscp_create_key_backup: unused,
     fscp_restore_key_backup: unused,
     fscp_bootstrap_key_backup_plaintext: unused,

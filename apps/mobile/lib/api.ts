@@ -3,6 +3,7 @@ import { floraClientIdentity } from "./client_version_header";
 import { createPollingSignalsProvider } from "@flora/client-core/signals";
 import { configureTelemetry, getTelemetry } from "@flora/client-core/telemetry";
 import Constants from "expo-constants";
+import { buildMobileDeviceProofHeader } from "./fscp/v2_device_proof";
 import { router } from "expo-router";
 import { mobileSessionStore, resolveApiBaseUrl } from "./session";
 import {
@@ -36,6 +37,7 @@ export function initFloraClient(): void {
       getTelemetry().capture({ type: "pascal_case_fallback", key });
       if (__DEV__) console.warn("[pascal-fallback]", key);
     },
+    deviceProofHeader: buildMobileDeviceProofHeader,
   });
 }
 

@@ -71,6 +71,8 @@ export type V2TextSendFlowDeps<T> = Readonly<{
   nowIso?: () => string;
   /** `messageUuid`/`messageKeyId` source of a rebuild; defaults to {@link floraNewUuid} (v7). */
   newUuid?: () => string;
+  /** Record the acked plaintext into the encrypted account history; best-effort. */
+  captureHistory?: (ownerUserUuid: string, wire: string, plaintext: unknown) => void;
 }>;
 
 /** Outcome of one send: uploaded, kept for a later retry, or refused. */
@@ -236,6 +238,17 @@ export function createV2TextSendFlow<T>(
           text: current.text,
           createdAt: current.clientCreatedAt,
         });
+        try {
+          deps.captureHistory?.(owner, outgoing, {
+            type: "blocks",
+            version: 1,
+            blocks: [{ kind: "text", body: current.text }],
+            clientCreatedAt: current.clientCreatedAt,
+            ...(current.replyTo !== undefined ? { replyTo: current.replyTo } : {}),
+          });
+        } catch {
+          // History capture must never turn a successful send into a failure.
+        }
         await report(messageUuid, "acked");
         return { kind: "sent", sent, messageUuid };
       }

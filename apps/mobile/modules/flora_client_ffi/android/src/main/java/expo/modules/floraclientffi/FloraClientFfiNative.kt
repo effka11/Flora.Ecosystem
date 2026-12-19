@@ -45,6 +45,16 @@ object FloraClientFfiNative {
     runCatching { wakeHandler?.invoke() }
   }
 
+  /** Seal one native v2 state document for `owner`; entered from the JNI shim on a worker thread. */
+  @Keep
+  fun onStateSeal(owner: ByteArray, plaintext: ByteArray): ByteArray? =
+    FloraClientStateStore.seal(owner, plaintext)
+
+  /** Unseal one native v2 state document for `owner`; `null` fails closed. */
+  @Keep
+  fun onStateUnseal(owner: ByteArray, sealed: ByteArray): ByteArray? =
+    FloraClientStateStore.unseal(owner, sealed)
+
   /** ABI revision of the library. */
   external fun flora_ffi_abi_version(): Int
 
@@ -68,4 +78,10 @@ object FloraClientFfiNative {
 
   /** Cancels an in-flight asynchronous command. */
   external fun flora_ffi_cancel(requestId: Long): Int
+
+  /**
+   * Configures the Rust core's host-sealed v2 state store: registers the AndroidKeyStore
+   * seal/unseal callbacks and the private directory. Returns `0` on success.
+   */
+  external fun configureStateStore(path: String): Int
 }

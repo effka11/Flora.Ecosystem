@@ -48,19 +48,21 @@ use flora_client_bridge_contracts::{
 };
 #[cfg(feature = "fcs2")]
 use flora_client_bridge_contracts::{
-    FscpV2ApplyD2dEnvelopeRequest, FscpV2BootstrapEpochRequest, FscpV2BootstrapOutcomeDto,
-    FscpV2D2dAppliedDto, FscpV2D2dEnvelopeBuiltDto, FscpV2D2dTargetPreparedDto,
-    FscpV2DeviceApprovalDto, FscpV2DeviceBundlesDto, FscpV2DeviceBundlesRequest,
+    FscpV2ApplyD2dEnvelopeRequest, FscpV2BackupOutcomeDto, FscpV2BootstrapEpochRequest,
+    FscpV2BootstrapEpochWithPasswordRequest, FscpV2BootstrapOutcomeDto, FscpV2D2dAppliedDto,
+    FscpV2D2dEnvelopeBuiltDto, FscpV2D2dTargetPreparedDto, FscpV2DeviceApprovalDto,
+    FscpV2DeviceBundlesDto, FscpV2DeviceBundlesRequest, FscpV2DeviceProofDto,
     FscpV2EstablishInboundRequest, FscpV2EstablishOutboundRequest, FscpV2MaterialEnsureRequest,
     FscpV2MaterialStateDto, FscpV2PrepareD2dTargetRequest, FscpV2ReceiveDmRequest,
-    FscpV2ReceivedDto, FscpV2SafetyNumberDto, FscpV2SafetyNumberRequest,
-    FscpV2SendD2dRecoveryRequest, FscpV2SendDmRequest, FscpV2SendRetryDto, FscpV2SendRetryRequest,
-    FscpV2SentDto, FscpV2SessionDto, FscpV2SignDeviceApprovalRequest,
+    FscpV2ReceivedDto, FscpV2RestoreKeyBackupRequest, FscpV2RotateKeyBackupPassphraseRequest,
+    FscpV2SafetyNumberDto, FscpV2SafetyNumberRequest, FscpV2SendD2dRecoveryRequest,
+    FscpV2SendDmRequest, FscpV2SendRetryDto, FscpV2SendRetryRequest, FscpV2SentDto,
+    FscpV2SessionDto, FscpV2SignDeviceApprovalRequest, FscpV2SignDeviceProofRequest,
 };
 use flora_client_native::{
     FscpClientEpoch, FscpEpochOutcome, FscpResolveOptions, FscpSyncOnLoginOptions,
-    FscpTransportFailure, FscpTransportOperation, FscpTransportResponse, HostTransport,
-    NativeE2eApi, NativeFscpFacade, NativeProfileSummary, normalize_owner,
+    FscpTransportFailure, FscpTransportOperation, FscpTransportResponse, HostRequestProof,
+    HostTransport, NativeE2eApi, NativeFscpFacade, NativeProfileSummary, normalize_owner,
 };
 
 use crate::abi::{FFI_ASYNC_INFLIGHT_LIMIT, FFI_FSCP_ERROR, FFI_TRANSPORT_TIMEOUT_MS, event_kind};
@@ -109,12 +111,24 @@ pub(crate) enum AsyncJob {
     /// `fscp.v2.signDeviceApproval` (`feature = "fcs2"`).
     #[cfg(feature = "fcs2")]
     V2SignDeviceApproval(FscpV2SignDeviceApprovalRequest),
+    /// `fscp.v2.signDeviceProof` (`feature = "fcs2"`).
+    #[cfg(feature = "fcs2")]
+    V2SignDeviceProof(FscpV2SignDeviceProofRequest),
     /// `fscp.v2.applyD2dEnvelope` (`feature = "fcs2"`).
     #[cfg(feature = "fcs2")]
     V2ApplyD2dEnvelope(FscpV2ApplyD2dEnvelopeRequest),
     /// `fscp.v2.bootstrapEpoch` (`feature = "fcs2"`).
     #[cfg(feature = "fcs2")]
     V2BootstrapEpoch(FscpV2BootstrapEpochRequest),
+    /// `fscp.v2.bootstrapEpochWithPassword` (`feature = "fcs2"`).
+    #[cfg(feature = "fcs2")]
+    V2BootstrapEpochWithPassword(FscpV2BootstrapEpochWithPasswordRequest),
+    /// `fscp.v2.restoreKeyBackup` (`feature = "fcs2"`).
+    #[cfg(feature = "fcs2")]
+    V2RestoreKeyBackup(FscpV2RestoreKeyBackupRequest),
+    /// `fscp.v2.rotateKeyBackupPassphrase` (`feature = "fcs2"`).
+    #[cfg(feature = "fcs2")]
+    V2RotateKeyBackupPassphrase(FscpV2RotateKeyBackupPassphraseRequest),
     /// `fscp.v2.prepareD2dTarget` (`feature = "fcs2"`).
     #[cfg(feature = "fcs2")]
     V2PrepareD2dTarget(FscpV2PrepareD2dTargetRequest),
@@ -295,12 +309,18 @@ pub(crate) enum JobOutcome {
     /// Both hybrid halves of one v2 device approval.
     #[cfg(feature = "fcs2")]
     V2DeviceApproval(FscpV2DeviceApprovalDto),
+    /// One signed per-request v2 device proof.
+    #[cfg(feature = "fcs2")]
+    V2DeviceProof(FscpV2DeviceProofDto),
     /// The redacted outcome of one v2 D2D envelope apply.
     #[cfg(feature = "fcs2")]
     V2D2dApplied(FscpV2D2dAppliedDto),
     /// The closed outcome of one v2 first-epoch bootstrap.
     #[cfg(feature = "fcs2")]
     V2BootstrapOutcome(FscpV2BootstrapOutcomeDto),
+    /// The redacted outcome of one v2 key-backup restore or passphrase rotation.
+    #[cfg(feature = "fcs2")]
+    V2BackupOutcome(FscpV2BackupOutcomeDto),
     /// The verified target ids and fingerprint of one v2 D2D prepare.
     #[cfg(feature = "fcs2")]
     V2D2dTargetPrepared(FscpV2D2dTargetPreparedDto),
@@ -326,19 +346,34 @@ fn run_job(request_id: u64, slot: &Mutex<Option<Facade>>, job: AsyncJob) -> JobO
     #[cfg(feature = "fcs2")]
     let job = match job {
         AsyncJob::V2MaterialEnsure(request) => {
-            return crate::fscp_v2_jobs::material_ensure(request_id, request);
+            let owner = request.owner_user_uuid.clone();
+            return crate::fscp_v2_jobs::persist_after(&owner, || {
+                crate::fscp_v2_jobs::material_ensure(request_id, request)
+            });
         }
         AsyncJob::V2EstablishOutbound(request) => {
-            return crate::fscp_v2_jobs::establish_outbound(request_id, request);
+            let owner = request.owner_user_uuid.clone();
+            return crate::fscp_v2_jobs::persist_after(&owner, || {
+                crate::fscp_v2_jobs::establish_outbound(request_id, request)
+            });
         }
         AsyncJob::V2EstablishInbound(request) => {
-            return crate::fscp_v2_jobs::establish_inbound(request_id, request);
+            let owner = request.owner_user_uuid.clone();
+            return crate::fscp_v2_jobs::persist_after(&owner, || {
+                crate::fscp_v2_jobs::establish_inbound(request_id, request)
+            });
         }
         AsyncJob::V2SendDm(request) => {
-            return crate::fscp_v2_jobs::send_dm(request_id, request);
+            let owner = request.owner_user_uuid.clone();
+            return crate::fscp_v2_jobs::persist_after(&owner, || {
+                crate::fscp_v2_jobs::send_dm(request_id, request)
+            });
         }
         AsyncJob::V2ReceiveDm(request) => {
-            return crate::fscp_v2_jobs::receive_dm(request_id, request);
+            let owner = request.owner_user_uuid.clone();
+            return crate::fscp_v2_jobs::persist_after(&owner, || {
+                crate::fscp_v2_jobs::receive_dm(request_id, request)
+            });
         }
         AsyncJob::V2ReceiveDmPreview(request) => {
             return crate::fscp_v2_jobs::receive_dm_preview(request_id, request);
@@ -350,16 +385,46 @@ fn run_job(request_id: u64, slot: &Mutex<Option<Facade>>, job: AsyncJob) -> JobO
             return crate::fscp_v2_jobs::safety_number(request_id, request);
         }
         AsyncJob::V2SendRetry(request) => {
-            return crate::fscp_v2_jobs::send_retry(request_id, request);
+            let owner = request.owner_user_uuid.clone();
+            return crate::fscp_v2_jobs::persist_after(&owner, || {
+                crate::fscp_v2_jobs::send_retry(request_id, request)
+            });
         }
         AsyncJob::V2SignDeviceApproval(request) => {
             return crate::fscp_v2_jobs::sign_device_approval(request_id, request);
         }
+        AsyncJob::V2SignDeviceProof(request) => {
+            return crate::fscp_v2_jobs::sign_device_proof(request_id, request);
+        }
         AsyncJob::V2ApplyD2dEnvelope(request) => {
-            return crate::fscp_v2_jobs::apply_d2d_envelope(request_id, request);
+            let owner = request.owner_user_uuid.clone();
+            return crate::fscp_v2_jobs::persist_after(&owner, || {
+                crate::fscp_v2_jobs::apply_d2d_envelope(request_id, request)
+            });
         }
         AsyncJob::V2BootstrapEpoch(request) => {
-            return crate::fscp_v2_jobs::bootstrap_epoch(request_id, request);
+            let owner = request.owner_user_uuid.clone();
+            return crate::fscp_v2_jobs::persist_after(&owner, || {
+                crate::fscp_v2_jobs::bootstrap_epoch(request_id, request)
+            });
+        }
+        AsyncJob::V2BootstrapEpochWithPassword(request) => {
+            let owner = request.owner_user_uuid.clone();
+            return crate::fscp_v2_jobs::persist_after(&owner, || {
+                crate::fscp_v2_jobs::bootstrap_epoch_with_password(request_id, request)
+            });
+        }
+        AsyncJob::V2RestoreKeyBackup(request) => {
+            let owner = request.owner_user_uuid.clone();
+            return crate::fscp_v2_jobs::persist_after(&owner, || {
+                crate::fscp_v2_jobs::restore_key_backup(request_id, request)
+            });
+        }
+        AsyncJob::V2RotateKeyBackupPassphrase(request) => {
+            let owner = request.owner_user_uuid.clone();
+            return crate::fscp_v2_jobs::persist_after(&owner, || {
+                crate::fscp_v2_jobs::rotate_key_backup_passphrase(request_id, request)
+            });
         }
         AsyncJob::V2PrepareD2dTarget(request) => {
             return crate::fscp_v2_jobs::prepare_d2d_target(request_id, request);
@@ -451,8 +516,12 @@ fn run_job(request_id: u64, slot: &Mutex<Option<Facade>>, job: AsyncJob) -> JobO
         | AsyncJob::V2SafetyNumber(_)
         | AsyncJob::V2SendRetry(_)
         | AsyncJob::V2SignDeviceApproval(_)
+        | AsyncJob::V2SignDeviceProof(_)
         | AsyncJob::V2ApplyD2dEnvelope(_)
         | AsyncJob::V2BootstrapEpoch(_)
+        | AsyncJob::V2BootstrapEpochWithPassword(_)
+        | AsyncJob::V2RestoreKeyBackup(_)
+        | AsyncJob::V2RotateKeyBackupPassphrase(_)
         | AsyncJob::V2PrepareD2dTarget(_)
         | AsyncJob::V2SendD2dRecovery(_) => {
             JobOutcome::Failed("an FCS-2 job reached the v1 facade".to_owned())
@@ -513,12 +582,20 @@ fn build_completion(request_id: u64, outcome: JobOutcome) -> Completion {
             event_completion(event_kind::FSCP_V2_DEVICE_APPROVAL, &event)
         }
         #[cfg(feature = "fcs2")]
+        JobOutcome::V2DeviceProof(event) => {
+            event_completion(event_kind::FSCP_V2_DEVICE_PROOF, &event)
+        }
+        #[cfg(feature = "fcs2")]
         JobOutcome::V2D2dApplied(event) => {
             event_completion(event_kind::FSCP_V2_D2D_APPLIED, &event)
         }
         #[cfg(feature = "fcs2")]
         JobOutcome::V2BootstrapOutcome(event) => {
             event_completion(event_kind::FSCP_V2_BOOTSTRAP_OUTCOME, &event)
+        }
+        #[cfg(feature = "fcs2")]
+        JobOutcome::V2BackupOutcome(event) => {
+            event_completion(event_kind::FSCP_V2_BACKUP_OUTCOME, &event)
         }
         #[cfg(feature = "fcs2")]
         JobOutcome::V2D2dTargetPrepared(event) => {
@@ -809,6 +886,7 @@ impl PendingTransports {
         operation: FscpTransportOperation,
         subject: Option<&str>,
         body: Option<&serde_json::Value>,
+        proof: Option<&HostRequestProof>,
     ) -> Result<FscpTransportResponse, FscpTransportFailure> {
         let request_id = CURRENT_REQUEST
             .with(Cell::get)
@@ -831,7 +909,10 @@ impl PendingTransports {
         };
         let request = BridgeTransportRequestDto {
             body,
+            device_proof: proof.map(|proof| proof.header_value.clone()),
+            method: proof.map(|proof| proof.method.clone()),
             operation: bridge_operation(operation),
+            path_and_query: proof.map(|proof| proof.path_and_query.clone()),
             subject,
             transport_id,
         };
@@ -925,7 +1006,17 @@ impl HostTransport for FfiTransport {
         subject: Option<&str>,
         body: Option<&serde_json::Value>,
     ) -> Result<FscpTransportResponse, FscpTransportFailure> {
-        self.pending.call(operation, subject, body)
+        self.pending.call(operation, subject, body, None)
+    }
+
+    async fn request_with_proof(
+        &self,
+        operation: FscpTransportOperation,
+        subject: Option<&str>,
+        body: Option<&serde_json::Value>,
+        proof: Option<&HostRequestProof>,
+    ) -> Result<FscpTransportResponse, FscpTransportFailure> {
+        self.pending.call(operation, subject, body, proof)
     }
 }
 

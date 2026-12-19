@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { DEVICE_PROOF_HEADER } from "@flora/client-core/api";
+
 import type { BridgeTransportRequestDto } from "../../modules/flora_client_ffi/src/bridge";
 import {
   handleV2FfiTransportRequest,
@@ -9,6 +11,14 @@ import {
 
 const mocks = vi.hoisted(() => ({
   setTransportHandler: vi.fn(),
+}));
+
+vi.mock("@/lib/mmkv", () => ({
+  mmkv: {
+    getString: () => undefined,
+    set: () => undefined,
+    delete: () => undefined,
+  },
 }));
 
 vi.mock("flora-client-ffi", () => ({
@@ -21,6 +31,9 @@ function request(overrides: Partial<BridgeTransportRequestDto> = {}): BridgeTran
     operation: "postEpochs",
     subject: null,
     body: "{\"epoch\":1}",
+    method: null,
+    pathAndQuery: null,
+    deviceProof: null,
     ...overrides,
   };
 }
@@ -99,6 +112,48 @@ describe("handleV2FfiTransportRequest", () => {
     });
   });
 
+  it("GETs keyBackup.get and POSTs keyBackup.put to the key-backup route", async () => {
+    const { fetchImpl, calls } = recordingFetch(
+      (path) =>
+        path === "/api/messaging/e2e/key-backup"
+          ? new Response("{\"keyBackup\":null}", { status: 200 })
+          : new Response(null, { status: 404 }),
+    );
+
+    await expect(
+      handleV2FfiTransportRequest(
+        request({ transportId: 51, operation: "keyBackup.get", body: null }),
+        fetchImpl,
+      ),
+    ).resolves.toEqual({
+      transportId: 51,
+      outcome: "ok",
+      status: 200,
+      body: "{\"keyBackup\":null}",
+    });
+    await expect(
+      handleV2FfiTransportRequest(
+        request({ transportId: 52, operation: "keyBackup.put", body: "{\"keyBackup\":{}}" }),
+        fetchImpl,
+      ),
+    ).resolves.toEqual({
+      transportId: 52,
+      outcome: "ok",
+      status: 200,
+      body: "{\"keyBackup\":null}",
+    });
+
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toEqual({
+      path: "/api/messaging/e2e/key-backup",
+      init: { method: "GET" },
+    });
+    expect(calls[1]?.path).toBe("/api/messaging/e2e/key-backup");
+    expect(calls[1]?.init?.method).toBe("POST");
+    expect(new Headers(calls[1]?.init?.headers).get("Content-Type")).toBe("application/json");
+    expect(calls[1]?.init?.body).toBe("{\"keyBackup\":{}}");
+  });
+
   it("answers protocol for an unknown operation without touching the network", async () => {
     const { fetchImpl, calls } = recordingFetch(() => new Response("", { status: 200 }));
 
@@ -114,6 +169,50 @@ describe("handleV2FfiTransportRequest", () => {
       body: null,
     });
     expect(calls).toEqual([]);
+  });
+
+  it("sends the exact signed method and pathAndQuery and attaches the proof header", async () => {
+    const { fetchImpl, calls } = recordingFetch(
+      () => new Response("{\"keyBackup\":null}", { status: 200 }),
+    );
+
+    await handleV2FfiTransportRequest(
+      request({
+        transportId: 61,
+        operation: "keyBackup.get",
+        body: null,
+        method: "GET",
+        pathAndQuery: "/api/messaging/e2e/key-backup?deviceUuid=device-core",
+        deviceProof: "{\"deviceUuid\":\"device-core\"}",
+      }),
+      fetchImpl,
+      "ignored-device",
+    );
+    await handleV2FfiTransportRequest(
+      request({
+        transportId: 62,
+        operation: "keyBackup.put",
+        body: "{\"keyBackup\":{}}",
+        method: "POST",
+        pathAndQuery: "/api/messaging/e2e/key-backup?deviceUuid=device-core",
+        deviceProof: "{\"deviceUuid\":\"device-core\"}",
+      }),
+      fetchImpl,
+    );
+
+    expect(calls).toHaveLength(2);
+    expect(calls[0]?.path).toBe("/api/messaging/e2e/key-backup?deviceUuid=device-core");
+    expect(calls[0]?.init?.method).toBe("GET");
+    expect(new Headers(calls[0]?.init?.headers).get(DEVICE_PROOF_HEADER)).toBe(
+      "{\"deviceUuid\":\"device-core\"}",
+    );
+    expect(calls[1]?.path).toBe("/api/messaging/e2e/key-backup?deviceUuid=device-core");
+    expect(calls[1]?.init?.method).toBe("POST");
+    expect(new Headers(calls[1]?.init?.headers).get("Content-Type")).toBe("application/json");
+    expect(new Headers(calls[1]?.init?.headers).get(DEVICE_PROOF_HEADER)).toBe(
+      "{\"deviceUuid\":\"device-core\"}",
+    );
+    expect(calls[1]?.init?.body).toBe("{\"keyBackup\":{}}");
   });
 });
 

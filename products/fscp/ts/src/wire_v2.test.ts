@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { isFscpV2WirePayload, readV2WireSenderFacts } from "./wire_v2.js";
+import {
+  isFscpV2WirePayload,
+  readV2WireRecipientDevices,
+  readV2WireSenderFacts,
+} from "./wire_v2.js";
 
 const V2_WIRE = "fscp2:AAECAwQFBgc";
 
@@ -186,5 +190,66 @@ describe("readV2WireSenderFacts", () => {
     const nonString = 42 as unknown as string;
     expect(() => readV2WireSenderFacts(nonString)).not.toThrow();
     expect(readV2WireSenderFacts(nonString)).toBeNull();
+  });
+});
+
+describe("readV2WireRecipientDevices", () => {
+  const OTHER_USER_UUID = "33333333-3333-4333-8333-333333333333";
+  const OTHER_DEVICE_UUID = "44444444-4444-4444-8444-444444444444";
+  const RECIPIENTS = [
+    { userUuid: OTHER_USER_UUID, deviceUuid: OTHER_DEVICE_UUID },
+    { userUuid: SENDER_USER_UUID, deviceUuid: SENDER_DEVICE_UUID },
+  ];
+
+  it("reads the recipients device pairs from an unpadded and a padded body", () => {
+    const envelope = { ...ENVELOPE, recipients: RECIPIENTS };
+    expect(readV2WireRecipientDevices(wireOf(envelope))).toEqual(RECIPIENTS);
+    expect(readV2WireRecipientDevices(paddedWireOf(envelope))).toEqual(RECIPIENTS);
+  });
+
+  it("trims surrounding wire and id whitespace", () => {
+    const wire = wireOf({
+      ...ENVELOPE,
+      recipients: [
+        { userUuid: `  ${OTHER_USER_UUID}\t`, deviceUuid: `\n${OTHER_DEVICE_UUID}  ` },
+      ],
+    });
+    expect(readV2WireRecipientDevices(`  ${wire} \r\n`)).toEqual([
+      { userUuid: OTHER_USER_UUID, deviceUuid: OTHER_DEVICE_UUID },
+    ]);
+  });
+
+  it("accepts an empty recipients array", () => {
+    expect(readV2WireRecipientDevices(wireOf({ ...ENVELOPE, recipients: [] }))).toEqual([]);
+  });
+
+  it("returns null without a usable recipients array entry", () => {
+    expect(readV2WireRecipientDevices(V2_WIRE)).toBeNull();
+    expect(readV2WireRecipientDevices(wireOf({ ...ENVELOPE }))).toBeNull();
+    expect(readV2WireRecipientDevices(wireOf({ ...ENVELOPE, recipients: null }))).toBeNull();
+    expect(readV2WireRecipientDevices(wireOf({ ...ENVELOPE, recipients: "none" }))).toBeNull();
+    expect(
+      readV2WireRecipientDevices(wireOf({ ...ENVELOPE, recipients: [{ userUuid: OTHER_USER_UUID }] })),
+    ).toBeNull();
+    expect(
+      readV2WireRecipientDevices(
+        wireOf({ ...ENVELOPE, recipients: [{ userUuid: " ", deviceUuid: OTHER_DEVICE_UUID }] }),
+      ),
+    ).toBeNull();
+    expect(
+      readV2WireRecipientDevices(
+        wireOf({ ...ENVELOPE, recipients: [RECIPIENTS[0], "bad"] }),
+      ),
+    ).toBeNull();
+  });
+
+  it("returns null for non-v2 wires and never throws", () => {
+    const malformed = ["", "fscp1:AAECAwQFBgc", "fscp2:", "fscp2:!!not-base64!!", wireOf([])];
+    for (const wire of malformed) {
+      expect(() => readV2WireRecipientDevices(wire)).not.toThrow();
+      expect(readV2WireRecipientDevices(wire)).toBeNull();
+    }
+    expect(readV2WireRecipientDevices(null)).toBeNull();
+    expect(readV2WireRecipientDevices(undefined)).toBeNull();
   });
 });

@@ -67,6 +67,7 @@ impl VerificationChallengePort for ChallengePortAdapter {
                     ValidateStatus::Expired => ChallengeValidateStatus::Expired,
                     ValidateStatus::CodeMismatch => ChallengeValidateStatus::CodeMismatch,
                 },
+                kind: r.kind,
                 target: r.target,
                 subject_user_uuid: r.subject_user_uuid,
             })

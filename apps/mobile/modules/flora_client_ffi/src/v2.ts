@@ -22,7 +22,10 @@ import {
   type FloraClientFfiCommandTicket,
   type FloraClientFfiFrame,
   type FscpV2ApplyD2dEnvelopeRequest,
+  type FscpV2BackupOutcomeCode,
+  type FscpV2BackupOutcomeDto,
   type FscpV2BootstrapEpochRequest,
+  type FscpV2BootstrapEpochWithPasswordRequest,
   type FscpV2BootstrapOutcomeCode,
   type FscpV2BootstrapOutcomeDto,
   type FscpV2D2dAppliedDto,
@@ -31,6 +34,7 @@ import {
   type FscpV2DeviceApprovalDto,
   type FscpV2DeviceBundlesDto,
   type FscpV2DeviceBundlesRequest,
+  type FscpV2DeviceProofDto,
   type FscpV2EstablishInboundRequest,
   type FscpV2EstablishOutboundRequest,
   type FscpV2MaterialEnsureRequest,
@@ -40,6 +44,8 @@ import {
   type FscpV2ReceiveIdentityVerdict,
   type FscpV2ReceiveOutcome,
   type FscpV2ReceivedDto,
+  type FscpV2RestoreKeyBackupRequest,
+  type FscpV2RotateKeyBackupPassphraseRequest,
   type FscpV2SafetyIdentityDto,
   type FscpV2SafetyNumberDto,
   type FscpV2SafetyNumberRequest,
@@ -51,6 +57,7 @@ import {
   type FscpV2SentDto,
   type FscpV2SessionDto,
   type FscpV2SignDeviceApprovalRequest,
+  type FscpV2SignDeviceProofRequest,
 } from "./bridge";
 
 /** Default wait for one v2 result event; matches the core transport wait (`ffi_abi.md` §2.1). */
@@ -105,8 +112,16 @@ export type FscpV2Commands = {
   safetyNumber(request: FscpV2SafetyNumberRequest): Promise<FscpV2SafetyNumberDto>;
   sendRetry(request: FscpV2SendRetryRequest): Promise<FscpV2SendRetryDto>;
   signDeviceApproval(request: FscpV2SignDeviceApprovalRequest): Promise<FscpV2DeviceApprovalDto>;
+  signDeviceProof(request: FscpV2SignDeviceProofRequest): Promise<FscpV2DeviceProofDto>;
   applyD2dEnvelope(request: FscpV2ApplyD2dEnvelopeRequest): Promise<FscpV2D2dAppliedDto>;
   bootstrapEpoch(request: FscpV2BootstrapEpochRequest): Promise<FscpV2BootstrapOutcomeDto>;
+  bootstrapEpochWithPassword(
+    request: FscpV2BootstrapEpochWithPasswordRequest,
+  ): Promise<FscpV2BootstrapOutcomeDto>;
+  restoreKeyBackup(request: FscpV2RestoreKeyBackupRequest): Promise<FscpV2BackupOutcomeDto>;
+  rotateKeyBackupPassphrase(
+    request: FscpV2RotateKeyBackupPassphraseRequest,
+  ): Promise<FscpV2BackupOutcomeDto>;
   prepareD2dTarget(request: FscpV2PrepareD2dTargetRequest): Promise<FscpV2D2dTargetPreparedDto>;
   sendD2dRecovery(request: FscpV2SendD2dRecoveryRequest): Promise<FscpV2D2dEnvelopeBuiltDto>;
   cancel(requestId: number): void;
@@ -128,6 +143,8 @@ const V2_EVENT_KINDS: readonly FfiEventKind[] = [
   EVENT_KIND.fscpV2BootstrapOutcome,
   EVENT_KIND.fscpV2D2dTargetPrepared,
   EVENT_KIND.fscpV2D2dEnvelopeBuilt,
+  EVENT_KIND.fscpV2BackupOutcome,
+  EVENT_KIND.fscpV2DeviceProof,
   EVENT_KIND.commandCompleted,
 ];
 
@@ -324,6 +341,20 @@ function isDeviceApproval(
   );
 }
 
+function isDeviceProof(payload: unknown, requestId: number): payload is FscpV2DeviceProofDto {
+  if (!isRecord(payload)) {
+    return false;
+  }
+  return (
+    payload.requestId === requestId &&
+    isNonBlankString(payload.deviceUuid) &&
+    isNonBlankString(payload.nonceBase64Url) &&
+    isNonBlankString(payload.ed25519SignatureBase64Url) &&
+    isNonBlankString(payload.mlDsa65SignatureBase64Url) &&
+    isNonNegativeSafeInteger(payload.timestampUnixSeconds)
+  );
+}
+
 function isD2dApplied(payload: unknown, requestId: number): payload is FscpV2D2dAppliedDto {
   if (!isRecord(payload)) {
     return false;
@@ -412,6 +443,75 @@ function isD2dEnvelopeBuilt(
   );
 }
 
+const BACKUP_OUTCOME_CODES: readonly FscpV2BackupOutcomeCode[] = [
+  "unreadable",
+  "revisionBelowWatermark",
+  "revisionBelowPin",
+  "epochMismatch",
+  "revisionConflict",
+  "malformed",
+  "deviceMaterial",
+  "unknown",
+];
+
+function isBackupOutcomeCode(value: unknown): value is FscpV2BackupOutcomeCode {
+  return (
+    typeof value === "string" &&
+    (BACKUP_OUTCOME_CODES as readonly string[]).includes(value)
+  );
+}
+
+function isNonNegativeSafeInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+/**
+ * Closed outcome invariant: `restored` carries only `epochsApplied`, `rotated` carries only
+ * `backupRevision`, `missing` carries neither and `rejected` carries a refusal code.
+ */
+function isBackupOutcome(
+  payload: unknown,
+  requestId: number,
+): payload is FscpV2BackupOutcomeDto {
+  if (!isRecord(payload)) {
+    return false;
+  }
+  if (
+    payload.requestId !== requestId ||
+    !isNonBlankString(payload.ownerUserUuid)
+  ) {
+    return false;
+  }
+  switch (payload.status) {
+    case "restored":
+      return (
+        isNonNegativeSafeInteger(payload.epochsApplied) &&
+        payload.backupRevision === null &&
+        payload.code === null
+      );
+    case "rotated":
+      return (
+        payload.epochsApplied === null &&
+        isNonNegativeSafeInteger(payload.backupRevision) &&
+        payload.code === null
+      );
+    case "missing":
+      return (
+        payload.epochsApplied === null &&
+        payload.backupRevision === null &&
+        payload.code === null
+      );
+    case "rejected":
+      return (
+        payload.epochsApplied === null &&
+        payload.backupRevision === null &&
+        isBackupOutcomeCode(payload.code)
+      );
+    default:
+      return false;
+  }
+}
+
 function isResultPayload(kind: number, payload: unknown, requestId: number): boolean {
   switch (kind) {
     case EVENT_KIND.fscpV2MaterialState:
@@ -430,6 +530,8 @@ function isResultPayload(kind: number, payload: unknown, requestId: number): boo
       return isSendRetry(payload, requestId);
     case EVENT_KIND.fscpV2DeviceApproval:
       return isDeviceApproval(payload, requestId);
+    case EVENT_KIND.fscpV2DeviceProof:
+      return isDeviceProof(payload, requestId);
     case EVENT_KIND.fscpV2ReceivedPreview:
       return isReceived(payload, requestId);
     case EVENT_KIND.fscpV2D2dApplied:
@@ -440,6 +542,8 @@ function isResultPayload(kind: number, payload: unknown, requestId: number): boo
       return isD2dTargetPrepared(payload, requestId);
     case EVENT_KIND.fscpV2D2dEnvelopeBuilt:
       return isD2dEnvelopeBuilt(payload, requestId);
+    case EVENT_KIND.fscpV2BackupOutcome:
+      return isBackupOutcome(payload, requestId);
     default:
       return false;
   }
@@ -467,7 +571,7 @@ function toFfiStatus(code: number | null): FfiStatus | null {
 /**
  * Bind the correlated layer to a bridge.
  *
- * Subscribes once to the thirteen v2 result kinds plus `command.completed`; every method returns a
+ * Subscribes once to the fourteen v2 result kinds plus `command.completed`; every method returns a
  * promise settled by the event carrying its `requestId`. Options are validated here, so a bad
  * `timeoutMs` fails before any native subscription exists.
  */
@@ -625,7 +729,7 @@ export function createFscpV2Commands(
     }
     if (
       frame.kind >= EVENT_KIND.fscpV2MaterialState &&
-      frame.kind <= EVENT_KIND.fscpV2D2dEnvelopeBuilt
+      frame.kind <= EVENT_KIND.fscpV2DeviceProof
     ) {
       handleResultEvent(frame);
     }
@@ -722,10 +826,26 @@ export function createFscpV2Commands(
       run(COMMAND_KIND.fscpV2SendRetry, request, EVENT_KIND.fscpV2SendRetry),
     signDeviceApproval: (request) =>
       run(COMMAND_KIND.fscpV2SignDeviceApproval, request, EVENT_KIND.fscpV2DeviceApproval),
+    signDeviceProof: (request) =>
+      run(COMMAND_KIND.fscpV2SignDeviceProof, request, EVENT_KIND.fscpV2DeviceProof),
     applyD2dEnvelope: (request) =>
       run(COMMAND_KIND.fscpV2ApplyD2dEnvelope, request, EVENT_KIND.fscpV2D2dApplied),
     bootstrapEpoch: (request) =>
       run(COMMAND_KIND.fscpV2BootstrapEpoch, request, EVENT_KIND.fscpV2BootstrapOutcome),
+    bootstrapEpochWithPassword: (request) =>
+      run(
+        COMMAND_KIND.fscpV2BootstrapEpochWithPassword,
+        request,
+        EVENT_KIND.fscpV2BootstrapOutcome,
+      ),
+    restoreKeyBackup: (request) =>
+      run(COMMAND_KIND.fscpV2RestoreKeyBackup, request, EVENT_KIND.fscpV2BackupOutcome),
+    rotateKeyBackupPassphrase: (request) =>
+      run(
+        COMMAND_KIND.fscpV2RotateKeyBackupPassphrase,
+        request,
+        EVENT_KIND.fscpV2BackupOutcome,
+      ),
     prepareD2dTarget: (request) =>
       run(
         COMMAND_KIND.fscpV2PrepareD2dTarget,

@@ -59,14 +59,21 @@ use flora_client_fscp::v2::{
 };
 // The outcome/action vocabulary is defined by the v2 kernel; the facade names those kernel types
 // directly, as `fscp_facade` already does for the v1/v2 wire helpers.
+use flora_client_fscp::v2_backup::{
+    BackupSealParamsV2, BackupWatermarkV2, FscpV2BackupApi, FscpV2BackupError,
+    FscpV2BackupRejectReasonV2, FscpV2BackupRestoreV2, FscpV2BackupSnapshotV2,
+    FscpV2BackupWriteOutcomeV2, FscpV2KeyBackupResealOutcomeV2, FscpV2KeyBackupResealV2,
+    FscpV2KeyBackupRestoreOutcomeV2, reseal_key_backup_v2, restore_key_backup_v2,
+};
 use flora_client_fscp::v2_bootstrap::FscpV2BootstrapError;
 use flora_client_fscp::v2_d2d::{
-    FscpV2D2dDevicesApi, FscpV2D2dError, FscpV2D2dTargetLookupV2, FscpV2DeviceBundleV2,
+    D2dEpochMaterialV2, D2dRecoveryError, D2dTargetExpectationV2, FscpV2D2dDevicesApi,
+    FscpV2D2dError, FscpV2D2dTargetLookupV2, FscpV2DeviceBundleV2, open_d2d_recovery_for_device_v2,
     prepare_d2d_target_v2,
 };
 use flora_client_fscp::v2_material::{
-    FscpV2DeviceMaterialError, FscpV2DeviceMaterialSpecV2, FscpV2DeviceMaterialV2,
-    FscpV2MaterialSessionError,
+    DEVICE_REQUEST_PROOF_NONCE_BYTES, FscpV2DeviceMaterialError, FscpV2DeviceMaterialSpecV2,
+    FscpV2DeviceMaterialV2, FscpV2MaterialSessionError,
 };
 use fscp_client::v2::{
     BackupAccountIdentityKeysV2, D2dBuildInputV2, D2dEpochInputV2, D2dSealParamsV2, D2dTargetV2,
@@ -77,6 +84,10 @@ use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use super::WebSecureRandom;
+use super::fscp_transport::{
+    FscpTransportOperation, FscpTransportReply, FscpTransportRequest, JsTransport,
+    parse_transport_reply,
+};
 use super::fscp_v2_persist::FSCP_V2_OWN_PLAINTEXT_WIRE_PREFIX_CHARS;
 use super::fscp_v2_store::{WebFscpV2Store, WebFscpV2StoreError, WebV2OwnPlaintext};
 
@@ -123,6 +134,9 @@ pub enum WebFscpV2FacadeError {
     /// A D2D target resolution or envelope build was refused.
     #[error("web FCS-2 facade: D2D failed: {0}")]
     D2d(String),
+    /// A password-based key-backup restore or passphrase rotation failed.
+    #[error("web FCS-2 facade: backup failed: {0}")]
+    Backup(String),
 }
 
 /// Stable numeric category of [`WebFscpV2FacadeError`] thrown across the wasm boundary.
@@ -158,6 +172,8 @@ pub enum WebFscpV2FacadeErrorCode {
     Approve = 12,
     /// [`WebFscpV2FacadeError::D2d`].
     D2d = 13,
+    /// [`WebFscpV2FacadeError::Backup`].
+    Backup = 14,
 }
 
 impl WebFscpV2FacadeError {
@@ -178,6 +194,7 @@ impl WebFscpV2FacadeError {
             Self::SenderIdentityRebind(_) => WebFscpV2FacadeErrorCode::SenderIdentityRebind,
             Self::Approve(_) => WebFscpV2FacadeErrorCode::Approve,
             Self::D2d(_) => WebFscpV2FacadeErrorCode::D2d,
+            Self::Backup(_) => WebFscpV2FacadeErrorCode::Backup,
         }
     }
 }
@@ -1017,6 +1034,38 @@ fn parse_stored_device_status(
     }
 }
 
+/// Per-request proof of possession of the active device signing keys.
+///
+/// The proof binds the HTTP method, exact path and query, timestamp and a fresh nonce; the
+/// server verifies both hybrid signature halves against the stored active bundle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebV2DeviceRequestProof {
+    /// Device that signed the proof.
+    pub device_uuid: Uuid,
+    /// UTC Unix timestamp in seconds.
+    pub timestamp_unix_seconds: i64,
+    /// Base64url (no padding) of the 16-byte nonce.
+    pub nonce_base64_url: String,
+    /// Ed25519 half (base64url).
+    pub ed25519_signature_base64_url: String,
+    /// ML-DSA-65 half (base64url).
+    pub ml_dsa65_signature_base64_url: String,
+}
+
+impl WebV2DeviceRequestProof {
+    /// Serialize to the closed camelCase object.
+    #[must_use]
+    pub fn to_json(&self) -> Value {
+        json!({
+            "deviceUuid": self.device_uuid.to_string(),
+            "timestampUnixSeconds": self.timestamp_unix_seconds,
+            "nonceBase64Url": self.nonce_base64_url,
+            "ed25519SignatureBase64Url": self.ed25519_signature_base64_url,
+            "mlDsa65SignatureBase64Url": self.ml_dsa65_signature_base64_url,
+        })
+    }
+}
+
 /// Closed request to build and sign a §3.4 device approve v2 record.
 #[derive(Clone)]
 pub struct WebV2ApproveDeviceRequest {
@@ -1206,6 +1255,83 @@ impl WebV2D2dSendRequest {
     }
 }
 
+/// Closed input of [`WebFscpV2Store::apply_d2d_envelope`].
+#[derive(Debug, Clone)]
+pub struct WebV2ApplyD2dRequest {
+    /// Recovery request this envelope answers.
+    pub recovery_request_id: Uuid,
+    /// Active source device that sealed the envelope.
+    pub source_device_uuid: Uuid,
+    /// Server expiry of the stored envelope as Unix seconds.
+    pub expires_at_unix_seconds: i64,
+    /// Current time as Unix seconds for the fail-closed local TTL check.
+    pub now_unix_seconds: i64,
+    /// The stored `DeviceToDeviceRecoveryEnvelopeV2` object.
+    pub envelope: Value,
+    /// The verified public active bundle of the source device.
+    pub source_bundle: Value,
+}
+
+const APPLY_D2D_REQUEST_KEYS: &[&str] = &[
+    "recoveryRequestId",
+    "sourceDeviceUuid",
+    "expiresAtUnixSeconds",
+    "nowUnixSeconds",
+    "envelope",
+    "sourceBundle",
+];
+
+impl WebV2ApplyD2dRequest {
+    /// Parse the closed camelCase object.
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpV2FacadeError::Malformed`] for an unknown/missing key, a non-UUID id, a non-
+    /// integer timestamp or a non-object envelope/source bundle.
+    pub fn from_json(value: &Value) -> Result<Self, WebFscpV2FacadeError> {
+        let object = as_object(value, "apply_d2d_request")?;
+        reject_unknown(object, APPLY_D2D_REQUEST_KEYS, "apply_d2d_request")?;
+        let envelope = object
+            .get("envelope")
+            .filter(|value| value.is_object())
+            .cloned()
+            .ok_or(WebFscpV2FacadeError::Malformed("envelope"))?;
+        let source_bundle = object
+            .get("sourceBundle")
+            .filter(|value| value.is_object())
+            .cloned()
+            .ok_or(WebFscpV2FacadeError::Malformed("sourceBundle"))?;
+        Ok(Self {
+            recovery_request_id: required_uuid(object, "recoveryRequestId")?,
+            source_device_uuid: required_uuid(object, "sourceDeviceUuid")?,
+            expires_at_unix_seconds: required_i64(object, "expiresAtUnixSeconds")?,
+            now_unix_seconds: required_i64(object, "nowUnixSeconds")?,
+            envelope,
+            source_bundle,
+        })
+    }
+}
+
+/// Result of one applied D2D recovery envelope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WebV2D2dApplied {
+    /// Recovery request the applied envelope carried.
+    pub recovery_request_id: Uuid,
+    /// Number of epochs whose material was applied.
+    pub epochs_applied: usize,
+}
+
+impl WebV2D2dApplied {
+    /// Serialize to the closed camelCase object.
+    #[must_use]
+    pub fn to_json(&self) -> Value {
+        json!({
+            "recoveryRequestId": self.recovery_request_id.to_string(),
+            "epochsApplied": self.epochs_applied,
+        })
+    }
+}
+
 /// Closed target fingerprint shown to the user before any D2D build.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebV2D2dTargetFingerprint {
@@ -1280,6 +1406,10 @@ impl FscpV2D2dDevicesApi for WebV2D2dDevicesApi {
             };
         ready(Ok(result))
     }
+}
+
+fn d2d_recovery_error(error: D2dRecoveryError) -> WebFscpV2FacadeError {
+    WebFscpV2FacadeError::D2d(error.to_string())
 }
 
 fn map_d2d_error(error: FscpV2D2dError<WebFscpV2StoreError>) -> WebFscpV2FacadeError {
@@ -1477,6 +1607,397 @@ fn map_outbound_error(error: FscpV2OutboundError<WebFscpV2StoreError>) -> WebFsc
 }
 
 // ---------------------------------------------------------------------------
+// Password-based key backup: transport adapter, restore and passphrase rotation
+// ---------------------------------------------------------------------------
+
+/// [`FscpV2BackupApi`] over one [`JsTransport`].
+///
+/// GET parses `{ keyBackup, watermark }`; a `404` means the account has no v2
+/// backup yet (restore reports `Missing`). PUT maps the frozen HTTP statuses
+/// onto the retry/refusal vocabulary the kernel expects.
+pub struct WebV2BackupApi<T> {
+    transport: T,
+}
+
+impl<T> WebV2BackupApi<T> {
+    /// Wrap one host transport.
+    #[must_use]
+    pub fn new(transport: T) -> Self {
+        Self { transport }
+    }
+}
+
+impl<T: JsTransport> WebV2BackupApi<T> {
+    async fn exchange(
+        &self,
+        operation: FscpTransportOperation,
+        payload: Option<&Value>,
+    ) -> Result<Value, TransportError> {
+        let request = FscpTransportRequest {
+            operation,
+            owner_user_uuid: None,
+            payload,
+        };
+        let raw = self.transport.send(request.to_json()).await;
+        match parse_transport_reply(&raw) {
+            Some(FscpTransportReply::Ok(body)) => Ok(body),
+            Some(FscpTransportReply::Failure(error)) => Err(error),
+            None => Err(TransportError::Protocol),
+        }
+    }
+}
+
+fn parse_backup_snapshot(body: &Value) -> Result<FscpV2BackupSnapshotV2, TransportError> {
+    let object = body.as_object().ok_or(TransportError::Protocol)?;
+    let record = object
+        .get("keyBackup")
+        .filter(|value| value.is_object())
+        .cloned()
+        .ok_or(TransportError::Protocol)?;
+    let watermark = object
+        .get("watermark")
+        .and_then(Value::as_object)
+        .ok_or(TransportError::Protocol)?;
+    let primary_key_epoch_id = watermark
+        .get("primaryKeyEpochId")
+        .and_then(Value::as_str)
+        .and_then(|raw| Uuid::parse_str(raw).ok())
+        .ok_or(TransportError::Protocol)?;
+    let last_backup_revision = watermark
+        .get("lastBackupRevision")
+        .and_then(Value::as_u64)
+        .ok_or(TransportError::Protocol)?;
+    let last_recovery_revision = watermark
+        .get("lastRecoveryRevision")
+        .and_then(Value::as_u64)
+        .ok_or(TransportError::Protocol)?;
+    Ok(FscpV2BackupSnapshotV2 {
+        record,
+        watermark: BackupWatermarkV2 {
+            primary_key_epoch_id,
+            last_backup_revision,
+            last_recovery_revision,
+        },
+    })
+}
+
+fn parse_put_watermark(key_backup: &Value) -> Result<BackupWatermarkV2, TransportError> {
+    let primary_key_epoch_id = key_backup
+        .get("primaryKeyEpochId")
+        .and_then(Value::as_str)
+        .and_then(|raw| Uuid::parse_str(raw).ok())
+        .ok_or(TransportError::Protocol)?;
+    let last_backup_revision = key_backup
+        .get("backupRevision")
+        .and_then(Value::as_u64)
+        .ok_or(TransportError::Protocol)?;
+    Ok(BackupWatermarkV2 {
+        primary_key_epoch_id,
+        last_backup_revision,
+        last_recovery_revision: 0,
+    })
+}
+
+impl<T: JsTransport> FscpV2BackupApi for WebV2BackupApi<T> {
+    fn get_key_backup(
+        &self,
+    ) -> impl Future<Output = Result<Option<FscpV2BackupSnapshotV2>, TransportError>> {
+        async move {
+            match self
+                .exchange(FscpTransportOperation::KeyBackupGet, None)
+                .await
+            {
+                Ok(body) => parse_backup_snapshot(&body).map(Some),
+                Err(TransportError::Status { status: 404 }) => Ok(None),
+                Err(error) => Err(error),
+            }
+        }
+    }
+
+    fn put_key_backup(
+        &self,
+        key_backup: &Value,
+        epoch_set_manifest: &Value,
+    ) -> impl Future<Output = Result<FscpV2BackupWriteOutcomeV2, TransportError>> {
+        let payload = json!({
+            "keyBackup": key_backup,
+            "epochSetManifest": epoch_set_manifest,
+        });
+        async move {
+            match self
+                .exchange(FscpTransportOperation::KeyBackupPut, Some(&payload))
+                .await
+            {
+                Ok(_) => Ok(FscpV2BackupWriteOutcomeV2::Accepted(
+                    FscpV2BackupSnapshotV2 {
+                        record: key_backup.clone(),
+                        watermark: parse_put_watermark(key_backup)?,
+                    },
+                )),
+                Err(TransportError::Status { status: 409 }) => {
+                    Ok(FscpV2BackupWriteOutcomeV2::RevisionConflict { stored_revision: 0 })
+                }
+                Err(TransportError::Status { status: 413 }) => Ok(
+                    FscpV2BackupWriteOutcomeV2::Rejected(FscpV2BackupRejectReasonV2::TooLarge),
+                ),
+                Err(TransportError::Status { status: 400 }) => Ok(
+                    FscpV2BackupWriteOutcomeV2::Rejected(FscpV2BackupRejectReasonV2::KdfNotAllowed),
+                ),
+                Err(error) => Err(error),
+            }
+        }
+    }
+
+    fn get_recovery_backup(
+        &self,
+    ) -> impl Future<Output = Result<Option<FscpV2BackupSnapshotV2>, TransportError>> {
+        async { Err(TransportError::Protocol) }
+    }
+
+    fn put_recovery_backup(
+        &self,
+        _recovery_backup: &Value,
+    ) -> impl Future<Output = Result<FscpV2BackupWriteOutcomeV2, TransportError>> {
+        async { Err(TransportError::Protocol) }
+    }
+
+    fn put_unlock_complete(
+        &self,
+        _request: &Value,
+    ) -> impl Future<Output = Result<Value, TransportError>> {
+        async { Err(TransportError::Protocol) }
+    }
+}
+
+/// Closed input of the password-based backup restore.
+#[derive(Clone)]
+pub struct WebV2RestoreBackupRequest {
+    /// Account password that opens the backup record.
+    pub password: String,
+    /// Current primary epoch reported by the device registry.
+    pub primary_key_epoch_id: Uuid,
+}
+
+const RESTORE_BACKUP_REQUEST_KEYS: &[&str] = &["password", "primaryKeyEpochId"];
+
+impl WebV2RestoreBackupRequest {
+    /// Parse the closed camelCase object.
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpV2FacadeError::Malformed`] for an unknown/missing key or a
+    /// malformed epoch id, and a non-empty password is required.
+    pub fn from_json(value: &Value) -> Result<Self, WebFscpV2FacadeError> {
+        let object = as_object(value, "restore_backup_request")?;
+        reject_unknown(
+            object,
+            RESTORE_BACKUP_REQUEST_KEYS,
+            "restore_backup_request",
+        )?;
+        let password = required_string(object, "password")?;
+        if password.trim().is_empty() {
+            return Err(WebFscpV2FacadeError::Malformed("password"));
+        }
+        Ok(Self {
+            password,
+            primary_key_epoch_id: required_uuid(object, "primaryKeyEpochId")?,
+        })
+    }
+}
+
+impl core::fmt::Debug for WebV2RestoreBackupRequest {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("WebV2RestoreBackupRequest")
+            .field("password", &"<redacted>")
+            .field("primary_key_epoch_id", &self.primary_key_epoch_id)
+            .finish()
+    }
+}
+
+/// Closed input of the backup passphrase rotation.
+#[derive(Clone)]
+pub struct WebV2RotateBackupRequest {
+    /// Current passphrase opening the stored record.
+    pub old_password: String,
+    /// New passphrase sealing the record.
+    pub new_password: String,
+    /// `updatedAt` of the new outer record.
+    pub updated_at: String,
+}
+
+const ROTATE_BACKUP_REQUEST_KEYS: &[&str] = &["oldPassword", "newPassword", "updatedAt"];
+
+impl WebV2RotateBackupRequest {
+    /// Parse the closed camelCase object.
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpV2FacadeError::Malformed`] for an unknown/missing key or a
+    /// blank passphrase.
+    pub fn from_json(value: &Value) -> Result<Self, WebFscpV2FacadeError> {
+        let object = as_object(value, "rotate_backup_request")?;
+        reject_unknown(object, ROTATE_BACKUP_REQUEST_KEYS, "rotate_backup_request")?;
+        let old_password = required_string(object, "oldPassword")?;
+        let new_password = required_string(object, "newPassword")?;
+        if old_password.trim().is_empty() || new_password.trim().is_empty() {
+            return Err(WebFscpV2FacadeError::Malformed("passphrase"));
+        }
+        Ok(Self {
+            old_password,
+            new_password,
+            updated_at: required_string(object, "updatedAt")?,
+        })
+    }
+}
+
+impl core::fmt::Debug for WebV2RotateBackupRequest {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("WebV2RotateBackupRequest")
+            .field("old_password", &"<redacted>")
+            .field("new_password", &"<redacted>")
+            .field("updated_at", &self.updated_at)
+            .finish()
+    }
+}
+
+fn map_backup_error(error: FscpV2BackupError<WebFscpV2StoreError>) -> WebFscpV2FacadeError {
+    match error {
+        FscpV2BackupError::Vault(error) => WebFscpV2FacadeError::Store(error),
+        FscpV2BackupError::Malformed(field) => WebFscpV2FacadeError::Malformed(field),
+        other => WebFscpV2FacadeError::Backup(other.to_string()),
+    }
+}
+
+/// Restore the account key backup with the account password and apply every
+/// recovered epoch and directed session to `store`.
+///
+/// The store must already hold v2 device material for `primary_key_epoch_id`
+/// (the new device's own keys); its account identity is replaced by the
+/// restored one for that epoch. On success the caller persists the store and
+/// publishes the active device bundle.
+///
+/// # Errors
+///
+/// [`WebFscpV2FacadeError`] for a missing/unreadable/mismatched backup, a
+/// missing or foreign device material, or a store failure.
+pub async fn restore_key_backup_with_api<A>(
+    store: &WebFscpV2Store,
+    api: &A,
+    request: &WebV2RestoreBackupRequest,
+) -> Result<usize, WebFscpV2FacadeError>
+where
+    A: FscpV2BackupApi,
+{
+    let owner = store.owner_norm().to_owned();
+    let user_uuid =
+        Uuid::parse_str(&owner).map_err(|_| WebFscpV2FacadeError::Malformed("owner"))?;
+    let material = store
+        .device_material()?
+        .ok_or(WebFscpV2FacadeError::MissingDeviceMaterial)?;
+    if material.key_epoch_id() != request.primary_key_epoch_id {
+        return Err(WebFscpV2FacadeError::Backup(
+            "device material epoch does not match the primary epoch".to_owned(),
+        ));
+    }
+    let mut vault = store;
+    let outcome = restore_key_backup_v2(
+        api,
+        &mut vault,
+        &FscpV2BackupRestoreV2 {
+            owner_user_uuid: &owner,
+            user_uuid,
+            passphrase: &request.password,
+            current_primary_key_epoch_id: request.primary_key_epoch_id,
+        },
+    )
+    .await
+    .map_err(map_backup_error)?;
+    match outcome {
+        FscpV2KeyBackupRestoreOutcomeV2::Restored { opened, .. } => {
+            let epochs = D2dEpochMaterialV2::from_backup_plaintext_v2(opened.plaintext())
+                .map_err(|error| WebFscpV2FacadeError::Backup(error.to_string()))?;
+            let epochs_applied = epochs.len();
+            store.apply_recovered_epochs(&owner, &epochs)?;
+            Ok(epochs_applied)
+        }
+        FscpV2KeyBackupRestoreOutcomeV2::Missing => {
+            Err(WebFscpV2FacadeError::Backup("missing".to_owned()))
+        }
+        FscpV2KeyBackupRestoreOutcomeV2::RevisionBelowWatermark { watermark, found } => {
+            Err(WebFscpV2FacadeError::Backup(format!(
+                "backup revision {found} is below the watermark {watermark}"
+            )))
+        }
+        FscpV2KeyBackupRestoreOutcomeV2::RevisionBelowPin {
+            field,
+            pinned,
+            found,
+        } => Err(WebFscpV2FacadeError::Backup(format!(
+            "{field} {found} is below the sealed pin {pinned}"
+        ))),
+        FscpV2KeyBackupRestoreOutcomeV2::EpochMismatch => {
+            Err(WebFscpV2FacadeError::Backup("epoch mismatch".to_owned()))
+        }
+        FscpV2KeyBackupRestoreOutcomeV2::Unreadable(error) => {
+            Err(WebFscpV2FacadeError::Backup(format!("unreadable: {error}")))
+        }
+        _ => Err(WebFscpV2FacadeError::Backup(
+            "unknown restore outcome".to_owned(),
+        )),
+    }
+}
+
+/// Re-seal the server key backup under a new passphrase.
+///
+/// Returns `Ok(None)` when there is no backup record, `Ok(Some(revision))`
+/// after a successful write and an error otherwise.
+///
+/// # Errors
+///
+/// [`WebFscpV2FacadeError`] for transport/store/seal failures or an unreadable
+/// record under `old_password`.
+pub async fn rotate_key_backup_passphrase_with_api<A>(
+    store: &WebFscpV2Store,
+    api: &A,
+    request: &WebV2RotateBackupRequest,
+) -> Result<Option<u64>, WebFscpV2FacadeError>
+where
+    A: FscpV2BackupApi,
+{
+    let owner = store.owner_norm().to_owned();
+    let user_uuid =
+        Uuid::parse_str(&owner).map_err(|_| WebFscpV2FacadeError::Malformed("owner"))?;
+    let mut rng = WebSecureRandom;
+    let seal = BackupSealParamsV2::generate_backup(&mut rng)?;
+    let mut vault = store;
+    let outcome = reseal_key_backup_v2(
+        api,
+        &mut vault,
+        &FscpV2KeyBackupResealV2 {
+            owner_user_uuid: &owner,
+            user_uuid,
+            old_passphrase: &request.old_password,
+            new_passphrase: &request.new_password,
+            seal: &seal,
+            updated_at: &request.updated_at,
+            max_attempts: None,
+        },
+    )
+    .await
+    .map_err(map_backup_error)?;
+    match outcome {
+        FscpV2KeyBackupResealOutcomeV2::Resealed { backup_revision } => Ok(Some(backup_revision)),
+        FscpV2KeyBackupResealOutcomeV2::Missing => Ok(None),
+        FscpV2KeyBackupResealOutcomeV2::Unreadable(error) => {
+            Err(WebFscpV2FacadeError::Backup(format!("unreadable: {error}")))
+        }
+        _ => Err(WebFscpV2FacadeError::Backup(
+            "unknown reseal outcome".to_owned(),
+        )),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Store orchestration
 // ---------------------------------------------------------------------------
 
@@ -1536,6 +2057,108 @@ impl WebFscpV2Store {
             key_epoch_id: material.key_epoch_id(),
             device_key_id: material.device_key_id(),
             has_material: true,
+        })
+    }
+
+    /// Sign one canonical per-request device proof for `(method, pathAndQuery)`.
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpV2FacadeError::MissingDeviceMaterial`] when the store holds no material,
+    /// [`WebFscpV2FacadeError::Material`] when entropy or signing fails, and
+    /// [`WebFscpV2FacadeError::Malformed`] for fields outside the preimage contract.
+    pub fn sign_device_request_proof(
+        &self,
+        method: &str,
+        path_and_query: &str,
+        timestamp_unix_seconds: i64,
+    ) -> Result<WebV2DeviceRequestProof, WebFscpV2FacadeError> {
+        let material = self
+            .device_material()?
+            .ok_or(WebFscpV2FacadeError::MissingDeviceMaterial)?;
+        let mut nonce = [0u8; DEVICE_REQUEST_PROOF_NONCE_BYTES];
+        let mut rng = WebSecureRandom;
+        rng.fill_bytes(&mut nonce)
+            .map_err(|_| WebFscpV2FacadeError::Material(FscpV2DeviceMaterialError::RandomSource))?;
+        let halves = material
+            .sign_device_request_proof(method, path_and_query, timestamp_unix_seconds, &nonce)
+            .map_err(|error| {
+                WebFscpV2FacadeError::Material(FscpV2DeviceMaterialError::Signing(error))
+            })?;
+        Ok(WebV2DeviceRequestProof {
+            device_uuid: material.device_uuid(),
+            timestamp_unix_seconds,
+            nonce_base64_url: encode_base64url_v2(&nonce),
+            ed25519_signature_base64_url: halves.ed25519_base64_url,
+            ml_dsa65_signature_base64_url: halves.ml_dsa65_base64_url,
+        })
+    }
+
+    /// The §3.2 pending bundle of the stored device, signed over its full one-time pre-key pool.
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpV2FacadeError::MissingDeviceMaterial`] when the store holds no material, and
+    /// [`WebFscpV2FacadeError::Material`] wrapping the kernel's bundle assembly failure.
+    pub fn pending_device_bundle(&self) -> Result<Value, WebFscpV2FacadeError> {
+        let material = self
+            .device_material()?
+            .ok_or(WebFscpV2FacadeError::MissingDeviceMaterial)?;
+        Ok(material.pending_device_bundle()?)
+    }
+
+    /// The §3.2 active bundle of the stored device, with its full one-time pre-key pool.
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpV2FacadeError::MissingDeviceMaterial`] when the store holds no material, and
+    /// [`WebFscpV2FacadeError::Material`] wrapping the kernel's bundle assembly failure.
+    pub fn active_device_bundle(&self) -> Result<Value, WebFscpV2FacadeError> {
+        let material = self
+            .device_material()?
+            .ok_or(WebFscpV2FacadeError::MissingDeviceMaterial)?;
+        Ok(material.active_device_bundle()?)
+    }
+
+    /// Open and atomically apply one verified §10.4 D2D recovery envelope.
+    ///
+    /// The kernel verifies the source bundle, TTL and envelope against the stored material
+    /// before the store applies every recovered epoch and session in one borrow.
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpV2FacadeError::MissingDeviceMaterial`] when the store holds no material, and
+    /// [`WebFscpV2FacadeError::D2d`] for a refused TTL, source signature, envelope or store apply.
+    pub fn apply_d2d_envelope(
+        &self,
+        request: &WebV2ApplyD2dRequest,
+    ) -> Result<WebV2D2dApplied, WebFscpV2FacadeError> {
+        let material = self
+            .device_material()?
+            .ok_or(WebFscpV2FacadeError::MissingDeviceMaterial)?;
+        let expectation = D2dTargetExpectationV2 {
+            user_uuid: material.user_uuid(),
+            device_uuid: material.device_uuid(),
+            device_key_id: material.device_key_id(),
+            recovery_request_id: request.recovery_request_id,
+            source_device_uuid: request.source_device_uuid,
+            expires_at_unix_seconds: request.expires_at_unix_seconds,
+            now_unix_seconds: request.now_unix_seconds,
+        };
+        let opened = open_d2d_recovery_for_device_v2(
+            &request.envelope,
+            &expectation,
+            &request.source_bundle,
+            material.as_ref(),
+        )
+        .map_err(d2d_recovery_error)?;
+        let recovery_request_id = opened.recovery_request_id();
+        let epochs_applied = opened.epochs().len();
+        let epochs = opened.into_epochs();
+        self.apply_recovered_epochs(self.owner_norm(), &epochs)?;
+        Ok(WebV2D2dApplied {
+            recovery_request_id,
+            epochs_applied,
         })
     }
 
@@ -2430,9 +3053,11 @@ mod wasm {
     use wasm_bindgen::prelude::wasm_bindgen;
 
     use super::{
-        Value, WebFscpV2FacadeError, WebFscpV2Store, WebV2ApproveDeviceRequest,
-        WebV2D2dSendRequest, WebV2D2dTargetRequest, WebV2InboundRequest, WebV2MaterialSpec,
-        WebV2ReceiveRequest, WebV2SendAttemptOutcome, WebV2SendRequest,
+        Value, WebFscpV2FacadeError, WebFscpV2Store, WebV2ApplyD2dRequest,
+        WebV2ApproveDeviceRequest, WebV2BackupApi, WebV2D2dSendRequest, WebV2D2dTargetRequest,
+        WebV2InboundRequest, WebV2MaterialSpec, WebV2ReceiveRequest, WebV2RestoreBackupRequest,
+        WebV2RotateBackupRequest, WebV2SendAttemptOutcome, WebV2SendRequest,
+        restore_key_backup_with_api, rotate_key_backup_passphrase_with_api,
     };
     #[cfg(feature = "bindings")]
     use crate::web::WebSecureRandom;
@@ -2442,7 +3067,7 @@ mod wasm {
     use crate::web::fscp_v2_epoch::{
         WebV2BootstrapRequestV2, WebV2EpochApi, bootstrap_epoch_with, discard_pending_bootstrap,
     };
-    use crate::web::fscp_v2_persist::FSCP_V2_OWN_PLAINTEXT_WIRE_PREFIX_CHARS;
+    use crate::web::fscp_v2_persist::{FSCP_V2_OWN_PLAINTEXT_WIRE_PREFIX_CHARS, clear_v2_store};
     #[cfg(feature = "bindings")]
     use flora_client::TransportError;
     #[cfg(feature = "bindings")]
@@ -2463,6 +3088,22 @@ mod wasm {
 
     fn to_js_json(value: &Value) -> Result<String, WebFscpV2FacadeError> {
         serde_json::to_string(value).map_err(|_| WebFscpV2FacadeError::Malformed("response_json"))
+    }
+
+    /// Remove the sealed `fscp.v2` envelope of `profileId` from the origin namespace.
+    ///
+    /// Used after the durable `open` for another owner failed: the namespace holds one envelope,
+    /// cryptographically bound to its owner, so a foreign document is dropped before the current
+    /// account opens an empty store (the v1 profile store resets on account switch the same way).
+    ///
+    /// # Errors
+    ///
+    /// Throws the `Store` code when IndexedDB is unavailable or the removal fails.
+    #[wasm_bindgen]
+    pub async fn fscp_v2_store_clear(profile_id: &str) -> Result<(), JsValue> {
+        clear_v2_store(profile_id)
+            .await
+            .map_err(|error| js_error(&WebFscpV2FacadeError::Store(error)))
     }
 
     /// One owner-bound FCS-2 session handle for the browser artifact.
@@ -2557,6 +3198,68 @@ mod wasm {
                 .device_bundle()
                 .map_err(|error| js_error(&error))?;
             to_js_json(&bundle).map_err(|error| js_error(&error))
+        }
+
+        /// Return the §3.2 pending bundle with its full one-time pre-key pool as JSON.
+        ///
+        /// # Errors
+        ///
+        /// Throws the `Material`/`MissingDeviceMaterial` code.
+        pub fn pending_device_bundle(&self) -> Result<String, JsValue> {
+            let bundle = self
+                .inner
+                .pending_device_bundle()
+                .map_err(|error| js_error(&error))?;
+            to_js_json(&bundle).map_err(|error| js_error(&error))
+        }
+
+        /// Return the §3.2 active bundle with its full one-time pre-key pool as JSON.
+        ///
+        /// # Errors
+        ///
+        /// Throws the `Material`/`MissingDeviceMaterial` code.
+        pub fn active_device_bundle(&self) -> Result<String, JsValue> {
+            let bundle = self
+                .inner
+                .active_device_bundle()
+                .map_err(|error| js_error(&error))?;
+            to_js_json(&bundle).map_err(|error| js_error(&error))
+        }
+
+        /// Open and atomically apply one §10.4 D2D recovery envelope.
+        ///
+        /// # Errors
+        ///
+        /// Throws the `D2d`/`Malformed`/`MissingDeviceMaterial`/`Store` code.
+        pub fn apply_d2d_envelope(&self, request_json: &str) -> Result<String, JsValue> {
+            let request = parse_request(request_json, WebV2ApplyD2dRequest::from_json)
+                .map_err(|error| js_error(&error))?;
+            let applied = self
+                .inner
+                .apply_d2d_envelope(&request)
+                .map_err(|error| js_error(&error))?;
+            to_js_json(&applied.to_json()).map_err(|error| js_error(&error))
+        }
+
+        /// Sign one canonical per-request device proof for the stored active device material.
+        ///
+        /// Returns `{ deviceUuid, timestampUnixSeconds, nonceBase64Url,
+        /// ed25519SignatureBase64Url, mlDsa65SignatureBase64Url }` as JSON.
+        ///
+        /// # Errors
+        ///
+        /// Throws the `MissingDeviceMaterial`/`Material`/`Malformed` code.
+        pub fn sign_device_proof(
+            &self,
+            method: &str,
+            path_and_query: &str,
+        ) -> Result<String, JsValue> {
+            let timestamp = (js_sys::Date::now() / 1000.0).floor() as i64;
+            let proof = self
+                .inner
+                .sign_device_request_proof(method, path_and_query, timestamp)
+                .map_err(|error| js_error(&error))?;
+            to_js_json(&proof.to_json()).map_err(|error| js_error(&error))
         }
 
         /// Build and sign one §3.4 device approve v2 record; returns its six-field JSON body.
@@ -2820,6 +3523,73 @@ mod wasm {
                 .await
                 .map_err(|error| js_error(&error))
         }
+
+        /// Restore the account key backup with the account password and apply
+        /// every recovered epoch/session to the sealed store.
+        ///
+        /// `request_json` is `{ password, primaryKeyEpochId }`; the result is
+        /// `{ primaryKeyEpochId, epochsApplied }`. The host transport must be
+        /// configured first; the caller persists the store afterwards.
+        ///
+        /// # Errors
+        ///
+        /// Throws `Malformed` for a bad request, `Backup` for a missing,
+        /// unreadable or mismatched backup, `MissingDeviceMaterial` when the
+        /// store has no material for the primary epoch, and `Store` for a
+        /// store failure.
+        #[cfg(feature = "bindings")]
+        pub async fn restore_key_backup(&self, request_json: &str) -> Result<String, JsValue> {
+            let request = parse_request(request_json, WebV2RestoreBackupRequest::from_json)
+                .map_err(|error| js_error(&error))?;
+            let callback = configured_transport().ok_or_else(|| {
+                js_error(&WebFscpV2FacadeError::Backup(
+                    "transport unavailable".to_owned(),
+                ))
+            })?;
+            let api = WebV2BackupApi::new(WasmJsTransport::new(callback));
+            let epochs_applied = restore_key_backup_with_api(&self.inner, &api, &request)
+                .await
+                .map_err(|error| js_error(&error))?;
+            to_js_json(&serde_json::json!({
+                "primaryKeyEpochId": request.primary_key_epoch_id.to_string(),
+                "epochsApplied": epochs_applied,
+            }))
+            .map_err(|error| js_error(&error))
+        }
+
+        /// Re-seal the server key backup under a new passphrase.
+        ///
+        /// `request_json` is `{ oldPassword, newPassword, updatedAt }`; the
+        /// result is `{ backupRevision: number | null }` (`null` when no backup
+        /// exists). Calls `/api/messaging/e2e/key-backup` through the installed
+        /// transport.
+        ///
+        /// # Errors
+        ///
+        /// Throws `Malformed` for a bad request, `Backup` for an unreadable
+        /// record/transport refusal and `Store` for a store failure.
+        #[cfg(feature = "bindings")]
+        pub async fn rotate_key_backup_passphrase(
+            &self,
+            request_json: &str,
+        ) -> Result<String, JsValue> {
+            let request = parse_request(request_json, WebV2RotateBackupRequest::from_json)
+                .map_err(|error| js_error(&error))?;
+            let callback = configured_transport().ok_or_else(|| {
+                js_error(&WebFscpV2FacadeError::Backup(
+                    "transport unavailable".to_owned(),
+                ))
+            })?;
+            let api = WebV2BackupApi::new(WasmJsTransport::new(callback));
+            let backup_revision =
+                rotate_key_backup_passphrase_with_api(&self.inner, &api, &request)
+                    .await
+                    .map_err(|error| js_error(&error))?;
+            to_js_json(&serde_json::json!({
+                "backupRevision": backup_revision,
+            }))
+            .map_err(|error| js_error(&error))
+        }
     }
 }
 
@@ -2853,22 +3623,34 @@ mod tests {
             }
         }
         if !cfg!(feature = "bindings") {
-            // The bootstrap exports sit behind `bindings`; the source scan sees them in every
-            // profile, but only a bindings build compiles them into the artifact.
-            actual.retain(|name| !matches!(*name, "bootstrap_discard" | "bootstrap_epoch"));
+            // These exports sit behind `bindings`; the source scan sees them in every profile,
+            // but only a bindings build compiles them into the artifact.
+            actual.retain(|name| {
+                !matches!(
+                    *name,
+                    "bootstrap_discard"
+                        | "bootstrap_epoch"
+                        | "restore_key_backup"
+                        | "rotate_key_backup_passphrase"
+                )
+            });
         }
         actual.sort_unstable();
         let mut expected = vec![
+            "active_device_bundle",
+            "apply_d2d_envelope",
             "approve_device",
             "device_bundle",
             "ensure_material",
             "establish_inbound",
             "establish_outbound",
+            "fscp_v2_store_clear",
             "is_durable",
             "new",
             "open",
             "own_plaintext",
             "own_plaintext_for_wire",
+            "pending_device_bundle",
             "persist",
             "prepare_d2d_target",
             "receive_dm",
@@ -2881,6 +3663,8 @@ mod tests {
         if cfg!(feature = "bindings") {
             expected.push("bootstrap_discard");
             expected.push("bootstrap_epoch");
+            expected.push("restore_key_backup");
+            expected.push("rotate_key_backup_passphrase");
         }
         expected.sort_unstable();
         assert_eq!(actual, expected);
@@ -2904,6 +3688,7 @@ mod tests {
             (Code::Bootstrap, 10),
             (Code::SenderIdentityRebind, 11),
             (Code::Approve, 12),
+            (Code::Backup, 14),
             (Code::D2d, 13),
         ] {
             assert_eq!(code as u32, expected);

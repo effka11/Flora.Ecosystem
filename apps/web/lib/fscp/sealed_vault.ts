@@ -11,6 +11,7 @@ export const FSCP_VAULT_STORE_META = "meta";
 export const FSCP_VAULT_STORE_PROFILES = "profiles";
 export const FSCP_VAULT_WRAP_KEY_ID = "wrapKey";
 export const FSCP_SEALED_PROFILE_VERSION = 1;
+export const FSCP_SEALED_SECRET_VERSION = 1;
 
 export type SealedProfileBlob = {
   v: number;
@@ -61,6 +62,56 @@ export function normalizeSealedProfileBlob(raw: unknown): SealedProfileBlob | nu
 
 function aadForOwner(ownerNorm: string): ArrayBuffer {
   return toArrayBuffer(new TextEncoder().encode(ownerNorm));
+}
+
+function aadForSecret(aad: string): ArrayBuffer {
+  return toArrayBuffer(new TextEncoder().encode(aad));
+}
+
+/**
+ * Seal one UTF-8 secret under the non-extractable vault wrap key with a domain-separated AAD.
+ *
+ * Used for client-only v2 backup passphrases; the stored blob carries the same `{ v, iv, ct }`
+ * shape as a sealed profile, so it lives in the vault's `profiles` store under a reserved key.
+ */
+export async function sealVaultSecret(
+  wrapKey: CryptoKey,
+  aad: string,
+  secret: string,
+  subtle: SubtleCrypto = requireSubtle(),
+): Promise<SealedProfileBlob> {
+  const iv = new Uint8Array(12);
+  globalThis.crypto.getRandomValues(iv);
+  const ivBuf = toArrayBuffer(iv);
+  const ct = await subtle.encrypt(
+    { name: "AES-GCM", iv: ivBuf, additionalData: aadForSecret(aad) },
+    wrapKey,
+    toArrayBuffer(new TextEncoder().encode(secret)),
+  );
+  return { v: FSCP_SEALED_SECRET_VERSION, iv: ivBuf, ct };
+}
+
+/** Open one secret sealed by {@link sealVaultSecret}; wrong AAD, version or ciphertext yields null. */
+export async function openVaultSecret(
+  wrapKey: CryptoKey,
+  aad: string,
+  blob: SealedProfileBlob,
+  subtle: SubtleCrypto = requireSubtle(),
+): Promise<string | null> {
+  if (blob.v !== FSCP_SEALED_SECRET_VERSION) return null;
+  const iv = asArrayBuffer(blob.iv);
+  const ct = asArrayBuffer(blob.ct);
+  if (!iv || !ct) return null;
+  try {
+    const plainBuf = await subtle.decrypt(
+      { name: "AES-GCM", iv, additionalData: aadForSecret(aad) },
+      wrapKey,
+      ct,
+    );
+    return new TextDecoder().decode(plainBuf);
+  } catch {
+    return null;
+  }
 }
 
 export async function generateWrapKey(subtle: SubtleCrypto = requireSubtle()): Promise<CryptoKey> {

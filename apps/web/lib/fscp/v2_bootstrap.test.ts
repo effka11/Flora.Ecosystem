@@ -120,6 +120,9 @@ function fakeFacade(log: FacadeLog, options: FakeFacadeOptions = {}): FscpV2Faca
     },
     ensureMaterial: () => unexpected("ensureMaterial"),
     deviceBundle: () => unexpected("deviceBundle"),
+    pendingDeviceBundle: () => unexpected("pendingDeviceBundle"),
+    activeDeviceBundle: () => unexpected("activeDeviceBundle"),
+    applyD2dEnvelope: async () => unexpected("applyD2dEnvelope"),
     establishOutbound: async () => unexpected("establishOutbound"),
     establishInbound: async () => unexpected("establishInbound"),
     sendDm: async () => unexpected("sendDm"),
@@ -128,6 +131,7 @@ function fakeFacade(log: FacadeLog, options: FakeFacadeOptions = {}): FscpV2Faca
     receiveDmPreview: async () => unexpected("receiveDmPreview"),
     retryPendingSend: async () => unexpected("retryPendingSend"),
     approveDevice: () => unexpected("approveDevice"),
+    signDeviceProof: () => unexpected("signDeviceProof"),
     prepareD2dTarget: async () => unexpected("prepareD2dTarget"),
     sendD2dRecovery: async () => unexpected("sendD2dRecovery"),
     setTransport: (handler) => {
@@ -146,6 +150,8 @@ function fakeFacade(log: FacadeLog, options: FakeFacadeOptions = {}): FscpV2Faca
       log.discards += 1;
       await options.discard?.();
     },
+    restoreKeyBackup: async () => unexpected("restoreKeyBackup"),
+    rotateKeyBackupPassphrase: async () => unexpected("rotateKeyBackupPassphrase"),
     ownPlaintext: async () => unexpected("ownPlaintext"),
     ownPlaintextForWire: async () => unexpected("ownPlaintextForWire"),
     free: () => undefined,

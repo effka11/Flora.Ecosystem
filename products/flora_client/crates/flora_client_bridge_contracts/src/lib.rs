@@ -33,7 +33,14 @@
 //! closed outcome status/code vocabularies and the `postEpochs` transport operation; version 11
 //! adds the active-device D2D recovery source surface (`fscp.v2.prepareD2dTarget` /
 //! `fscp.v2.d2dTargetPrepared` and `fscp.v2.sendD2dRecovery` / `fscp.v2.d2dEnvelopeBuilt`) with the
-//! closed stored-device status vocabulary; none changes an earlier DTO, so the ABI version stays 1.
+//! closed stored-device status vocabulary; version 12 adds the password-bound bootstrap
+//! (`fscp.v2.bootstrapEpochWithPassword`), the server key-backup restore and passphrase rotation
+//! (`fscp.v2.restoreKeyBackup` / `fscp.v2.rotateKeyBackupPassphrase`) with the closed
+//! `fscp.v2.backupOutcome` event; version 13 adds the per-request device proof signing surface
+//! (`fscp.v2.signDeviceProof` with `fscp.v2.deviceProof`); version 14 adds the optional
+//! `method`, `pathAndQuery` and `deviceProof` fields to `BridgeTransportRequestDto` so
+//! core-orchestrated bootstrap and key-backup calls carry the signed proof; none changes an
+//! earlier DTO, so the ABI version stays 1.
 
 pub mod generated {
     include!("generated/bridge.rs");
@@ -48,17 +55,20 @@ pub use generated::{
     BridgeTransportRequestDto, BridgeTransportResponseDto, CommandResultDto, CommandResultDtoError,
     DropCountersDto, FscpBootstrapEventDto, FscpBootstrapResultDto, FscpCheckEpochRequest,
     FscpEpochEventDto, FscpMaterialEventDto, FscpMaterialRequest, FscpResolveRequest,
-    FscpSyncOnLoginRequest, FscpV2ApplyD2dEnvelopeRequest, FscpV2BootstrapEpochRequest,
-    FscpV2BootstrapOutcomeCode, FscpV2BootstrapOutcomeDto, FscpV2BootstrapStatus,
-    FscpV2DeviceApprovalDto, FscpV2DeviceApproverStatus, FscpV2DeviceBundlesDto,
-    FscpV2DeviceBundlesRequest, FscpV2DeviceRefDto, FscpV2EstablishInboundRequest,
+    FscpSyncOnLoginRequest, FscpV2ApplyD2dEnvelopeRequest, FscpV2BackupOutcomeCode,
+    FscpV2BackupOutcomeDto, FscpV2BackupOutcomeStatus, FscpV2BootstrapEpochRequest,
+    FscpV2BootstrapEpochWithPasswordRequest, FscpV2BootstrapFlowState, FscpV2BootstrapOutcomeCode,
+    FscpV2BootstrapOutcomeDto, FscpV2BootstrapStatus, FscpV2DeviceApprovalDto,
+    FscpV2DeviceApproverStatus, FscpV2DeviceBundlesDto, FscpV2DeviceBundlesRequest,
+    FscpV2DeviceProofDto, FscpV2DeviceRefDto, FscpV2EstablishInboundRequest,
     FscpV2EstablishOutboundRequest, FscpV2HandshakeDto, FscpV2IdentityBindingVerdict,
     FscpV2MaterialEnsureRequest, FscpV2MaterialStateDto, FscpV2PrepareD2dTargetRequest,
-    FscpV2ReceiveDmRequest, FscpV2ReceiveOutcome, FscpV2ReceivedDto, FscpV2SafetyIdentityDto,
-    FscpV2SafetyNumberDto, FscpV2SafetyNumberRequest, FscpV2SendAttemptOutcome,
-    FscpV2SendD2dRecoveryRequest, FscpV2SendDmRequest, FscpV2SendRecipientDto,
-    FscpV2SendRetryAction, FscpV2SendRetryDto, FscpV2SendRetryRequest, FscpV2SenderDeviceStatus,
-    FscpV2SentDto, FscpV2SessionDto, FscpV2SignDeviceApprovalRequest, FscpV2StoredDeviceStatus,
+    FscpV2ReceiveDmRequest, FscpV2ReceiveOutcome, FscpV2ReceivedDto, FscpV2RestoreKeyBackupRequest,
+    FscpV2RotateKeyBackupPassphraseRequest, FscpV2SafetyIdentityDto, FscpV2SafetyNumberDto,
+    FscpV2SafetyNumberRequest, FscpV2SendAttemptOutcome, FscpV2SendD2dRecoveryRequest,
+    FscpV2SendDmRequest, FscpV2SendRecipientDto, FscpV2SendRetryAction, FscpV2SendRetryDto,
+    FscpV2SendRetryRequest, FscpV2SenderDeviceStatus, FscpV2SentDto, FscpV2SessionDto,
+    FscpV2SignDeviceApprovalRequest, FscpV2SignDeviceProofRequest, FscpV2StoredDeviceStatus,
     FscpV2d2dAppliedDto as FscpV2D2dAppliedDto,
     FscpV2d2dEnvelopeBuiltDto as FscpV2D2dEnvelopeBuiltDto,
     FscpV2d2dEnvelopeBuiltDtoRecoveryRequestId as FscpV2D2dEnvelopeBuiltDtoRecoveryRequestId,
@@ -74,7 +84,7 @@ pub use generated::{
 pub const BRIDGE_ABI_VERSION: u32 = 1;
 
 /// Revision of the bridge payload schema in `artifacts/contracts/bridge/bridge.schema.json`.
-pub const BRIDGE_SCHEMA_VERSION: u32 = 11;
+pub const BRIDGE_SCHEMA_VERSION: u32 = 14;
 
 #[cfg(test)]
 mod tests {
@@ -93,7 +103,7 @@ mod tests {
     #[test]
     fn the_published_abi_and_schema_versions_are_pinned() {
         assert_eq!(BRIDGE_ABI_VERSION, 1);
-        assert_eq!(BRIDGE_SCHEMA_VERSION, 11);
+        assert_eq!(BRIDGE_SCHEMA_VERSION, 14);
     }
 
     #[test]
@@ -111,8 +121,38 @@ mod tests {
             Some("8b1c2d3e-4f50-4a6b-8c9d-0e1f2a3b4c5d")
         );
         assert!(request.body.is_none());
+        assert!(request.method.is_none());
+        assert!(request.path_and_query.is_none());
+        assert!(request.device_proof.is_none());
         let unknown = fixture("bridge_transport_request.red.unknown_operation.json");
         assert!(serde_json::from_value::<BridgeTransportRequestDto>(unknown).is_err());
+    }
+
+    #[test]
+    fn a_transport_request_carries_the_signed_device_proof_fields() {
+        let request: BridgeTransportRequestDto =
+            serde_json::from_value(fixture("bridge_transport_request.device_proof.green.json"))
+                .expect("the device-proof transport request parses");
+        assert_eq!(request.operation, BridgeTransportOperation::PostEpochs);
+        assert_eq!(request.method.as_deref(), Some("POST"));
+        assert_eq!(
+            request.path_and_query.as_deref(),
+            Some("/api/messaging/e2e/epochs")
+        );
+        let proof: serde_json::Value = serde_json::from_str(
+            request
+                .device_proof
+                .as_deref()
+                .expect("the device proof is present"),
+        )
+        .expect("the device proof is JSON text");
+        assert_eq!(proof["deviceUuid"], "abababab-abab-4bab-8bab-abababababac");
+        assert_eq!(proof["timestampUnixSeconds"], 1_800_000_000);
+
+        let unknown = fixture("bridge_transport_request.red.unknown_field.json");
+        assert!(serde_json::from_value::<BridgeTransportRequestDto>(unknown).is_err());
+        let bad_type = fixture("bridge_transport_request.red.bad_proof_type.json");
+        assert!(serde_json::from_value::<BridgeTransportRequestDto>(bad_type).is_err());
     }
 
     #[test]
@@ -759,6 +799,66 @@ mod tests {
     }
 
     #[test]
+    fn the_device_proof_surface_carries_only_public_halves() {
+        let request: FscpV2SignDeviceProofRequest =
+            serde_json::from_value(fixture("fscp_v2_sign_device_proof_request.green.json"))
+                .expect("the device-proof request parses");
+        assert_eq!(
+            request.owner_user_uuid,
+            "3f1a2b3c-4d5e-4f60-8a1b-2c3d4e5f6a7b"
+        );
+        assert_eq!(request.method, "POST");
+        assert_eq!(
+            request.path_and_query,
+            "/api/messaging/e2e/history-backup?deviceUuid=5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d"
+        );
+        assert!(
+            serde_json::from_value::<FscpV2SignDeviceProofRequest>(fixture(
+                "fscp_v2_sign_device_proof_request.red.unknown_field.json"
+            ))
+            .is_err(),
+            "the device-proof request is closed"
+        );
+        assert!(
+            serde_json::from_value::<FscpV2SignDeviceProofRequest>(fixture(
+                "fscp_v2_sign_device_proof_request.red.missing_path.json"
+            ))
+            .is_err(),
+            "every device-proof request field is required"
+        );
+
+        let proof: FscpV2DeviceProofDto =
+            serde_json::from_value(fixture("fscp_v2_device_proof.green.json"))
+                .expect("the device-proof event parses");
+        assert_eq!(proof.request_id, 57);
+        assert_eq!(proof.device_uuid, "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d");
+        assert_eq!(proof.timestamp_unix_seconds, 1_800_000_000);
+        assert_eq!(proof.nonce_base64_url, "AAECAwQFBgcICQoLDA0ODw");
+        assert_eq!(
+            proof.ed25519_signature_base64_url,
+            "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+        );
+        assert_eq!(
+            proof.ml_dsa65_signature_base64_url,
+            "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8"
+        );
+        assert!(
+            serde_json::from_value::<FscpV2DeviceProofDto>(fixture(
+                "fscp_v2_device_proof.red.unknown_field.json"
+            ))
+            .is_err(),
+            "the device-proof event is closed and carries no private key"
+        );
+        assert!(
+            serde_json::from_value::<FscpV2DeviceProofDto>(fixture(
+                "fscp_v2_device_proof.red.negative_request_id.json"
+            ))
+            .is_err(),
+            "request ids are non-negative"
+        );
+    }
+
+    #[test]
     fn the_d2d_recovery_surface_applies_a_redacted_epoch_count() {
         let request: FscpV2ApplyD2dEnvelopeRequest =
             serde_json::from_value(fixture("fscp_v2_apply_d2d_envelope_request.green.json"))
@@ -852,6 +952,9 @@ mod tests {
             BridgeTransportOperation::PostEpochs
         );
         assert!(request.subject.is_none());
+        assert!(request.method.is_none());
+        assert!(request.path_and_query.is_none());
+        assert!(request.device_proof.is_none());
         let body: serde_json::Value = serde_json::from_str(
             request
                 .body

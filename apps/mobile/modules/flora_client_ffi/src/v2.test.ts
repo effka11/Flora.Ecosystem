@@ -12,22 +12,28 @@ import type {
   FloraClientFfiFrame,
   FloraClientFfiNativeModule,
   FscpV2ApplyD2dEnvelopeRequest,
+  FscpV2BackupOutcomeDto,
   FscpV2BootstrapEpochRequest,
+  FscpV2BootstrapEpochWithPasswordRequest,
   FscpV2BootstrapOutcomeDto,
   FscpV2D2dAppliedDto,
   FscpV2D2dEnvelopeBuiltDto,
   FscpV2D2dTargetPreparedDto,
   FscpV2DeviceBundlesRequest,
+  FscpV2DeviceProofDto,
   FscpV2EstablishInboundRequest,
   FscpV2EstablishOutboundRequest,
   FscpV2MaterialEnsureRequest,
   FscpV2PrepareD2dTargetRequest,
   FscpV2ReceiveDmRequest,
+  FscpV2RestoreKeyBackupRequest,
+  FscpV2RotateKeyBackupPassphraseRequest,
   FscpV2SafetyNumberRequest,
   FscpV2SendD2dRecoveryRequest,
   FscpV2SendDmRequest,
   FscpV2SendRetryRequest,
   FscpV2SignDeviceApprovalRequest,
+  FscpV2SignDeviceProofRequest,
 } from "./bridge";
 import { FscpV2BridgeError, createFscpV2Commands } from "./v2";
 import type { FscpV2Commands } from "./v2";
@@ -186,6 +192,12 @@ const SIGN_APPROVAL_REQUEST: FscpV2SignDeviceApprovalRequest = {
   newDeviceSigningMlDsa65PublicKeyBase64Url: "ml-dsa-public",
 };
 
+const SIGN_PROOF_REQUEST: FscpV2SignDeviceProofRequest = {
+  ownerUserUuid: "owner-1",
+  method: "POST",
+  pathAndQuery: "/api/messaging/e2e/history-backup?deviceUuid=device-1",
+};
+
 const APPLY_D2D_REQUEST: FscpV2ApplyD2dEnvelopeRequest = {
   ownerUserUuid: "owner-1",
   recoveryRequestId: "recovery-request-1",
@@ -289,6 +301,17 @@ function deviceApprovalDto(requestId: number) {
   };
 }
 
+function deviceProofDto(requestId: number): FscpV2DeviceProofDto {
+  return {
+    requestId,
+    deviceUuid: "device-1",
+    timestampUnixSeconds: 1_800_000_000,
+    nonceBase64Url: "AAECAwQFBgcICQoLDA0ODw",
+    ed25519SignatureBase64Url: "ed25519-signature",
+    mlDsa65SignatureBase64Url: "ml-dsa-65-signature",
+  };
+}
+
 function d2dAppliedDto(requestId: number): FscpV2D2dAppliedDto {
   return {
     requestId,
@@ -324,6 +347,50 @@ function d2dEnvelopeBuiltDto(requestId: number): FscpV2D2dEnvelopeBuiltDto {
   };
 }
 
+function backupOutcomeDto(
+  requestId: number,
+  status: FscpV2BackupOutcomeDto["status"],
+): FscpV2BackupOutcomeDto {
+  switch (status) {
+    case "restored":
+      return {
+        requestId,
+        ownerUserUuid: "owner-1",
+        status,
+        epochsApplied: 2,
+        backupRevision: null,
+        code: null,
+      };
+    case "rotated":
+      return {
+        requestId,
+        ownerUserUuid: "owner-1",
+        status,
+        epochsApplied: null,
+        backupRevision: 3,
+        code: null,
+      };
+    case "missing":
+      return {
+        requestId,
+        ownerUserUuid: "owner-1",
+        status,
+        epochsApplied: null,
+        backupRevision: null,
+        code: null,
+      };
+    case "rejected":
+      return {
+        requestId,
+        ownerUserUuid: "owner-1",
+        status,
+        epochsApplied: null,
+        backupRevision: null,
+        code: "unreadable",
+      };
+  }
+}
+
 function completed(requestId: number, status: "ok" | "rejected" | "cancelled", errorCode: number | null = null, error: string | null = null) {
   return frame(EVENT_KIND.commandCompleted, { requestId, status, errorCode, error });
 }
@@ -349,8 +416,10 @@ describe("the v2 command layer", () => {
       eventMask(EVENT_KIND.fscpV2BootstrapOutcome) |
       eventMask(EVENT_KIND.fscpV2D2dTargetPrepared) |
       eventMask(EVENT_KIND.fscpV2D2dEnvelopeBuilt) |
+      eventMask(EVENT_KIND.fscpV2BackupOutcome) |
+      eventMask(EVENT_KIND.fscpV2DeviceProof) |
       eventMask(EVENT_KIND.commandCompleted);
-    expect(expectedMask).toBe(0x3ffe08);
+    expect(expectedMask).toBe(0xfffe08);
     expect(subscribe).toHaveBeenCalledTimes(1);
     expect(subscribe).toHaveBeenCalledWith(expectedMask);
     expect(native.listenerCount()).toBe(1);
@@ -770,6 +839,55 @@ describe("the v2 command layer", () => {
     await expect(approval).resolves.toEqual(deviceApprovalDto(1));
     expect(commands.pendingCount()).toBe(0);
     commands.dispose();
+  });
+
+  it("correlates signDeviceProof by request id and hands over the payload", async () => {
+    const native = fakeNative();
+    const bridge = createFloraClientFfiBridge(native);
+    const commands = createFscpV2Commands(bridge);
+
+    const proof = commands.signDeviceProof(SIGN_PROOF_REQUEST);
+
+    expect(COMMAND_KIND.fscpV2SignDeviceProof).toBe(29);
+    expect(EVENT_KIND.fscpV2DeviceProof).toBe(24);
+    expect(eventMask(EVENT_KIND.fscpV2DeviceProof)).toBe(1 << 23);
+    expect(native.commands).toEqual([
+      {
+        kind: COMMAND_KIND.fscpV2SignDeviceProof,
+        requestId: 1,
+        payload: JSON.stringify(SIGN_PROOF_REQUEST),
+      },
+    ]);
+    expect(commands.pendingCount()).toBe(1);
+
+    native.emit(frame(EVENT_KIND.fscpV2DeviceProof, deviceProofDto(1)));
+
+    await expect(proof).resolves.toEqual(deviceProofDto(1));
+    expect(commands.pendingCount()).toBe(0);
+    commands.dispose();
+  });
+
+  it("rejects a device-proof payload that is missing a signature or has a bad timestamp", async () => {
+    const badPayloads: readonly unknown[] = [
+      { ...deviceProofDto(1), deviceUuid: "" },
+      { ...deviceProofDto(1), nonceBase64Url: "   " },
+      { ...deviceProofDto(1), ed25519SignatureBase64Url: 42 },
+      { ...deviceProofDto(1), mlDsa65SignatureBase64Url: "" },
+      { ...deviceProofDto(1), timestampUnixSeconds: -1 },
+      { ...deviceProofDto(1), timestampUnixSeconds: 1.5 },
+      { ...deviceProofDto(1), requestId: 2 },
+    ];
+
+    for (const payload of badPayloads) {
+      const native = fakeNative();
+      const bridge = createFloraClientFfiBridge(native);
+      const commands = createFscpV2Commands(bridge);
+
+      const promise = commands.signDeviceProof(SIGN_PROOF_REQUEST);
+      native.emit(frame(EVENT_KIND.fscpV2DeviceProof, payload));
+      await expect(promise).rejects.toMatchObject({ code: "malformed" });
+      commands.dispose();
+    }
   });
 
   it("rejects a device-approval payload with a blank approver or signature", async () => {
@@ -1682,5 +1800,105 @@ describe("the v2 command layer", () => {
       expect(() => createFscpV2Commands(bridge, { timeoutMs })).toThrow(RangeError);
     }
     expect(native.listenerCount()).toBe(0);
+  });
+});
+
+describe("the password-bound backup surface (bridge schema v12)", () => {
+  const PASSWORD_BOOTSTRAP_REQUEST: FscpV2BootstrapEpochWithPasswordRequest = {
+    ownerUserUuid: "owner-1",
+    deviceUuid: "device-1",
+    newKeyEpochId: "epoch-new",
+    idempotencyKey: "idempotency-1",
+    uxConfirmationId: "ux-1",
+    signedPreKeyId: "signed-pre-key-1",
+    oneTimePreKeyIds: ["opk-1"],
+    backupKeyId: "backup-1",
+    createdAt: "2026-12-17T10:11:12.123Z",
+    updatedAt: "2026-12-17T10:11:12.123Z",
+    accountState: "notInitialized",
+    accountRecoverySessionId: null,
+    accountPassword: "correct horse battery staple",
+  };
+  const RESTORE_REQUEST: FscpV2RestoreKeyBackupRequest = {
+    ownerUserUuid: "owner-1",
+    password: "correct horse battery staple",
+    primaryKeyEpochId: "epoch-1",
+  };
+  const ROTATE_REQUEST: FscpV2RotateKeyBackupPassphraseRequest = {
+    ownerUserUuid: "owner-1",
+    oldPassword: "correct horse battery staple",
+    newPassword: "new correct horse battery staple",
+    updatedAt: "2026-12-17T10:11:12.123Z",
+  };
+
+  it("correlates bootstrapEpochWithPassword over the bootstrap outcome event", async () => {
+    const native = fakeNative();
+    const bridge = createFloraClientFfiBridge(native);
+    const commands = createFscpV2Commands(bridge);
+
+    const promise = commands.bootstrapEpochWithPassword(PASSWORD_BOOTSTRAP_REQUEST);
+
+    expect(COMMAND_KIND.fscpV2BootstrapEpochWithPassword).toBe(26);
+    expect(EVENT_KIND.fscpV2BootstrapOutcome).toBe(20);
+    expect(native.commands[0]).toEqual({
+      kind: COMMAND_KIND.fscpV2BootstrapEpochWithPassword,
+      requestId: 1,
+      payload: JSON.stringify(PASSWORD_BOOTSTRAP_REQUEST),
+    });
+    native.emit(frame(EVENT_KIND.fscpV2BootstrapOutcome, bootstrapOutcomeDto(1)));
+    native.emit(completed(1, "ok"));
+    await expect(promise).resolves.toEqual(bootstrapOutcomeDto(1));
+    commands.dispose();
+  });
+
+  it("correlates restore and rotation over the shared backup outcome event", async () => {
+    const native = fakeNative();
+    const bridge = createFloraClientFfiBridge(native);
+    const commands = createFscpV2Commands(bridge);
+
+    const restore = commands.restoreKeyBackup(RESTORE_REQUEST);
+    const rotate = commands.rotateKeyBackupPassphrase(ROTATE_REQUEST);
+
+    expect(COMMAND_KIND.fscpV2RestoreKeyBackup).toBe(27);
+    expect(COMMAND_KIND.fscpV2RotateKeyBackupPassphrase).toBe(28);
+    expect(EVENT_KIND.fscpV2BackupOutcome).toBe(23);
+    expect(eventMask(EVENT_KIND.fscpV2BackupOutcome)).toBe(1 << 22);
+    expect(native.commands).toEqual([
+      {
+        kind: COMMAND_KIND.fscpV2RestoreKeyBackup,
+        requestId: 1,
+        payload: JSON.stringify(RESTORE_REQUEST),
+      },
+      {
+        kind: COMMAND_KIND.fscpV2RotateKeyBackupPassphrase,
+        requestId: 2,
+        payload: JSON.stringify(ROTATE_REQUEST),
+      },
+    ]);
+
+    native.emit(frame(EVENT_KIND.fscpV2BackupOutcome, backupOutcomeDto(2, "rotated")));
+    native.emit(frame(EVENT_KIND.fscpV2BackupOutcome, backupOutcomeDto(1, "restored")));
+    await expect(restore).resolves.toEqual(backupOutcomeDto(1, "restored"));
+    await expect(rotate).resolves.toEqual(backupOutcomeDto(2, "rotated"));
+    commands.dispose();
+  });
+
+  it("rejects a backup outcome that breaks the closed status/code invariant", async () => {
+    const invalidPayloads = [
+      { ...backupOutcomeDto(1, "restored"), epochsApplied: null },
+      { ...backupOutcomeDto(1, "rotated"), backupRevision: -1 },
+      { ...backupOutcomeDto(1, "missing"), epochsApplied: 1 },
+      { ...backupOutcomeDto(1, "rejected"), code: "bogus" },
+    ];
+    for (const payload of invalidPayloads) {
+      const native = fakeNative();
+      const bridge = createFloraClientFfiBridge(native);
+      const commands = createFscpV2Commands(bridge);
+
+      const promise = commands.restoreKeyBackup(RESTORE_REQUEST);
+      native.emit(frame(EVENT_KIND.fscpV2BackupOutcome, payload));
+      await expect(promise).rejects.toMatchObject({ code: "malformed" });
+      commands.dispose();
+    }
   });
 });

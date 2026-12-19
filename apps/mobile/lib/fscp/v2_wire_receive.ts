@@ -62,6 +62,10 @@ export type V2WireReceiveDeps = Readonly<{
   nowUnixSeconds?: () => number;
   senderFacts?: V2ThreadSenderFactsSeam;
   onIdentity?: (info: V2ReceiveIdentityInfo) => void;
+  /** Encrypted-history fallback for an old or own other-device wire; best-effort. */
+  lookupHistoryPlaintext?: (wire: string) => Promise<FscpMessagePlaintext | null>;
+  /** Record a successfully opened plaintext under its exact wire; best-effort. */
+  onPlaintext?: (wire: string, plaintext: FscpMessagePlaintext) => void;
 }>;
 
 /** Solid sender facts the web path ships: the accepting server already checked them. */
@@ -141,9 +145,21 @@ export function createV2WireReceive(
         return null;
       }
 
+      const historyFallback = async (): Promise<FscpMessagePlaintext | null> => {
+        if (deps.lookupHistoryPlaintext === undefined) {
+          return null;
+        }
+        try {
+          const cached = await deps.lookupHistoryPlaintext(trimmed);
+          return cached === null ? null : normalizeFscpMessagePlaintext(cached);
+        } catch {
+          return null;
+        }
+      };
+
       const host = deps.host();
       if (host === null) {
-        return null;
+        return await historyFallback();
       }
 
       const senderFacts = await readSenderFacts(
@@ -174,7 +190,7 @@ export function createV2WireReceive(
         return null;
       }
       if (outcome.kind !== "opened" && outcome.kind !== "stored") {
-        return null;
+        return await historyFallback();
       }
 
       if (outcome.identityVerdict !== null && outcome.senderIdentity !== null) {
@@ -185,7 +201,13 @@ export function createV2WireReceive(
         });
       }
 
-      return normalizeFscpMessagePlaintext(outcome.plaintext);
+      const plaintext = normalizeFscpMessagePlaintext(outcome.plaintext);
+      try {
+        deps.onPlaintext?.(trimmed, plaintext);
+      } catch {
+        // History capture never changes the receive result.
+      }
+      return plaintext;
     } catch {
       // A malformed plaintext, a throwing host factory or clock never reaches the caller.
       return null;

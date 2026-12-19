@@ -90,11 +90,39 @@ export function SettingsAccountTab() {
   }, [avatarUuid, refresh, resetAvatarFeedback]);
 
   const { displayName, username, birthDate, status } = draft.account;
+  const sessionSection = (
+    <div className={styles.formSection}>
+      <h3 className={styles.formSectionTitle}>Сессия</h3>
+      {sessionError ? (
+        <p className={styles.formFeedbackError} role="alert">
+          {sessionError}
+        </p>
+      ) : null}
+      <div className={styles.listCard}>
+        <div className={styles.listCardInfo}>
+          <p className={styles.listCardTitle}>Выйти из аккаунта</p>
+          <p className={styles.listCardDesc}>Завершить текущую сессию на этом устройстве</p>
+        </div>
+        <button
+          type="button"
+          className={`${styles.btn} ${styles.btnDanger}`}
+          disabled={loggingOut}
+          onClick={() => void onLogout()}
+        >
+          {loggingOut ? "Выход…" : "Выйти"}
+        </button>
+      </div>
+    </div>
+  );
 
   if ((loading && !me) || !ready) {
+    const profileUnavailable = !loading && !me;
     return (
       <div className={styles.tabContent}>
-        <p className={styles.formHint}>Загрузка профиля…</p>
+        <p className={styles.formHint}>
+          {profileUnavailable ? "Не удалось загрузить профиль." : "Загрузка профиля…"}
+        </p>
+        {sessionSection}
       </div>
     );
   }
@@ -225,28 +253,7 @@ export function SettingsAccountTab() {
         </div>
       </div>
 
-      <div className={styles.formSection}>
-        <h3 className={styles.formSectionTitle}>Сессия</h3>
-        {sessionError ? (
-          <p className={styles.formFeedbackError} role="alert">
-            {sessionError}
-          </p>
-        ) : null}
-        <div className={styles.listCard}>
-          <div className={styles.listCardInfo}>
-            <p className={styles.listCardTitle}>Выйти из аккаунта</p>
-            <p className={styles.listCardDesc}>Завершить текущую сессию на этом устройстве</p>
-          </div>
-          <button
-            type="button"
-            className={`${styles.btn} ${styles.btnDanger}`}
-            disabled={loggingOut}
-            onClick={() => void onLogout()}
-          >
-            {loggingOut ? "Выход…" : "Выйти"}
-          </button>
-        </div>
-      </div>
+      {sessionSection}
     </div>
   );
 }

@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import type {
   FscpV2ApplyD2dEnvelopeRequest,
+  FscpV2BackupOutcomeDto,
   FscpV2BootstrapEpochRequest,
+  FscpV2BootstrapEpochWithPasswordRequest,
   FscpV2BootstrapOutcomeDto,
   FscpV2D2dAppliedDto,
   FscpV2D2dEnvelopeBuiltDto,
@@ -10,6 +12,7 @@ import type {
   FscpV2DeviceApprovalDto,
   FscpV2DeviceBundlesDto,
   FscpV2DeviceBundlesRequest,
+  FscpV2DeviceProofDto,
   FscpV2DeviceRefDto,
   FscpV2EstablishInboundRequest,
   FscpV2EstablishOutboundRequest,
@@ -18,6 +21,8 @@ import type {
   FscpV2PrepareD2dTargetRequest,
   FscpV2ReceiveDmRequest,
   FscpV2ReceivedDto,
+  FscpV2RestoreKeyBackupRequest,
+  FscpV2RotateKeyBackupPassphraseRequest,
   FscpV2SafetyNumberDto,
   FscpV2SafetyNumberRequest,
   FscpV2SendD2dRecoveryRequest,
@@ -27,6 +32,7 @@ import type {
   FscpV2SentDto,
   FscpV2SessionDto,
   FscpV2SignDeviceApprovalRequest,
+  FscpV2SignDeviceProofRequest,
 } from "./bridge";
 import { FscpV2BridgeError } from "./v2";
 import type { FscpV2Commands } from "./v2";
@@ -190,8 +196,12 @@ class FakeV2Commands implements FscpV2Commands {
   readonly safetyNumberCalls: FscpV2SafetyNumberRequest[] = [];
   readonly sendRetryCalls: FscpV2SendRetryRequest[] = [];
   readonly signDeviceApprovalCalls: FscpV2SignDeviceApprovalRequest[] = [];
+  readonly signDeviceProofCalls: FscpV2SignDeviceProofRequest[] = [];
   readonly applyD2dEnvelopeCalls: FscpV2ApplyD2dEnvelopeRequest[] = [];
   readonly bootstrapEpochCalls: FscpV2BootstrapEpochRequest[] = [];
+  readonly bootstrapEpochWithPasswordCalls: FscpV2BootstrapEpochWithPasswordRequest[] = [];
+  readonly restoreKeyBackupCalls: FscpV2RestoreKeyBackupRequest[] = [];
+  readonly rotateKeyBackupPassphraseCalls: FscpV2RotateKeyBackupPassphraseRequest[] = [];
   readonly prepareD2dTargetCalls: FscpV2PrepareD2dTargetRequest[] = [];
   readonly sendD2dRecoveryCalls: FscpV2SendD2dRecoveryRequest[] = [];
 
@@ -290,6 +300,18 @@ class FakeV2Commands implements FscpV2Commands {
     });
   }
 
+  signDeviceProof(request: FscpV2SignDeviceProofRequest): Promise<FscpV2DeviceProofDto> {
+    this.signDeviceProofCalls.push(request);
+    return Promise.resolve({
+      requestId: 1,
+      deviceUuid: "device-1",
+      timestampUnixSeconds: 1_800_000_000,
+      nonceBase64Url: "AAECAwQFBgcICQoLDA0ODw",
+      ed25519SignatureBase64Url: "ed25519-signature",
+      mlDsa65SignatureBase64Url: "ml-dsa-65-signature",
+    });
+  }
+
   applyD2dEnvelope(request: FscpV2ApplyD2dEnvelopeRequest): Promise<FscpV2D2dAppliedDto> {
     this.applyD2dEnvelopeCalls.push(request);
     return Promise.resolve({
@@ -306,6 +328,45 @@ class FakeV2Commands implements FscpV2Commands {
       ownerUserUuid: request.ownerUserUuid,
       status: "bootstrapped",
       newKeyEpochId: request.newKeyEpochId,
+      code: null,
+    });
+  }
+
+  bootstrapEpochWithPassword(
+    request: FscpV2BootstrapEpochWithPasswordRequest,
+  ): Promise<FscpV2BootstrapOutcomeDto> {
+    this.bootstrapEpochWithPasswordCalls.push(request);
+    return Promise.resolve({
+      requestId: 1,
+      ownerUserUuid: request.ownerUserUuid,
+      status: "bootstrapped",
+      newKeyEpochId: request.newKeyEpochId,
+      code: null,
+    });
+  }
+
+  restoreKeyBackup(request: FscpV2RestoreKeyBackupRequest): Promise<FscpV2BackupOutcomeDto> {
+    this.restoreKeyBackupCalls.push(request);
+    return Promise.resolve({
+      requestId: 1,
+      ownerUserUuid: request.ownerUserUuid,
+      status: "restored",
+      epochsApplied: 1,
+      backupRevision: null,
+      code: null,
+    });
+  }
+
+  rotateKeyBackupPassphrase(
+    request: FscpV2RotateKeyBackupPassphraseRequest,
+  ): Promise<FscpV2BackupOutcomeDto> {
+    this.rotateKeyBackupPassphraseCalls.push(request);
+    return Promise.resolve({
+      requestId: 1,
+      ownerUserUuid: request.ownerUserUuid,
+      status: "rotated",
+      epochsApplied: null,
+      backupRevision: 1,
       code: null,
     });
   }
@@ -998,6 +1059,44 @@ describe("the v2 host facade", () => {
     expect(fake.signDeviceApprovalCalls).toEqual([]);
   });
 
+  it("passes signDeviceProof through unchanged", async () => {
+    const fake = new FakeV2Commands();
+    const host = createFscpV2Host(fake);
+
+    const proof = await host.signDeviceProof({
+      ownerUserUuid: OWNER,
+      method: "POST",
+      pathAndQuery: "/api/messaging/e2e/history-backup?deviceUuid=device-1",
+    });
+
+    expect(proof).toEqual({
+      requestId: 1,
+      deviceUuid: "device-1",
+      timestampUnixSeconds: 1_800_000_000,
+      nonceBase64Url: "AAECAwQFBgcICQoLDA0ODw",
+      ed25519SignatureBase64Url: "ed25519-signature",
+      mlDsa65SignatureBase64Url: "ml-dsa-65-signature",
+    });
+    expect(fake.signDeviceProofCalls).toHaveLength(1);
+  });
+
+  it("rejects a blank device-proof owner, method or path before any command call", async () => {
+    const fake = new FakeV2Commands();
+    const host = createFscpV2Host(fake);
+
+    for (const invalid of [
+      { ownerUserUuid: "", method: "POST", pathAndQuery: "/api/x" },
+      { ownerUserUuid: "   ", method: "POST", pathAndQuery: "/api/x" },
+      { ownerUserUuid: OWNER, method: "", pathAndQuery: "/api/x" },
+      { ownerUserUuid: OWNER, method: "POST", pathAndQuery: "" },
+    ]) {
+      const error = await host.signDeviceProof(invalid).catch((value: unknown) => value);
+      expect(error).toBeInstanceOf(FscpV2HostError);
+      expect(error).toMatchObject({ code: "malformed", name: "FscpV2HostError" });
+    }
+    expect(fake.signDeviceProofCalls).toEqual([]);
+  });
+
   it("passes applyD2dEnvelope through unchanged with all six fields", async () => {
     const fake = new FakeV2Commands();
     const host = createFscpV2Host(fake);
@@ -1026,5 +1125,66 @@ describe("the v2 host facade", () => {
       expect(error).toMatchObject({ code: "malformed", name: "FscpV2HostError" });
     }
     expect(fake.applyD2dEnvelopeCalls).toEqual([]);
+  });
+
+  it("passes key-backup restore and passphrase rotation through unchanged", async () => {
+    const fake = new FakeV2Commands();
+    const host = createFscpV2Host(fake);
+    const restore = {
+      ownerUserUuid: OWNER,
+      password: "account-password",
+      primaryKeyEpochId: "epoch-1",
+    };
+    const rotate = {
+      ownerUserUuid: OWNER,
+      oldPassword: "old-password",
+      newPassword: "new-password",
+      updatedAt: "2026-12-17T10:00:00.000Z",
+    };
+
+    await expect(host.restoreKeyBackup(restore)).resolves.toEqual({
+      requestId: 1,
+      ownerUserUuid: OWNER,
+      status: "restored",
+      epochsApplied: 1,
+      backupRevision: null,
+      code: null,
+    });
+    expect(fake.restoreKeyBackupCalls).toEqual([restore]);
+
+    await expect(host.rotateKeyBackupPassphrase(rotate)).resolves.toEqual({
+      requestId: 1,
+      ownerUserUuid: OWNER,
+      status: "rotated",
+      epochsApplied: null,
+      backupRevision: 1,
+      code: null,
+    });
+    expect(fake.rotateKeyBackupPassphraseCalls).toEqual([rotate]);
+  });
+
+  it("rejects a blank key-backup owner before any command call", async () => {
+    const fake = new FakeV2Commands();
+    const host = createFscpV2Host(fake);
+
+    for (const ownerUserUuid of ["", "   ", "\t\n"]) {
+      const restoreError = await host
+        .restoreKeyBackup({ ownerUserUuid, password: "pw", primaryKeyEpochId: "epoch-1" })
+        .catch((value: unknown) => value);
+      expect(restoreError).toBeInstanceOf(FscpV2HostError);
+      expect(restoreError).toMatchObject({ code: "malformed", name: "FscpV2HostError" });
+      const rotateError = await host
+        .rotateKeyBackupPassphrase({
+          ownerUserUuid,
+          oldPassword: "old",
+          newPassword: "new",
+          updatedAt: "2026-12-17T10:00:00.000Z",
+        })
+        .catch((value: unknown) => value);
+      expect(rotateError).toBeInstanceOf(FscpV2HostError);
+      expect(rotateError).toMatchObject({ code: "malformed", name: "FscpV2HostError" });
+    }
+    expect(fake.restoreKeyBackupCalls).toEqual([]);
+    expect(fake.rotateKeyBackupPassphraseCalls).toEqual([]);
   });
 });

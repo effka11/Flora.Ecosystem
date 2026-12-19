@@ -2,6 +2,8 @@
 
 mod account_block;
 mod assets;
+#[cfg(feature = "fcs2")]
+mod device_proof;
 // v1-обработчики этих путей заменяются v2 в `fcs2`-профиле (D15 activation позже);
 // сам код остаётся для default-профиля и pre-cutover сборки.
 #[cfg_attr(feature = "fcs2", allow(dead_code))]
@@ -66,6 +68,8 @@ pub struct MessagingState {
     pub fscp_v2_devices: Arc<crate::application::fscp_v2::FscpV2DeviceService>,
     #[cfg(feature = "fcs2")]
     pub fscp_v2_d2d: Arc<crate::application::fscp_v2::FscpV2D2dService>,
+    #[cfg(feature = "fcs2")]
+    pub fscp_v2_proof: Arc<crate::application::fscp_v2::FscpV2DeviceProofService>,
 }
 
 /// Write-gate вешается снаружи `with_state`, чтобы JWT-слой `flora-social`
@@ -353,6 +357,12 @@ pub fn protected_router(
                 .post(e2e_v2::put_key_backup),
         )
         .route(
+            "/api/messaging/e2e/history-backup",
+            get(e2e_v2::get_history_backup)
+                .put(e2e_v2::put_history_backup)
+                .post(e2e_v2::put_history_backup),
+        )
+        .route(
             "/api/messaging/e2e/recovery-backup/{recovery_key_id}",
             get(e2e_v2::get_recovery_backup),
         )
@@ -414,9 +424,13 @@ pub fn protected_router(
         // §11 media v2 upload: exists only in the `fcs2` profile; the v1
         // per-kind upload routes above stay untouched (D15 activation later).
         .route("/api/messaging/media-assets", post(assets::upload_media_v2));
+    #[cfg(feature = "fcs2")]
+    let proof_service = state.fscp_v2_proof.clone();
     let router = router
         .layer(DefaultBodyLimit::max(MESSAGING_BODY_LIMIT))
         .with_state(state);
+    #[cfg(feature = "fcs2")]
+    let router = device_proof::gate(router, proof_service);
     account_block::write_gate(router, account_status)
 }
 
@@ -1264,6 +1278,12 @@ mod route_tests {
                 Arc::new(crate::infrastructure::E2eProofTokens::disabled()),
                 step_up,
                 Arc::new(crate::infrastructure::AutoApproveConsents::new()),
+            )),
+            #[cfg(feature = "fcs2")]
+            fscp_v2_proof: Arc::new(crate::application::fscp_v2::FscpV2DeviceProofService::new(
+                fscp_v2_store.clone(),
+                None,
+                None,
             )),
             #[cfg(feature = "fcs2")]
             fscp_v2_d2d: Arc::new(crate::application::fscp_v2::FscpV2D2dService::new(

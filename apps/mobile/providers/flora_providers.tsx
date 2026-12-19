@@ -36,6 +36,7 @@ import {
 import {
   provisionV2DeviceForOwner,
   retryV2DeviceProvisioning,
+  seedV2ProvisioningFromLocalMaterial,
 } from "@/lib/fscp/v2_device_provisioning";
 import { startMessageTextMeasurePersist } from "@/lib/message_text_measure_persist";
 import { initStorageMigrations } from "@/lib/mmkv";
@@ -103,6 +104,9 @@ export function FloraProviders({ children }: { children: ReactNode }) {
         if (!alreadyReady) {
           await useFscpStore.getState().bootstrap(session.me.userUuid);
         }
+        // Seed the v2 verdict from durable local material before the first screen renders so
+        // the legacy v1 password sheet never opens for an already-provisioned v2 device.
+        await seedV2ProvisioningFromLocalMaterial(session.me.userUuid);
       }
       if (!cancelled) {
         setReady(true);

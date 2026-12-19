@@ -94,6 +94,27 @@ Bridge schema between the Mobile UI host and `flora-client-ffi` (`ADR-22`,
 - Counters (`DropCountersDto`, transport ids, `requestId`, FSCP epoch/sequence) are `uint64`
   inside the JS safe-integer range.
 
+- **Version 12 (password-backed backup, additive):** the account password is the v2 backup
+  passphrase for new records; `FscpV2BootstrapEpochWithPasswordRequest`,
+  `FscpV2RestoreKeyBackupRequest`, `FscpV2RotateKeyBackupPassphraseRequest` and
+  `FscpV2BackupOutcomeDto` (closed status/code enums) back commands 26–28 and event 23.
+  Passwords are user input only in command payloads and never appear in outcomes, events or
+  errors; private keys, backup plaintext and derived keys never cross the bridge. The opt-in
+  `requireNewDeviceApproval` setting (default off, trusted-device approval on demand) belongs to
+  Auth/Messaging and adds no wire field.
+- **Version 13 (per-request device proof, additive):** command 29 `fscp.v2.signDeviceProof`
+  (`FscpV2SignDeviceProofRequest`: `ownerUserUuid`, `method`, `pathAndQuery`) signs the §3.4
+  canonical request proof with the stored device keys and answers event 24 `fscp.v2.deviceProof`
+  (`FscpV2DeviceProofDto`: `requestId`, `deviceUuid`, `timestampUnixSeconds`, `nonceBase64Url`,
+  `ed25519SignatureBase64Url`, `mlDsa65SignatureBase64Url`). Private keys never cross the bridge.
+  `COUNT = 24`, `all_events_mask = 0xffffff`.
+- **Version 14 (core-orchestrated proof fields, additive):** `BridgeTransportRequestDto` gains
+  nullable `method`, `pathAndQuery` and `deviceProof` (all fields required, explicit `null`
+  when not core-signed). The native core signs the per-request proof itself for `postEpochs` and
+  `keyBackup.get`/`keyBackup.put` and passes the exact uppercase method, exact path+query and
+  header value to the host transport; the host sends them verbatim and attaches
+  `X-Flora-Device-Proof`. No new kind numbers; `BRIDGE_SCHEMA_VERSION = 14`.
+
 ## Codegen
 
 ```sh

@@ -12,9 +12,14 @@
 //! glue free of FSCP semantics and the orchestration free of HTTP.
 
 use std::future::Future;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use flora_client::TransportError;
 use flora_client_fscp::E2eApi;
+use flora_client_fscp::v2::{
+    DEVICE_REQUEST_PROOF_NONCE_BYTES_V2, DeviceRequestProofHeaderV2, encode_base64url_v2,
+};
+use flora_client_fscp::v2_material::FscpV2DeviceMaterialV2;
 use serde_json::Value;
 
 /// One server call of the FSCP e2e surface, as the host glue sees it.
@@ -62,6 +67,74 @@ impl FscpTransportOperation {
     }
 }
 
+/// One signed per-request device proof plus the exact wire request it covers.
+///
+/// The host must send exactly `method` + `path_and_query` and attach `header_value` to the
+/// `X-Flora-Device-Proof` header; otherwise the server reconstructs a different preimage and
+/// rejects the request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostRequestProof {
+    /// Uppercase HTTP method the proof signs.
+    pub method: String,
+    /// Exact relative path and query the host must send.
+    pub path_and_query: String,
+    /// Serialized `X-Flora-Device-Proof` header value.
+    pub header_value: String,
+}
+
+/// Build the canonical proof of one core-orchestrated operation, or `None` when the operation
+/// has no fixed server URI bound to the device.
+///
+/// The key-backup routes carry the stored device uuid as the `deviceUuid` query parameter, so
+/// the signed `pathAndQuery` is exactly the URL the host then sends.
+#[must_use]
+pub fn device_request_proof_for_operation(
+    material: &FscpV2DeviceMaterialV2,
+    operation: FscpTransportOperation,
+) -> Option<HostRequestProof> {
+    let (method, path_and_query) = match operation {
+        FscpTransportOperation::EpochsPost => {
+            ("POST".to_owned(), "/api/messaging/e2e/epochs".to_owned())
+        }
+        FscpTransportOperation::KeyBackupGet => (
+            "GET".to_owned(),
+            format!(
+                "/api/messaging/e2e/key-backup?deviceUuid={}",
+                material.device_uuid()
+            ),
+        ),
+        FscpTransportOperation::KeyBackupPut => (
+            "POST".to_owned(),
+            format!(
+                "/api/messaging/e2e/key-backup?deviceUuid={}",
+                material.device_uuid()
+            ),
+        ),
+        _ => return None,
+    };
+    let timestamp_unix_seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|duration| i64::try_from(duration.as_secs()).ok())?;
+    let mut nonce = [0_u8; DEVICE_REQUEST_PROOF_NONCE_BYTES_V2];
+    getrandom::fill(&mut nonce).ok()?;
+    let halves = material
+        .sign_device_request_proof(&method, &path_and_query, timestamp_unix_seconds, &nonce)
+        .ok()?;
+    let header = DeviceRequestProofHeaderV2 {
+        device_uuid: material.device_uuid().to_string(),
+        timestamp_unix_seconds,
+        nonce_base64_url: encode_base64url_v2(&nonce),
+        ed25519_signature_base64_url: halves.ed25519_base64_url,
+        ml_dsa65_signature_base64_url: halves.ml_dsa65_base64_url,
+    };
+    Some(HostRequestProof {
+        method,
+        path_and_query,
+        header_value: header.to_json(),
+    })
+}
+
 /// One HTTP answer as the host reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FscpTransportResponse {
@@ -105,6 +178,22 @@ pub trait HostTransport {
         subject: Option<&str>,
         body: Option<&Value>,
     ) -> impl Future<Output = Result<FscpTransportResponse, FscpTransportFailure>>;
+
+    /// Perform one server call bound to a per-request device proof.
+    ///
+    /// Hosts that transmit the proof send exactly `proof.path_and_query` with `proof.method`
+    /// and attach `proof.header_value` as the device proof header. The default forwards to
+    /// [`Self::request`], so hosts without a proof channel keep working for unsigned routes.
+    fn request_with_proof(
+        &self,
+        operation: FscpTransportOperation,
+        subject: Option<&str>,
+        body: Option<&Value>,
+        proof: Option<&HostRequestProof>,
+    ) -> impl Future<Output = Result<FscpTransportResponse, FscpTransportFailure>> {
+        let _ = proof;
+        self.request(operation, subject, body)
+    }
 }
 
 /// [`E2eApi`] over a [`HostTransport`].

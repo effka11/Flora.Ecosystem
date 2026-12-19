@@ -41,6 +41,11 @@ function peerKeyPath(ownerUserUuid: string): string {
   return `/api/auth/users/${encodeURIComponent(ownerUserUuid.trim())}/e2e-public-key`;
 }
 
+export type FscpTransportOptions = Readonly<{
+  /** Device id sent as the `deviceUuid` query on protected backup routes. */
+  deviceUuid?: () => string;
+}>;
+
 /**
  * Build the host callback `setTransport` installs.
  *
@@ -49,17 +54,23 @@ function peerKeyPath(ownerUserUuid: string): string {
  */
 export function createWebFscpTransport(
   fetchImpl: FscpTransportFetch = authorizedFetch,
+  options: FscpTransportOptions = {},
 ): FscpTransportHandler {
+  const keyBackupPath = (): string => {
+    const path = TRANSPORT_PATHS.getKeyBackup;
+    const device = options.deviceUuid?.().trim() ?? "";
+    return device ? `${path}?deviceUuid=${encodeURIComponent(device)}` : path;
+  };
   return async (request: FscpTransportRequest): Promise<FscpTransportResponse> => {
     switch (request.op) {
       case "getE2eState":
         return perform(fetchImpl, TRANSPORT_PATHS.getE2eState, "GET");
       case "getKeyBackup":
-        return perform(fetchImpl, TRANSPORT_PATHS.getKeyBackup, "GET");
+        return perform(fetchImpl, keyBackupPath(), "GET");
       case "putMyE2ePublicKey":
         return perform(fetchImpl, TRANSPORT_PATHS.putMyE2ePublicKey, "POST", request.payload);
       case "putKeyBackup":
-        return perform(fetchImpl, TRANSPORT_PATHS.putKeyBackup, "POST", request.payload);
+        return perform(fetchImpl, keyBackupPath(), "POST", request.payload);
       case "tryGetUserE2ePublicKey":
         return perform(fetchImpl, peerKeyPath(request.ownerUserUuid), "GET");
       case "checkEpoch":

@@ -390,13 +390,26 @@
     "apps/web/lib/fscp/facade.test.ts",
     "apps/web/lib/fscp/facade.ts",
     "apps/web/lib/fscp/facade_error.ts",
+    "apps/web/lib/fscp/fcs2_server_probe.test.ts",
+    "apps/web/lib/fscp/fcs2_server_probe.ts",
     "apps/web/lib/fscp/legacy_sources.ts",
     "apps/web/lib/fscp/sealed_vault.test.ts",
     "apps/web/lib/fscp/sealed_vault.ts",
+    "apps/web/lib/fscp/sodium.ts",
     "apps/web/lib/fscp/storage.test.ts",
     "apps/web/lib/fscp/storage.ts",
     "apps/web/lib/fscp/transport.test.ts",
     "apps/web/lib/fscp/transport.ts",
+    "apps/web/lib/fscp/v2_account_password_store.test.ts",
+    "apps/web/lib/fscp/v2_account_password_store.ts",
+    "apps/web/lib/fscp/v2_auto_approve.test.ts",
+    "apps/web/lib/fscp/v2_auto_approve.ts",
+    "apps/web/lib/fscp/v2_auto_approve_consent.test.ts",
+    "apps/web/lib/fscp/v2_auto_approve_consent.ts",
+    "apps/web/lib/fscp/v2_auto_bootstrap.test.ts",
+    "apps/web/lib/fscp/v2_auto_bootstrap.ts",
+    "apps/web/lib/fscp/v2_backup_passphrase.test.ts",
+    "apps/web/lib/fscp/v2_backup_passphrase.ts",
     "apps/web/lib/fscp/v2_bootstrap.test.ts",
     "apps/web/lib/fscp/v2_bootstrap.ts",
     "apps/web/lib/fscp/v2_bootstrap_gate.test.ts",
@@ -405,12 +418,24 @@
     "apps/web/lib/fscp/v2_bootstrap_recovery.ts",
     "apps/web/lib/fscp/v2_device_identity.test.ts",
     "apps/web/lib/fscp/v2_device_identity.ts",
+    "apps/web/lib/fscp/v2_device_proof.ts",
+    "apps/web/lib/fscp/v2_device_provisioning.test.ts",
+    "apps/web/lib/fscp/v2_device_provisioning.ts",
+    "apps/web/lib/fscp/v2_device_provisioning_core.test.ts",
+    "apps/web/lib/fscp/v2_device_provisioning_core.ts",
+    "apps/web/lib/fscp/v2_device_recovery_source.test.ts",
+    "apps/web/lib/fscp/v2_device_recovery_source.ts",
     "apps/web/lib/fscp/v2_facade.test.ts",
     "apps/web/lib/fscp/v2_facade.ts",
+    "apps/web/lib/fscp/v2_history_backup.ts",
+    "apps/web/lib/fscp/v2_history_backup_key_store.ts",
     "apps/web/lib/fscp/v2_identity_warning_events.test.ts",
     "apps/web/lib/fscp/v2_identity_warning_events.ts",
+    "apps/web/lib/fscp/v2_key_backup_password.test.ts",
+    "apps/web/lib/fscp/v2_key_backup_password.ts",
     "apps/web/lib/fscp/v2_media_message.test.ts",
     "apps/web/lib/fscp/v2_media_message.ts",
+    "apps/web/lib/fscp/v2_provisioning_events.ts",
     "apps/web/lib/fscp/v2_safety_number_identity.ts",
     "apps/web/lib/fscp/v2_send.test.ts",
     "apps/web/lib/fscp/v2_send.ts",
@@ -420,10 +445,14 @@
     "apps/web/lib/fscp/v2_send_message.ts",
     "apps/web/lib/fscp/v2_send_recipients.test.ts",
     "apps/web/lib/fscp/v2_send_recipients.ts",
+    "apps/web/lib/fscp/v2_step_up_store.test.ts",
+    "apps/web/lib/fscp/v2_step_up_store.ts",
     "apps/web/lib/fscp/v2_thread_pins.test.ts",
     "apps/web/lib/fscp/v2_thread_pins.ts",
     "apps/web/lib/fscp_epoch_check.test.ts",
     "apps/web/lib/fscp_profile_reset.ts",
+    "apps/web/lib/fscp_transient_retry.test.ts",
+    "apps/web/lib/fscp_transient_retry.ts",
     "apps/web/lib/group_threads_cache.ts",
     "apps/web/lib/image_has_alpha.ts",
     "apps/web/lib/last_seen_ru.ts",
@@ -444,6 +473,8 @@
     "apps/web/lib/messages_open_conversation.ts",
     "apps/web/lib/messages_url.ts",
     "apps/web/lib/messaging_api.ts",
+    "apps/web/lib/messaging_d2d_v2_api.test.ts",
+    "apps/web/lib/messaging_d2d_v2_api.ts",
     "apps/web/lib/messaging_e2e_v2_api.test.ts",
     "apps/web/lib/messaging_e2e_v2_api.ts",
     "apps/web/lib/messaging_epochs_v2_api.test.ts",
@@ -592,6 +623,9 @@
     "apps/web/lib/fscp/sealed_vault.ts": [
       "@flora/client-core/fscp"
     ],
+    "apps/web/lib/fscp/sodium.ts": [
+      "@flora/client-core/fscp"
+    ],
     "apps/web/lib/fscp/storage.test.ts": [
       "@flora/client-core/fscp"
     ],
@@ -617,6 +651,21 @@
     "apps/web/lib/fscp/v2_bootstrap_gate.ts": [
       "@flora/client-core/fscp/v2"
     ],
+    "apps/web/lib/fscp/v2_device_provisioning.ts": [
+      "@flora/client-core/fscp/v2"
+    ],
+    "apps/web/lib/fscp/v2_device_provisioning_core.test.ts": [
+      "@flora/client-core/fscp/v2"
+    ],
+    "apps/web/lib/fscp/v2_device_provisioning_core.ts": [
+      "@flora/client-core/fscp/v2"
+    ],
+    "apps/web/lib/fscp/v2_device_recovery_source.test.ts": [
+      "@flora/client-core/fscp/v2"
+    ],
+    "apps/web/lib/fscp/v2_device_recovery_source.ts": [
+      "@flora/client-core/fscp/v2"
+    ],
     "apps/web/lib/fscp/v2_facade.test.ts": [
       "@flora/client-core/fscp/v2",
       "@flora/client-core/fscp/wasm"
@@ -624,6 +673,18 @@
     "apps/web/lib/fscp/v2_facade.ts": [
       "@flora/client-core/fscp/v2",
       "@flora/client-core/fscp/wasm"
+    ],
+    "apps/web/lib/fscp/v2_history_backup.ts": [
+      "@flora/client-core/fscp"
+    ],
+    "apps/web/lib/fscp/v2_history_backup_key_store.ts": [
+      "@flora/client-core/fscp"
+    ],
+    "apps/web/lib/fscp/v2_key_backup_password.test.ts": [
+      "@flora/client-core/fscp/v2"
+    ],
+    "apps/web/lib/fscp/v2_key_backup_password.ts": [
+      "@flora/client-core/fscp/v2"
     ],
     "apps/web/lib/fscp/v2_media_message.test.ts": [
       "@flora/client-core/fscp",
@@ -670,6 +731,9 @@
     "apps/web/lib/messages_list_preview_queue.test.ts": [
       "@flora/client-core/fscp",
       "@flora/client-core/fscp/wasm"
+    ],
+    "apps/web/lib/messaging_d2d_v2_api.test.ts": [
+      "@flora/client-core/fscp/v2"
     ],
     "apps/web/lib/messaging_media_v2_api.test.ts": [
       "@flora/client-core/fscp"

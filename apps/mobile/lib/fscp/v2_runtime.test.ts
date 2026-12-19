@@ -32,7 +32,10 @@ function makeHost(): FakeHost {
     safetyNumber: unused,
     sendRetry: unused,
     signDeviceApproval: unused,
+    signDeviceProof: unused,
     applyD2dEnvelope: unused,
+    restoreKeyBackup: unused,
+    rotateKeyBackupPassphrase: unused,
     forgetSessions,
   };
   return { forgetSessions, host };

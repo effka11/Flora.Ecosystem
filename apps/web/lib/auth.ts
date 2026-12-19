@@ -214,6 +214,21 @@ webSessionStore.subscribeSessionCleared(() => {
     .catch(() => {
       // Best-effort: the stash is keyed and expires on its own.
     });
+  void import("@/lib/fscp/v2_step_up_store")
+    .then(({ clearV2StepUp }) => clearV2StepUp())
+    .catch(() => {
+      // Best-effort: the step-up store lives in memory only.
+    });
+  void import("@/lib/fscp/v2_account_password_store")
+    .then(({ clearAllV2AccountPasswords }) => clearAllV2AccountPasswords())
+    .catch(() => {
+      // Best-effort: the password handoff lives in memory only.
+    });
+  void import("@/lib/fscp/v2_history_backup_key_store")
+    .then(({ clearAllV2HistoryBackupKeys }) => clearAllV2HistoryBackupKeys())
+    .catch(() => {
+      // Best-effort: an unavailable vault must not block logout.
+    });
 });
 
 function authEndpoint(path: string): string {
@@ -240,10 +255,10 @@ export function getRefreshToken(): string | null {
   return webSessionStore.getRefreshTokenSync();
 }
 
-export function clearSession() {
+export function clearSession(): Promise<void> {
   supersedeWebSessionRefresh();
   webSessionStore.clearSessionSync();
-  clearBrowserSessionCookie();
+  const cookiesCleared = clearBrowserSessionCookie();
   sharedPresenceStore.clear();
   void import("@/lib/messaging_session_caches").then((mod) => mod.resetMessagingSessionCaches());
   /**
@@ -252,6 +267,7 @@ export function clearSession() {
    * (see documents/fscp/FSCP.md — device-held material).
    * Full reset — explicit `resetFscpLocalProfile`.
    */
+  return cookiesCleared;
 }
 
 export function getAccessToken(): string | null {
@@ -462,11 +478,15 @@ export async function apiPasswordResetVerify(
 
 export async function apiPasswordResetComplete(
   completionToken: string,
-  newPassword: string
+  newPassword: string,
+  deviceUuid?: string
 ): Promise<void> {
+  const body: Record<string, unknown> = { completionToken, newPassword };
+  const device = deviceUuid?.trim();
+  if (device) body.deviceUuid = device;
   const raw = await postAuthJson<Record<string, unknown>>(
     authEndpoint("/api/auth/password-reset/complete"),
-    { completionToken, newPassword },
+    body,
     "Ошибка смены пароля"
   );
   const ok = raw.ok === true || raw.Ok === true;
@@ -658,17 +678,19 @@ export async function apiRevokeOtherSessions(): Promise<void> {
 
 export async function apiDeleteAccount(password: string): Promise<void> {
   if (isDevLocalOfflineSession()) {
-    clearSession();
+    await clearSession();
     return;
   }
   await authPostJson("/api/auth/delete-account", { password });
-  clearSession();
+  await clearSession();
 }
 
 export type SecurityStatusDto = {
   twoFactorEnabled: boolean;
   emailVerified: boolean;
   phoneVerified: boolean;
+  requireNewDeviceApproval: boolean;
+  requireChatProtectionFromUntrustedDevices: boolean;
 };
 
 function parseSecurityStatus(raw: unknown): SecurityStatusDto {
@@ -677,15 +699,110 @@ function parseSecurityStatus(raw: unknown): SecurityStatusDto {
     twoFactorEnabled: readBool(o, ["twoFactorEnabled", "TwoFactorEnabled"]),
     emailVerified: readBool(o, ["emailVerified", "EmailVerified"]),
     phoneVerified: readBool(o, ["phoneVerified", "PhoneVerified"]),
+    requireNewDeviceApproval: readBool(o, [
+      "requireNewDeviceApproval",
+      "RequireNewDeviceApproval",
+    ]),
+    requireChatProtectionFromUntrustedDevices: readBool(o, [
+      "requireChatProtectionFromUntrustedDevices",
+      "RequireChatProtectionFromUntrustedDevices",
+    ]),
   };
 }
 
 export async function apiGetSecurityStatus(): Promise<SecurityStatusDto> {
   if (isDevLocalOfflineSession()) {
-    return { twoFactorEnabled: false, emailVerified: true, phoneVerified: false };
+    return {
+      twoFactorEnabled: false,
+      emailVerified: true,
+      phoneVerified: false,
+      requireNewDeviceApproval: false,
+      requireChatProtectionFromUntrustedDevices: false,
+    };
   }
   const raw = await authGetJson("/api/auth/me/security");
   return parseSecurityStatus(raw);
+}
+
+export type NewDeviceApprovalBeginResult = {
+  changeToken: string;
+  expiresAt: string;
+  devVerificationCode?: string;
+};
+
+export async function apiBeginNewDeviceApprovalChange(
+  enabled: boolean,
+  deviceUuid: string,
+): Promise<NewDeviceApprovalBeginResult> {
+  if (isDevLocalOfflineSession()) {
+    return {
+      changeToken: "dev-approval-change",
+      expiresAt: new Date().toISOString(),
+      devVerificationCode: "000000",
+    };
+  }
+  const raw = (await authPostJson("/api/auth/me/new-device-approval/begin", {
+    enabled,
+    deviceUuid,
+  })) as Record<string, unknown>;
+  return {
+    changeToken: readStr(raw, ["changeToken", "ChangeToken"]),
+    expiresAt: readStr(raw, ["expiresAt", "ExpiresAt", "expiresAtUtc", "ExpiresAtUtc"]),
+    devVerificationCode: readStr(raw, ["devVerificationCode", "DevVerificationCode"]) || undefined,
+  };
+}
+
+export async function apiConfirmNewDeviceApprovalChange(
+  changeToken: string,
+  code: string,
+  deviceUuid: string,
+): Promise<boolean> {
+  if (isDevLocalOfflineSession()) return true;
+  const raw = (await authPostJson("/api/auth/me/new-device-approval/confirm", {
+    changeToken,
+    code,
+    deviceUuid,
+  })) as Record<string, unknown>;
+  return readBool(raw, ["requireNewDeviceApproval", "RequireNewDeviceApproval"]);
+}
+
+export async function apiBeginChatProtectionChange(
+  enabled: boolean,
+  deviceUuid: string,
+): Promise<NewDeviceApprovalBeginResult> {
+  if (isDevLocalOfflineSession()) {
+    return {
+      changeToken: "dev-chat-protection-change",
+      expiresAt: new Date().toISOString(),
+      devVerificationCode: "000000",
+    };
+  }
+  const raw = (await authPostJson("/api/auth/me/chat-protection/begin", {
+    enabled,
+    deviceUuid,
+  })) as Record<string, unknown>;
+  return {
+    changeToken: readStr(raw, ["changeToken", "ChangeToken"]),
+    expiresAt: readStr(raw, ["expiresAt", "ExpiresAt", "expiresAtUtc", "ExpiresAtUtc"]),
+    devVerificationCode: readStr(raw, ["devVerificationCode", "DevVerificationCode"]) || undefined,
+  };
+}
+
+export async function apiConfirmChatProtectionChange(
+  changeToken: string,
+  code: string,
+  deviceUuid: string,
+): Promise<boolean> {
+  if (isDevLocalOfflineSession()) return true;
+  const raw = (await authPostJson("/api/auth/me/chat-protection/confirm", {
+    changeToken,
+    code,
+    deviceUuid,
+  })) as Record<string, unknown>;
+  return readBool(raw, [
+    "requireChatProtectionFromUntrustedDevices",
+    "RequireChatProtectionFromUntrustedDevices",
+  ]);
 }
 
 export type EmailChangeBeginResult = {
@@ -750,7 +867,7 @@ export async function apiDisableTwoFactor(password: string, code: string): Promi
 
 export async function apiLogout(): Promise<void> {
   if (isDevLocalOfflineSession()) {
-    clearSession();
+    await clearSession();
     return;
   }
 
@@ -771,6 +888,7 @@ export async function apiLogout(): Promise<void> {
   } catch {
     // Network/proxy failure never prevents explicit local logout.
   } finally {
-    clearSession();
+    // The HttpOnly refresh cookie must be gone before /login resumes and probes it.
+    await clearSession();
   }
 }

@@ -35,12 +35,13 @@ use crate::application::fscp_v2::types::{
     BoxFuture, FscpV2AcceptedSend, FscpV2AccountState, FscpV2ActiveDevice, FscpV2ApproveOutcome,
     FscpV2ApproveWrite, FscpV2D2dEnvelopeWrite, FscpV2D2dStoreError, FscpV2DeviceBundleOutcome,
     FscpV2DeviceBundleWrite, FscpV2DeviceRecord, FscpV2EpochIdentity, FscpV2EpochIdentityWrite,
-    FscpV2EpochRecord, FscpV2EpochWrite, FscpV2EpochWriteOutcome, FscpV2Idempotency,
-    FscpV2KeyBackupWrite, FscpV2LeaseKey, FscpV2LeaseRow, FscpV2PendingDevice,
-    FscpV2PersistOutcome, FscpV2RecoveryBackupWrite, FscpV2ReserveLease, FscpV2ReserveOutcome,
-    FscpV2RetainedBundle, FscpV2StateTransition, FscpV2Store, FscpV2StoredApproval,
-    FscpV2StoredD2dEnvelope, FscpV2StoredKeyBackup, FscpV2StoredRecoveryBackup, FscpV2StoredSend,
-    FscpV2UnlockWrite, FscpV2UnlockWriteOutcome, FscpV2WriteOutcome,
+    FscpV2EpochRecord, FscpV2EpochWrite, FscpV2EpochWriteOutcome, FscpV2HistoryBackupWrite,
+    FscpV2HistoryWriteOutcome, FscpV2Idempotency, FscpV2KeyBackupWrite, FscpV2LeaseKey,
+    FscpV2LeaseRow, FscpV2PendingDevice, FscpV2PersistOutcome, FscpV2RecoveryBackupWrite,
+    FscpV2ReserveLease, FscpV2ReserveOutcome, FscpV2RetainedBundle, FscpV2StateTransition,
+    FscpV2Store, FscpV2StoredApproval, FscpV2StoredD2dEnvelope, FscpV2StoredHistoryBackup,
+    FscpV2StoredKeyBackup, FscpV2StoredRecoveryBackup, FscpV2StoredSend, FscpV2UnlockWrite,
+    FscpV2UnlockWriteOutcome, FscpV2WriteOutcome,
 };
 use crate::application::fscp_v2::unlock::UNLOCK_V2_IDEMPOTENCY_SCOPE;
 use crate::infrastructure::e2e_epochs::E2eEpochRepoError;
@@ -942,6 +943,86 @@ impl FscpV2Store for FscpV2PgStore {
         })
     }
 
+    fn history_backup<'a>(
+        &'a self,
+        user_uuid: Uuid,
+    ) -> BoxFuture<'a, Result<Option<FscpV2StoredHistoryBackup>, String>> {
+        Box::pin(async move {
+            let row = sqlx::query(
+                r#"
+                SELECT history_revision, record_canonical_json
+                FROM flora_core.user_e2e_history_backups_v2
+                WHERE user_uuid = $1
+                "#,
+            )
+            .bind(user_uuid)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|e| e.to_string())?;
+            row.map(|row| {
+                Ok(FscpV2StoredHistoryBackup {
+                    history_revision: to_u64(
+                        row.try_get("history_revision").map_err(|e| e.to_string())?,
+                    )?,
+                    record_canonical_json: row
+                        .try_get("record_canonical_json")
+                        .map_err(|e| e.to_string())?,
+                })
+            })
+            .transpose()
+        })
+    }
+
+    fn put_history_backup<'a>(
+        &'a self,
+        write: FscpV2HistoryBackupWrite,
+    ) -> BoxFuture<'a, Result<FscpV2HistoryWriteOutcome, String>> {
+        Box::pin(async move {
+            let mut tx = self.pool.begin().await.map_err(|e| e.to_string())?;
+            lock_user(&mut tx, write.user_uuid, "history-backup").await?;
+            let stored: Option<i64> = sqlx::query_scalar(
+                r#"
+                SELECT history_revision
+                FROM flora_core.user_e2e_history_backups_v2
+                WHERE user_uuid = $1
+                FOR UPDATE
+                "#,
+            )
+            .bind(write.user_uuid)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+            if write.history_revision != to_u64(stored.unwrap_or(0))? + 1 {
+                return Ok(FscpV2HistoryWriteOutcome::RevisionConflict);
+            }
+            sqlx::query(
+                r#"
+                INSERT INTO flora_core.user_e2e_history_backups_v2
+                    (user_uuid, history_revision, history_backup_key_id,
+                     primary_key_epoch_id, record_canonical_json, created_at, updated_at)
+                VALUES ($1, $2, $3, $4, $5, $6, $6)
+                ON CONFLICT (user_uuid) DO UPDATE SET
+                    history_revision = EXCLUDED.history_revision,
+                    history_backup_key_id = EXCLUDED.history_backup_key_id,
+                    primary_key_epoch_id = EXCLUDED.primary_key_epoch_id,
+                    record_canonical_json = EXCLUDED.record_canonical_json,
+                    updated_at = EXCLUDED.updated_at
+                "#,
+            )
+            .bind(write.user_uuid)
+            .bind(to_i64(write.history_revision)?)
+            .bind(write.history_backup_key_id)
+            .bind(write.primary_key_epoch_id)
+            .bind(&write.record_canonical_json)
+            .bind(write.now)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+            tx.commit().await.map_err(|e| e.to_string())?;
+            Ok(FscpV2HistoryWriteOutcome::Written)
+        })
+    }
+
     fn put_key_backup<'a>(
         &'a self,
         write: FscpV2KeyBackupWrite,
@@ -1285,6 +1366,22 @@ impl FscpV2Store for FscpV2PgStore {
                 write.now,
             )
             .await?;
+            // The genesis device of the new primary epoch is trusted through
+            // the registry; the reset-device marker is no longer needed.
+            sqlx::query(
+                "DELETE FROM flora_core.user_trusted_reset_devices_v2 WHERE user_uuid = $1",
+            )
+            .bind(write.user_uuid)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+            sqlx::query("DELETE FROM flora_core.user_trusted_devices_v2 WHERE user_uuid = $1")
+                .bind(write.user_uuid)
+                .execute(&mut *tx)
+                .await
+                .map_err(|e| e.to_string())?;
+            touch_trusted_device_in_tx(&mut tx, write.user_uuid, device.device_uuid, write.now)
+                .await?;
             tx.commit().await.map_err(|e| e.to_string())?;
             Ok(FscpV2EpochWriteOutcome::Created)
         })
@@ -1559,29 +1656,41 @@ impl FscpV2Store for FscpV2PgStore {
                         .fetch_optional(&mut *tx)
                         .await
                         .map_err(|e| e.to_string())?;
-                        let Some(approval) = approval else {
-                            return Ok(FscpV2DeviceBundleOutcome::ApprovalMissing);
-                        };
-                        let approved_key_id: Uuid = approval
-                            .try_get("device_key_id")
-                            .map_err(|e| e.to_string())?;
-                        if approved_key_id != write.device_key_id {
-                            return Ok(FscpV2DeviceBundleOutcome::ApprovalMissing);
-                        }
-                        match (&write.account_identity, approval_signing_keys(&approval)?) {
-                            (Some(identity), Some((approved_ed, approved_ml))) => {
-                                let bundle_value: serde_json::Value =
-                                    serde_json::from_str(&write.bundle_canonical_json)
-                                        .map_err(|e| e.to_string())?;
-                                let (bundle_ed, bundle_ml) = registry_signing_keys(&bundle_value)?;
-                                if bundle_ed != approved_ed
-                                    || bundle_ml != approved_ml
-                                    || identity.ed25519_public_key_base64_url.is_empty()
-                                {
-                                    return Ok(FscpV2DeviceBundleOutcome::ApprovalMissing);
-                                }
+                        let approval_ok = match approval {
+                            Some(approval) => {
+                                let approved_key_id: Uuid = approval
+                                    .try_get("device_key_id")
+                                    .map_err(|e| e.to_string())?;
+                                approved_key_id == write.device_key_id
+                                    && match (
+                                        &write.account_identity,
+                                        approval_signing_keys(&approval)?,
+                                    ) {
+                                        (Some(identity), Some((approved_ed, approved_ml))) => {
+                                            let bundle_value: serde_json::Value =
+                                                serde_json::from_str(&write.bundle_canonical_json)
+                                                    .map_err(|e| e.to_string())?;
+                                            let (bundle_ed, bundle_ml) =
+                                                registry_signing_keys(&bundle_value)?;
+                                            bundle_ed == approved_ed
+                                                && bundle_ml == approved_ml
+                                                && !identity
+                                                    .ed25519_public_key_base64_url
+                                                    .is_empty()
+                                        }
+                                        _ => false,
+                                    }
                             }
-                            _ => return Ok(FscpV2DeviceBundleOutcome::ApprovalMissing),
+                            None => false,
+                        };
+                        if !approval_ok {
+                            let identity_ok = write.account_identity.as_ref().is_some_and(|id| {
+                                !id.ed25519_public_key_base64_url.is_empty()
+                                    && !id.ml_dsa65_public_key_base64_url.is_empty()
+                            });
+                            if !(write.allow_unapproved_activation && identity_ok) {
+                                return Ok(FscpV2DeviceBundleOutcome::ApprovalMissing);
+                            }
                         }
                         sqlx::query(
                             r#"
@@ -1603,6 +1712,15 @@ impl FscpV2Store for FscpV2PgStore {
                         .execute(&mut *tx)
                         .await
                         .map_err(|e| e.to_string())?;
+                        if approval_ok || write.trust_on_activation {
+                            touch_trusted_device_in_tx(
+                                &mut tx,
+                                write.user_uuid,
+                                write.device_uuid,
+                                write.now,
+                            )
+                            .await?;
+                        }
                     } else {
                         if write.bundle_revision != stored_revision + 1 {
                             return Ok(FscpV2DeviceBundleOutcome::RevisionConflict);
@@ -1690,9 +1808,6 @@ impl FscpV2Store for FscpV2PgStore {
             };
             let status: String = target.try_get("status").map_err(|e| e.to_string())?;
             let device_key_id: Uuid = target.try_get("device_key_id").map_err(|e| e.to_string())?;
-            if status == "active" {
-                return Ok(FscpV2ApproveOutcome::AlreadyActive);
-            }
             if status == "revoked" || device_key_id != write.device_key_id {
                 return Ok(FscpV2ApproveOutcome::ApprovalConflict);
             }
@@ -1733,6 +1848,9 @@ impl FscpV2Store for FscpV2PgStore {
                 if !same {
                     return Ok(FscpV2ApproveOutcome::ApprovalConflict);
                 }
+                if status == "active" {
+                    return Ok(FscpV2ApproveOutcome::AlreadyActive);
+                }
             } else {
                 sqlx::query(
                     r#"
@@ -1760,8 +1878,14 @@ impl FscpV2Store for FscpV2PgStore {
                 .await
                 .map_err(|e| e.to_string())?;
             }
+            touch_trusted_device_in_tx(&mut tx, write.user_uuid, write.device_uuid, write.now)
+                .await?;
             tx.commit().await.map_err(|e| e.to_string())?;
-            Ok(FscpV2ApproveOutcome::Recorded)
+            if status == "active" {
+                Ok(FscpV2ApproveOutcome::AlreadyActive)
+            } else {
+                Ok(FscpV2ApproveOutcome::Recorded)
+            }
         })
     }
 
@@ -1870,6 +1994,45 @@ impl FscpV2Store for FscpV2PgStore {
                 created_at: row.created_at,
                 expires_at: row.expires_at,
             }))
+        })
+    }
+
+    fn consume_device_request_nonce<'a>(
+        &'a self,
+        user_uuid: Uuid,
+        device_uuid: Uuid,
+        nonce_base64_url: &'a str,
+        expires_at: OffsetDateTime,
+        now: OffsetDateTime,
+    ) -> BoxFuture<'a, Result<bool, String>> {
+        Box::pin(async move {
+            sqlx::query(
+                r#"
+                DELETE FROM flora_core.user_device_request_nonces_v2
+                WHERE expires_at <= $1
+                "#,
+            )
+            .bind(now)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| e.to_string())?;
+            let inserted = sqlx::query(
+                r#"
+                INSERT INTO flora_core.user_device_request_nonces_v2
+                    (user_uuid, device_uuid, nonce_base64_url, expires_at, created_at)
+                VALUES ($1, $2, $3, $4, $5)
+                ON CONFLICT (user_uuid, device_uuid, nonce_base64_url) DO NOTHING
+                "#,
+            )
+            .bind(user_uuid)
+            .bind(device_uuid)
+            .bind(nonce_base64_url)
+            .bind(expires_at)
+            .bind(now)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| e.to_string())?;
+            Ok(inserted.rows_affected() == 1)
         })
     }
 }
@@ -2203,4 +2366,101 @@ fn lease_row_from_row(row: sqlx::postgres::PgRow) -> Result<FscpV2LeaseRow, Stri
             .try_get("consumed_session_id")
             .map_err(|e| e.to_string())?,
     })
+}
+
+/// Trusted-device check for Auth's optional new-device approval toggle.
+///
+/// A device is trusted when it is an active device of the current primary v2
+/// key epoch, or when it is the device that completed the latest email
+/// password reset and no new primary epoch has been created yet. An account
+/// that has no primary v2 epoch yet has no device registry to protect, so its
+/// authenticated session is trusted.
+pub struct FscpV2TrustedDeviceVerifier {
+    pool: PgPool,
+}
+
+impl FscpV2TrustedDeviceVerifier {
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+}
+
+fn touch_trusted_device_in_tx<'a>(
+    tx: &'a mut sqlx::Transaction<'_, sqlx::Postgres>,
+    user_uuid: Uuid,
+    device_uuid: Uuid,
+    now: OffsetDateTime,
+) -> BoxFuture<'a, Result<(), String>> {
+    Box::pin(async move {
+        sqlx::query(
+            r#"
+            INSERT INTO flora_core.user_trusted_devices_v2 (user_uuid, device_uuid, trusted_at)
+            VALUES ($1, $2, $3)
+            ON CONFLICT (user_uuid, device_uuid) DO NOTHING
+            "#,
+        )
+        .bind(user_uuid)
+        .bind(device_uuid)
+        .bind(now)
+        .execute(&mut **tx)
+        .await
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    })
+}
+
+impl flora_auth_contracts::TrustedDeviceVerifier for FscpV2TrustedDeviceVerifier {
+    fn is_trusted_device<'a>(
+        &'a self,
+        user_uuid: Uuid,
+        device_uuid: Uuid,
+    ) -> flora_auth_contracts::BoxFuture<'a, Result<bool, String>> {
+        Box::pin(async move {
+            let has_primary = sqlx::query_scalar::<_, bool>(
+                r#"
+                SELECT EXISTS(
+                    SELECT 1
+                    FROM flora_core.user_e2e_key_epochs_v2
+                    WHERE user_uuid = $1 AND is_primary
+                )
+                "#,
+            )
+            .bind(user_uuid)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|error| error.to_string())?;
+            if !has_primary {
+                return Ok(true);
+            }
+            sqlx::query_scalar::<_, bool>(
+                r#"
+                SELECT EXISTS(
+                    SELECT 1
+                    FROM flora_core.user_e2e_key_epochs_v2 e
+                    JOIN flora_core.user_device_keys_v2 d
+                      ON d.user_uuid = e.user_uuid
+                     AND d.key_epoch_id = e.key_epoch_id
+                    JOIN flora_core.user_trusted_devices_v2 t
+                      ON t.user_uuid = d.user_uuid
+                     AND t.device_uuid = d.device_uuid
+                    WHERE e.user_uuid = $1
+                      AND e.is_primary
+                      AND d.device_uuid = $2
+                      AND d.status = 'active'
+                )
+                OR EXISTS(
+                    SELECT 1
+                    FROM flora_core.user_trusted_reset_devices_v2 r
+                    WHERE r.user_uuid = $1
+                      AND r.device_uuid = $2
+                )
+                "#,
+            )
+            .bind(user_uuid)
+            .bind(device_uuid)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|error| error.to_string())
+        })
+    }
 }

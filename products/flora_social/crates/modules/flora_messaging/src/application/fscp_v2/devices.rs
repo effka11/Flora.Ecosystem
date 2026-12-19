@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-use flora_auth_contracts::StepUpTokenVerifier;
+use flora_auth_contracts::{DeviceApprovalPolicy, StepUpTokenVerifier, TrustedDeviceVerifier};
 use flora_messaging_contracts::{
     ApproveDeviceResponseDto, ApproveDeviceV2RequestDto, AutoApproveConsentV2RequestDto,
     DeviceKeyStatusV2, FSCP_V2_MAX_DEVICE_BUNDLE_BYTES, FSCP_V2_MAX_ONE_TIME_PREKEYS,
@@ -105,6 +105,8 @@ pub struct FscpV2DeviceService {
     tokens: Arc<E2eProofTokens>,
     step_up: StepUpGate,
     auto_approve_consents: Arc<AutoApproveConsents>,
+    device_approval_policy: Option<Arc<dyn DeviceApprovalPolicy>>,
+    trusted_devices: Option<Arc<dyn TrustedDeviceVerifier>>,
 }
 
 impl FscpV2DeviceService {
@@ -119,7 +121,28 @@ impl FscpV2DeviceService {
             tokens,
             step_up: StepUpGate::new(step_up),
             auto_approve_consents,
+            device_approval_policy: None,
+            trusted_devices: None,
         }
+    }
+
+    /// Attach the Auth-owned account setting port. Without it new devices
+    /// always require an approval record (fail closed).
+    #[must_use]
+    pub fn with_device_approval_policy(
+        mut self,
+        policy: Option<Arc<dyn DeviceApprovalPolicy>>,
+    ) -> Self {
+        self.device_approval_policy = policy;
+        self
+    }
+
+    pub fn with_trusted_device_verifier(
+        mut self,
+        verifier: Option<Arc<dyn TrustedDeviceVerifier>>,
+    ) -> Self {
+        self.trusted_devices = verifier;
+        self
     }
 
     /// `PUT .../devices/{deviceId}/bundle` (D42). `now` — серверное время.
@@ -252,6 +275,21 @@ impl FscpV2DeviceService {
             }
         };
 
+        let (require_history_protection, require_chat_protection) =
+            match &self.device_approval_policy {
+                Some(policy) => (
+                    policy
+                        .requires_new_device_approval(user_uuid)
+                        .await
+                        .map_err(lifecycle_internal)?,
+                    policy
+                        .requires_chat_protection(user_uuid)
+                        .await
+                        .map_err(lifecycle_internal)?,
+                ),
+                None => (true, true),
+            };
+
         let outcome = self
             .store
             .put_device_bundle(FscpV2DeviceBundleWrite {
@@ -263,6 +301,13 @@ impl FscpV2DeviceService {
                 bundle_canonical_json: canonical_json,
                 account_identity,
                 active,
+                // Either protection keeps a new device pending until a trusted device
+                // approves it: activation needs the account identity keys that live in the
+                // password-sealed key backup, which untrusted devices must not receive.
+                allow_unapproved_activation: active
+                    && !require_history_protection
+                    && !require_chat_protection,
+                trust_on_activation: active && !require_history_protection,
                 reap: reuse_identity,
                 now,
             })
@@ -364,6 +409,34 @@ impl FscpV2DeviceService {
                 device_key_id: device_key_id_v2(&user_uuid, &device.device_uuid, &key_epoch_id),
             })
             .collect();
+        // Under history-only protection a new device activates untrusted; surface it in the
+        // same pending list so a trusted device's auto-approve pass can mark it trusted.
+        if let Some(verifier) = &self.trusted_devices {
+            if self.store.current_primary_epoch(user_uuid).await? == Some(key_epoch_id) {
+                let active = self.store.active_devices(user_uuid, key_epoch_id).await?;
+                for device in active {
+                    if devices
+                        .iter()
+                        .any(|entry| entry.device_uuid == device.device_uuid)
+                    {
+                        continue;
+                    }
+                    let trusted = verifier
+                        .is_trusted_device(user_uuid, device.device_uuid)
+                        .await?;
+                    if !trusted {
+                        devices.push(UserDeviceRefV2Dto {
+                            device_uuid: device.device_uuid,
+                            device_key_id: device_key_id_v2(
+                                &user_uuid,
+                                &device.device_uuid,
+                                &key_epoch_id,
+                            ),
+                        });
+                    }
+                }
+            }
+        }
         devices.sort_by_key(|device| device.device_uuid);
         let auto_approve_device_uuids = devices
             .iter()
@@ -504,6 +577,28 @@ impl FscpV2DeviceService {
                 "approving device must be active in this key epoch.".into(),
             ));
         };
+
+        let approver_trusted = match &self.trusted_devices {
+            Some(verifier) => verifier
+                .is_trusted_device(user_uuid, request.approving_device_uuid)
+                .await
+                .map_err(lifecycle_internal)?,
+            None => {
+                self.store
+                    .epoch_records(user_uuid)
+                    .await
+                    .map_err(lifecycle_internal)?
+                    .iter()
+                    .find(|epoch| epoch.is_primary)
+                    .map(|epoch| epoch.key_epoch_id)
+                    == Some(key_epoch_id)
+            }
+        };
+        if !approver_trusted {
+            return Err(FscpV2LifecycleReject::Forbidden(
+                "approving device must be trusted in the current primary key epoch.".into(),
+            ));
+        }
 
         // Target: pending/active строка этой epoch.
         let targets = self

@@ -28,6 +28,7 @@ import {
   setPendingProfileSetup,
 } from "@/lib/auth";
 import { resumeWebSession } from "@/lib/resume_web_session";
+import { getOrCreateV2DeviceUuid } from "@/lib/fscp/v2_device_identity";
 import { useGridBindings } from "./use_grid_bindings";
 import styles from "./login.module.css";
 
@@ -154,12 +155,34 @@ type FscpBackupProvisionOutcome = {
 async function provisionFscpBackupAfterAuth(
   userUuid: string,
   accountPassword: string,
+  twoFactorCode?: string,
 ): Promise<FscpBackupProvisionOutcome> {
   // On an `fcs2` server the v1 key-backup route is served by the v2 handler: the legacy login
-  // sync would only publish a dead v1 key or fail the backup upload. The v2 bootstrap gate owns
-  // the first v2 epoch on web, so skip the legacy provisioning here.
+  // sync would only publish a dead v1 key or fail the backup upload. The v2 provisioning runtime
+  // owns the first v2 epoch and device enrollment on web; exchange the proven password for a
+  // short-lived in-memory step-up token first so pending-device auto-approve consent can register.
   const { isFcs2Server } = await import("@/lib/fscp/fcs2_server_probe");
   if (await isFcs2Server(userUuid).catch(() => false)) {
+    if (accountPassword.trim().length > 0) {
+      const { setV2AccountPassword } = await import("@/lib/fscp/v2_account_password_store");
+      setV2AccountPassword(userUuid, accountPassword);
+      // Legacy backups sealed under the removed random vault passphrase are re-sealed
+      // under the account password before any other device tries to restore them.
+      const { migrateLegacyV2BackupPassphrase } = await import(
+        "@/lib/fscp/v2_key_backup_password"
+      );
+      await migrateLegacyV2BackupPassphrase(userUuid, accountPassword).catch(() => undefined);
+    }
+    const { acquireV2StepUp } = await import("@/lib/fscp/v2_auto_approve_consent");
+    try {
+      if (accountPassword.trim().length > 0) {
+        await acquireV2StepUp(userUuid, accountPassword, twoFactorCode);
+      }
+    } catch {
+      // Step-up is best-effort: the bootstrap gate owns the password fallback.
+    }
+    const { provisionV2DeviceForOwner } = await import("@/lib/fscp/v2_device_provisioning");
+    void provisionV2DeviceForOwner(userUuid).catch(() => undefined);
     return { ok: true };
   }
   const { syncOnLogin, stashProvenAccountPassword } = await import("@/lib/fscp/facade");
@@ -359,6 +382,7 @@ export default function LoginPage() {
           return;
         }
         const res = result;
+        const twoFactorCodeUsed = awaitingTwoFactor ? twoFactorCode.trim() : undefined;
         setAwaitingTwoFactor(false);
         setTwoFactorCode("");
 
@@ -391,7 +415,11 @@ export default function LoginPage() {
 
         if (me?.userUuid && password.trim()) {
           try {
-            const backup = await provisionFscpBackupAfterAuth(me.userUuid, password);
+            const backup = await provisionFscpBackupAfterAuth(
+              me.userUuid,
+              password,
+              twoFactorCodeUsed,
+            );
             if (!backup.ok && typeof console !== "undefined") {
               console.warn("[fscp] login backup not uploaded", backup.reason);
             }
@@ -437,7 +465,11 @@ export default function LoginPage() {
       }
 
       if (mode === "resetPassword") {
-        await apiPasswordResetComplete(completionToken, password);
+        await apiPasswordResetComplete(
+          completionToken,
+          password,
+          getOrCreateV2DeviceUuid(),
+        );
         clearResetState();
         switchMode("resetSuccess");
         return;

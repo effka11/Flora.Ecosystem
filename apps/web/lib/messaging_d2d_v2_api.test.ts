@@ -5,6 +5,7 @@ import type { FscpV2ApproveDeviceRequestDto } from "@flora/client-core/fscp/v2";
 import {
   getV2DeviceApprovalV2,
   getV2DeviceBundleV2,
+  getV2RecoveryEnvelopeV2,
   listV2PendingDevicesV2,
   postV2ApproveDeviceV2,
   postV2RecoveryEnvelopeV2,
@@ -548,6 +549,83 @@ test("postV2RecoveryEnvelopeV2 omits the token key when the token is null", asyn
   const body = calls[0]?.body as Record<string, unknown>;
   assert.deepEqual(body, { envelope });
   assert.equal("trustedDeviceApprovalToken" in body, false);
+});
+
+test("getV2RecoveryEnvelopeV2 reads the stored envelope and reports 404 as waiting", async () => {
+  const envelope = { version: 2, recoveryRequestId: RECOVERY_ID };
+  const { fetchImpl, calls } = recordingFetch(() =>
+    jsonResponse({
+      envelope,
+      sourceDeviceUuid: APPROVING_DEVICE,
+      recoveryRequestId: RECOVERY_ID,
+      createdAt: APPROVED_AT,
+      expiresAt: EXPIRES_AT,
+    }),
+  );
+
+  const result = await getV2RecoveryEnvelopeV2(
+    { keyEpochId: " epoch/1 ", deviceUuid: " device/1 " },
+    fetchImpl,
+  );
+
+  assert.deepEqual(result, {
+    found: true,
+    envelope,
+    sourceDeviceUuid: APPROVING_DEVICE,
+    recoveryRequestId: RECOVERY_ID,
+    createdAt: APPROVED_AT,
+    expiresAt: EXPIRES_AT,
+    expiresAtUnixSeconds: Math.floor(Date.parse(EXPIRES_AT) / 1000),
+  });
+  assert.equal(
+    calls[0]?.path,
+    `/api/messaging/e2e/epochs/${encodeURIComponent("epoch/1")}` +
+      `/devices/${encodeURIComponent("device/1")}/recover-key`,
+  );
+  assert.equal(calls[0]?.method, "GET");
+
+  const missing = recordingFetch(() => new Response(null, { status: 404 }));
+  assert.deepEqual(
+    await getV2RecoveryEnvelopeV2({ keyEpochId: EPOCH, deviceUuid: DEVICE }, missing.fetchImpl),
+    { found: false },
+  );
+});
+
+test("getV2RecoveryEnvelopeV2 rejects malformed bodies and propagates HTTP errors", async () => {
+  const valid = {
+    envelope: { version: 2 },
+    sourceDeviceUuid: APPROVING_DEVICE,
+    recoveryRequestId: RECOVERY_ID,
+    createdAt: APPROVED_AT,
+    expiresAt: EXPIRES_AT,
+  };
+  for (const body of [
+    "not-object",
+    { ...valid, envelope: null },
+    { ...valid, sourceDeviceUuid: " " },
+    { ...valid, recoveryRequestId: "" },
+    { ...valid, createdAt: 42 },
+    { ...valid, expiresAt: "not-a-date" },
+  ]) {
+    const { fetchImpl } = recordingFetch(() => jsonResponse(body));
+    await expectPlainError(
+      () => getV2RecoveryEnvelopeV2({ keyEpochId: EPOCH, deviceUuid: DEVICE }, fetchImpl),
+      "malformed recovery envelope",
+    );
+  }
+
+  const { fetchImpl } = recordingFetch(() =>
+    jsonResponse({ code: "messaging.e2e.devices.not_allowed", error: "no" }, 409),
+  );
+  await assert.rejects(
+    () => getV2RecoveryEnvelopeV2({ keyEpochId: EPOCH, deviceUuid: DEVICE }, fetchImpl),
+    (error: unknown) => {
+      assert.ok(error instanceof ApiRequestError);
+      assert.equal(error.status, 409);
+      assert.equal(error.code, "messaging.e2e.devices.not_allowed");
+      return true;
+    },
+  );
 });
 
 test("postV2RecoveryEnvelopeV2 encodes path segments", async () => {

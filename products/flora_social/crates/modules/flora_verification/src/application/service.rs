@@ -37,6 +37,7 @@ pub struct BeginResult {
 #[derive(Debug, Clone)]
 pub struct ValidateResult {
     pub status: ValidateStatus,
+    pub kind: Option<i32>,
     pub target: Option<String>,
     pub subject_user_uuid: Option<Uuid>,
 }
@@ -130,6 +131,7 @@ impl ChallengeService {
         if code_plain.trim().is_empty() {
             return Ok(ValidateResult {
                 status: ValidateStatus::CodeMismatch,
+                kind: None,
                 target: None,
                 subject_user_uuid: None,
             });
@@ -143,10 +145,12 @@ impl ChallengeService {
         let Some(challenge) = challenge else {
             return Ok(ValidateResult {
                 status: ValidateStatus::NotFound,
+                kind: None,
                 target: None,
                 subject_user_uuid: None,
             });
         };
+        let kind = Some(challenge.kind);
 
         if challenge.expires_at <= OffsetDateTime::now_utc() {
             self.repo
@@ -155,6 +159,7 @@ impl ChallengeService {
                 .map_err(ChallengeError::Db)?;
             return Ok(ValidateResult {
                 status: ValidateStatus::Expired,
+                kind,
                 target: None,
                 subject_user_uuid: None,
             });
@@ -177,6 +182,7 @@ impl ChallengeService {
             }
             return Ok(ValidateResult {
                 status: ValidateStatus::CodeMismatch,
+                kind,
                 target: None,
                 subject_user_uuid: None,
             });
@@ -195,6 +201,7 @@ impl ChallengeService {
         if !consumed {
             return Ok(ValidateResult {
                 status: ValidateStatus::NotFound,
+                kind: None,
                 target: None,
                 subject_user_uuid: None,
             });
@@ -202,6 +209,7 @@ impl ChallengeService {
 
         Ok(ValidateResult {
             status: ValidateStatus::Success,
+            kind,
             target: Some(challenge.target),
             subject_user_uuid: challenge.subject_user_uuid,
         })

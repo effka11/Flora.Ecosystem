@@ -8,6 +8,7 @@ import {
   apiVerifyRegistration,
   saveLoginResponse,
 } from "@flora/client-core/auth";
+import { getOrCreateStoredV2DeviceUuid } from "@/lib/fscp/v2_device_identity";
 import { isTwoFactorChallenge } from "@flora/client-core/contracts";
 import { isApiRequestError } from "@flora/client-core/api";
 import { router } from "expo-router";
@@ -25,6 +26,7 @@ import {
 import { AuthScreenLayout } from "./auth_screen_layout";
 import { AuthSubmitButton } from "./auth_submit_button";
 import { authStyles } from "./styles";
+import { setV2AccountPassword } from "@/lib/fscp/v2_account_password_store";
 import { requestV2StepUpToken } from "@/lib/fscp/v2_auto_approve_consent";
 import { provisionV2DeviceForOwner } from "@/lib/fscp/v2_device_provisioning";
 import { useSPx } from "@/lib/flora_grid_provider";
@@ -176,6 +178,11 @@ export function AuthFlow({ initialMode = "login" }: AuthFlowProps) {
     const me = useSessionStore.getState().me;
     const ownerUserUuid = me?.userUuid;
 
+    // Remember the proven account password in memory for the v2 provisioning pass (TTL 5 min).
+    if (ownerUserUuid && loginPassword) {
+      setV2AccountPassword(ownerUserUuid, loginPassword);
+    }
+
     // Fresh-auth proof for v2 auto-approve consent (D29). The login response is already saved and
     // the session activated, so authFetch carries the new session. Best-effort and never logged.
     const stepUpPromise: Promise<void> =
@@ -314,6 +321,7 @@ export function AuthFlow({ initialMode = "login" }: AuthFlowProps) {
         await apiPasswordResetComplete({
           completionToken,
           newPassword: password,
+          deviceUuid: getOrCreateStoredV2DeviceUuid(),
         });
         clearResetState();
         switchMode("resetSuccess");

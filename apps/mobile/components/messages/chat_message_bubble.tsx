@@ -1,4 +1,7 @@
-import { FSCP_DECRYPT_ERROR_TEXT } from "@/lib/fscp/decrypt_text";
+import {
+  FSCP_DECRYPT_ERROR_TEXT,
+  FSCP_OWN_OTHER_DEVICE_TEXT,
+} from "@/lib/fscp/decrypt_text";
 import { useFloraGrid } from "@/lib/flora_grid_provider";
 import { useFloraTheme } from "@/lib/flora_theme_provider";
 import { liveGridStyles } from "@/lib/live_grid_styles";
@@ -59,6 +62,8 @@ export type ThreadBubbleItem = {
   isFromMe: boolean;
   createdAt: string;
   decryptState: "ok" | "decrypting" | "failed";
+  /** Own v2 message from another device with no recipient key for this device (§6.3). */
+  decryptFailureKind?: "own_other_device";
   isRead?: boolean;
   sendStatus?: "sending";
   /** Group chats: sender for peer-run split + avatar roster lookup. */
@@ -81,6 +86,7 @@ type Props = {
 };
 
 const DECRYPT_FAIL_LABEL = FSCP_DECRYPT_ERROR_TEXT;
+const OWN_OTHER_DEVICE_LABEL = FSCP_OWN_OTHER_DEVICE_TEXT;
 
 function PhotoTimePill({
   label,
@@ -218,7 +224,9 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
     message.decryptState === "decrypting"
       ? "Расшифровка…"
       : message.decryptState === "failed"
-        ? DECRYPT_FAIL_LABEL
+        ? message.decryptFailureKind === "own_other_device"
+          ? OWN_OTHER_DEVICE_LABEL
+          : DECRYPT_FAIL_LABEL
         : message.text;
 
   const timeLabel = formatChatTime(message.createdAt);

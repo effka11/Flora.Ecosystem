@@ -13,6 +13,8 @@
 import { createFscpV2Commands, floraClientFfi } from "flora-client-ffi";
 import type {
   FscpV2BootstrapEpochRequest,
+  FscpV2BootstrapEpochWithPasswordRequest,
+  FscpV2BootstrapFlowState,
   FscpV2BootstrapOutcomeDto,
 } from "../../modules/flora_client_ffi/src/bridge";
 import type { FscpV2Commands } from "../../modules/flora_client_ffi/src/v2";
@@ -28,13 +30,20 @@ export type V2DeviceBootstrapResult =
 
 /** Seams of one bootstrap attempt; production uses the singleton bridge and stored device id. */
 export type V2DeviceBootstrapDeps = Readonly<{
-  commands?: Pick<FscpV2Commands, "bootstrapEpoch">;
+  commands?: BootstrapCommands;
   deviceUuid?: () => string;
   newUuid?: () => string;
   nowIso?: () => string;
+  /** User's own account password; when present, seals the first backup with it (bridge v12). */
+  accountPassword?: string | null;
+  /** Account FSM state for the password-bound bootstrap; defaults to `notInitialized`. */
+  accountState?: FscpV2BootstrapFlowState;
+  /** Fresh account-recovery session for `locked`/`activeNewEpoch`; null for `notInitialized`. */
+  accountRecoverySessionId?: string | null;
 }>;
 
-type BootstrapCommands = Pick<FscpV2Commands, "bootstrapEpoch">;
+type BootstrapCommands = Pick<FscpV2Commands, "bootstrapEpoch"> &
+  Partial<Pick<FscpV2Commands, "bootstrapEpochWithPassword">>;
 
 let defaultCommands: BootstrapCommands | null = null;
 
@@ -130,22 +139,52 @@ export async function bootstrapV2DeviceForOwner(
       return { kind: "failed", code: "params" };
     }
 
-    const request: FscpV2BootstrapEpochRequest = {
-      ownerUserUuid: owner,
-      deviceUuid,
-      newKeyEpochId,
-      idempotencyKey,
-      uxConfirmationId,
-      signedPreKeyId: preKeys.signedPreKeyId,
-      oneTimePreKeyIds: preKeys.oneTimePreKeyIds,
-      backupKeyId,
-      createdAt,
-      updatedAt: createdAt,
-    };
-
-    const outcome: FscpV2BootstrapOutcomeDto = await resolveCommands(deps.commands).bootstrapEpoch(
-      request,
-    );
+    const commands = resolveCommands(deps.commands);
+    let outcome: FscpV2BootstrapOutcomeDto;
+    if (typeof deps.accountPassword === "string" && deps.accountPassword.trim().length > 0) {
+      const accountState: FscpV2BootstrapFlowState = deps.accountState ?? "notInitialized";
+      const recoveryRaw = deps.accountRecoverySessionId;
+      const accountRecoverySessionId =
+        typeof recoveryRaw === "string" && recoveryRaw.trim().length > 0
+          ? recoveryRaw.trim()
+          : null;
+      if (accountState !== "notInitialized" && accountRecoverySessionId === null) {
+        return { kind: "failed", code: "params" };
+      }
+      if (commands.bootstrapEpochWithPassword === undefined) {
+        return { kind: "failed", code: null };
+      }
+      const request: FscpV2BootstrapEpochWithPasswordRequest = {
+        ownerUserUuid: owner,
+        deviceUuid,
+        newKeyEpochId,
+        idempotencyKey,
+        uxConfirmationId,
+        signedPreKeyId: preKeys.signedPreKeyId,
+        oneTimePreKeyIds: preKeys.oneTimePreKeyIds,
+        backupKeyId,
+        createdAt,
+        updatedAt: createdAt,
+        accountState,
+        accountRecoverySessionId,
+        accountPassword: deps.accountPassword,
+      };
+      outcome = await commands.bootstrapEpochWithPassword(request);
+    } else {
+      const request: FscpV2BootstrapEpochRequest = {
+        ownerUserUuid: owner,
+        deviceUuid,
+        newKeyEpochId,
+        idempotencyKey,
+        uxConfirmationId,
+        signedPreKeyId: preKeys.signedPreKeyId,
+        oneTimePreKeyIds: preKeys.oneTimePreKeyIds,
+        backupKeyId,
+        createdAt,
+        updatedAt: createdAt,
+      };
+      outcome = await commands.bootstrapEpoch(request);
+    }
     if (outcome.status === "bootstrapped") {
       if (!isNonBlankString(outcome.newKeyEpochId)) {
         return { kind: "failed", code: null };

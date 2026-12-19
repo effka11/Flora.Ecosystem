@@ -75,13 +75,14 @@ use flora_client_fscp::v2::{
     FscpV2SessionRecordV2, FscpV2SessionStore, FscpV2StoredDeviceRecord, MessageReplayKeyV2,
     PersistedOutboundSendV2, RatchetPositionV2, SealedAccountIdentityV2, StoredInboundResultV2,
 };
-use flora_client_fscp::v2_backup::{BackupRevisionPinV2, BackupWatermarkV2};
+use flora_client_fscp::v2_backup::{BackupRevisionPinV2, BackupWatermarkV2, FscpV2BackupVault};
 use flora_client_fscp::v2_bootstrap::{
     FscpV2AppliedBootstrapV2, FscpV2BootstrapVault, FscpV2PendingBootstrapV2,
 };
+use flora_client_fscp::v2_d2d::D2dEpochMaterialV2;
 use flora_client_fscp::v2_material::{
     FscpV2DeviceMaterialError, FscpV2DeviceMaterialPartsV2, FscpV2DeviceMaterialSpecV2,
-    FscpV2DeviceMaterialV2,
+    FscpV2DeviceMaterialV2, verify_recovered_account_identity_v2,
 };
 use flora_client_fscp::v2_rotation::{
     BackupAccountIdentityKeysV2, FscpV2AppliedRotationV2, FscpV2PendingRotationV2,
@@ -135,6 +136,12 @@ pub enum WebFscpV2StoreError {
     /// A persisted bootstrap could not be re-materialized from its own epoch material.
     #[error("web FCS-2 pending bootstrap material is malformed")]
     MalformedPendingBootstrap,
+    /// The store holds no v2 device material for an operation that requires it.
+    #[error("web FCS-2 store has no v2 device material")]
+    MissingDeviceMaterial,
+    /// A D2D-recovered epoch or session could not be validated before apply.
+    #[error("web FCS-2 recovered D2D material is malformed")]
+    MalformedRecoveredD2d,
     /// The store was created realm-local ([`WebFscpV2Store::new`]) and has no durable vault.
     #[error("web FCS-2 store is not backed by a durable vault")]
     NotDurable,
@@ -185,6 +192,24 @@ pub(super) struct WebV2SessionMetadata {
     pub(super) conversation_uuid: Uuid,
     pub(super) peer_user_uuid: Uuid,
     pub(super) peer_device_uuid: Uuid,
+}
+
+fn session_metadata_from_backup(
+    session: &serde_json::Value,
+) -> Option<(String, WebV2SessionMetadata)> {
+    let object = session.as_object()?;
+    let session_id = object.get("sessionIdBase64Url")?.as_str()?.to_owned();
+    let conversation_uuid = Uuid::parse_str(object.get("conversationUuid")?.as_str()?).ok()?;
+    let peer_user_uuid = Uuid::parse_str(object.get("peerUserUuid")?.as_str()?).ok()?;
+    let peer_device_uuid = Uuid::parse_str(object.get("peerDeviceUuid")?.as_str()?).ok()?;
+    Some((
+        session_id,
+        WebV2SessionMetadata {
+            conversation_uuid,
+            peer_user_uuid,
+            peer_device_uuid,
+        },
+    ))
 }
 
 /// Owned applied-epoch material and its §10.1 `conversationSessions` for D2D.
@@ -469,6 +494,101 @@ impl WebFscpV2Store {
     /// [`WebFscpV2StoreError::Borrowed`] when the state is already borrowed.
     pub(super) fn session_ids(&self) -> Result<BTreeSet<String>, WebFscpV2StoreError> {
         self.read(|state| state.sessions.keys().cloned().collect())
+    }
+
+    /// Apply every D2D-recovered epoch and session atomically after kernel validation.
+    ///
+    /// Mirrors the native store contract: every epoch identity, epoch material and session record
+    /// validates before the first map mutation, so a malformed set leaves the store untouched.
+    ///
+    /// # Errors
+    ///
+    /// [`WebFscpV2StoreError::ForeignOwner`] for another owner,
+    /// [`WebFscpV2StoreError::Borrowed`] for a taken borrow,
+    /// [`WebFscpV2StoreError::MissingDeviceMaterial`] when the store holds no material, and
+    /// [`WebFscpV2StoreError::MalformedRecoveredD2d`] for an empty, duplicate or invalid set.
+    pub(super) fn apply_recovered_epochs(
+        &self,
+        owner_norm: &str,
+        epochs: &[D2dEpochMaterialV2],
+    ) -> Result<(), WebFscpV2StoreError> {
+        self.check_owner(owner_norm)?;
+        let mut state = self.borrowed_mut()?;
+        let existing_material = state
+            .device_material
+            .clone()
+            .ok_or(WebFscpV2StoreError::MissingDeviceMaterial)?;
+        if epochs.is_empty() {
+            return Err(WebFscpV2StoreError::MalformedRecoveredD2d);
+        }
+        let target_epoch_id = existing_material.key_epoch_id();
+        let mut epoch_materials = Vec::with_capacity(epochs.len());
+        let mut seen_epochs = BTreeSet::new();
+        let mut session_records = Vec::new();
+        let mut session_metadata = Vec::new();
+        let mut rebuilt_material = None;
+        for epoch in epochs {
+            if !seen_epochs.insert(epoch.key_epoch_id) {
+                return Err(WebFscpV2StoreError::MalformedRecoveredD2d);
+            }
+            verify_recovered_account_identity_v2(
+                epoch.ed25519_private_key(),
+                epoch.ml_dsa_65_private_key(),
+                &epoch.ed25519_public_key,
+                &epoch.ml_dsa_65_public_key,
+            )
+            .map_err(|_| WebFscpV2StoreError::MalformedRecoveredD2d)?;
+            let epoch_material = FscpV2RotationEpochMaterialV2::new(
+                epoch.key_epoch_id,
+                epoch.root_key.clone(),
+                &BackupAccountIdentityKeysV2 {
+                    ed25519_private_key: epoch.ed25519_private_key(),
+                    ml_dsa65_private_key: epoch.ml_dsa_65_private_key(),
+                    ed25519_public_key: &epoch.ed25519_public_key,
+                    ml_dsa65_public_key: &epoch.ml_dsa_65_public_key,
+                },
+            )
+            .map_err(|_| WebFscpV2StoreError::MalformedRecoveredD2d)?;
+            epoch_materials.push(epoch_material);
+            for session in epoch.conversation_sessions() {
+                let record = FscpV2SessionRecordV2::from_backup_json_v2(session)
+                    .map_err(|_| WebFscpV2StoreError::MalformedRecoveredD2d)?;
+                let metadata = session_metadata_from_backup(session)
+                    .ok_or(WebFscpV2StoreError::MalformedRecoveredD2d)?;
+                session_records.push(record);
+                session_metadata.push(metadata);
+            }
+            if epoch.key_epoch_id == target_epoch_id {
+                if rebuilt_material.is_some() {
+                    return Err(WebFscpV2StoreError::MalformedRecoveredD2d);
+                }
+                rebuilt_material = Some(
+                    existing_material
+                        .with_recovered_account_identity(
+                            epoch.ed25519_private_key(),
+                            epoch.ml_dsa_65_private_key(),
+                            &epoch.ed25519_public_key,
+                            &epoch.ml_dsa_65_public_key,
+                        )
+                        .map_err(|_| WebFscpV2StoreError::MalformedRecoveredD2d)?,
+                );
+            }
+        }
+        let rebuilt_material =
+            rebuilt_material.ok_or(WebFscpV2StoreError::MalformedRecoveredD2d)?;
+        for epoch_material in epoch_materials {
+            state
+                .applied_epochs
+                .insert(epoch_material.key_epoch_id, epoch_material);
+        }
+        for record in session_records {
+            state.sessions.insert(record.session_id.clone(), record);
+        }
+        for (session_id, metadata) in session_metadata {
+            state.session_metadata.insert(session_id, metadata);
+        }
+        state.device_material = Some(Rc::new(rebuilt_material));
+        Ok(())
     }
 
     /// Applied epoch material and its §10.1 `conversationSessions` for D2D recovery.
@@ -1232,6 +1352,86 @@ impl FscpV2RotationVault for WebFscpV2Store {
             state.revision_pin = Some(applied.reset.revision_pin);
             state.watermark = Some(applied.reset.backup_watermark);
             state.pending_bootstrap = None;
+            Ok(())
+        }))
+    }
+}
+
+impl FscpV2BackupVault for WebFscpV2Store {
+    type Error = WebFscpV2StoreError;
+
+    fn get_revision_pin(
+        &self,
+        owner_norm: &str,
+    ) -> impl Future<Output = Result<Option<BackupRevisionPinV2>, Self::Error>> {
+        ready(self.read_for_owner_checked(owner_norm, |state| Ok(state.revision_pin)))
+    }
+
+    fn put_revision_pin(
+        &mut self,
+        owner_norm: &str,
+        pin: &BackupRevisionPinV2,
+    ) -> impl Future<Output = Result<(), Self::Error>> {
+        ready(self.write_for_owner_checked(owner_norm, |state| {
+            state.revision_pin = Some(*pin);
+            Ok(())
+        }))
+    }
+
+    fn get_watermark(
+        &self,
+        owner_norm: &str,
+    ) -> impl Future<Output = Result<Option<BackupWatermarkV2>, Self::Error>> {
+        ready(self.read_for_owner_checked(owner_norm, |state| Ok(state.watermark)))
+    }
+
+    fn put_watermark(
+        &mut self,
+        owner_norm: &str,
+        watermark: &BackupWatermarkV2,
+    ) -> impl Future<Output = Result<(), Self::Error>> {
+        ready(self.write_for_owner_checked(owner_norm, |state| {
+            state.watermark = Some(*watermark);
+            Ok(())
+        }))
+    }
+}
+
+impl FscpV2BackupVault for &WebFscpV2Store {
+    type Error = WebFscpV2StoreError;
+
+    fn get_revision_pin(
+        &self,
+        owner_norm: &str,
+    ) -> impl Future<Output = Result<Option<BackupRevisionPinV2>, Self::Error>> {
+        ready(self.read_for_owner_checked(owner_norm, |state| Ok(state.revision_pin)))
+    }
+
+    fn put_revision_pin(
+        &mut self,
+        owner_norm: &str,
+        pin: &BackupRevisionPinV2,
+    ) -> impl Future<Output = Result<(), Self::Error>> {
+        ready(self.write_for_owner_checked(owner_norm, |state| {
+            state.revision_pin = Some(*pin);
+            Ok(())
+        }))
+    }
+
+    fn get_watermark(
+        &self,
+        owner_norm: &str,
+    ) -> impl Future<Output = Result<Option<BackupWatermarkV2>, Self::Error>> {
+        ready(self.read_for_owner_checked(owner_norm, |state| Ok(state.watermark)))
+    }
+
+    fn put_watermark(
+        &mut self,
+        owner_norm: &str,
+        watermark: &BackupWatermarkV2,
+    ) -> impl Future<Output = Result<(), Self::Error>> {
+        ready(self.write_for_owner_checked(owner_norm, |state| {
+            state.watermark = Some(*watermark);
             Ok(())
         }))
     }

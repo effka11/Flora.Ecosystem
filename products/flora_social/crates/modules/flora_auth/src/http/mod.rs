@@ -88,6 +88,22 @@ pub fn protected_router(state: AuthState) -> Router {
         .route("/api/auth/delete-account", post(delete_account))
         .route("/api/auth/me/email/change", post(begin_email_change))
         .route("/api/auth/me/email/confirm", post(confirm_email_change))
+        .route(
+            "/api/auth/me/new-device-approval/begin",
+            post(begin_new_device_approval_change),
+        )
+        .route(
+            "/api/auth/me/new-device-approval/confirm",
+            post(confirm_new_device_approval_change),
+        )
+        .route(
+            "/api/auth/me/chat-protection/begin",
+            post(begin_chat_protection_change),
+        )
+        .route(
+            "/api/auth/me/chat-protection/confirm",
+            post(confirm_chat_protection_change),
+        )
         .route("/api/auth/me/phone", patch(change_phone))
         .route("/api/auth/me/2fa/setup", post(begin_two_factor_setup))
         .route("/api/auth/me/2fa/enable", post(enable_two_factor))
@@ -322,6 +338,11 @@ fn security_mutation_response(err: SecurityMutationError) -> Response {
             Json(serde_json::json!({ "error": msg })),
         )
             .into_response(),
+        SecurityMutationError::Forbidden(msg) => (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({ "error": msg })),
+        )
+            .into_response(),
         SecurityMutationError::Internal(e) => {
             tracing::error!(error = %e, "account security mutation failed");
             (
@@ -371,6 +392,162 @@ async fn confirm_email_change(
             "message": "Email обновлён."
         }))
         .into_response(),
+        Err(e) => security_mutation_response(e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NewDeviceApprovalChangeRequest {
+    #[serde(alias = "Enabled")]
+    pub enabled: Option<bool>,
+    #[serde(alias = "DeviceUuid")]
+    pub device_uuid: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfirmNewDeviceApprovalRequest {
+    #[serde(alias = "ChangeToken")]
+    pub change_token: Option<String>,
+    #[serde(alias = "Code")]
+    pub code: Option<String>,
+    #[serde(alias = "DeviceUuid")]
+    pub device_uuid: Option<String>,
+}
+
+fn parse_device_uuid(raw: Option<&str>) -> Result<Uuid, SecurityMutationError> {
+    Uuid::parse_str(raw.unwrap_or("").trim()).map_err(|_| {
+        SecurityMutationError::BadRequest("Укажите корректный идентификатор устройства.")
+    })
+}
+
+async fn begin_new_device_approval_change(
+    State(state): State<AuthState>,
+    Extension(user): Extension<AuthUser>,
+    Json(body): Json<NewDeviceApprovalChangeRequest>,
+) -> Response {
+    let Some(enabled) = body.enabled else {
+        return security_mutation_response(SecurityMutationError::BadRequest(
+            "Укажите новое значение настройки.",
+        ));
+    };
+    let device_uuid = match parse_device_uuid(body.device_uuid.as_deref()) {
+        Ok(uuid) => uuid,
+        Err(error) => return security_mutation_response(error),
+    };
+    match state
+        .security
+        .begin_new_device_approval_change(user.user_uuid, device_uuid, enabled)
+        .await
+    {
+        Ok(resp) => Json(resp).into_response(),
+        Err(e) => security_mutation_response(e),
+    }
+}
+
+async fn confirm_new_device_approval_change(
+    State(state): State<AuthState>,
+    Extension(user): Extension<AuthUser>,
+    Json(body): Json<ConfirmNewDeviceApprovalRequest>,
+) -> Response {
+    let device_uuid = match parse_device_uuid(body.device_uuid.as_deref()) {
+        Ok(uuid) => uuid,
+        Err(error) => return security_mutation_response(error),
+    };
+    match state
+        .security
+        .confirm_new_device_approval_change(
+            user.user_uuid,
+            device_uuid,
+            body.change_token.as_deref().unwrap_or(""),
+            body.code.as_deref().unwrap_or(""),
+        )
+        .await
+    {
+        Ok(enabled) => {
+            let chat_protection = state
+                .security
+                .status(user.user_uuid)
+                .await
+                .map(|status| status.require_chat_protection_from_untrusted_devices)
+                .unwrap_or(false);
+            Json(serde_json::json!({
+                "requireNewDeviceApproval": enabled || chat_protection,
+                "requireChatProtectionFromUntrustedDevices": chat_protection,
+                "message": if enabled {
+                    "Защита истории чатов включена."
+                } else {
+                    "Защита истории чатов отключена."
+                }
+            }))
+            .into_response()
+        }
+        Err(e) => security_mutation_response(e),
+    }
+}
+
+async fn begin_chat_protection_change(
+    State(state): State<AuthState>,
+    Extension(user): Extension<AuthUser>,
+    Json(body): Json<NewDeviceApprovalChangeRequest>,
+) -> Response {
+    let Some(enabled) = body.enabled else {
+        return security_mutation_response(SecurityMutationError::BadRequest(
+            "Укажите новое значение настройки.",
+        ));
+    };
+    let device_uuid = match parse_device_uuid(body.device_uuid.as_deref()) {
+        Ok(uuid) => uuid,
+        Err(error) => return security_mutation_response(error),
+    };
+    match state
+        .security
+        .begin_chat_protection_change(user.user_uuid, device_uuid, enabled)
+        .await
+    {
+        Ok(resp) => Json(resp).into_response(),
+        Err(e) => security_mutation_response(e),
+    }
+}
+
+async fn confirm_chat_protection_change(
+    State(state): State<AuthState>,
+    Extension(user): Extension<AuthUser>,
+    Json(body): Json<ConfirmNewDeviceApprovalRequest>,
+) -> Response {
+    let device_uuid = match parse_device_uuid(body.device_uuid.as_deref()) {
+        Ok(uuid) => uuid,
+        Err(error) => return security_mutation_response(error),
+    };
+    match state
+        .security
+        .confirm_chat_protection_change(
+            user.user_uuid,
+            device_uuid,
+            body.change_token.as_deref().unwrap_or(""),
+            body.code.as_deref().unwrap_or(""),
+        )
+        .await
+    {
+        Ok(enabled) => {
+            let history_protection = state
+                .security
+                .status(user.user_uuid)
+                .await
+                .map(|status| status.require_new_device_approval)
+                .unwrap_or(enabled);
+            Json(serde_json::json!({
+                "requireNewDeviceApproval": history_protection,
+                "requireChatProtectionFromUntrustedDevices": enabled,
+                "message": if enabled {
+                    "Защита чатов от недоверенных устройств включена."
+                } else {
+                    "Защита чатов от недоверенных устройств отключена."
+                }
+            }))
+            .into_response()
+        }
         Err(e) => security_mutation_response(e),
     }
 }
@@ -797,6 +974,8 @@ pub struct PasswordResetCompleteRequest {
     pub completion_token: Option<String>,
     #[serde(alias = "NewPassword")]
     pub new_password: Option<String>,
+    #[serde(alias = "DeviceUuid")]
+    pub device_uuid: Option<String>,
 }
 
 async fn password_reset_start(
@@ -902,9 +1081,34 @@ async fn password_reset_complete(
         )
             .into_response();
     };
+    let reset_device_uuid = match body
+        .device_uuid
+        .as_deref()
+        .map(str::trim)
+        .filter(|raw| !raw.is_empty())
+    {
+        Some(raw) => match Uuid::parse_str(raw) {
+            Ok(uuid) => Some(uuid),
+            Err(_) => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({
+                        "error": "Некорректный идентификатор устройства.",
+                        "code": "auth.password_reset.bad_request"
+                    })),
+                )
+                    .into_response();
+            }
+        },
+        None => None,
+    };
     match state
         .password_reset
-        .complete(token, body.new_password.as_deref().unwrap_or(""))
+        .complete(
+            token,
+            body.new_password.as_deref().unwrap_or(""),
+            reset_device_uuid,
+        )
         .await
     {
         Ok(resp) => Json(resp).into_response(),
@@ -969,6 +1173,8 @@ pub struct SecurityStatusResponse {
     pub two_factor_enabled: bool,
     pub email_verified: bool,
     pub phone_verified: bool,
+    pub require_new_device_approval: bool,
+    pub require_chat_protection_from_untrusted_devices: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -1086,6 +1292,8 @@ mod tests {
             two_factor_enabled: true,
             email_verified: false,
             phone_verified: true,
+            require_new_device_approval: false,
+            require_chat_protection_from_untrusted_devices: false,
         })
         .unwrap();
         assert_eq!(
@@ -1094,6 +1302,8 @@ mod tests {
                 "twoFactorEnabled": true,
                 "emailVerified": false,
                 "phoneVerified": true,
+                "requireNewDeviceApproval": false,
+                "requireChatProtectionFromUntrustedDevices": false,
             })
         );
     }

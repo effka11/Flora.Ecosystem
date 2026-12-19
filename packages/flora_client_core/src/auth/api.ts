@@ -85,6 +85,8 @@ export async function apiPasswordResetVerify(input: {
 export async function apiPasswordResetComplete(input: {
   completionToken: string;
   newPassword: string;
+  /** Device that completed the reset; becomes trusted until the next epoch. */
+  deviceUuid?: string;
 }): Promise<PasswordResetCompleteResponse> {
   const raw = await publicPostJson("/api/auth/password-reset/complete", input);
   return parsePasswordResetCompletePayload(raw, parseCtx());
@@ -163,6 +165,8 @@ export type SecurityStatusDto = {
   twoFactorEnabled: boolean;
   emailVerified: boolean;
   phoneVerified: boolean;
+  requireNewDeviceApproval: boolean;
+  requireChatProtectionFromUntrustedDevices: boolean;
 };
 
 export type EmailChangeBeginResult = {
@@ -224,7 +228,82 @@ export async function apiGetSecurityStatus(): Promise<SecurityStatusDto> {
     twoFactorEnabled: readBool(o, ["twoFactorEnabled", "TwoFactorEnabled"]),
     emailVerified: readBool(o, ["emailVerified", "EmailVerified"]),
     phoneVerified: readBool(o, ["phoneVerified", "PhoneVerified"]),
+    requireNewDeviceApproval: readBool(o, [
+      "requireNewDeviceApproval",
+      "RequireNewDeviceApproval",
+    ]),
+    requireChatProtectionFromUntrustedDevices: readBool(o, [
+      "requireChatProtectionFromUntrustedDevices",
+      "RequireChatProtectionFromUntrustedDevices",
+    ]),
   };
+}
+
+export type NewDeviceApprovalBeginResult = {
+  changeToken: string;
+  expiresAt: string;
+  devVerificationCode?: string;
+};
+
+export async function apiBeginNewDeviceApprovalChange(
+  enabled: boolean,
+  deviceUuid: string,
+): Promise<NewDeviceApprovalBeginResult> {
+  const raw = (await authPostJson("/api/auth/me/new-device-approval/begin", {
+    enabled,
+    deviceUuid,
+  })) as Record<string, unknown>;
+  const devCode = readStr(raw, ["devVerificationCode", "DevVerificationCode"]);
+  return {
+    changeToken: readStr(raw, ["changeToken", "ChangeToken"]),
+    expiresAt: readStr(raw, ["expiresAt", "ExpiresAt", "expiresAtUtc", "ExpiresAtUtc"]),
+    ...(devCode ? { devVerificationCode: devCode } : {}),
+  };
+}
+
+export async function apiConfirmNewDeviceApprovalChange(
+  changeToken: string,
+  code: string,
+  deviceUuid: string,
+): Promise<boolean> {
+  const raw = (await authPostJson("/api/auth/me/new-device-approval/confirm", {
+    changeToken,
+    code,
+    deviceUuid,
+  })) as Record<string, unknown>;
+  return readBool(raw, ["requireNewDeviceApproval", "RequireNewDeviceApproval"]);
+}
+
+export async function apiBeginChatProtectionChange(
+  enabled: boolean,
+  deviceUuid: string,
+): Promise<NewDeviceApprovalBeginResult> {
+  const raw = (await authPostJson("/api/auth/me/chat-protection/begin", {
+    enabled,
+    deviceUuid,
+  })) as Record<string, unknown>;
+  const devCode = readStr(raw, ["devVerificationCode", "DevVerificationCode"]);
+  return {
+    changeToken: readStr(raw, ["changeToken", "ChangeToken"]),
+    expiresAt: readStr(raw, ["expiresAt", "ExpiresAt", "expiresAtUtc", "ExpiresAtUtc"]),
+    ...(devCode ? { devVerificationCode: devCode } : {}),
+  };
+}
+
+export async function apiConfirmChatProtectionChange(
+  changeToken: string,
+  code: string,
+  deviceUuid: string,
+): Promise<boolean> {
+  const raw = (await authPostJson("/api/auth/me/chat-protection/confirm", {
+    changeToken,
+    code,
+    deviceUuid,
+  })) as Record<string, unknown>;
+  return readBool(raw, [
+    "requireChatProtectionFromUntrustedDevices",
+    "RequireChatProtectionFromUntrustedDevices",
+  ]);
 }
 
 export async function apiBeginEmailChange(
