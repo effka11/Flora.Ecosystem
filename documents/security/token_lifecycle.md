@@ -1,6 +1,6 @@
 # Token lifecycle — web и native
 
-**Статус:** target-normative (rev 21.2). Зависит от accepted [`ADR-06`](../adr/adr_06_web_shell_session.md), [`ADR-18`](../adr/adr_18_rust_web_ui_committed.md), [`ADR-22`](../adr/adr_22_platform_ui_substrates.md). Карта — [`next_architecture.md`](../../next_architecture.md) §8.1, §8.3, §9.2.
+**Статус:** target-normative. Карта — `architecture.md`.
 
 **Назначение:** зафиксировать одного владельца refresh/access и запретить второй token lifecycle в `flora-client` на web.
 

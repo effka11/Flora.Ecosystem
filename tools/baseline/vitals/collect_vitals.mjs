@@ -24,7 +24,7 @@ const USAGE = `Usage:
 
 Notes:
   --dry-run emits a SYNTHETIC report (marked "synthetic": true). It exists to verify the
-  pipeline plumbing, never to fill documents/perf/baseline_capture.md.
+  pipeline plumbing, never to fill documents/perf/baseline-отчёт.
 `;
 
 const AUDITS = {

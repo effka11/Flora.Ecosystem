@@ -1,6 +1,6 @@
 //! The signals-stream request shape.
 //!
-//! `flora-client-request` is the single source of request form (`next_architecture.md` §8.1):
+//! `flora-client-request` is the single source of request form (`architecture.md` §8.1):
 //! URL, headers, body and errors are built there, never in an adapter and never here. Today the
 //! request builder exposes the HTTP method vocabulary ([`ClientRequestMethod`]); the full
 //! `ClientRequest` (path/header/body builder) is its own P3-1 remainder and is not in this

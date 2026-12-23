@@ -6,13 +6,12 @@
 //   node tools/doc_lint.mjs              # link check + numeric TTL + cross-doc rules
 //   node tools/doc_lint.mjs --self-test  # green/red fixtures from tools/doc_lint_fixtures
 //
-// Numeric TTL rules (`documents/plan/w0b_scaffold_plan.md` §3 P1-7) fire only on a line that
+// Numeric TTL rules fire only on a line that
 // carries both the concept and a TTL phrase, so prose that merely names a context stays clean.
 // The TTL phrase is anchored on an explicit marker (`TTL`, `remains`, `остаётся`) followed by a
 // duration; deltas such as `overlap ≥ TTL + 60 s` and caches such as `cache ≤ 60 s` do not match.
 //
-// Cross-doc rules encode `implementation_plan.md` §0 rule 10 (bare `W2c1b` is an aggregate label
-// only) and the canonical `apps/_shared` path (`web/` and `desktop/` are not created).
+// Cross-doc rules encode the canonical `apps/_shared` path (`web/` and `desktop/` are not created).
 
 import assert from "node:assert/strict";
 import { readFile, readdir, stat } from "node:fs/promises";
@@ -24,7 +23,6 @@ const repoRoot = resolve(scriptDir, "..");
 const fixtureDir = join(scriptDir, "doc_lint_fixtures");
 
 const roots = [
-  "next_architecture.md",
   "architecture.md",
   "agents.md",
   "documents",
@@ -43,27 +41,17 @@ const skipDirs = new Set([
   "polygon-out-i-v14",
 ]);
 
-/**
- * Numeric TTL scan set. Historical notes (execution log, implementation plan) stay out: they
- * quote superseded values on purpose.
- */
+/** Numeric TTL scan set: the canonical security specs that state TTL assertions. */
 export const NUMERIC_TTL_DOCS = Object.freeze([
-  "next_architecture.md",
   "documents/security/web_upstream_trust.md",
   "documents/security/origin_bridge.md",
   "documents/security/token_lifecycle.md",
-  "documents/plan/transition.md",
-  "documents/plan/pre_execution_decisions.md",
 ]);
 
 /** Cross-doc scan set for the `W2c1b` and `apps/_shared` rules. */
 export const CROSS_DOC_DOCS = Object.freeze([
-  "next_architecture.md",
   "architecture.md",
-  "documents/plan/transition.md",
-  "documents/plan/status_matrix.md",
-  "documents/plan/stage2b_rust_ui.md",
-  "documents/plan/committed_routes.md",
+  "documents/committed_routes.md",
   "documents/security/legacy_state_migration.md",
 ]);
 

@@ -1,13 +1,13 @@
 //! `flora-client-web` — web client-domain surface of the functional product Flora.Client.
 //!
 //! Owner: `Flora.Client`. Target role: wasm-bindgen library that carries the client domain into
-//! the browser as one artifact per web route group (`next_architecture.md` §8.1, INV-21). Crate
+//! the browser as one artifact per web route group (`architecture.md` §8.1, INV-21). Crate
 //! rules: `architecture.md` §2.3. This crate is not `wasm-entry` and owns no UI.
 //!
 //! # Profiles
 //!
 //! Exactly one profile per build; the feature graph makes each higher profile include the lower
-//! one, so `fscp` is never enabled without `core` (`next_architecture.md` §8.1, «Web wasm-вход и
+//! one, so `fscp` is never enabled without `core` (`architecture.md` §8.1, «Web wasm-вход и
 //! сборки»):
 //!
 //! | Feature | Composes | Symbols |
@@ -32,7 +32,7 @@
 //!   export allowlist are Stage 2B (P4); the crate stays a library that the entry calls;
 //! - no `chat` profile: `flora-client-chat` arrives in W2d;
 //! - no direct dependency on `flora-client-api-contracts`: the `flora-client-web` adjacency in
-//!   `tools/validate_architecture_rust.ps1` does not allow it, and `next_architecture.md` §8.1
+//!   `tools/validate_architecture_rust.ps1` does not allow it, and `architecture.md` §8.1
 //!   routes contracts through the `flora-client` core crate.
 //!
 //! # Checks

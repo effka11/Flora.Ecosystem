@@ -18,7 +18,7 @@ default = []
 fcs2 = ["fscp-client/fcs2", "dep:fscp-core", "dep:ml-dsa"]
 
 [dependencies]
-# `next_architecture.md` §8.1: FSCP transport/orchestration. `fscp-client` is the I/O-free kernel;
+# `architecture.md` §8.1: FSCP transport/orchestration. `fscp-client` is the I/O-free kernel;
 # the `flora-client` family owns the core ports and state. Every side effect is pulled through a
 # port — no network, filesystem or ambient clock here.
 fscp-client = { path = "../../../fscp/crates/fscp_client" }
@@ -34,7 +34,7 @@ flora-client-state = { path = "../flora_client_state" }
 flora-client-fscp-state = { path = "../flora_client_fscp_state" }
 # Generated `FscpEpochCheckRequest`/`FscpEpochCheckResponse` copy (owner `flora-messaging-contracts`):
 # the epoch check is the client half of `client_state_envelope.md` §6 and must not hand-mirror the
-# wire DTO (`next_architecture.md` §5).
+# wire DTO (`architecture.md` §5).
 flora-client-api-contracts = { path = "../flora_client_api_contracts" }
 zeroize = { workspace = true }
 serde = { workspace = true }

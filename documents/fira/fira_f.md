@@ -403,7 +403,7 @@ Explicit onboarding (выбор тем) переводит систему из P
 
 ## Implementation Status (as-built v1)
 
-Нормативное описание production-реализации: [`FeedRecommendationService.cs`](../../Modules/Flora.Content/Flora.Content.Application/Feed/FeedRecommendationService.cs) (pipeline) + [`FiraFeedScorer.cs`](../../Modules/Flora.Content/Flora.Content.Application/Feed/FiraFeedScorer.cs) (чистые функции скоринга). Раздел — источник истины для golden-векторов и Rust-порта (Фаза 3; [`fira.md §15`](./fira.md)).
+Нормативное описание production-реализации: `FeedRecommendationService.cs` (pipeline) + `FiraFeedScorer.cs` (чистые функции скоринга). Раздел — источник истины для golden-векторов и Rust-порта (Фаза 3; [`fira.md §15`](./fira.md)).
 
 ### Фактический pipeline
 
@@ -424,7 +424,7 @@ Trending определяется как топ по упрощённому enga
 
 **Шаг 3 — скоринг.** `Score = 0·IA + 0.70·GR + 0.30·SP` (Phase 0), формулы — как в §Скоринг с подстановками: `IA = clamp01(authorAffinity·0.3)` (cosine-часть = 0), `lifecycleMultiplier = 1.0`. Сортировка с нормативным tie-break: `Score desc → CreatedAt desc → PostUuid asc`.
 
-**Шаг 4 — постобработка.** Author diversity (`MaxConsecutiveSameAuthor = 2`; строгий двухпроходный алгоритм v1.1: вытесненные дописываются с повторной проверкой серий, неизбежные серии одного автора — только в самом конце); затем интерливинг exploration: `mainSlots = MaxCandidates·(1−ε)`, вставка 1 exploration-поста после каждых `period = max(1, round(1/ε − 1)) = 6` основных → доля 1/7 ≈ 14.3 % (округление к чётному — паритет `MidpointRounding.ToEven` ↔ `round_ties_even`). Дедуп гарантирован конструкцией (exploration-запрос исключает уже выбранные id). Чистые функции — [`FiraFeedPostProcessing.cs`](../../Modules/Flora.Content/Flora.Content.Application/Feed/FiraFeedPostProcessing.cs).
+**Шаг 4 — постобработка.** Author diversity (`MaxConsecutiveSameAuthor = 2`; строгий двухпроходный алгоритм v1.1: вытесненные дописываются с повторной проверкой серий, неизбежные серии одного автора — только в самом конце); затем интерливинг exploration: `mainSlots = MaxCandidates·(1−ε)`, вставка 1 exploration-поста после каждых `period = max(1, round(1/ε − 1)) = 6` основных → доля 1/7 ≈ 14.3 % (округление к чётному — паритет `MidpointRounding.ToEven` ↔ `round_ties_even`). Дедуп гарантирован конструкцией (exploration-запрос исключает уже выбранные id). Чистые функции — `FiraFeedPostProcessing.cs`.
 
 **Шаг 5 — выдача.** Snapshot (список id) в per-user кэше `flora:fira-f:v4:{userUuid}` с TTL `CacheTtlSeconds = 120`; страница — `Skip/Take` по offset-курсору; `GeneratedAt`/`ExpiresAt` из snapshot. `forceRefresh=true` на первой странице пересобирает snapshot и применяет позиционный shuffle к прежнему топу (`RefreshShuffleWindow = 5`, вероятности свопа `[1.0, 0.75, 0.55, 0.35, 0.15]`). `has-new` проверяет только новые посты подписок (не community/trending). Инвалидация кэша — вызовами `InvalidateFeedCache` из контроллера по триггерам §13.2 fira.md.
 
@@ -454,7 +454,7 @@ Trending определяется как топ по упрощённому enga
 
 | # | Отклонение | Как закрыто |
 |---|-----------|-------------|
-| 1 | **Privacy: приватные сообщества** — trending / exploration / latest / 2-я степень не фильтровали | срез `VisiblePosts(viewerUserUuid)` на каждом кандидатном запросе ([`ContentFeedQueries.cs`](../../Modules/Flora.Content/Flora.Content.Infrastructure/ContentFeedQueries.cs)) |
+| 1 | **Privacy: приватные сообщества** — trending / exploration / latest / 2-я степень не фильтровали | срез `VisiblePosts(viewerUserUuid)` на каждом кандидатном запросе (`ContentFeedQueries.cs`) |
 | 2 | **Privacy: блоклист** — взаимные блокировки не исключались из пула | `IUserBlocklistService.GetBlockedUserIdsBidirectionalAsync` (модуль Users); фильтр подписок/2-й степени + `MergePool` + exploration/latest/backfill |
 | 3 | Exploration-доля ≈ 12.5 % вместо ε = 15 % | `period = max(1, round(1/ε − 1)) = 6` → 1/7 ≈ 14.3 % (`FiraFeedPostProcessing.ExplorationPeriod`) |
 | 4 | Trending-недетерминизм (`Take` без `ORDER BY`) | детерминированный префикс: `ORDER BY CreatedAt desc, PostUuid asc` до `Take`, стабильное ранжирование |
@@ -480,9 +480,9 @@ Trending определяется как топ по упрощённому enga
 
 | Что | C# (эталон) | Rust (порт) |
 |-----|-------------|-------------|
-| Скорер + `Rank` | [`FiraFeedScorer.cs`](../../Modules/Flora.Content/Flora.Content.Application/Feed/FiraFeedScorer.cs) | [`feed.rs`](../../backend/crates/modules/flora_content/src/application/feed.rs) |
-| Author diversity + интерливинг | [`FiraFeedPostProcessing.cs`](../../Modules/Flora.Content/Flora.Content.Application/Feed/FiraFeedPostProcessing.cs) | там же (`apply_author_diversity`, `interleave_exploration`) |
-| Consumer-тест векторов | [`GoldenVectorTests.cs`](../../tests/Flora.GoldenVectors/GoldenVectorTests.cs) (freeze-контроль) | [`fira_vectors.rs`](../../backend/tests/parity/tests/fira_vectors.rs) |
+| Скорер + `Rank` | `FiraFeedScorer.cs` | `feed.rs` |
+| Author diversity + интерливинг | `FiraFeedPostProcessing.cs` | там же (`apply_author_diversity`, `interleave_exploration`) |
+| Consumer-тест векторов | `GoldenVectorTests.cs` (freeze-контроль) | [`fira_vectors.rs`](../../backend/tests/parity/tests/fira_vectors.rs) |
 
 Паритет времени — тики .NET (`flora_shared::dotnet_time`); tie-break строк не используется (PostUuid), сравнение `Uuid` совпадает с `Guid.CompareTo` побайтово.
 

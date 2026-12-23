@@ -38,22 +38,6 @@ jobs:
   #   * budget (absolute + baseline × 1.10) — нужны baseline-строки P0-B2, пороги не выдумываются;
   #   * client-state / fscp-legacy-import — созданы в P3-4/P3-6 (ниже); client-state закрывает
   #     I/O-free keyring/rotation, fscp-legacy-import — shadow import (Rust + TS-драйвер).
-  architecture-docs:
-    name: architecture-docs
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          # tomllib: Python >= 3.11; ubuntu-latest поставляет python3.
-          python-version: "3.12"
-      # SoT — tools/architecture.toml; generated-блоки в next_architecture.md §10.1
-      # и documents/plan/status_matrix.md. Любой дрейф = красный.
-      - name: Generated architecture blocks are in sync
-        run: python3 tools/architecture_docs.py --check
-      - name: Generator self-test
-        run: python3 tools/architecture_docs.py --self-test
-
   doc-lint:
     name: doc-lint
     runs-on: ubuntu-latest
@@ -70,7 +54,7 @@ jobs:
       - name: Unit tests
         run: node --test tools/doc_lint.test.mjs
 
-  # Hand-written TS inventory (next_architecture.md §7.5). Baseline-файлы — ratchet:
+  # Hand-written TS inventory (tools/ts_allowlist.mjs). Baseline-файлы — ratchet:
   # дерево может только сокращаться. `--check` прогнал бы все пять job-ов одной командой;
   # здесь они раздельные, чтобы каждый был самостоятельным required check.
   ts-allowlist:

@@ -2,11 +2,9 @@
 // Hand-written TypeScript allowlist gate for the transitional Next.js shells.
 //
 // Normative sources:
-//   - `next_architecture.md` §7.5 «Остаток TS» — gates (1) new hand-written `.ts/.tsx` outside the
+//   - `architecture.md` §7.5 «Остаток TS» — gates (1) new hand-written `.ts/.tsx` outside the
 //     allowlist, (2) separate `.js/.jsx` allowlist (JS glue only), (3) `native-bridge-allowlist`
 //     for host glue, (4) import boundary for allowlisted web UI files, (5) per-file LOC ratchet;
-//   - `documents/plan/w0b_scaffold_plan.md` §3 item P1-8 (implementation) and §4.2;
-//   - `documents/plan/ci_scope.md` §2 («`ts-allowlist` / `js-allowlist` /
 //     `native-bridge-allowlist` / `ts-import-boundary` + LOC ratchet»).
 //
 // The baselines are a ratchet over the *current transitional* corpus, not an approval of new
@@ -127,21 +125,21 @@ export const JOB_NAMES = Object.freeze([
 ]);
 
 const TS_NOTE =
-  "Hand-written .ts/.tsx ratchet for apps/web + apps/gov (next_architecture.md §7.5 gate 1). " +
+  "Hand-written .ts/.tsx ratchet for apps/web + apps/gov (architecture.md §7.5 gate 1). " +
   "The inventory is the current transitional UI, not an approval of new domain TS: every new " +
   "file needs review and an explicit --update.";
 
 const JS_NOTE =
-  "Hand-written .js/.jsx ratchet (next_architecture.md §7.5 gate 2). JS is glue only; vendor " +
+  "Hand-written .js/.jsx ratchet (architecture.md §7.5 gate 2). JS is glue only; vendor " +
   "assets under apps/web/public/ffmpeg are listed separately with a reason.";
 
 const NATIVE_NOTE =
-  "Host-glue / FFI / bridge DTO registry (next_architecture.md §7.5 gate 3). Empty today: the " +
+  "Host-glue / FFI / bridge DTO registry (architecture.md §7.5 gate 3). Empty today: the " +
   "bridge schema lands in P7-1a. `exempt` records files that match the bridge naming pattern " +
   "but carry no host-glue surface; each entry needs a reason.";
 
 const LOC_NOTE =
-  "Non-empty line count per ts-allowlist entry (next_architecture.md §7.5 gate 5). Growth is " +
+  "Non-empty line count per ts-allowlist entry (architecture.md §7.5 gate 5). Growth is " +
   "red; shrink is allowed and recorded by --update.";
 
 /** Package specifiers rejected outright in allowlisted web files (§7.5 gate 4). */
@@ -884,7 +882,7 @@ export function checkImportBoundary({
       }
       findings.push({
         path: file,
-        reason: `forbidden import "${specifier}" (${rule}; next_architecture.md §7.5 gate 4)`,
+        reason: `forbidden import "${specifier}" (${rule}; architecture.md §7.5 gate 4)`,
       });
     }
   }

@@ -2,16 +2,11 @@
 
 Onboarding для Zed Agent и внешних агентов (ACP). Общие правила репозитория — [`agents.md`](../agents.md) в корне.
 
-## Куда попали правила
+## Правила и skills
 
-| Источник в Cursor | Куда смотрит Zed |
-|-------------------|------------------|
-| `agents.md` | Всегда, как project instructions. Личный файл `%APPDATA%\Zed\AGENTS.md` его не перебивает: при конфликте побеждает проект. |
-| `.cursor/rules/flora_ui_dash_separator.mdc` | Тот же запрет в `agents.md` (раздел apps/web). У Zed нет glob-rules; отдельный `.rules` не создавать — он заменит `agents.md` целиком. |
-| Пользовательские правила Cursor (коммиты, PR, проверка UI) | `%APPDATA%\Zed\AGENTS.md`. Claude ACP читает `%USERPROFILE%\.claude\CLAUDE.md`, не личный файл Zed. |
-| `.cursorignore` + `.cursor/hooks` | В Zed хуков нет. Секреты скрыты из индекса (`file_scan_exclusions`) и запрещены к правке в user `tool_permissions`. Это слабее Cursor: известный путь агент всё ещё может прочитать. Не открывать `local/.flora`, `*.secret`, `.env`, `backend/secrets`. |
-
-Skills Zed берёт из `.agents/skills/` (проект) и `%USERPROFILE%\.agents\skills\` (глобально). Проектный skill с тем же именем важнее.
+- [`agents.md`](../agents.md) — project instructions: читается Zed всегда; личный файл `%APPDATA%\Zed\AGENTS.md` его не перебивает (при конфликте побеждает проект). Внешние агенты (ACP) читают project `agents.md`; Claude дополнительно `%USERPROFILE%\.claude\CLAUDE.md`.
+- Skills Zed берёт из `.agents/skills/` (проект) и `%USERPROFILE%\.agents\skills\` (глобально). Проектный skill с тем же именем важнее.
+- В репозитории нет ignore-файлов и хуков для AI-агентов. Правило: не открывать и не дампить `local/.flora`, `*.secret`, `.env`, `backend/secrets`. В Zed secret-пути исключены из индекса (`file_scan_exclusions`), но известный путь агент всё ещё может прочитать — граница держится на правилах и дисциплине оператора.
 
 ## Agent Panel
 
@@ -86,7 +81,6 @@ Agent Panel → **+** → Install from Registry (`zed: acp registry`):
 |-------|--------------------------------------|
 | OpenCode | Уже в user `agent_servers` (`type: registry`). Свой auth и модели, project `agents.md`. |
 | Claude | `~/.claude/CLAUDE.md` + project `agents.md`. Billing отдельно, `/login`. |
-| Cursor | Правила аккаунта Cursor + project `agents.md`. |
 | Codex | Свой конфиг + project `agents.md`, если агент его подхватывает. |
 
 Профили и skills Zed на внешний агент не действуют. MCP из user settings могут пробрасываться.

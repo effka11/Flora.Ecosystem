@@ -1,5 +1,5 @@
 -- Retry-safe refresh: Auth-owned replay grants (plan §2).
--- Владелец таблицы — модуль Auth (next_architecture.md §11.1). Только additive:
+-- Владелец таблицы — модуль Auth (architecture.md §11.1). Только additive:
 -- схема user_sessions не меняется, старый refresh продолжает работать.
 --
 -- Одна replay-строка на session_id хранит spent hash (потраченный refresh R1),

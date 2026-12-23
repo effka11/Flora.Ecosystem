@@ -1,6 +1,6 @@
 # Client state envelope — формат, ключи и ротация
 
-**Статус:** target-normative (rev 20; [`ADR-16`](../adr/adr_16_target_v14_stage1_product.md)); формальная W0a-приёмка — item 20/23, именные подписи pending. До приёмки документ — target, не current. Карта — [`next_architecture.md`](../../next_architecture.md) §8.3; реализация — `flora-client-state` + `flora-client` / `flora-client-fscp-state` / `flora-client-chat`.
+**Статус:** target-normative; реализация — `flora-client-state` + `flora-client` / `flora-client-fscp-state` / `flora-client-chat`.
 
 **Назначение:** задать один формат локального зашифрованного состояния клиента и **полный протокол ротации ключа**, чтобы nonce/rotation не оставались prose-буллетом. Спецификация не меняет FSCP wire и не описывает серверные backup-форматы (`documents/security/e2e_security.md`).
 
@@ -75,7 +75,7 @@ ClientStateKeyMeta {
 
 ## 4. AEAD, AAD, nonce
 
-- AEAD: AES-256-GCM (WebCrypto, non-extractable `CryptoKey`, nonce 12 байт) или XChaCha20-Poly1305 (native adapter, nonce 24 байта). Выбор фиксируется per-platform, кодируется в `aead` и не меняется без миграции. `AES-256-GCM` на web — **единственное at-rest исключение** ([`ADR-21`](../adr/adr_21_crypto_suite_pq_migration.md)); wire, media и backup v2 — `XChaCha20-Poly1305`; native — `XChaCha20-Poly1305`.
+- AEAD: AES-256-GCM (WebCrypto, non-extractable `CryptoKey`, nonce 12 байт) или XChaCha20-Poly1305 (native adapter, nonce 24 байта). Выбор фиксируется per-platform, кодируется в `aead` и не меняется без миграции. `AES-256-GCM` на web — **единственное at-rest исключение** (`ADR-21`); wire, media и backup v2 — `XChaCha20-Poly1305`; native — `XChaCha20-Poly1305`.
 - **`Aead`/`Mac` traits:** envelope-операции выполняет адаптер, реализующий `Aead` (seal/open) и `Mac` (sign/verify); web-адаптер использует WebCrypto с non-extractable `CryptoKey`, native — RustCrypto. `flora-client-state` владеет форматом/AAD/rotation state machine и не получает raw key bytes; raw-key export в web-сборке запрещён и проверяется CI.
 - AAD — length-prefixed конкатенация:
 

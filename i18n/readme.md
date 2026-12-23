@@ -1,6 +1,6 @@
 # i18n — ICU MessageFormat 1 subset
 
-**Статус:** scaffold P4-1a (W6b). SoT выбран решением `choice-42` в [`w0a_decision_record.md`](../documents/plan/w0a_decision_record.md) (2026-11-15): ICU MessageFormat 1 subset; числа/даты/валюты — platform formatters; fallback `ru → en`; missing key — build failure.
+**Статус:** scaffold P4-1a (W6b). SoT: ICU MessageFormat 1 subset; числа/даты/валюты — platform formatters; fallback `ru → en`; missing key — build failure.
 
 ## Закрытый список конструкций MF1 (P4-1a freeze)
 

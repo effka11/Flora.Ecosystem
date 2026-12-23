@@ -1,5 +1,5 @@
 -- §User Controls (FIRA-F v1.1): настройки ленты + негативный фидбек.
--- Владелец таблиц — модуль Content (next_architecture.md §11.1).
+-- Владелец таблиц — модуль Content (architecture.md §11.1).
 
 CREATE TABLE IF NOT EXISTS flora_core.user_feed_settings (
     user_uuid        uuid        NOT NULL PRIMARY KEY,

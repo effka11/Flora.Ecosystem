@@ -119,17 +119,19 @@ git commit -S -m "feat(auth): добавить проверку TOTP при ло
 
 Flora Ecosystem имеет строгие границы модулей. Вклад, нарушающий их, будет отклонён.
 
-- Направление зависимостей: **Apps → API → Products → Modules → Infrastructure**.
-- **Бизнес-логика — только в `Modules`** (в слоях Domain / Application). `Products` — только
-  композиция модулей; `Flora.API` — только маршрутизация, DI, middleware; `Infrastructure` и
-  `Flora.Shared` — без бизнес-логики.
+- Направление зависимостей: **Apps → Packages → API/host → App-product → modules / Functional kernels**.
+- **Бизнес-логика — только в доменных модулях** (`products/flora_social/crates/modules/*`, Domain/Application).
+  `products/flora_social` — композиция модулей; `flora-api` — маршрутизация и middleware;
+  `flora-shared`, `libs/*`, `apps/_shared/*` — без бизнес-логики.
 - **Запрещено:** прямой импорт внутренних типов одного модуля в другом, доступ к чужой БД,
-  межмодульное смешивание логики, прямые зависимости между `Products`.
-- Взаимодействие между модулями — только через **контракты (DTO)**, **gRPC** или **события**.
+  межмодульное смешивание логики, зависимости Functional-продуктов от Social, `products/* → apps/*`.
+- Взаимодействие между модулями — только через **контракты (DTO)**, **gRPC** или **события**; правила
+  рёбер и запретов — [`tools/architecture.toml`](tools/architecture.toml), проверка —
+  `pwsh ./tools/validate_architecture_rust.ps1`.
 - Для `apps/web` используется **только TypeScript** (`*.ts`, `*.tsx`, `*.d.ts`); новые `*.js`/`*.jsx`
   не добавляются.
-
-Подробности — в правилах репозитория (`.cursor/rules/`).
+- Карта системы — [`architecture.md`](architecture.md); правила для агентов и разработчиков —
+  [`agents.md`](agents.md).
 
 ---
 
@@ -137,9 +139,9 @@ Flora Ecosystem имеет строгие границы модулей. Вкл�
 
 Убедитесь, что соответствующая часть проекта собирается и проходит линтинг/типизацию:
 
-- **Backend (.NET):** `dotnet build Flora.Ecosystem.slnx`; `dotnet test tests/Flora.ContractFixtures`.
+- **Rust (корень):** `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo deny check`, `pwsh ./tools/validate_architecture_rust.ps1`.
 - **JS (корень):** `npm run ci` (typecheck + lint + test во всех workspaces); при правках зависимостей/lockfile/`tools/slopsquat` — ещё `npm run test:slopsquat` (CI job `supply-chain`).
-- **Web (`apps/web`):** сборка/`lint`/`typecheck` без ошибок; TypeScript-типы строгие.
+- **Web (`apps/web`):** сборка/`lint`/`typecheck` без ошибок; TypeScript-типы строгие. `apps/web` и `apps/gov` вне корневых npm workspaces — запускать из их каталогов.
 - **Mobile (`apps/mobile`):** `typecheck`/`lint` без ошибок.
 
 Не добавляйте в PR секреты, ключи, `.env`, пароли, IP-адреса серверов и прочие

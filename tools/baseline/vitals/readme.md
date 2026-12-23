@@ -86,4 +86,4 @@ Covers without a browser: `--self-test` (INP grouping, TBT sum, median, contract
 
 - **INP** is usually absent from a lab Lighthouse run; it needs a real interaction trace (Chrome UX / Playwright). Then `inp_ms` stays `null` and row 1–3 INP remains pending.
 - Cold-cache runs: run Lighthouse against a fresh browser profile per measurement; repeated runs warm caches and must go to a separate output.
-- `--dry-run` is synthetic (`"synthetic": true`). It proves the plumbing and must never be copied into `documents/perf/baseline_capture.md`.
+- `--dry-run` is synthetic (`"synthetic": true`). It proves the plumbing and must never be copied into `documents/perf/baseline-отчёт`.

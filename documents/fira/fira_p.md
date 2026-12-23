@@ -239,11 +239,11 @@ Score(c)                    = 0.35 · IndividualAffinity(c)
 
 ## Implementation Status (as-built v1)
 
-Production-реализация: [`UserRecommendationService.cs`](../../Modules/Flora.Users/Flora.Users.Application/People/UserRecommendationService.cs) + [`UserRecommendationQueries.cs`](../../Modules/Flora.Users/Flora.Users.Infrastructure/UserRecommendationQueries.cs). **Референс паритета для Rust-порта Фазы 2b — FIRA-P мигрирует первым из C/P/F**; golden-вектора снимаются с этих формул до начала Фазы 2b ([`fira.md §15`](./fira.md)).
+Production-реализация: `UserRecommendationService.cs` + `UserRecommendationQueries.cs`. **Референс паритета для Rust-порта Фазы 2b — FIRA-P мигрирует первым из C/P/F**; golden-вектора снимаются с этих формул до начала Фазы 2b ([`fira.md §15`](./fira.md)).
 
 **Почему v1 не следует §Скоринг** — та же причина, что в FIRA-C: без UIP α-компонент не существует, эвристика оперирует двумя доступными сигналами (популярность, социальная близость) плюс recency.
 
-**Кандидаты (один запрос):** все профили, кроме самого пользователя, его подписок и профилей с блокировкой в любом направлении (v1.1, инвариант §12 fira.md — исключение, не понижение; [`UserRecommendationQueries.cs`](../../Modules/Flora.Users/Flora.Users.Infrastructure/UserRecommendationQueries.cs)). Источников/весов пула и лимита пула нет — скорятся все профили инсталляции (приемлемо сейчас; пагинация кандидатов потребуется при масштабировании).
+**Кандидаты (один запрос):** все профили, кроме самого пользователя, его подписок и профилей с блокировкой в любом направлении (v1.1, инвариант §12 fira.md — исключение, не понижение; `UserRecommendationQueries.cs`). Источников/весов пула и лимита пула нет — скорятся все профили инсталляции (приемлемо сейчас; пагинация кандидатов потребуется при масштабировании).
 
 **Скоринг v1:**
 
@@ -284,7 +284,7 @@ Dismissal (бывшая часть №6) закрыт в v1.1: фильтр `dis
 
 ### Rust-порт (Фаза 2b, перенесён заранее)
 
-Чистый скорер портирован 1:1 и закреплён consumer-тестом на golden-векторе — формулы заморожены до cutover: C# [`UserRecommendationScorer.cs`](../../Modules/Flora.Users/Flora.Users.Application/People/UserRecommendationScorer.cs) ↔ Rust [`people.rs`](../../backend/crates/modules/flora_users/src/application/people.rs) (`score`, `rank`); тесты — [`fira_vectors.rs`](../../backend/tests/parity/tests/fira_vectors.rs). Tie-break по `DisplayName` использует ordinal ignore-case сравнение с паритетом .NET (`flora_shared::ordinal`).
+Чистый скорер портирован 1:1 и закреплён consumer-тестом на golden-векторе — формулы заморожены до cutover: C# `UserRecommendationScorer.cs` ↔ Rust `people.rs` (`score`, `rank`); тесты — [`fira_vectors.rs`](../../backend/tests/parity/tests/fira_vectors.rs). Tie-break по `DisplayName` использует ordinal ignore-case сравнение с паритетом .NET (`flora_shared::ordinal`).
 
 ---
 

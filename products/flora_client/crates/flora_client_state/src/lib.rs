@@ -1,7 +1,7 @@
 //! `flora-client-state` — client state contracts of the functional product Flora.Client.
 //!
-//! Owner: `Flora.Client`. DTO ownership: `next_architecture.md` §5; state-kind ownership and
-//! writers: `next_architecture.md` §10.1 (rev 21.2 note); crate rules: `architecture.md` §2.3.
+//! Owner: `Flora.Client`. DTO ownership: `architecture.md` §5; state-kind ownership and
+//! writers: `architecture.md` §10.1 (rev 21.2 note); crate rules: `architecture.md` §2.3.
 //! This is the contracts layer — no I/O, no secret storage and no dependency on other workspace
 //! crates, so it links into neither the shell nor SSR.
 //!
@@ -82,7 +82,7 @@ impl StateKind {
     }
 
     /// Crate that owns the state of this kind, i.e. the only writer of it
-    /// (`next_architecture.md` §10.1).
+    /// (`architecture.md` §10.1).
     #[must_use]
     pub const fn owner(self) -> &'static str {
         match self {

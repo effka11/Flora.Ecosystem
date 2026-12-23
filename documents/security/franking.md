@@ -1,6 +1,6 @@
 # FSCP-FRANK — Message franking для FSCP (RFC, draft)
 
-**Статус:** **historical v1.1** (Draft RFC v0.2, 2026-07-14); v1.1 wire retired by [`ADR-26`](../adr/adr_26_fcs2_only_cutover.md). Нормативная FCS-2 franking — [`fscp_v2.md`](fscp_v2.md) §15. v1.1-теги/квитанции не читаются и не пишутся после cutover.
+**Статус:** **historical v1.1** (Draft RFC v0.2, 2026-07-14); v1.1 wire retired by `ADR-26`. Нормативная FCS-2 franking — [`fscp_v2.md`](fscp_v2.md) §15. v1.1-теги/квитанции не читаются и не пишутся после cutover.
 
 **Историческая роль:** эталонная реализация [`franking.ts`](../../products/fscp/ts/src/franking.ts) (`@flora/fscp`, реэкспорт `@flora/client-core/fscp`), golden-вектор [`franking-v1.json`](../test-vectors/franking-v1.json) с потребителями TS и Rust (§5). Удовлетворяет gate FGP v2 «franking-RFC в FSCP принят хотя бы как draft» ([`../fgp/fgp.md`](../fgp/fgp.md) §8.3).
 **Активация:** wire-дельта v1.1 **реализована в коде**, эмиссия тега **выключена по умолчанию**; в бою не включена. Боевое включение эмиссии — **после** снятия заморозки wire ([`../../architecture.md`](../../architecture.md) §1.2), см. ступень 3 §Активация ниже. Порядок rollout — три ступени. Без `emitFrankTag` байты FSCP v1 этот документ **не меняет**.

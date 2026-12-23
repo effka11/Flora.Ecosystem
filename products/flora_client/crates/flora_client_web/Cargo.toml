@@ -10,13 +10,13 @@ publish.workspace = true
 [lints]
 workspace = true
 
-# `cdylib` because the library is linked into the browser as wasm (`next_architecture.md` §8.1);
+# `cdylib` because the library is linked into the browser as wasm (`architecture.md` §8.1);
 # `rlib` so the host-side checks and, later, the Rust `wasm-entry` compose it as a library.
 [lib]
 crate-type = ["cdylib", "rlib"]
 
 [features]
-# Profile per build (`next_architecture.md` §8.1): `fscp` includes `core`, `default` stays empty
+# Profile per build (`architecture.md` §8.1): `fscp` includes `core`, `default` stays empty
 # so an unconfigured build links no domain crate and no wasm runtime. `chat` is W2d and must not
 # appear here.
 default = []
@@ -59,7 +59,7 @@ fcs2 = [
 [dependencies]
 # Optional domain crates selected by the profile. `flora-client-api-contracts` is not a direct
 # dependency: the `flora-client-web` adjacency in `tools/validate_architecture_rust.ps1` does not
-# allow it, and `next_architecture.md` §8.1 routes contracts through `flora-client`.
+# allow it, and `architecture.md` §8.1 routes contracts through `flora-client`.
 flora-client = { path = "../flora_client", optional = true }
 flora-client-fscp = { path = "../flora_client_fscp", optional = true }
 flora-client-fscp-state = { path = "../flora_client_fscp_state", optional = true }
@@ -68,7 +68,7 @@ flora-client-state = { path = "../flora_client_state", optional = true }
 fscp-client = { path = "../../../fscp/crates/fscp_client", optional = true }
 fscp-crypto = { path = "../../../fscp/crates/fscp_crypto", optional = true }
 
-# Web platform surface of the `core` profile adapters (`next_architecture.md` §8.1: `flora-client-web`
+# Web platform surface of the `core` profile adapters (`architecture.md` §8.1: `flora-client-web`
 # owns `web-sys`/`js-sys`). Optional so `default` links nothing.
 js-sys = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }

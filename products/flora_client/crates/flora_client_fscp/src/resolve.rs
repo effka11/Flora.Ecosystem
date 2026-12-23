@@ -4,7 +4,7 @@
 //! The orchestrator the login path calls once per account: it decides whether this device already
 //! holds usable E2E material, must restore it from the account's password backup, or may create a
 //! fresh identity. Every side effect is pulled through a port, so the module stays inside the
-//! crate's I/O-free contract (`next_architecture.md` §8.1):
+//! crate's I/O-free contract (`architecture.md` §8.1):
 //!
 //! - reads and writes go to [`E2eApi`] / [`KeyStorage`];
 //! - the whole critical section runs inside [`OwnerSerializer::run`], which the *host* backs with
@@ -12,7 +12,7 @@
 //! - the default deadline is built inside that gate, from the injected [`Clock`], so queue time is
 //!   never charged against the resolve budget;
 //! - the identity branch draws from the injected [`Rng`] — the single platform entropy source
-//!   (`next_architecture.md` §8.1) — fed to the kernel's `SecureRandom` façade rather than a second
+//!   (`architecture.md` §8.1) — fed to the kernel's `SecureRandom` façade rather than a second
 //!   generator.
 //!
 //! # Control flow (parity with the TS critical section)
@@ -709,7 +709,7 @@ where
     /// Create a new identity and persist it, drawing entropy from the injected [`Rng`].
     ///
     /// The kernel's `SecureRandom` façade is bound to `rng` — the single platform entropy source
-    /// (`next_architecture.md` §8.1) — instead of a second generator; `Rng::next_u64` cannot fail,
+    /// (`architecture.md` §8.1) — instead of a second generator; `Rng::next_u64` cannot fail,
     /// but the kernel signature is fallible, so a refusal would surface as
     /// [`FscpBootstrapError::RandomSource`].
     fn create_identity(&mut self) -> Result<FscpLocalMaterial, FscpBootstrapError<S::Error>> {
@@ -881,7 +881,7 @@ fn duplicate_material(material: &FscpLocalMaterial) -> FscpLocalMaterial {
 /// Fill `dst` from the injected [`Rng`], eight bytes per draw.
 ///
 /// This is the crate's only entropy path. [`Rng`] is the single platform RNG source
-/// (`next_architecture.md` §8.1), so the kernel's `SecureRandom` façade is fed from it rather than
+/// (`architecture.md` §8.1), so the kernel's `SecureRandom` façade is fed from it rather than
 /// from a second generator; `Rng::next_u64` cannot fail, while the kernel signature stays fallible
 /// because a platform host may. Shared with [`crate::sync`], whose UUID v4 and backup build draw
 /// from the same source.

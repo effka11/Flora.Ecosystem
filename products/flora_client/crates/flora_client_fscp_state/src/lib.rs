@@ -2,7 +2,7 @@
 //!
 //! Owner: `Flora.Client`. `FscpState` itself is owned by `fscp-client` (pure FSM, no I/O);
 //! this crate is the only writer of the `fscp.*` state kinds and maps them onto
-//! `flora-client-state` (`next_architecture.md` §8.1, §10.1).
+//! `flora-client-state` (`architecture.md` §8.1, §10.1).
 //!
 //! Persistence contract only: `ClientStateEnvelope`, `StateStore` wiring and the `fscp.*`
 //! migrations arrive in P3-4. No I/O, no storage, no envelope AEAD here.

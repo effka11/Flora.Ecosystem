@@ -1,6 +1,6 @@
 # _shared — host-side библиотеки
 
-`apps/_shared/*` — host-side библиотеки и платформенные адаптеры. Это не продукты и не shells: `apps/* → apps/_shared/*` разрешено, обратное — нет; бизнес-логики здесь нет ([`next_architecture.md`](../../next_architecture.md) §10.1).
+`apps/_shared/*` — host-side библиотеки и платформенные адаптеры. Это не продукты и не shells: `apps/* → apps/_shared/*` разрешено, обратное — нет; бизнес-логики здесь нет ([`architecture.md`](../../architecture.md) §10.1).
 
 ## Логический split
 
@@ -30,5 +30,5 @@ P4-1a/P4-2a: крейты существуют — `ui/` (`flora-ui`, scaffold c
 ## Ссылки
 
 - [`architecture.md`](../../architecture.md) — §2.0 (продуктовая топология, shell vs product)
-- [`next_architecture.md`](../../next_architecture.md) — §10.1 (инвентарь крейтов и границы `apps/_shared/*`)
+- [`architecture.md`](../../architecture.md) — §10.1 (инвентарь крейтов и границы `apps/_shared/*`)
 - [`documents/plan/w0b_scaffold_plan.md`](../../documents/plan/w0b_scaffold_plan.md) — §2 (каноническая структура и non-goals)

@@ -1,6 +1,6 @@
 # FSCP-G v1 и FSCP-ORG v1 — групповые чаты и организатор чатов
 
-Статус: **historical v1** (`draft → implemented (v1)`, 2026-08-02). v1 retired by [`ADR-26`](../adr/adr_26_fcs2_only_cutover.md); runtime cutover — `FCS2-G2`.
+Статус: **historical v1** (`draft → implemented (v1)`, 2026-08-02). v1 retired by `ADR-26`; runtime cutover — `FCS2-G2`.
 
 > **FCS-2:** групповой/органайзер v2 — [`fscp_v2.md`](fscp_v2.md) §12–13. v1 `fscpg1:`/`fscporg1:` не читаются и не пишутся после cutover; historical archive — [`fscp_v1_historical.md`](fscp_v1_historical.md).
 

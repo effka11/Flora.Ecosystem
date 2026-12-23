@@ -1,6 +1,6 @@
 //! `flora-client-request` — request-building contracts of the functional product Flora.Client.
 //!
-//! Owner: `Flora.Client`. DTO ownership: `next_architecture.md` §5; crate rules:
+//! Owner: `Flora.Client`. DTO ownership: `architecture.md` §5; crate rules:
 //! `architecture.md` §2.3. This is the contracts layer — no I/O and no dependency on other
 //! workspace crates. Transport adapters (`flora-client-web`, `flora-client-http`,
 //! `flora-client-ffi`) execute what is described here; they do not build requests themselves.

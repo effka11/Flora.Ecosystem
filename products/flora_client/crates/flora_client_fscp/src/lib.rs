@@ -1,7 +1,7 @@
 //! `flora-client-fscp` — the FSCP transport/orchestration surface of the functional product
 //! Flora.Client.
 //!
-//! Owner: `Flora.Client`. Placement, role and dependency rule: `next_architecture.md` §8.1.
+//! Owner: `Flora.Client`. Placement, role and dependency rule: `architecture.md` §8.1.
 //!
 //! # Role
 //!
@@ -131,7 +131,7 @@ pub use sync::{
     sync_fscp_on_login,
 };
 
-// Reused unchanged from `flora-client` (`next_architecture.md` §8.1): the core defines these
+// Reused unchanged from `flora-client` (`architecture.md` §8.1): the core defines these
 // ports and this crate pulls its side effects through them, so it re-exports rather than redefines.
 pub use flora_client::{Clock, Rng, Telemetry, TransportError};
 

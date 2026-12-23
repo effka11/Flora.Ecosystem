@@ -1,6 +1,6 @@
 # Валидатор границ Rust-workspace.
 #
-# Единственный источник правил — `tools/architecture.toml` (схема — `tools/architecture.schema.md`).
+# Единственный источник правил — `tools/architecture.toml`.
 # Скрипт не содержит категорий, adjacency или запретов: он читает TOML (через python3/python +
 # `tomllib`, Python 3.11+, без новых зависимостей) и сверяет его с рабочим деревом из
 # `cargo metadata --format-version 1 --no-deps`.
@@ -314,7 +314,7 @@ function Test-PackageEdges {
             $allowedAdjacent = $Model.Adjacency[$package.Name]
             foreach ($dependency in $package.Dependencies) {
                 if (-not $allowedAdjacent.Contains($dependency)) {
-                    $errors.Add("[$($package.Name)] Flora.Client adjacency violation -> [$dependency]. Разрешено: tools/architecture.toml [flora_client_adjacency] (next_architecture.md §8.1).")
+                    $errors.Add("[$($package.Name)] Flora.Client adjacency violation -> [$dependency]. Разрешено: tools/architecture.toml [flora_client_adjacency] (architecture.md §2.3).")
                 }
             }
         }

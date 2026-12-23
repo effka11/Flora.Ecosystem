@@ -42,7 +42,7 @@ use fscp_client::v2::{
 
 // The port payload types a platform adapter must name to implement
 // [`FscpV2ReplayStore`]/[`FscpV2OutboxStore`]. Re-exported so clients reach the kernel through
-// this orchestration crate instead of adding a direct `fscp-client` edge (`next_architecture.md`
+// this orchestration crate instead of adding a direct `fscp-client` edge (`architecture.md`
 // §8.1).
 pub use fscp_client::v2::{
     ActiveDeviceBundleV2, EnvelopeRecipientPolicyV2, EnvelopeSignerV2,
@@ -58,7 +58,7 @@ pub use fscp_client::v2::{
 };
 // D54 account-identity binding surface: hosts compare a sender bundle against
 // cached/registry anchors and act on the verdict. Re-exported so platform
-// adapters reach the kernel through this crate (`next_architecture.md` §8.1).
+// adapters reach the kernel through this crate (`architecture.md` §8.1).
 pub use fscp_client::v2::{
     AccountIdentityPublicV2, IdentityBindingVerdictV2, IdentityVerdictActionV2,
     SenderBundleCheckV2, SenderBundleError, SenderBundleVerdictV2, check_sender_device_bundle_v2,
@@ -83,7 +83,7 @@ pub use fscp_core::v2::{
 };
 // The RNG trait and the key/ciphertext types the v2 orchestration signatures name. Adapters bound
 // their own RNG wrapper on the trait and name the crypto types through this crate, without adding
-// a direct `fscp-crypto` edge (`next_architecture.md` §8.1).
+// a direct `fscp-crypto` edge (`architecture.md` §8.1).
 pub use fscp_crypto::v2::{
     ML_KEM_768_SHARED_SECRET_BYTES, MlKem768Ciphertext, MlKem768DecapsulationKey, SecureRandom,
     V2CryptoError, X25519_SECRET_KEY_BYTES, X25519Keypair, X25519PublicKey, X25519SecretKey,

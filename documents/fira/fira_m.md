@@ -52,7 +52,7 @@ MusicController (Modules/Flora.Music, /api/music/flow)
 
 ## Требуемая инфраструктура (Flora.Music module)
 
-Базовый модуль создан: `MusicTrack`, `MusicArtist` (+credits), `MusicFavorite`, `MusicPlaylist`, жанровый каталог, transcoding. Из перечисленного ниже **не реализовано** (target v2): `ListeningEvent` + `ListeningContext`, `UserMusicPreferences` (onboarding), `UserFollowedArtist`, `MusicUipExtensionService`, `TemporalPatternAnalyzer`, `ArtistGraphReader`. Сигнатуры ниже — целевые; фактические контракты см. [`MusicRecommendationContracts.cs`](../../Modules/Flora.Music/Flora.Music.Contracts/MusicRecommendationContracts.cs):
+Базовый модуль создан: `MusicTrack`, `MusicArtist` (+credits), `MusicFavorite`, `MusicPlaylist`, жанровый каталог, transcoding. Из перечисленного ниже **не реализовано** (target v2): `ListeningEvent` + `ListeningContext`, `UserMusicPreferences` (onboarding), `UserFollowedArtist`, `MusicUipExtensionService`, `TemporalPatternAnalyzer`, `ArtistGraphReader`. Сигнатуры ниже — целевые; фактические контракты см. `MusicRecommendationContracts.cs`:
 
 ### Flora.Music.Domain
 
@@ -390,7 +390,7 @@ FIRA-M — единственный компонент, где cold start **не
 
 ## Implementation Status (as-built v1 — «Music Flow»)
 
-Production-реализация: [`MusicRecommendationService.cs`](../../Modules/Flora.Music/Flora.Music.Application/Recommendations/MusicRecommendationService.cs) + [`MusicRecommendationRepository.cs`](../../Modules/Flora.Music/Flora.Music.Infrastructure/MusicRecommendationRepository.cs); эндпоинт `GET /api/music/flow` (`MusicController`). **Референс паритета для Rust-порта Фазы 1 — первый переносимый FIRA-компонент**; golden-вектора снимаются с этих формул до начала Фазы 1 ([`fira.md §15`](./fira.md)).
+Production-реализация: `MusicRecommendationService.cs` + `MusicRecommendationRepository.cs`; эндпоинт `GET /api/music/flow` (`MusicController`). **Референс паритета для Rust-порта Фазы 1 — первый переносимый FIRA-компонент**; golden-вектора снимаются с этих формул до начала Фазы 1 ([`fira.md §15`](./fira.md)).
 
 **Кандидаты:** опубликованные платформенные треки — весь каталог либо срез по `genreId`/`subgenreId` из запроса, лимит `MaxCandidates = 500`. Отдельных источников/весов пула нет.
 
@@ -425,7 +425,7 @@ Tie-break: `Score desc → PublishedAt desc → Title asc (case-insensitive)`.
 
 ### Rust-порт (Фаза 1, перенесён заранее)
 
-Чистый скорер портирован 1:1 и закреплён consumer-тестом на golden-векторе `fira-m-scorer-v1.json` — формулы и **дефолты конфига** заморожены до cutover Фазы 1: C# [`MusicFlowScorer.cs`](../../Modules/Flora.Music/Flora.Music.Application/Recommendations/MusicFlowScorer.cs) ↔ Rust [`recommendations.rs`](../../backend/crates/modules/flora_music/src/application/recommendations.rs) (`score`, `rank`, `GenreWeights`); тесты — [`fira_vectors.rs`](../../backend/tests/parity/tests/fira_vectors.rs). Дефолты `MusicRecommendationOptions` продублированы в Rust `Default` и сверяются тестом с вектором (снятым с дефолтов C#). Case-insensitive ключи жанров и tie-break по `Title` — ordinal ignore-case с паритетом .NET (`flora_shared::ordinal`).
+Чистый скорер портирован 1:1 и закреплён consumer-тестом на golden-векторе `fira-m-scorer-v1.json` — формулы и **дефолты конфига** заморожены до cutover Фазы 1: C# `MusicFlowScorer.cs` ↔ Rust `recommendations.rs` (`score`, `rank`, `GenreWeights`); тесты — [`fira_vectors.rs`](../../backend/tests/parity/tests/fira_vectors.rs). Дефолты `MusicRecommendationOptions` продублированы в Rust `Default` и сверяются тестом с вектором (снятым с дефолтов C#). Case-insensitive ключи жанров и tie-break по `Title` — ordinal ignore-case с паритетом .NET (`flora_shared::ordinal`).
 
 ---
 

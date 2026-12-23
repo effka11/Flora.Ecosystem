@@ -1,6 +1,6 @@
 # CSP и origin-матрица (web)
 
-**Статус:** target-normative (rev 21.2). Зависит от accepted [`ADR-18`](../adr/adr_18_rust_web_ui_committed.md); isolation — [`ADR-10`](../adr/adr_10_web_isolation.md); upstream trust — [`web_upstream_trust.md`](web_upstream_trust.md).
+**Статус:** target-normative (rev 21.2). Зависит от accepted `ADR-18`; isolation — `ADR-10`; upstream trust — [`web_upstream_trust.md`](web_upstream_trust.md).
 
 **Назначение:** единая CSP/COOP/COEP/Trusted Types матрица для shell, messaging и media origin, включая browser-parity.
 
@@ -39,7 +39,7 @@
 
 CSP-директивы и COEP имеют разную поддержку в браузерах. Матрица проверяется в Chromium/Firefox/WebKit (desktop + mobile) и Safari smoke.
 
-`trusted-types flora-router` (2026-11-22): allowlist применяется — Chromium 1255, Firefox 1572, WebKit 2388 блокируют `createPolicy` с чужим именем и разрешают только `flora-router`; `require-trusted-types-for 'script'` остаётся enforced. Запись — [`p4_1b_evidence.md`](../plan/p4_1b_evidence.md) §8.
+`trusted-types flora-router` (2026-11-22): allowlist применяется — Chromium 1255, Firefox 1572, WebKit 2388 блокируют `createPolicy` с чужим именем и разрешают только `flora-router`; `require-trusted-types-for 'script'` остаётся enforced. Запись — `p4_1b_evidence.md` §8.
 
 Для каждого браузера фиксируется:
 
@@ -47,7 +47,7 @@ CSP-директивы и COEP имеют разную поддержку в б�
 - какой fallback действует, если директива игнорируется (`require-corp` + `CORP`, DOM-sink lint, sanitizer);
 - статус: `enforced` / `fallback` / `residual`.
 
-Если браузер игнорирует директиву, гейт не считается пройденным; residual acceptance подписывается security owner. Бюджеты и тесты — [`budgets.md`](../perf/budgets.md), [`stage2b_rust_ui.md`](../plan/stage2b_rust_ui.md) §1.1.
+Если браузер игнорирует директиву, гейт не считается пройденным; residual acceptance подписывается security owner. Бюджеты и тесты — [`budgets.md`](../perf/budgets.md), `stage2b_rust_ui.md` §1.1.
 
 ## 5. Тесты
 

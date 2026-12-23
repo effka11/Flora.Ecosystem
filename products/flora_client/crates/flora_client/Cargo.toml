@@ -11,7 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-# `next_architecture.md` §8.1: the core depends on the request builder and the state
+# `architecture.md` §8.1: the core depends on the request builder and the state
 # contracts only. `flora-client-api-contracts` joins the edge when the generated SSE/REST
 # DTOs it owns are actually consumed here; the transport core needs none of them yet.
 flora-client-request = { path = "../flora_client_request" }

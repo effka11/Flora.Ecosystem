@@ -1,6 +1,6 @@
 //! FSCP client domain — I/O-free client surface (owner: functional product FSCP).
 //!
-//! Boundaries (`next_architecture.md` §8.1, INV-19/INV-25):
+//! Boundaries (`architecture.md` §8.1, INV-19/INV-25):
 //!
 //! - no I/O: this crate neither reads nor writes files, sockets, processes or environment;
 //! - no dependency on `flora-client` (nor on any other Flora.Client crate): transport,

@@ -11,7 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-# `next_architecture.md` §8.1: `flora-client-chat` owns the chat-list/organizer cache on top of the
+# `architecture.md` §8.1: `flora-client-chat` owns the chat-list/organizer cache on top of the
 # core ports and the FSCP kernel. No network, filesystem, ambient clock/RNG or storage here.
 fscp-client = { path = "../../../fscp/crates/fscp_client" }
 flora-client = { path = "../flora_client" }

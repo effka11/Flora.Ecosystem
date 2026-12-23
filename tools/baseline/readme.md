@@ -63,4 +63,4 @@ Exit codes: `0` measured, `2` missing precondition, `3` partial (some checks ski
 
 - Do not add thresholds here — `budgets.md` is the single source.
 - Do not commit `artifacts/baseline/`; it is a CI/local artifact (already covered by `.gitignore` `artifacts/*`).
-- Numbers are unsigned until perf/CI + architect + security sign `documents/perf/baseline_capture.md`.
+- Numbers are unsigned until perf/CI + architect + security sign `documents/perf/baseline-отчёт`.

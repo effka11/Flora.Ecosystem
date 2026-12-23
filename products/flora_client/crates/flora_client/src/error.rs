@@ -4,7 +4,7 @@
 //! (`classifyTransportFailure`, `isNetworkError`, `isApiRequestError`). The other half — the
 //! key/recovery-backup taxonomy (`aead_auth_failed` / `kdf_failed` / `malformed`) — stays in
 //! the I/O-free kernel (`fscp-client::resilience`) and is never re-exported from here: the
-//! core has no FSCP dependency (`next_architecture.md` §8.1).
+//! core has no FSCP dependency (`architecture.md` §8.1).
 //!
 //! `wrong_password` therefore has no variant in [`TransportFailureClass`]: whether an AEAD tag
 //! mismatch is worth asking for a password again is a domain decision made by the caller that

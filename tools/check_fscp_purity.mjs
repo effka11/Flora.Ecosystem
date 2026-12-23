@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // FSCP purity gate: the FSCP client surface is I/O-free
-// (next_architecture.md §8.1, INV-25).
+// (architecture.md §8.1, INV-25).
 //
 // Usage:
 //   node tools/check_fscp_purity.mjs              # run the gate

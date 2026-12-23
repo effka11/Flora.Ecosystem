@@ -5,7 +5,7 @@
 //! module turns that port into the single seam a *web host* implements. Rust names one operation
 //! from a closed table and hands the host a JSON request string; the host owns the origin, the
 //! path, the access token, CSRF, cookies and its own timeout, performs the call and answers a JSON
-//! string. No URL, header, credential or cookie ever enters Rust (`next_architecture.md` §8.1,
+//! string. No URL, header, credential or cookie ever enters Rust (`architecture.md` §8.1,
 //! `ffi_abi.md` §2.1/§6).
 //!
 //! # Envelope (frozen)

@@ -156,7 +156,7 @@ function codesOf(findings) {
 function readRealTree() {
   return {
     markdown: readFileSync(
-      path.join(REPO_ROOT, "documents/plan/committed_routes.md"),
+      path.join(REPO_ROOT, "documents/committed_routes.md"),
       "utf8",
     ),
     committedRoutes: JSON.parse(
@@ -261,7 +261,7 @@ test("checkInventory: missing and extra routes are reported per platform", () =>
   const details = result.findings.map((finding) => finding.detail).join("\n");
   assert.match(
     details,
-    /web route \/music: present in documents\/plan\/committed_routes\.md/,
+    /web route \/music: present in documents\/committed_routes\.md/,
   );
   assert.match(
     details,
@@ -540,7 +540,7 @@ test("evaluateCoverage: reads a tree, reports pending and later covered surfaces
   withTemporaryRoot(
     (root) =>
       writeTree(root, {
-        "documents/plan/committed_routes.md": markdown,
+        "documents/committed_routes.md": markdown,
         "design/layout/committed_routes.json": `${JSON.stringify(committedRoutes, null, 2)}\n`,
         "design/layout/surfaces.json": `${JSON.stringify(surfacesDoc, null, 2)}\n`,
         "design/layout/web/feed.json": "{}\n",
@@ -569,7 +569,7 @@ test("evaluateCoverage: broken mapping and undeclared layout file are errors", (
   withTemporaryRoot(
     (root) =>
       writeTree(root, {
-        "documents/plan/committed_routes.md": MINI_MARKDOWN,
+        "documents/committed_routes.md": MINI_MARKDOWN,
         "design/layout/committed_routes.json": `${JSON.stringify(committedRoutes, null, 2)}\n`,
         "design/layout/surfaces.json": `${JSON.stringify(surfacesDoc, null, 2)}\n`,
         "design/layout/web/ghost.json": "{}\n",

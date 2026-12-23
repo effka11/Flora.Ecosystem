@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 //! Web FCS-2 storage seam — the `flora-client-fscp` v2 ports over a single-realm `RefCell`.
 //!
-//! Owner: `Flora.Client`. Placement and dependency rule: `next_architecture.md` §8.1; storage
+//! Owner: `Flora.Client`. Placement and dependency rule: `architecture.md` §8.1; storage
 //! rules: `fscp_v2.md` §5.3/§6.5/§7.16a and D22/D26/D35/D37/D38.
 //!
 //! [`WebFscpV2Store::new`] is the realm-local seam: state lives only in this realm, so a reload is

@@ -1,6 +1,6 @@
 # FSCP — Flora Secure Communication Protocol
 
-**Status:** Historical target — v1 retired by [`ADR-26`](../adr/adr_26_fcs2_only_cutover.md); cutover at `FCS2-G2`.
+**Status:** Historical target — v1 retired; FCS-2 is the only suite.
 **Version:** 1.0
 **Date:** 2026-05-10 (spec freeze)
 
@@ -14,7 +14,7 @@ FSCP (Flora Secure Communication Protocol) — протокол защищённ
 
 Платформенный контур (key epochs, backup/recovery, FSM аккаунта, API messaging, freeze, rate limits) описан в [`e2e_security.md`](./e2e_security.md). FSCP **опирается** на него, но **владеет** каналом «сообщение ↔ доставка ↔ клиенты».
 
-Этот документ — **historical v1 reference**: он описывает замороженный wire и клиентскую криптографию v1; runtime v1 удаляется атомарно на `FCS2-G2` ([`ADR-26`](../adr/adr_26_fcs2_only_cutover.md)). Нормативная v2-спека — [`fscp_v2.md`](fscp_v2.md).
+Этот документ — **historical v1 reference**: он описывает замороженный wire и клиентскую криптографию v1; runtime v1 удаляется атомарно на `FCS2-G2` (`ADR-26`). Нормативная v2-спека — [`fscp_v2.md`](fscp_v2.md).
 
 **Смежные нормативные документы:**
 
@@ -22,7 +22,6 @@ FSCP (Flora Secure Communication Protocol) — протокол защищённ
 - [`franking.md`](./franking.md) — FSCP-FRANK, RFC-draft message franking (модерация E2E по добровольной жалобе; активация v1.1+).
 - [`../fgp/fgp.md`](../fgp/fgp.md) — governance. FSCP реализует конституционные инварианты FGP §1.1–§1.2: «тайна переписки» (сервер хранит только ciphertext) и запрет обязательного клиентского сканирования (§1.2 п. 7). Модерация E2E-пространства проходит **только** по добровольной жалобе через message franking (FGP §6.5, см. §Целевой алгоритм → Message franking).
 - [`../../architecture.md`](../../architecture.md) §1.2, §4.4 — на время миграции бэкенда на Rust wire FSCP v1 и bootstrap-epoch **заморожены**; сервер лишь воспроизводит структурную валидацию бит-в-бит.
-- [`../fscp_review.md`](../fscp_review.md) — ревью спецификации и реализации (2026-07-14): вердикт, actionable-находки, расхождения docs↔факт, порядок remediation.
 
 **Ревизии:**
 
@@ -33,7 +32,7 @@ FSCP (Flora Secure Communication Protocol) — протокол защищённ
 | v1.0-errata-2 | 2026-07-13 | Byte-neutral: полный golden-транскрипт `fscp_message_transcript_v1` (потребители TS/Rust/C#, покрыты все байт-критичные пути Algorithm A/B, включая canonical JSON и подпись); franking вынесен в полноценный RFC-draft [`franking.md`](./franking.md) (gate FGP §8.3 выполнен). Wire-байты **не изменены**. |
 | v1.0-errata-3 | 2026-07-14 | Byte-neutral: franking стал исполняемым (эталон `franking.ts` + вектор `fscp_franking_v1`, потребители TS/Rust, франкуется сообщение транскрипта); референсная FSM `FscpV1ConversationSession` реализована в client-core; добавлен нормативный §Post-quantum (гибрид X25519+ML-KEM-768, PQXDH-направление, gate v2). Wire-байты **не изменены**. |
 | v1.0-errata-4 | 2026-07-14 | Byte-neutral: §Post-quantum получил конкретную инстанциацию гибридного комбинера (v2-draft) и golden-вектор `fscp_hybrid_kem_v2draft_v1` — три независимые реализации ML-KEM-768 (kyber-py / @noble/post-quantum / RustCrypto), потребители TS + Rust, негативы на implicit rejection FIPS 203. Продакшн-код и wire v1 **не изменены**. |
-| v1.0-errata-5 | 2026-07-19 | Hardening по итогам [`fscp_review.md`](../fscp_review.md) (формат конверта **не изменён**): (1) клиент отклоняет неподписанные конверты по умолчанию — downgrade-окно закрыто, архивы только через явный `allowUnsignedLegacy`; (2) убран fallback на случайный ключ подписи при сборке — отсутствие ключа теперь ошибка; (3) сбои decrypt классифицируются (`FscpDecryptFailureCategory`), в `compromised_local` ведут только подряд идущие key-mismatch-сбои (порог 3) — DoS от собеседника закрыт; (4) неизвестные `block.kind` сохраняются placeholder'ами (forward-compat); (5) паддинг plaintext до бакетов (§MessageEnvelope) — скрытие длины сообщения; (6) серверная **криптопроверка** Ed25519-подписи конверта (`fscp_core::verify_envelope_signature`) после замороженного структурного валидатора; (7) plaintext-превью для push удалены (см. [`e2e_security.md`](./e2e_security.md) §Уведомления). Wire-совместимость: паддинг живёт внутри AEAD-plaintext (top-level поле `pad`, игнорируется читателем), сами байты конверта — та же схема. |
+| v1.0-errata-5 | 2026-07-19 | Hardening по итогам ревью (формат конверта **не изменён**): (1) клиент отклоняет неподписанные конверты по умолчанию — downgrade-окно закрыто, архивы только через явный `allowUnsignedLegacy`; (2) убран fallback на случайный ключ подписи при сборке — отсутствие ключа теперь ошибка; (3) сбои decrypt классифицируются (`FscpDecryptFailureCategory`), в `compromised_local` ведут только подряд идущие key-mismatch-сбои (порог 3) — DoS от собеседника закрыт; (4) неизвестные `block.kind` сохраняются placeholder'ами (forward-compat); (5) паддинг plaintext до бакетов (§MessageEnvelope) — скрытие длины сообщения; (6) серверная **криптопроверка** Ed25519-подписи конверта (`fscp_core::verify_envelope_signature`) после замороженного структурного валидатора; (7) plaintext-превью для push удалены (см. [`e2e_security.md`](./e2e_security.md) §Уведомления). Wire-совместимость: паддинг живёт внутри AEAD-plaintext (top-level поле `pad`, игнорируется читателем), сами байты конверта — та же схема. |
 
 ---
 
@@ -118,7 +117,7 @@ Production stack для **сообщений** FSCP v1:
 | Fingerprint | SHA-256 |
 | Random | CSPRNG (WebCrypto / libsodium) |
 
-**Crypto suite.** Таблица выше — `FCS-1` и замороженный wire v1. Целевой v2 — `FCS-2` ([`ADR-21`](../adr/adr_21_crypto_suite_pq_migration.md)): `X25519 + ML-KEM-768`, `Ed25519 + ML-DSA-65`, `XChaCha20-Poly1305`, `Argon2id`, 24-словная recovery. v1 байты **не меняются**; `FCS-2` входит major bump v2.
+**Crypto suite.** Таблица выше — `FCS-1` и замороженный wire v1. Целевой v2 — `FCS-2` (`ADR-21`): `X25519 + ML-KEM-768`, `Ed25519 + ML-DSA-65`, `XChaCha20-Poly1305`, `Argon2id`, 24-словная recovery. v1 байты **не меняются**; `FCS-2` входит major bump v2.
 
 Для v1 **запрещён** fallback на AES-GCM. Password/recovery KDF (Argon2id) — в [`e2e_security.md`](./e2e_security.md).
 
@@ -581,10 +580,10 @@ SK  = HKDF(DH1 ‖ DH2 ‖ DH3 ‖ DH4)  # root key начальной сесс�
 
 1. **Гибрид, не замена.** Key agreement переводится на **X25519 + ML-KEM-768** (FIPS 203): `ss = KDF(ss_x25519 ‖ ss_mlkem ‖ transcript)`. Чистый PQ-KEM без классической компоненты запрещён — молодые схемы не имеют сопоставимой истории криптоанализа; взлом любой из двух компонент не раскрывает сессию.
 2. **Точки внедрения.** v1.1 pre-key bundle расширяется до пары (X25519 pre-key, ML-KEM encapsulation key), обе подписаны epoch identity; X3DH v2 выполняется по PQXDH-схеме (референс: Signal PQXDH — ML-KEM закрывает initial handshake). PQ-укрепление самого ratchet (направление Signal SPQR / triple ratchet) — отдельное решение после стабилизации, DH-шаги ratchet до тех пор классические.
-3. **Подписи.** `FCS-2`: гибрид **Ed25519 + ML-DSA-65** (FIPS 204) для envelope и device/epoch identity; обе подписи обязательны, downgrade запрещён. Чистый ML-DSA без Ed25519 не вводится; Ed25519 без PQ-компоненты остаётся только для чтения v1-истории. `FCS-2C` использует **Ed25519 + SLH-DSA-128s** (hash-based, консервативный; цена — ~7.8 KB и медленная подпись) для долгоживущей identity. Точные размеры и suite ID — [`ADR-21`](../adr/adr_21_crypto_suite_pq_migration.md).
+3. **Подписи.** `FCS-2`: гибрид **Ed25519 + ML-DSA-65** (FIPS 204) для envelope и device/epoch identity; обе подписи обязательны, downgrade запрещён. Чистый ML-DSA без Ed25519 не вводится; Ed25519 без PQ-компоненты остаётся только для чтения v1-истории. `FCS-2C` использует **Ed25519 + SLH-DSA-128s** (hash-based, консервативный; цена — ~7.8 KB и медленная подпись) для долгоживущей identity. Точные размеры и suite ID — `ADR-21`.
 4. **Размеры и wire.** ML-KEM-768: encapsulation key 1184 B, ciphertext 1088 B; ML-DSA-65: public key 1952 B, signature 3309 B — RKE-лимит 8 KiB и body-лимит 64 KiB выдерживают гибрид для 1:1; тело сообщения не меняется (XChaCha20-Poly1305 — symmetric, PQ-стойкость при 256-битном ключе достаточна). Групповой fan-out с per-recipient ML-KEM не масштабируется — группы v2 переходят на sender keys/MLS ([`groups_and_organizer.md`](./groups_and_organizer.md)).
 5. **Gate.** Активация — вместе с major bump v2: KAT-векторы FIPS 203/204 + собственные гибридные транскрипт-векторы (та же дисциплина потребления, §Test vectors) + негативы downgrade/implicit rejection + внешний криптоаудит гибридного KDF и композиции подписи.
-6. **Crypto suite ID.** v2 envelope несёт `cryptoSuite` (или `kemId`/`sigId`/`aeadId`/`hashId`); v1-клиенты читают только v1; v2-клиенты обязаны отклонять downgrade и неизвестный suite. Реестр — [`ADR-21`](../adr/adr_21_crypto_suite_pq_migration.md).
+6. **Crypto suite ID.** v2 envelope несёт `cryptoSuite` (или `kemId`/`sigId`/`aeadId`/`hashId`); v1-клиенты читают только v1; v2-клиенты обязаны отклонять downgrade и неизвестный suite. Реестр — `ADR-21`.
 
 **Прототип комбинера (v2-draft; retired 2026-12-01).** Конкретная инстанциация формулы п. 1, до retirement закреплённая golden-вектором `fscp_hybrid_kem_v2draft_v1` (§Test vectors) с тремя независимыми реализациями ML-KEM (kyber-py ↔ @noble/post-quantum ↔ RustCrypto `ml-kem`); вектор и обе consumer-реализации удалены, актуальная норма — [`fscp_v2.md`](./fscp_v2.md). В продакшн-код v2-draft не входил:
 
@@ -660,7 +659,7 @@ MLS или sender keys — отдельная спецификация. Не с�
 | `fscp_franking_wire_v1_1` | [fscp-franking-wire-v1_1.json](../test-vectors/fscp-franking-wire-v1_1.json) | Wire-дельта v1.1: детерминированный Algorithm A (commitInput, HMAC-тег, AAD `message.v1_1`) + recorded tagged `fscp1:` (roundtrip decrypt, подмена `frankTag` ломает AEAD) |
 | `fscp_franking_disclosure_bundle_v2` | [fscp-franking-disclosure-bundle-v2.json](../test-vectors/fscp-franking-disclosure-bundle-v2.json) | Канонические байты кортежа раскрытия v1 + bundle v2 (N независимых кортежей, кап 20) и wrap в контексте `flora.fscp.franking-wrap.v2` со скоупом `bundleUuid` |
 
-**v2-draft** (вне нормы v1; retired 2026-12-01 — вектор, генератор и consumer-тесты удалены, см. [`fcs2_2_dependency_acceptance.md`](./fcs2_2_dependency_acceptance.md)):
+**v2-draft** (вне нормы v1; retired 2026-12-01 — вектор, генератор и consumer-тесты удалены, см. `fcs2_2_dependency_acceptance.md`):
 
 | Vector id | Файл | Проверяет |
 | --- | --- | --- |

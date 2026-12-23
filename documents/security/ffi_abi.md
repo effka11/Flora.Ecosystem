@@ -1,6 +1,6 @@
 # FFI ABI — `flora-client-ffi` (Mobile)
 
-**Статус:** target-normative (rev 21.2). Зависит от accepted [`ADR-22`](../adr/adr_22_platform_ui_substrates.md) и [`ADR-20`](../adr/adr_20_pre_execution_closure.md). Карта — [`next_architecture.md`](../../next_architecture.md) §8.1; bridge DTO SoT — `artifacts/contracts/bridge`; владелец — `flora-client-ffi`.
+**Статус:** target-normative. Карта — `architecture.md`; bridge DTO SoT — `artifacts/contracts/bridge`; владелец — `flora-client-ffi`.
 
 **Назначение:** зафиксировать event/command ABI, backpressure, доставку и resync для native UI. ABI версионируется независимо от версии крейта; breaking — новый номер; host держит N/N−1.
 

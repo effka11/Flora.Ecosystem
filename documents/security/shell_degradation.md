@@ -125,4 +125,3 @@
 - [`form_token_contract_draft.md`](form_token_contract_draft.md) — детерминированный порядок и тест-план P0-D11.
 - [`token_lifecycle.md`](token_lifecycle.md) — один владелец refresh/access.
 - [`budgets.md`](../perf/budgets.md) — ReplayStore/hop/SSR бюджеты и профили.
-- [`../plan/implementation_plan.md`](../plan/implementation_plan.md) — P4-2b, P4-3, P6-2.

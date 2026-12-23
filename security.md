@@ -15,8 +15,8 @@
 
 ## Экстренные security-фиксы при двойном сопровождении
 
-Действует на время сосуществования TS- и Rust-клиентов FSCP (до W9e). Нормативное решение —
-[`documents/adr/adr_05_fscp_sot.md`](documents/adr/adr_05_fscp_sot.md).
+Действует на время сосуществования TS- и Rust-клиентов FSCP. Нормативная спека —
+[`documents/security/fscp_v2.md`](documents/security/fscp_v2.md).
 
 - **Обычный путь:** security-фикс сначала в Rust + новый вектор, затем backport TS. TS-only
   крипто-изменение блокируется CI.
@@ -24,7 +24,7 @@
   а Rust ETA > 48 часов. Условия: approval security owner + incident ticket; минимальный патч без
   wire-изменений; Rust-вектор и parity-тест — ≤ 5 рабочих дней; Rust-фикс — ≤ 14 дней;
   CI-исключение timeboxed и tracked; post-incident review.
-- **Запрещено:** TS-only изменение wire/крипто без вектора; скрытый backport; снятие freeze без ADR.
+- **Запрещено:** TS-only изменение wire/крипто без вектора; скрытый backport; снятие freeze без отдельного решения.
 
 ---
 
@@ -138,40 +138,44 @@ by-design допущения текущей версии. Полный реес�
 
 Кратко (часто цитируемое):
 
-1. **Нет ratchet / bootstrap epoch v1** (`fscp-no-ratchet`) — нет forward secrecy и
-   post-compromise security между сообщениями FSCP v1.
-2. **Двойной FSCP-стек на Web** (`fscp-web-fork`) — `apps/web/lib/fscp` vs SoT `@flora/fscp`.
-3. **SEC-1 остаточный XSS** (`fscp-vault-xss`) — sealed vault закрывает at-rest plaintext в
+1. **Двойной FSCP-стек на Web** (`fscp-web-fork`) — `apps/web/lib/fscp` vs Rust/TS SoT
+   (`products/fscp`, `products/flora_client`, `@flora/fscp`).
+2. **SEC-1 остаточный XSS** (`fscp-vault-xss`) — sealed vault закрывает at-rest plaintext в
    `localStorage`, но не живой XSS в открытой вкладке.
-4. **Метка «Официальная» APK без SHA** (`mobile-apk-official-no-sha`) — сверка только
+3. **Метка «Официальная» APK без SHA** (`mobile-apk-official-no-sha`) — сверка только
    `version` + `versionCode` с каталогом канала.
+4. **CSP переходных Next.js-клиентов** (`web-csp-unsafe-inline`) — `unsafe-inline` в script/style.
+5. **Agent secret boundary** (`agent-secret-boundary`) — нет технического барьера для AI-агентов
+   на host shell; секреты защищены только правилами и `local/`.
 
 Эксплуатация с чувствительными данными должна учитывать реестр целиком.
 
 ---
 
-## Agent lethal triad (Cursor)
+## Agent secret boundary
 
 **Летальная триада** = приватные данные + недоверенный контент + внешние действия в одном agent loop.
-В этом репозитории для **Cursor Agent** нога «приватные данные» ломается controls ниже; недоверенный контент (PR/чат) сознательно остаётся.
+В этом репозитории нет ignore-файлов и хуков для AI-агентов: граница секретов держится на правилах
+[`agents.md`](agents.md) и дисциплине оператора. Секреты хранятся только в gitignored `local/`,
+`.env`, `backend/secrets/` и secret store; в репозиторий и логи не попадают.
 
-### Что сделано
+### Правила для агента
 
-- [`.cursorignore`](.cursorignore) — Read/@ не видят secret-path (узкие паттерны; не весь `local/`).
-- [`.cursor/hooks.json`](.cursor/hooks.json) + [`gate_shell.mjs`](.cursor/hooks/gate_shell.mjs) / [`gate_mcp.mjs`](.cursor/hooks/gate_mcp.mjs):
-  - **deny** shell, если в argv есть secret-маркер (`local/.flora`, `SECRETS`, `.env` кроме `*.env*.example`, `broadcast.env`, `*.secret`, path-like `*.pem`, …) — в т.ч. `node -e` / `python -c` / `pwsh -Command`;
-  - **ask** на `curl`/`wget`/IWR/`git push`/не-allowlisted `gh` и сетевой MCP (github/playwright/fetch/…);
-  - **allow** `cargo`/`npm`/обычные Tools без лишних кликов.
-- DoD: `node --test .cursor/hooks/*.test.mjs`
+- Не читать и не дампить секреты из `local/` / `.env` / `backend/secrets` через Agent.
+- JWT и signing seeds — только user-run скрипты (`scripts/ensure_*`).
+- Агентский terminal на Windows работает в host shell без OS-песочницы с правами пользователя.
+- Zed скрывает secret-пути из индекса (`file_scan_exclusions`) и запрещает правку в user
+  `tool_permissions`; это слабее технического барьера.
 
 ### Остаточный риск
 
-1. Obfuscation **без** secret-маркера в argv (encode / env-indirection).
-2. Секрет **открыт во вкладке** → buffer bypass ignore/hooks.
-3. User Integrated Terminal **вне** agent hooks.
-4. Cloud agents / другие IDE (Zed — см. [`documents/zed.md`](documents/zed.md)).
-5. Секреты, уже попавшие в чат/логи агента.
-6. Будущий FGP AI-клерк — не давать tools/egress (спека: структурирует, не решает).
+1. Известный путь секрета всё ещё можно прочитать по прямой инструкции агента.
+2. Obfuscation **без** secret-маркера в argv (encode / env-indirection).
+3. Секрет **открыт во вкладке** → buffer bypass.
+4. User Terminal **вне** агента.
+5. Cloud agents / внешние IDE (Zed — см. [`documents/zed.md`](documents/zed.md)).
+6. Секреты, уже попавшие в чат/логи агента.
+7. Будущий FGP AI-клерк — не давать tools/egress (спека: структурирует, не решает).
 
 Секреты и JWT: только user-run терминал (`scripts/ensure_shared_dev_jwt.ps1` и т.п.), не через Agent.
 

@@ -4,7 +4,7 @@
 // Dependency-free (Node 20+: fetch, zlib, crypto). Produces reproducible artifacts:
 //   <out>/baseline-report.json, <out>/baseline-report.md, <out>/manifest.json
 // and never writes numbers into documents/ — the perf/CI owner signs them in
-// documents/perf/baseline_capture.md.
+// documents/perf/baseline-отчёт.
 //
 // Protocol: documents/perf/baseline_protocol.md; profiles: tools/baseline/profiles.json.
 // Thresholds are NOT duplicated here — the single source is documents/perf/budgets.md.
@@ -369,7 +369,7 @@ function buildMarkdown(report) {
   }
   lines.push("");
   lines.push(
-    "Unsigned artifact. Numbers become a gate only after perf/CI + architect + security sign `documents/perf/baseline_capture.md`.",
+    "Unsigned artifact. Numbers become a gate only after perf/CI + architect + security sign `documents/perf/baseline-отчёт`.",
   );
   return `${lines.join("\n")}\n`;
 }

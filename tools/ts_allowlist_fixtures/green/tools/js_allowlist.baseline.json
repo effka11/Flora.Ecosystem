@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "note": "Hand-written .js/.jsx ratchet (next_architecture.md §7.5 gate 2). JS is glue only; vendor assets under apps/web/public/ffmpeg are listed separately with a reason.",
+  "note": "Hand-written .js/.jsx ratchet (architecture.md §7.5 gate 2). JS is glue only; vendor assets under apps/web/public/ffmpeg are listed separately with a reason.",
   "roots": [
     "apps/gov",
     "apps/web"

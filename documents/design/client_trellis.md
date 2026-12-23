@@ -107,6 +107,6 @@ FGCE разрешает внутриклеточный `spx` как обычну
 - `trellis:coverage` — каждая запись `design/layout/committed_routes.json` смаплена на surface с layout-файлом или на родительский surface/`N/A` с причиной; count-тест 22/10/47 против `committed_routes.md`; нет лишних записей.
 - `trellis:drift` — generated CSS/Kotlin/Swift соответствуют SoT.
 - `trellis:conformance` — прямоугольники совпадают на эталонных `s`/viewport/device; 0 edge mismatches в frame-relative координатах; файлы-оболочки/redirects проверяются через родительский surface или `N/A`.
-- `visual_parity` — отдельный screenshot-gate: скриншоты и состояния по [`visual_parity.md`](../plan/visual_parity.md); не заменяет `trellis:conformance` и не измеряет рёбра.
+- `visual_parity` — отдельный screenshot-gate: скриншоты и состояния по `visual_parity.md`; не заменяет `trellis:conformance` и не измеряет рёбра.
 - Скан изменённых UI-файлов: raw-placement px только в allowlist (hairline/content/nudge-ledger).
 - Бюджеты `budgets.md` не меняются; деградация раскладки — gate, не residual.

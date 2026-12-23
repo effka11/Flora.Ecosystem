@@ -482,7 +482,7 @@ impl Sleeper for WebSleeper {
 /// `SecureRandom` fed by the platform CSPRNG.
 ///
 /// The kernel signature is fallible; [`WebRng`] is not, so the adapter never fails and no
-/// second entropy source is introduced (`next_architecture.md` §8.1).
+/// second entropy source is introduced (`architecture.md` §8.1).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct WebSecureRandom;
 

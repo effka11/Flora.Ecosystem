@@ -25,7 +25,7 @@ struct FetchConfig {
 /// `fetch`-based transport for the signals endpoint.
 ///
 /// The request shape — method, path and `Accept` — comes from [`SignalsRequest`]
-/// (`flora-client-request` owns it, `next_architecture.md` §8.1 «Request-building»); this adapter
+/// (`flora-client-request` owns it, `architecture.md` §8.1 «Request-building»); this adapter
 /// only performs the call and adds the two pieces only the host knows: the base URL and the
 /// authorization header. `credentials` stays at the `fetch` default (`same-origin`), which is also
 /// what `authFetch` does, so no cookie is sent that the TS client would not send.

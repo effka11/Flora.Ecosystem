@@ -783,12 +783,6 @@ mod manifest {
     #[test]
     fn fcs2_vector_manifest_entries_resolve_to_real_files_functions_and_goldens() {
         let root = repo_root();
-        assert!(
-            root.join("documents/plan/fcs2_6_vectors_audit.md")
-                .is_file(),
-            "repository root {} does not contain the FCS2-6 audit",
-            root.display()
-        );
 
         for entry in MANIFEST {
             assert!(

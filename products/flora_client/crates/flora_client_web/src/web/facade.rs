@@ -60,7 +60,7 @@ impl SseEventSink for JsEventSink {
 /// Browser-side entry to the transport core for the `core` profile.
 ///
 /// Built with the web adapters over `flora_client::SignalsStream`. `core` is token-free
-/// (`next_architecture.md` §8.1): it neither acquires nor refreshes credentials. The shell passes
+/// (`architecture.md` §8.1): it neither acquires nor refreshes credentials. The shell passes
 /// the `Authorization` header value it already holds through [`Self::set_authorization`], because
 /// `/api/auth/signals/stream` terminates on `flora-api` behind `Extension<CurrentUser>`.
 ///

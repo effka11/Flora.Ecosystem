@@ -20,7 +20,7 @@
 
 Открытые спецификации с работающим кодом в альфе / репозитории:
 
-* **[FSCP](documents/security/fscp.md)**  –  сквозное шифрование переписки (сервер хранит шифртекст); также [криптографические жалобы](documents/security/franking.md), [обзор шифрования](documents/security/e2e_security.md)
+* **[FSCP](documents/security/fscp_v2.md)**  –  сквозное шифрование переписки (сервер хранит шифртекст); также [криптографические жалобы](documents/security/franking.md), [обзор шифрования](documents/security/e2e_security.md)
 * **[FIRA](documents/fira/fira.md)**  –  читаемый алгоритм рекомендаций: [F](documents/fira/fira_f.md) лента · [M](documents/fira/fira_m.md) музыка · [P](documents/fira/fira_p.md) люди · [C](documents/fira/fira_c.md) сообщества
 * **[FSA](documents/fsa/fsa.md)**  –  полнотекстовый поиск (ядро + поверхности F/A/M/P/C/N/D), реализация в [`products/fsa`](products/fsa)
 * **[FRC-I](documents/codecs/frc_i.md)**  –  свой фото-кодек на Rust (формат заморожен; в проде пишется вместе с запасным WebP)
@@ -56,7 +56,7 @@ npm install
 # Web → http://localhost:3000 → proxy http://127.0.0.1:5290
 ```
 
-**Android (USB):** VS Code / Cursor task **Flora Android: debug (USB)**  –  PostgreSQL, Rust `flora-api`, установка Flora Dev, Metro. CLI: `./scripts/mobile_debug_android.ps1`.
+**Android (USB):** Zed / VS Code task **Flora Android: debug (USB)**  –  PostgreSQL, Rust `flora-api`, установка Flora Dev, Metro. CLI: `./scripts/mobile_debug_android.ps1`.
 
 На Windows удобнее задачи из [`.vscode/tasks.json`](.vscode/tasks.json): **Flora: API + Web dev localhost**, **Flora Android: debug (USB)**.
 

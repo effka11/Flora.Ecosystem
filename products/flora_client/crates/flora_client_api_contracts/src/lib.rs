@@ -1,7 +1,7 @@
 //! `flora-client-api-contracts` — client-facing REST/SSE DTO contracts of the functional product
 //! Flora.Client.
 //!
-//! Owner: `Flora.Client`. Placement and DTO ownership: `next_architecture.md` §5; crate rules:
+//! Owner: `Flora.Client`. Placement and DTO ownership: `architecture.md` §5; crate rules:
 //! `architecture.md` §2.3. This is the contracts layer — types and constants only, no business
 //! logic, no I/O, no dependency on other workspace crates.
 //!
@@ -51,7 +51,7 @@
 //! - bridge command/event DTOs — separate crate `flora-client-bridge-contracts`, P7-1a.
 //!
 //! Generated types arrive with provenance `generated` and are never hand-mirrored
-//! (`next_architecture.md` §5), so nothing here anticipates their shape.
+//! (`architecture.md` §5), so nothing here anticipates their shape.
 
 /// Generated contract copy; never edit — regenerate and commit instead.
 pub mod generated {

@@ -1,6 +1,6 @@
 //! The I/O-free ports the core pulls every side effect through.
 //!
-//! `next_architecture.md` §8.1 lists the trait seams (`Transport`, `Storage`, `SecureStore`,
+//! `architecture.md` §8.1 lists the trait seams (`Transport`, `Storage`, `SecureStore`,
 //! `Clock`, `Rng`, `Telemetry`, …) and fixes their direction: the core *defines* the ports and
 //! *uses* them; platform adapters (`flora-client-web`, `flora-client-http`,
 //! `flora-client-native`) implement them. Nothing here performs I/O — `Transport` is the single

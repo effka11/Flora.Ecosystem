@@ -1,6 +1,6 @@
 //! Web adapters for the `core` profile and the minimal wasm-bindgen facade.
 //!
-//! `next_architecture.md` §8.1 splits the family by direction: `flora-client` *defines* the ports
+//! `architecture.md` §8.1 splits the family by direction: `flora-client` *defines* the ports
 //! and *uses* them; `flora-client-web` *implements* them over browser APIs. Nothing here makes a
 //! transport or domain decision — each adapter translates one platform call into exactly one
 //! `flora_client` shape and maps every platform failure into [`flora_client::TransportError`], so
@@ -43,7 +43,7 @@
 //!
 //! The production entry facade (`entry_abi_version`, `start`, `hydrate`, `on_sw_message`,
 //! `on_browser_event`), the `apps/<App>/wasm-entry` cdylib and the export-allowlist gate are
-//! Stage 2B (P4), not this slice: `next_architecture.md` §8.1 «Entry contract» fixes that surface
+//! Stage 2B (P4), not this slice: `architecture.md` §8.1 «Entry contract» fixes that surface
 //! for the route-group entry artifact, and `flora-client-web` stays a library that the entry calls.
 //! `localStorage`/`Storage` adapters, the session/token surfaces and the `chat` profile likewise
 //! belong to later slices.

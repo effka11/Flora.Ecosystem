@@ -1,6 +1,6 @@
 //! Native FCS-2 storage seam — the `flora-client-fscp` v2 ports over process-local maps.
 //!
-//! Owner: `Flora.Client`. Placement and dependency rule: `next_architecture.md` §8.1; storage
+//! Owner: `Flora.Client`. Placement and dependency rule: `architecture.md` §8.1; storage
 //! rules: `fscp_v2.md` §5.3/§6.5/§7.16a, D22/D26/D35/D37/D38.
 //!
 //! This is the seam, not the production store: state survives only the process, so a restart is

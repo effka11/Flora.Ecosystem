@@ -1,6 +1,6 @@
 //! The I/O-free ports the FSCP orchestration pulls every side effect through.
 //!
-//! `next_architecture.md` §8.1 fixes `flora-client-fscp` as I/O-free: it *defines* the ports and
+//! `architecture.md` §8.1 fixes `flora-client-fscp` as I/O-free: it *defines* the ports and
 //! *uses* them; platform adapters (`flora-client-web` `fscp` profile, `flora-client-ffi`, a BFF
 //! shell) implement them. `Clock`, `Rng` and `Telemetry` are reused unchanged from `flora-client`;
 //! this crate adds only the FSCP-specific seams.
@@ -172,7 +172,7 @@ pub trait Sleeper {
 ///
 /// A `run` that merely executes the body is a legal implementation for a single-threaded platform
 /// or a test: it weakens cross-call exclusion, never the correctness of one call. `flora-client-fscp`
-/// stays free of ambient state because of that split (`next_architecture.md` §8.1).
+/// stays free of ambient state because of that split (`architecture.md` §8.1).
 pub trait OwnerSerializer {
     /// Run `body` while holding the gate for `owner_norm`.
     fn run<'a, T, F, Fut>(&'a self, owner_norm: &'a str, body: F) -> impl Future<Output = T> + 'a

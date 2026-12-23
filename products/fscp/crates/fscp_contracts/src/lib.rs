@@ -31,7 +31,7 @@ pub const BOOTSTRAP_DEVICE_UUID: Uuid = uuid::uuid!("00000000-0000-4000-8000-000
 /// This is **not** an FSCP wire message: it is never emitted into or parsed from a
 /// `fscp1:` / `fscpg1:` / `fscporg1:` envelope. It is the schema-exported manifest that
 /// `flora-contracts-schema` turns into `artifacts/contracts/fscp-contracts.schema.json`
-/// plus checked-in Rust codegen (`next_architecture.md` §5), so the wire prefixes and the
+/// plus checked-in Rust codegen (`architecture.md` §5), so the wire prefixes and the
 /// group bound travel with the schema version they belong to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]

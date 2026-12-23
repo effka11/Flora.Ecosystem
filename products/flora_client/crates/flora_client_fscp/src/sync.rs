@@ -4,7 +4,7 @@
 //! The login path calls this once per account after a password was just proven current: it creates
 //! or heals the server-side password backup from the local material, but only when it is safe to do
 //! so. Every side effect is pulled through a port, so the module stays inside the crate's I/O-free
-//! contract (`next_architecture.md` §8.1): the server through [`E2eApi`], timers through
+//! contract (`architecture.md` §8.1): the server through [`E2eApi`], timers through
 //! [`Sleeper`], randomness through the injected [`Rng`] (`flora_client::Rng`), retry tuning and
 //! attempt reporting through [`FscpRetryOptions`] / [`RetryAttemptObserver`].
 //!

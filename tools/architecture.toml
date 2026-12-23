@@ -1,21 +1,16 @@
 # tools/architecture.toml — architecture SoT (schema skeleton)
 #
 # Plan items: P0-E5 (schema + baseline), P1-7 (P1 registry + generator), P1-8 (validator reads this file).
-# Schema: tools/architecture.schema.md.
 #
 # Scope of this file today: schema + registry of CRATES THAT EXIST NOW (73 workspace
 # packages) + 0 planned thin-binary rows + decision registry + state_kinds +
 # category-level allowed edges + Flora.Client per-crate adjacency.
-# Generated documents (P1-7, generator `tools/architecture_docs.py`):
-#   - `next_architecture.md` §10.1.1 crate registry + mermaid edge list;
-#   - `documents/plan/status_matrix.md` decision registry.
 # NOT in this file yet:
 #   - crates that do not exist yet (libs/*, apps/_shared/*) — added by the item that
 #     creates them (plan §0 rule 12).
 #
-# Consumers: `tools/validate_architecture_rust.ps1` (P1-8) and `tools/architecture_docs.py`
-# (P1-7) read this file; categories, allowed edges, adjacency and forbidden paths are data.
-# Frozen top-level keys — w0b_scaffold_plan.md §3.
+# Consumer: `tools/validate_architecture_rust.ps1` reads this file;
+# categories, allowed edges, adjacency and forbidden paths are data.
 
 [meta]
 schema_version = 1
@@ -25,22 +20,8 @@ owner = "architect"
 status = "complete"
 normative_sources = [
   "architecture.md#2.3",
-  "next_architecture.md#10.1",
-  "documents/plan/pre_execution_decisions.md#6",
-  "documents/plan/status_matrix.md",
-  "documents/plan/implementation_plan.md#3.3",
 ]
 
-[generator]
-owner = "architect"
-status = "implemented"
-implementation_item = "P1-7"
-drift_ci_job = "architecture-docs"
-targets = [
-  "next_architecture.md#10.1",
-  "documents/plan/status_matrix.md",
-  "edge-list-mermaid",
-]
 
 # ---------------------------------------------------------------------------
 # Products
@@ -966,7 +947,7 @@ from_categories = ["apps-shared", "libs"]
 to_crates = ["dioxus", "dioxus-web", "yew", "sycamore", "sauron", "sauron-core"]
 reason = "Single web UI substrate: Leptos (ADR-18/ADR-23); a second framework crate requires a recorded framework-spike decision"
 
-# Per-crate adjacency for the Flora.Client family (`next_architecture.md` §8.1).
+# Per-crate adjacency for the Flora.Client family (`architecture.md` §8.1).
 # Active from P1-7: values are moved verbatim from
 # `tools/validate_architecture_rust.ps1#$floraClientAdjacency`; P1-8 reads them.
 # Future crates are listed here before they exist — the crate that creates them
@@ -1083,204 +1064,6 @@ item = "W2c1a"
 status = "existing-legacy"
 
 # ---------------------------------------------------------------------------
-# Decision registry — ID → status → canonical source.
-# Statuses are owned by documents/plan/status_matrix.md (SoT until W0b) and the
-# ADR front matter; this table mirrors them for generation and drift CI.
-# ---------------------------------------------------------------------------
-
-[[decision]]
-id = "ADR-00"
-status = "accepted"
-owner = "architect"
-source = "documents/adr/adr_00_program_premise.md"
-
-[[decision]]
-id = "ADR-01"
-status = "accepted"
-owner = "architect"
-source = "documents/adr/adr_01_web_substrate.md"
-
-[[decision]]
-id = "ADR-02"
-status = "superseded"
-superseded_by = "ADR-19 → ADR-22"
-owner = "architect"
-source = "documents/adr/adr_02_mobile_ui.md"
-
-[[decision]]
-id = "ADR-03"
-status = "proposed"
-owner = "architect"
-source = "documents/adr/adr_03_engine_seam.md"
-
-[[decision]]
-id = "ADR-04"
-status = "accepted"
-owner = "design"
-source = "documents/adr/adr_04_design_sot.md"
-note = "accepted 2026-11-26 (content; implementation-first directive); named sign-off waived (signatures not required)"
-
-[[decision]]
-id = "ADR-05"
-status = "accepted"
-owner = "FSCP owner"
-source = "documents/adr/adr_05_fscp_sot.md"
-
-[[decision]]
-id = "ADR-06"
-status = "accepted"
-owner = "security owner"
-source = "documents/adr/adr_06_web_shell_session.md"
-
-[[decision]]
-id = "ADR-07"
-status = "accepted"
-owner = "security owner"
-source = "documents/adr/adr_07_shell_errata.md"
-
-[[decision]]
-id = "ADR-08"
-status = "accepted"
-owner = "architect"
-source = "documents/adr/adr_08_stage2_scope.md"
-
-[[decision]]
-id = "ADR-09"
-status = "proposed"
-owner = "architect"
-source = "documents/adr/adr_09_stage1_scope.md"
-
-[[decision]]
-id = "ADR-10"
-status = "accepted"
-owner = "security owner"
-source = "documents/adr/adr_10_web_isolation.md"
-note = "accepted 2026-11-22 (content; named sign-off pending); waiver for production chat not allowed (w0a item 30/31)"
-
-[[decision]]
-id = "ADR-11"
-status = "accepted"
-owner = "architect"
-source = "documents/adr/adr_11_stage2_pilot.md"
-note = "accepted 2026-11-22 (content; named sign-off pending); G1/G2 — quality gates per ADR-18"
-
-[[decision]]
-id = "ADR-12"
-status = "proposed"
-owner = "architect"
-source = "documents/adr/adr_12_track_b_seam.md"
-
-[[decision]]
-id = "ADR-13"
-status = "proposed"
-owner = "architect"
-source = "documents/adr/adr_13_stage2_resequencing.md"
-
-[[decision]]
-id = "ADR-14"
-status = "accepted"
-owner = "architect"
-source = "documents/adr/adr_14_web_single_substrate.md"
-note = "accepted 2026-11-22 (content; named sign-off pending); amended by ADR-15/16"
-
-[[decision]]
-id = "ADR-15"
-status = "proposed"
-owner = "architect"
-source = "documents/adr/adr_15_target_v13_closure.md"
-
-[[decision]]
-id = "ADR-16"
-status = "accepted"
-owner = "architect"
-source = "documents/adr/adr_16_target_v14_stage1_product.md"
-
-[[decision]]
-id = "ADR-17"
-status = "deferred"
-owner = "architect"
-source = "documents/adr/adr_17_desktop_product_start.md"
-note = "deferred/reserved by ADR-22"
-
-[[decision]]
-id = "ADR-18"
-status = "accepted"
-owner = "architect"
-source = "documents/adr/adr_18_rust_web_ui_committed.md"
-
-[[decision]]
-id = "ADR-19"
-status = "superseded"
-superseded_by = "ADR-22"
-owner = "architect"
-source = "documents/adr/adr_19_rust_mobile_ui.md"
-
-[[decision]]
-id = "ADR-20"
-status = "accepted"
-owner = "architect"
-source = "documents/adr/adr_20_pre_execution_closure.md"
-
-[[decision]]
-id = "ADR-21"
-status = "accepted"
-owner = "security owner"
-source = "documents/adr/adr_21_crypto_suite_pq_migration.md"
-
-[[decision]]
-id = "ADR-22"
-status = "accepted"
-owner = "architect"
-source = "documents/adr/adr_22_platform_ui_substrates.md"
-
-[[decision]]
-id = "ADR-23"
-status = "accepted"
-recorded = "2026-11-15"
-owner = "architect"
-source = "documents/adr/adr_23_framework_contingency.md"
-note = "errata to ADR-22: Leptos primary; Dioxus contingency only by recorded framework-spike decision"
-
-[[decision]]
-id = "ADR-24"
-status = "accepted"
-recorded = "2026-11-17"
-owner = "architect"
-source = "documents/adr/adr_24_chrono_to_time_migration.md"
-note = "chrono unmaintained (RUSTSEC-2026-0543): migrate to time; sqlx feature time; wire/DB unchanged"
-
-[[decision]]
-id = "choice-40"
-status = "accepted"
-recorded = "2026-11-15"
-owner = "security owner"
-source = "documents/plan/w0a_decision_record.md#7"
-note = "native token binding: DPoP (RFC 9449), ES256"
-
-[[decision]]
-id = "choice-41"
-status = "accepted"
-recorded = "2026-11-15"
-owner = "architect"
-source = "documents/plan/w0a_decision_record.md#7"
-note = "shell→flora-api service identity: short-lived service JWT (EdDSA)"
-
-[[decision]]
-id = "choice-42"
-status = "accepted"
-recorded = "2026-11-15"
-owner = "web lead"
-source = "documents/plan/w0a_decision_record.md#7"
-note = "i18n SoT: ICU MessageFormat 1 subset"
-
-[[decision]]
-id = "choice-43"
-status = "accepted"
-recorded = "2026-11-15"
-owner = "architect"
-source = "documents/plan/w0a_decision_record.md#7"
-note = "ADR-23 framework contingency"
-
 # ---------------------------------------------------------------------------
 # Forbidden paths / crates — Desktop is reserved (ADR-22), not developed.
 # These paths must not be created; P1-8 adds the validator red fixture.
@@ -1289,44 +1072,44 @@ note = "ADR-23 framework contingency"
 [[forbidden_crates]]
 path = "apps/_shared/desktop"
 reason = "Desktop reserved (ADR-22)"
-decision = "ADR-22"
+decision = "desktop-reserved"
 
 [[forbidden_crates]]
 path = "apps/social_desktop"
 reason = "Desktop reserved (ADR-22); README-only"
-decision = "ADR-22"
+decision = "desktop-reserved"
 
 [[forbidden_crates]]
 path = "apps/gov_desktop"
 reason = "Desktop reserved (ADR-22); README-only"
-decision = "ADR-22"
+decision = "desktop-reserved"
 
 [[forbidden_crates]]
 path = "libs/ui-contracts"
 reason = "Desktop reserved (ADR-22)"
-decision = "ADR-22"
+decision = "desktop-reserved"
 
 [[forbidden_crates]]
 path = "libs/fgui"
 reason = "Desktop reserved (ADR-22)"
-decision = "ADR-22"
+decision = "desktop-reserved"
 
 [[forbidden_crates]]
 path = "libs/fgm"
 reason = "Desktop reserved (ADR-22)"
-decision = "ADR-22"
+decision = "desktop-reserved"
 
 [[forbidden_crates]]
 path = "libs/fgfx"
 reason = "Desktop reserved (ADR-22)"
-decision = "ADR-22"
+decision = "desktop-reserved"
 
 [[forbidden_crates]]
 path = "libs/fgt"
 reason = "Desktop reserved (ADR-22)"
-decision = "ADR-22"
+decision = "desktop-reserved"
 
 [[forbidden_crates]]
 path = "libs/a11y"
 reason = "Desktop reserved (ADR-22)"
-decision = "ADR-22"
+decision = "desktop-reserved"

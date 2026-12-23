@@ -1,6 +1,6 @@
 # Web upstream trust — Next.js за Rust shell
 
-**Статус:** target-normative (rev 21.2). Зависит от accepted [`ADR-18`](../adr/adr_18_rust_web_ui_committed.md) и [`ADR-20`](../adr/adr_20_pre_execution_closure.md); isolation — [`ADR-10`](../adr/adr_10_web_isolation.md). Карта — [`next_architecture.md`](../../next_architecture.md) §7.1, §8.3, §9.2; CSP — [`csp.md`](csp.md); token lifecycle — [`token_lifecycle.md`](token_lifecycle.md).
+**Статус:** target-normative. Карта — `architecture.md`; CSP — [`csp.md`](csp.md); token lifecycle — [`token_lifecycle.md`](token_lifecycle.md).
 
 **Назначение:** зафиксировать границу доверия между Rust shell и Next.js upstream в Stage 2B. Next.js — trusted для content markup и untrusted для executable content; upstream получает read-only identity context и form-scoped render context. Компрометация Next.js не должна давать возможность выполнять мутации от имени пользователя.
 
@@ -76,7 +76,7 @@ Shell применяет allowlist streaming rewriter к upstream HTML:
 
 ## 4. Residual Tier 3
 
-После `W7c` Next.js может остаться upstream только для Tier 3 (маршруты вне инвентаря на cutover); Tier 2 non-chat — в 0-TS DoD ([`ADR-29`](../adr/adr_29_client_end_state.md)). Read-only `UpstreamContext` и form-scoped CSRF уменьшают blast radius, но компрометация Next.js остаётся auth-edge incident. Для residual маршрутов требуется:
+После `W7c` Next.js может остаться upstream только для Tier 3 (маршруты вне инвентаря на cutover); Tier 2 non-chat — в 0-TS DoD (`ADR-29`). Read-only `UpstreamContext` и form-scoped CSRF уменьшают blast radius, но компрометация Next.js остаётся auth-edge incident. Для residual маршрутов требуется:
 
 - signed residual-risk acceptance (security + web + product);
 - per-route read scope allowlist;

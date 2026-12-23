@@ -7,7 +7,7 @@
 //! mapper. Every side effect is pulled through a port: the server through [`E2eApi`], profile
 //! storage through [`crate::KeyStorage`], timers through [`Sleeper`]. Nothing here reads a clock, a
 //! timer, the network, the filesystem or an ambient RNG, so the module stays inside the crate's
-//! I/O-free contract (`next_architecture.md` §8.1).
+//! I/O-free contract (`architecture.md` §8.1).
 //!
 //! SoT asymmetries are preserved on purpose and shape the signatures:
 //!

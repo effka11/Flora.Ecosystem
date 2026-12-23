@@ -3,7 +3,7 @@
 //! Byte-for-byte behavioural mirror of
 //! `packages/flora_client_core/src/messaging/chat_list_folders.ts` (`W2d`, `P3-5`). The TypeScript
 //! module stays the fallback until `W2c1b-chat`; this crate is the Rust owner of the same rules
-//! (`next_architecture.md` §8.1).
+//! (`architecture.md` §8.1).
 //!
 //! Pure functions only: no I/O, no ambient clock and no ambient RNG. A parser that mirrors
 //! `Date.now()` fallbacks takes the instant it should denote as an explicit `now_ms` argument.

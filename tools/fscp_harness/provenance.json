@@ -96,7 +96,6 @@
     "version": 1,
     "vector": "fscp_v2_wire_validator_v1",
     "spec": "documents/security/fscp_v2.md §7, §16",
-    "plan": "documents/plan/fscp_v2_wire_validator_plan.md",
     "fixtureSchema": 1,
     "cases": 56,
     "frozenArtifact": "documents/test-vectors/fscp_v2_wire_validator_v1.json",

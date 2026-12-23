@@ -60,7 +60,7 @@ use uuid::Uuid;
 // The vault payload types a platform adapter must name to implement
 // [`FscpV2BackupVault`]; re-exported so adapters reach the kernel through this
 // orchestration crate instead of adding a direct `fscp-client` edge
-// (`next_architecture.md` §8.1), the same way [`crate::v2`] re-exports its port payloads.
+// (`architecture.md` §8.1), the same way [`crate::v2`] re-exports its port payloads.
 pub use fscp_client::v2::{
     BackupRevisionPinV2, BackupSealParamsV2, BackupSyncError, BackupWatermarkV2,
 };

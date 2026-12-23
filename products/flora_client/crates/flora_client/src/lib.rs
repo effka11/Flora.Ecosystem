@@ -3,7 +3,7 @@
 //! auth/session state machine and the I/O-free ports every adapter implements.
 //!
 //! Owner: `Flora.Client`. Crate rules: `architecture.md` §2.3; the crate's place in the family
-//! and its dependency rule: `next_architecture.md` §8.1.
+//! and its dependency rule: `architecture.md` §8.1.
 //!
 //! ## Boundaries
 //!

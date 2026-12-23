@@ -4,7 +4,7 @@
 
 **Контекст:** Next.js остаётся upstream-renderer за Rust shell; shell — единственный auth edge и единственный владелец `form_token`. Компрометация Next.js не должна давать обход form-token.
 
-**Источники:** [`web_upstream_trust.md`](web_upstream_trust.md) (form_token, replay 10 min, in-flight 409); [`implementation_plan.md`](../plan/implementation_plan.md) P0-D10/P0-D11, P4-2b; [`origin_bridge.md`](origin_bridge.md).
+**Источники:** [`web_upstream_trust.md`](web_upstream_trust.md) (form_token, replay 10 min, in-flight 409); [`origin_bridge.md`](origin_bridge.md).
 
 ## 1. Детерминированный порядок обработки (P0-D11)
 

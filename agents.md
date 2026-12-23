@@ -18,13 +18,14 @@
 
 - **Rust `flora-api`** (`backend/crates/flora_api`) — точка входа (маршрутизация, middleware). Бизнес-логика запрещена.
 - **`flora-shared`** — низкоуровневые утилиты. Бизнес-логика запрещена.
-- **products/flora_social** (App) — Rust-композиция (`crates/flora_social` + `crates/modules/*`); доменные модули (Auth, Users, Content, Messaging, Music, Notifications, Verification) — **внутренности Social**.
-- **products/{FIRA,FSA,FSCP,FRC,FGP,FEP,FPP,FGCE}** (Functional) — headless/embeddable; не зависят от Social. **FSA** — поиск (ядро + модули FSA-F/A/M/P/C/N/D); мост FIRA→FSA только данными (`AffinitySnapshot`). **FGCE Trellis** — композиция 2D, спека [`documents/fgce/fgce.md`](documents/fgce/fgce.md); крейта в дереве ещё нет.
-- **Apps** — shells: `apps/web` (`social.*`), `apps/www` (apex `flora-s.net`), `apps/gov` (`gov.*`), `apps/mobile` (не внутри Products).
-- **Packages** — `@flora/client-core` (транспорт + реэкспорт functional TS; SoT FSCP — `@flora/fscp` / `products/fscp`).
-- **backend/** — host crates (`flora-api`, …); **workspace root** — repo [`Cargo.toml`](Cargo.toml) (members включают `products/*`).
+- **products/flora_social** (App) — Rust-композиция (`crates/flora_social` + `crates/modules/*`); доменные модули (Auth, Users, Content, Messaging, Chat Organizer, Music, Notifications, Verification) — **внутренности Social**.
+- **products/{FIRA,FSA,FSCP,FRC,FGP,FEP,FPP,FGCE}** (Functional) — headless/embeddable; не зависят от Social. **FSA** — поиск (ядро + модули FSA-F/A/M/P/C/N/D); мост FIRA→FSA только данными (`AffinitySnapshot`). **FGCE Trellis** — композиция 2D, standalone workspace [`products/fgce`](products/fgce) (ядро `fgce` + `fgce-wasm`).
+- **products/flora_client** (Functional) — Rust-ядро клиента (`flora-client`, API/SSR DTO, state envelope, FSCP state, chat, web/native/ffi).
+- **Apps** — shells: `apps/social_web` и `apps/gov_web` (Rust Leptos/SSR), переходные Next.js `apps/web` (`social.*`) и `apps/gov` (`gov.*`), `apps/mobile` (Expo/RN + Rust FFI), `apps/www` (apex `flora-s.net`); `apps/social_desktop`/`apps/gov_desktop` — reserved README-only.
+- **Packages** — `@flora/client-core` (транспорт + реэкспорт functional TS; SoT FSCP — `@flora/fscp` / `products/fscp`), `@flora/design`.
+- **backend/** — host crates (`flora-api`, …); **workspace root** — repo [`Cargo.toml`](Cargo.toml) (members включают `products/*`, `libs/*`, `apps/_shared/*`, `apps/social_web/*`, `apps/gov_web/*`).
 
-Стек: **Rust**, PostgreSQL (`flora_core`), Next.js 16 / TypeScript, Expo / React Native.
+Стек: **Rust**, PostgreSQL (`flora_core`), Next.js 16 / TypeScript (переходные web-клиенты), Expo / React Native + Rust FFI (mobile).
 
 Спеки: `documents/` (FSCP, FIRA, FSA, FGP, FPP, FEP, FGCE, codecs). Поиск (FSA) — `documents/fsa/fsa.md` + 7 модульных (FSA-F/A/M/P/C/N/D). Economy (FEP) — Rust-native в `products/fep`; валюта **LIV** — `documents/fep/liv.md` (канонический формат сумм, витнесс-косайнинг, верификация клиентом).
 
@@ -51,14 +52,14 @@
 - «quick hacks» без архитектурного объяснения
 - god services; складывание всего в flora-shared; дублирование логики между продуктами
 
-## Именование путей (ADR-25, 2026-11-22)
+## Именование путей
 
 - **Все файлы и каталоги — `snake_case`**, включая `products/` и `apps/`: `products/flora_social`, `products/flora_client`, `products/fscp`, `apps/web`, `apps/gov`, `apps/mobile`, `apps/www`, `apps/social_web`, `apps/gov_web`, `infrastructure/flora_grpc`, `packages/flora_client_core` (имя пакета `@flora/client-core` не меняется). `Qwer.Qwer`/аббревиатуры остаются только в тексте как отображаемые имена (`Flora.Social`, `FSCP`), не в путях.
 - **Регистр — нижний, включая документацию.** Новые файлы и каталоги называются строчными: `readme.md`, `agents.md`, `claude.md`, `notice.md`, `license`. Uppercase-написания (`README.md`, `AGENTS.md`, `CLAUDE.md`, `NOTICE`, `LICENSE`) для новых путей запрещены; extensions — тоже lowercase. Дерево вне frozen-деревьев нормализовано 2026-12-12; новые uppercase-имена, включая документацию, не создаются.
 - Исключения — только объективные: обязательный формат внешнего инструмента (`Cargo.toml`, `package.json`, Next.js reserved files, `AndroidManifest.xml`, `Info.plist`, Zed-манифест скилла `SKILL.md`), generated/frozen (`target/`, `node_modules/`, `artifacts/`, `documents/test-vectors`, contract fixtures), идентификаторы (HTTP routes, wire/contract IDs, package/crate names, env/DB/i18n/CSS), замороженные публичные URL/static assets. Точный список — `tools/path_names.allowlist.json` и `tools/check_path_names.mjs`.
-- Новые пути — `snake_case` **сейчас**; не создавать новые kebab/camel/Pascal/пути с точками. Существующие нарушения не переименовывать точечно — они нормализуются волной **`W6c` / `P6-0`**; mid-wave rename вне неё запрещён.
+- Новые пути — `snake_case` **сейчас**; не создавать новые kebab/camel/Pascal/пути с точками. Существующие нарушения не переименовывать точечно.
 - Корневую папку `Flora.Ecosystem` переименовывает пользователь; в правило/gate она не входит.
-- Проверка: `node tools/check_path_names.mjs` (baseline пуст; гейт `check:paths` в `npm run ci`). Детали — [`ADR-25`](documents/adr/adr_25_naming_snake_case.md), [`architecture.md`](architecture.md) §2.8.
+- Проверка: `node tools/check_path_names.mjs` (baseline пуст; гейт `check:paths` в `npm run ci`). Детали — [`architecture.md`](architecture.md) §1.2, §4.6.
 
 ## Коммуникация между частями (порядок предпочтения)
 
@@ -123,7 +124,7 @@ pwsh ./tools/validate_architecture_rust.ps1
 - Полный контракт позиционирования по сетке: вызови skill **`/apps-web-grid-placement`** перед любыми правками `top`/`margin`/позиционирования в `apps/web`.
 - Чат Messages (compose, стикеры, голосовые, плеер): вызови skill **`/apps-web-messages-chat`** перед правками чата.
 - Диагностика «обрезки» под шапкой: сначала проверить перекрытие слоями (DOM-порядок, `z-index`, непрозрачный фон), а не только `overflow`. Для flex+scroll: `flex: 1 1 0%` + `min-height: 0` на пути к скролл-контейнеру.
-- **Разделитель «тире» в UI-тексте:** не длинное `—` (U+2014). Формат вкладок — `FLORA_TITLE_SEPARATOR` (`"\u00A0\u00A0–\u00A0\u00A0"`) из `apps/web/lib/flora_document_title.ts`. Обычные пробелы HTML схлопывает, поэтому только NBSP: `` `…${FLORA_TITLE_SEPARATOR}…` ``. Заголовки вкладок — `formatFloraDocumentTitle` / `floraPageMetadata`. Тот же текст: `.cursor/rules/flora_ui_dash_separator.mdc`.
+- **Разделитель «тире» в UI-тексте:** не длинное `—` (U+2014). Формат вкладок — `FLORA_TITLE_SEPARATOR` (`"\u00A0\u00A0–\u00A0\u00A0"`) из `apps/web/lib/flora_document_title.ts`. Обычные пробелы HTML схлопывает, поэтому только NBSP: `` `…${FLORA_TITLE_SEPARATOR}…` ``. Заголовки вкладок — `formatFloraDocumentTitle` / `floraPageMetadata`.
 
 ## Правила apps/mobile
 
@@ -160,7 +161,7 @@ pwsh ./tools/validate_architecture_rust.ps1
 
 - **Не делать `git commit`, `git push` и не готовить коммиты** без явного запроса пользователя.
 - Machine-local файлы (секреты, JWT, хуки) — только в **`local/`** (в `.gitignore`, не в remote).
-- **Agent lethal triad:** не читать и не дампить секреты из `local/` / `.env` / `backend/secrets` через Agent. JWT — только user-run скрипты. SoT: [`.cursor/hooks`](.cursor/hooks) + [`.cursorignore`](.cursorignore); проверка: `node --test .cursor/hooks/*.test.mjs`. См. [`security.md`](security.md) § Agent lethal triad.
+- **Agent secret boundary:** не читать и не дампить секреты из `local/` / `.env` / `backend/secrets` через Agent. JWT — только user-run скрипты. Технических ignore-хуков в репозитории нет; правило обязательно. См. [`security.md`](security.md) § Agent secret boundary.
 
 ## Zed (редактор)
 

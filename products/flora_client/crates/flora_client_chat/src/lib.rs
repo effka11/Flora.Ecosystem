@@ -1,6 +1,6 @@
 //! `flora-client-chat` — chat domain mirrors of the functional product Flora.Client.
 //!
-//! Owner: `Flora.Client`. Target of `W2d` / `P3-5` (`next_architecture.md` §8.1): the crate owns
+//! Owner: `Flora.Client`. Target of `W2d` / `P3-5` (`architecture.md` §8.1): the crate owns
 //! the client-side chat-list cache and the FSCP-ORG organizer sync that the TS
 //! `@flora/client-core/messaging` modules implement today. Production chat stays off until
 //! `W7b2a2`; this crate is a domain mirror, not a production surface.

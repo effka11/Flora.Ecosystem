@@ -258,7 +258,7 @@ Growth bonus применяется во всех фазах — он не за�
 
 ## Implementation Status (as-built v1)
 
-Production-реализация: [`CommunityRecommendationService.cs`](../../Modules/Flora.Content/Flora.Content.Application/Communities/CommunityRecommendationService.cs) + [`CommunityRecommendationQueries.cs`](../../Modules/Flora.Content/Flora.Content.Infrastructure/CommunityRecommendationQueries.cs). Референс паритета для Rust-порта (Фаза 3; [`fira.md §15`](./fira.md)).
+Production-реализация: `CommunityRecommendationService.cs` + `CommunityRecommendationQueries.cs`. Референс паритета для Rust-порта (Фаза 3; [`fira.md §15`](./fira.md)).
 
 **Почему v1 не следует §Скоринг.** Без UIP компонент `α·IA` не существует, а нормируемая α/β/γ-тройка над двумя оставшимися сигналами не даёт преимуществ перед прямой взвешенной суммой. v1 использует компактную эвристику с теми же смысловыми сигналами (размер, активность, социальная близость, новизна); переход на структуру §Скоринг — вместе с UIP (v2).
 
@@ -287,7 +287,7 @@ Score = memberScore + activityScore + socialScore + recencyScore
 
 ### Rust-порт (Фаза 3, перенесён заранее)
 
-Чистый скорер портирован 1:1 и закреплён consumer-тестом на golden-векторе `fira-c-scorer-v1.json` — формулы заморожены до cutover: C# [`CommunityRecommendationScorer.cs`](../../Modules/Flora.Content/Flora.Content.Application/Communities/CommunityRecommendationScorer.cs) ↔ Rust [`communities.rs`](../../backend/crates/modules/flora_content/src/application/communities.rs) (`score`, `rank`); тесты — [`fira_vectors.rs`](../../backend/tests/parity/tests/fira_vectors.rs). Tie-break по `Name` использует ordinal ignore-case сравнение с паритетом .NET (`flora_shared::ordinal`).
+Чистый скорер портирован 1:1 и закреплён consumer-тестом на golden-векторе `fira-c-scorer-v1.json` — формулы заморожены до cutover: C# `CommunityRecommendationScorer.cs` ↔ Rust `communities.rs` (`score`, `rank`); тесты — [`fira_vectors.rs`](../../backend/tests/parity/tests/fira_vectors.rs). Tie-break по `Name` использует ordinal ignore-case сравнение с паритетом .NET (`flora_shared::ordinal`).
 
 ---
 

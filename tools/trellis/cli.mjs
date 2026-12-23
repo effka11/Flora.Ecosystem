@@ -11,7 +11,7 @@
 // --strict); 2 bad arguments, IO failure or unavailable Rust binary.
 //
 // Law: documents/design/client_trellis.md §4 (coverage) and §8 (gates).
-// Source of truth: documents/plan/committed_routes.md (counts 22/10/47),
+// Source of truth: documents/committed_routes.md (counts 22/10/47),
 // design/layout/committed_routes.json (file inventory), design/layout/surfaces.json
 // (surface coverage), design/layout/<platform>/<surface>.json (authored layouts).
 
@@ -32,7 +32,7 @@ import { fileURLToPath } from "node:url";
 
 export const PLATFORMS = Object.freeze(["web", "gov", "mobile"]);
 
-// Frozen count-test from documents/plan/committed_routes.md (§4 Coverage).
+// Frozen count-test from documents/committed_routes.md (§4 Coverage).
 export const FROZEN_COUNTS = Object.freeze({
   tier1: 10,
   tier2: 12,
@@ -57,7 +57,7 @@ export const JOBS = Object.freeze(["coverage", "validate", "drift", "conformance
 const PLATFORM_SET = new Set(PLATFORMS);
 const NA_KIND_SET = new Set(NA_KINDS);
 
-const COMMITTED_MD = "documents/plan/committed_routes.md";
+const COMMITTED_MD = "documents/committed_routes.md";
 const COMMITTED_JSON = "design/layout/committed_routes.json";
 const SURFACES_JSON = "design/layout/surfaces.json";
 const TRELLIS_PACKAGE = "flora-tokens";
@@ -184,7 +184,7 @@ function extractTableRows(markdown, headingPrefix) {
  * its own route list; Mobile is compared by file path because `_layout`/`+html`
  * entries have no route and legacy redirects repeat routes.
  *
- * @param {string} markdown contents of documents/plan/committed_routes.md
+ * @param {string} markdown contents of documents/committed_routes.md
  * @returns {{tier1: string[]|null, tier2: string[]|null, gov: string[]|null, mobile: string[]|null}}
  */
 export function parseCommittedRoutes(markdown) {
@@ -617,7 +617,7 @@ export function coverageExitCode({ findings, coverage, strict = false }) {
 }
 
 /**
- * Reads documents/plan/committed_routes.md, design/layout/committed_routes.json,
+ * Reads documents/committed_routes.md, design/layout/committed_routes.json,
  * design/layout/surfaces.json and the layout directories under `root`, then
  * runs inventory, surface and coverage checks. Throws on IO/parse failure.
  */

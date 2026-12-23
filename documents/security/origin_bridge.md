@@ -1,6 +1,6 @@
 # Origin bridge — messaging origin (web)
 
-**Статус:** target-normative (rev 21.2). Зависит от [`ADR-10`](../adr/adr_10_web_isolation.md) (acceptance — hard gate для `W7b2a2`/`W7a3`) и [`ADR-18`](../adr/adr_18_rust_web_ui_committed.md). Карта — [`next_architecture.md`](../../next_architecture.md) §9.2.2; CSP — [`csp.md`](csp.md); токены — [`token_lifecycle.md`](token_lifecycle.md).
+**Статус:** target-normative. Карта — `architecture.md`; CSP — [`csp.md`](csp.md); токены — [`token_lifecycle.md`](token_lifecycle.md).
 
 **Назначение:** описать handshake shell ↔ messaging origin без переноса E2E-ключей и без второго browser auth edge.
 

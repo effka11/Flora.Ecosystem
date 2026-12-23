@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 // Feature-matrix gate for `flora-client-web`
-// (next_architecture.md §8.1 «Web wasm-вход и сборки»; `documents/plan/w0b_scaffold_plan.md`
 // §3 item P1-5).
 //
 // Usage:
@@ -847,7 +846,7 @@ function runCli(argv) {
       return 1;
     }
 
-    // `core` links no FSCP crate (`next_architecture.md` §8.1: CI проверяет отсутствие
+    // `core` links no FSCP crate (`architecture.md` §8.1: CI проверяет отсутствие
     // FSCP-символов в `core`).
     const corePackages = dependencyPackages(
       repoRoot,

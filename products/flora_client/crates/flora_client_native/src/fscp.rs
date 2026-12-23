@@ -1,6 +1,6 @@
 //! Native FSCP facade — the `flora-client-fscp` orchestration composed over native seams.
 //!
-//! Owner: `Flora.Client`. Placement and dependency rule: `next_architecture.md` §8.1 (the native
+//! Owner: `Flora.Client`. Placement and dependency rule: `architecture.md` §8.1 (the native
 //! compositor is what the FFI reaches; `flora-client-ffi` does not see the FSCP crate directly).
 //!
 //! The orchestration crate is deliberately I/O-free: it *defines* the ports and every side effect

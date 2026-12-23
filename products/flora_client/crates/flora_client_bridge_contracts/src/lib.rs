@@ -1,14 +1,14 @@
 //! `flora-client-bridge-contracts` — command/event DTOs of the native UI <-> `flora-client-ffi`
 //! bridge, generated from `artifacts/contracts/bridge/bridge.schema.json`.
 //!
-//! Owner: `Flora.Client`. Placement and ownership: `next_architecture.md` §5/§8.1; bridge ABI
+//! Owner: `Flora.Client`. Placement and ownership: `architecture.md` §5/§8.1; bridge ABI
 //! prose: `documents/security/ffi_abi.md`; crate rules: `architecture.md` §2.3.
 //!
 //! ## Boundaries
 //!
 //! - **Generated only.** The checked-in module is produced by
 //!   `cargo run -p flora-contracts-schema -- generate`; hand-written mirrors are forbidden
-//!   (`next_architecture.md` §5). This crate adds constants, not DTOs.
+//!   (`architecture.md` §5). This crate adds constants, not DTOs.
 //! - **No logic and no I/O.** The FFI envelope, numeric event/command kinds and delivery policy
 //!   live in `flora-client-ffi` (`ffi_abi.md` §1–§3).
 //! - **No workspace-crate dependencies.** Contracts are the bottom of the dependency graph.

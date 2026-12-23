@@ -352,14 +352,11 @@ describe("scan sets", () => {
     assert.ok(
       NUMERIC_TTL_DOCS.includes("documents/security/web_upstream_trust.md"),
     );
-    assert.ok(
-      !NUMERIC_TTL_DOCS.includes("documents/plan/implementation_plan.md"),
-    );
     assert.ok(!NUMERIC_TTL_DOCS.includes("architecture.md"));
   });
 
-  test("cross-doc scans the plan/status set", () => {
-    assert.ok(CROSS_DOC_DOCS.includes("documents/plan/status_matrix.md"));
+  test("cross-doc scans architecture and migrated security docs", () => {
+    assert.ok(CROSS_DOC_DOCS.includes("architecture.md"));
     assert.ok(
       CROSS_DOC_DOCS.includes("documents/security/legacy_state_migration.md"),
     );

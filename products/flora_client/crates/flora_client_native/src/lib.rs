@@ -1,6 +1,6 @@
 //! `flora-client-native` — native adapters of the functional product Flora.Client.
 //!
-//! Owner: `Flora.Client`. Role and dependency rule: `next_architecture.md` §8.1; crate rules:
+//! Owner: `Flora.Client`. Role and dependency rule: `architecture.md` §8.1; crate rules:
 //! `architecture.md` §2.3; mobile security: `documents/security/ffi_abi.md`,
 //! `documents/security/token_lifecycle.md`.
 //!

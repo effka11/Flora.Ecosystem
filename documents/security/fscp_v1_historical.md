@@ -2,11 +2,11 @@
 
 **Статус:** historical / frozen reference. Это не runtime-спецификация и не источник байтов для новых сообщений.
 
-**Решение:** директива пользователя 2026-11-26 — [`fcs2_decision_record.md`](../plan/fcs2_decision_record.md) (`FCS2-0`).
+**Решение:** переход на FCS-2 и вывод v1 из обращения.
 
-**Cutover:** отдельный этап `P-FCS2`, гейт `FCS2-G2` ([`implementation_plan.md`](../plan/implementation_plan.md) §10A). До `FCS2-G2` v1 остаётся текущим runtime; после — v1 write/read отсутствуют.
+**Cutover:** v1 write/read отсутствуют; FCS-2 — единственный suite.
 
-**Канонический target:** `FCS-2` — нормативная спека [`fscp_v2.md`](fscp_v2.md) ([`ADR-21`](../adr/adr_21_crypto_suite_pq_migration.md), [`ADR-26`](../adr/adr_26_fcs2_only_cutover.md)). Этот файл — единственный v1-артефакт, который сохраняется как исторический; [`fscp.md`](fscp.md) — v1 reference.
+**Канонический target:** `FCS-2` — нормативная спека [`fscp_v2.md`](fscp_v2.md) (`ADR-21`, `ADR-26`). Этот файл — единственный v1-артефакт, который сохраняется как исторический; [`fscp.md`](fscp.md) — v1 reference.
 
 **Правило:** байты v1 не меняются; `documents/test-vectors/**` — regenerate-only; исторические векторы не потребляются runtime. Полные v1-разделы `fscp.md` доступны в git history после `FCS2-1`.
 
@@ -216,7 +216,7 @@ UUID в AAD — нижний регистр; разделитель — ` | `.
 - fallback, escrow, «ключ поддержки» и v1-compat shims не создаются;
 - серверные строки могут оставаться в хранилище как opaque-данные; автоматическое удаление не входит в `P-FCS2` и требует отдельного destructive-action approval оператора.
 
-Data-loss acceptance зафиксирован в [`fcs2_decision_record.md`](../plan/fcs2_decision_record.md). Экспорт или миграция v1 не предусмотрены.
+Data-loss acceptance: экспорт или миграция v1 не предусмотрены.
 
 ---
 
@@ -250,6 +250,5 @@ Data-loss acceptance зафиксирован в [`fcs2_decision_record.md`](../
 - [`e2e_security.md`](e2e_security.md) — epochs, backup, recovery, устройства.
 - [`groups_and_organizer.md`](groups_and_organizer.md) — FSCP-G/ORG v1.
 - [`franking.md`](franking.md) — FSCP-FRANK v1.1.
-- [`ADR-21`](../adr/adr_21_crypto_suite_pq_migration.md) — FCS-2 и заморозка v1.
-- [`fcs2_decision_record.md`](../plan/fcs2_decision_record.md) — `FCS2-0`.
-- [`implementation_plan.md`](../plan/implementation_plan.md) §10A — `P-FCS2`.
+- `ADR-21` — FCS-2 и заморозка v1.
+

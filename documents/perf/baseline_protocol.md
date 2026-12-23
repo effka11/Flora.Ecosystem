@@ -1,8 +1,8 @@
-# Baseline protocol — как снимать строки `baseline_capture.md`
+# Baseline protocol — как снимать строки `baseline-отчёт`
 
 **Статус:** операционный протокол для P0-B1/P0-B2 (**draft**: подтверждает perf/CI owner + architect; пороги и absolute — только [`budgets.md`](budgets.md)).
 
-**Связка:** профили — [`budgets.md`](budgets.md) §Reference profiles; протокол измерений — §Measurement protocol; строки и статусы — [`baseline_capture.md`](baseline_capture.md); инструмент — [`tools/baseline`](../../tools/baseline/readme.md).
+**Связка:** профили — [`budgets.md`](budgets.md) §Reference profiles; протокол измерений — §Measurement protocol; строки и статусы — `baseline-отчёт`; инструмент — [`tools/baseline`](../../tools/baseline/readme.md).
 
 ## 1. Что автоматизировано, что нет
 
@@ -34,7 +34,7 @@
 2. web-строки: `--profile web-ci --url <page>` → `artifacts/baseline/` (cold), затем warm-прогон в отдельный `--out`.
 3. `server-ref`: `--profile server-ref --url <shell route> --sse-url <sse route> --runs 10000`.
 4. Vitals: внешний Lighthouse/Playwright → JSON → `--vitals <file>` (формат — [`README`](../../tools/baseline/readme.md)).
-5. Каждый прогон даёт `manifest.json` с sha256; хеш переносится в колонку `Report hash` файла `baseline_capture.md`.
+5. Каждый прогон даёт `manifest.json` с sha256; хеш переносится в колонку `Report hash` файла `baseline-отчёт`.
 
 Параметры протокола: warmup 5, measurement 30 (кроме `server-ref`: p95 по 10k запросов), отчёт p50/p95/p99.
 
@@ -68,7 +68,7 @@ node tools/baseline/vitals/collect_inp.mjs --url <page> --profile <id> --scenari
 
 `--vitals` в `run_baseline.mjs` **повторяемый**: Lighthouse-файл даёт ttfb/lcp/tbt/cls, INP-трейс — `inp_ms`; при слиянии побеждает последнее не-`null` значение, оба источника пишутся в отчёт (`checks.vitals_external.sources`). INP здесь — lab-прокси (p98 худших длительностей по interaction), не field-данные.
 
-Закрепление Lighthouse/Playwright в devDependencies остаётся решением perf/CI, но оно **не блокирует** замер: путь через `npx`/`--no-save` не меняет lockfile. Synthetic-выход (`--dry-run`, `"synthetic": true`) в `baseline_capture.md` не переносится.
+Закрепление Lighthouse/Playwright в devDependencies остаётся решением perf/CI, но оно **не блокирует** замер: путь через `npx`/`--no-save` не меняет lockfile. Synthetic-выход (`--dry-run`, `"synthetic": true`) в `baseline-отчёт` не переносится.
 
 ## 5. `time-to-change` — определение метрики (draft, P0-B2)
 
@@ -78,13 +78,13 @@ node tools/baseline/vitals/collect_inp.mjs --url <page> --profile <id> --scenari
 | Sample | ≥ 20 задач Tier 1, ≥ 5 разных route; каждая — с датой первого commit и датой flag-on в production |
 | Protocol | time-to-change = (flag-on в production) − (первый commit по задаче); отчёт median + p95 |
 | Источник данных | git history + release/flag log; ручной сбор, owner perf/CI |
-| Гейт | `W7c`: time-to-change ≤ baseline × 1.10 (`implementation_plan.md` P6-5) |
+| Гейт | `W7c`: time-to-change ≤ baseline × 1.10 |
 
 Defect/regression baseline: число P1/P2 дефектов на релиз для committed route list + регрессии, атрибутированные миграции; окно — последние 3 релиза до снятия baseline.
 
 **Заполнить:** подтверждение определения (perf/CI + architect); фактические значения.
 
-## 6. Заполнение `baseline_capture.md`
+## 6. Заполнение `baseline-отчёт`
 
 - Одна строка файла = один отчёт по одному профилю.
 - Обязательны: commit, профиль, версия браузера/OS, CPU throttling, дата, автор, `Report hash` (sha256 из `manifest.json`).
@@ -96,4 +96,3 @@ Defect/regression baseline: число P1/P2 дефектов на релиз д
 - Подпись baseline (perf/CI + architect + security) — P0-B5.
 - Absolute-числа строк 12/13/27 — P0-B4 (web lead).
 - Прогон на реальном устройстве (`web-mobile-low-end`) и в device lab — perf/CI + web.
-- Restore drill и canary — P3-G (см. [`key_backup_rpo_draft.md`](../security/key_backup_rpo_draft.md)).

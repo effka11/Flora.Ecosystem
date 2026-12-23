@@ -36,10 +36,6 @@ pwsh ./tools/validate_architecture_rust.ps1
 npm run ci
 ```
 
-Для релиза retry-safe Auth refresh обязателен отдельный
-[`auth_session_rollout.md`](auth_session_rollout.md): migration-first,
-двухфазное включение, canary/soak и drain-rollback.
-
 В коммит не включать: `obj/`, `bin/`, `.env`, `secrets/`, `google-services.json`, `scripts/broadcast.env`, `.next/`, `node_modules/`.
 
 ## После коммита

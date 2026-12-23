@@ -1,7 +1,7 @@
 //! `flora-client-ffi` — native core ABI for Mobile (W9a, first slice).
 //!
 //! Owner: `Flora.Client`. Contract: [`documents/security/ffi_abi.md`]; bridge DTO: `
-//! `flora-client-bridge-contracts`; placement: `next_architecture.md` §8.1; crate rules:
+//! `flora-client-bridge-contracts`; placement: `architecture.md` §8.1; crate rules:
 //! `architecture.md` §2.3. The C mirror of this module is `include/flora_client_ffi.h`.
 //!
 //! ## ABI

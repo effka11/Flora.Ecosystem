@@ -1,6 +1,6 @@
 # Media origin — short-lived signed URLs
 
-**Статус:** target-normative (rev 21.2); [`ADR-10`](../adr/adr_10_web_isolation.md) accepted 2026-11-22 (content; named sign-off pending) — hard gate для W7b2a2/W7a3 satisfied in content; current — после named sign-off media + security. Нормативная спецификация для user content на отдельном media origin; закрепляется [`ADR-10`](../adr/adr_10_web_isolation.md) + [`ADR-16`](../adr/adr_16_target_v14_stage1_product.md) rev 20. **Product decision 2026-11-12:** signing key per media-owning module; media origin — combined public ring. **Rev 20.6:** native media sign route (`§4.1`); W0a sign-off media + security. **Rev 21.2:** `media-signing-contracts` создаётся W2a1s; batch sign для list/feed; expiry refresh-on-403. Карта — [`next_architecture.md`](../../next_architecture.md) §7.2, §9.2, §9.2.1.
+**Статус:** target-normative. Нормативная спецификация для user content на отдельном media origin; signing key per media-owning module; media origin — combined public ring; native media sign route (`§4.1`); batch sign для list/feed; expiry refresh-on-403. Карта — `architecture.md`.
 
 **Назначение:** закрыть противоречие «same-origin media с `Content-Disposition: attachment`» vs «inline media на отдельном origin без auth». Решение: **отдельный media origin + short-lived signed URL**; media-cookie не выпускается, shell не проксирует произвольные URL.
 

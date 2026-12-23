@@ -1,7 +1,7 @@
 """Server §7 sequence vector: `fscp_v2_wire_validator_v1`.
 
 Test-only construction of the 56 frozen cases
-(`documents/plan/fscp_v2_wire_validator_plan.md` §2.5). The module builds the
+(documents/security/fscp_v2.md). The module builds the
 exact wire bytes and declares the expected `{httpStatus, code}` from
 `documents/security/fscp_v2.md` §16. It never validates a case, never compares
 with the Rust implementation and never imports production code, Rust, ctypes,

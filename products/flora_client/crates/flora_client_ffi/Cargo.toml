@@ -11,7 +11,7 @@ publish.workspace = true
 crate-type = ["cdylib", "staticlib", "rlib"]
 
 [dependencies]
-# `next_architecture.md` 8.1: native compositor + bridge DTO only; the core is reached through
+# `architecture.md` 8.1: native compositor + bridge DTO only; the core is reached through
 # `flora-client-native` (adjacency forbids a direct `flora-client` edge).
 flora-client-bridge-contracts = { path = "../flora_client_bridge_contracts" }
 flora-client-native = { path = "../flora_client_native" }

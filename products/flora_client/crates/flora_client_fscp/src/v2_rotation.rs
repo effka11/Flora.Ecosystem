@@ -54,7 +54,7 @@ use zeroize::Zeroizing;
 // The identity payload a platform adapter must name to rebuild a persisted
 // [`FscpV2PendingRotationV2`] (the vault port returns it by value); re-exported
 // so adapters reach the kernel through this orchestration crate instead of
-// adding a direct `fscp-client` edge (`next_architecture.md` §8.1).
+// adding a direct `fscp-client` edge (`architecture.md` §8.1).
 pub use fscp_client::v2::{BackupAccountIdentityKeysV2, EpochRotationResetV2};
 
 use crate::keys::normalize_owner;

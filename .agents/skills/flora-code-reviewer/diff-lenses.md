@@ -54,7 +54,7 @@ If the range touches a row below, **load the Required read before Axis B**. Do n
 |------------------|---------------|----------------------|
 | `apps/web` `top` / margin / absolute / fixed | `/apps-web-grid-placement` | pixel placement, missing grid coordinates |
 | `apps/web` messages chat | `/apps-web-messages-chat` | compose / stickers / voice player off the skill |
-| `apps/web` UI copy / titles | `.cursor/rules/flora_ui_dash_separator.mdc` | em-dash `—` instead of `FLORA_TITLE_SEPARATOR` |
+| `apps/web` UI copy / titles | `agents.md` (apps/web rules) | em-dash `—` instead of `FLORA_TITLE_SEPARATOR` |
 | `apps/mobile` | `apps/mobile/agents.md` | per-frame text `color`; RN `ScrollView`/`TextInput` inside a pager (must be RNGH); `removeClippedSubviews` on a `translateX` container |
 | Messaging / FSCP E2E | `/flora-fscp-e2e` | wire/security improvisation |
 | `package.json` / `Cargo.toml` deps | thread permission | `new_dep` |
