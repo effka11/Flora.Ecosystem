@@ -467,6 +467,7 @@ export default function NotificationsPage() {
             </div>
           </>
         ) : null}
+
       </section>
   );
 }
@@ -483,27 +484,31 @@ function NotificationRow({ item, onMarkRead }: { item: NotificationItem; onMarkR
             ? styles.notificationIconDeveloper
             : styles.notificationIconDefault;
 
+  const icon = (
+    <div className={`${styles.notificationIcon} ${iconClass}`} aria-hidden>
+      {item.type === "like" ? (
+        <svg viewBox="0 0 24 24" fill="currentColor">
+          <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
+        </svg>
+      ) : item.type === "reply" || item.type === "follow" ? (
+        <svg viewBox="0 0 24 24" fill="currentColor">
+          <path d="M10 9V5l-7 7 7 7v-4.1c5 0 8.5 1.6 11 5.1-1.5-1.4-3-1.9-4.3-1.9-1.1 0-2 .2-2.7.6V17c-1.2-.8-2.5-1.2-3.8-1.2-3.4 0-6.2 2.8-6.2 6.2 0 1.2.3 2.3.9 3.3L5 17.4c-.6-1.1-.9-2.3-.9-3.6 0-4 3.2-7.2 7.2-7.2 1.9 0 3.6.7 4.9 1.9l.9-.9z" />
+        </svg>
+      ) : item.type === "developer" ? (
+        <svg viewBox="0 0 24 24" fill="currentColor">
+          <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2c1.1 0 2-.9 2-2v-.41c2.93 1.19 5 4.06 5 7.41 0 2.08-.8 3.97-2.1 5.39z" />
+        </svg>
+      ) : (
+        <svg viewBox="0 0 24 24" fill="currentColor">
+          <path d="M12 22c1.1 0 2-.9 2-2h-4c0 1.1.89 2 2 2zm6-6v-5c0-3.07-1.64-5.64-4.5-6.32V4c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v.68C7.63 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2z" />
+        </svg>
+      )}
+    </div>
+  );
+
   return (
     <button type="button" className={`${styles.notificationItem} flora-type-15 ${item.isUnread ? styles.notificationItemUnread : ""}`} onClick={onMarkRead}>
-      <div className={`${styles.notificationIcon} ${iconClass}`} aria-hidden>
-        {item.type === "like" ? (
-          <svg viewBox="0 0 24 24" fill="currentColor">
-            <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
-          </svg>
-        ) : item.type === "reply" || item.type === "follow" ? (
-          <svg viewBox="0 0 24 24" fill="currentColor">
-            <path d="M10 9V5l-7 7 7 7v-4.1c5 0 8.5 1.6 11 5.1-1.5-1.4-3-1.9-4.3-1.9-1.1 0-2 .2-2.7.6V17c-1.2-.8-2.5-1.2-3.8-1.2-3.4 0-6.2 2.8-6.2 6.2 0 1.2.3 2.3.9 3.3L5 17.4c-.6-1.1-.9-2.3-.9-3.6 0-4 3.2-7.2 7.2-7.2 1.9 0 3.6.7 4.9 1.9l.9-.9z" />
-          </svg>
-        ) : item.type === "developer" ? (
-          <svg viewBox="0 0 24 24" fill="currentColor">
-            <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 17.93c-3.95-.49-7-3.85-7-7.93 0-.62.08-1.21.21-1.79L9 15v1c0 1.1.9 2 2 2v1.93zm6.9-2.54c-.26-.81-1-1.39-1.9-1.39h-1v-3c0-.55-.45-1-1-1H8v-2h2c.55 0 1-.45 1-1V7h2c1.1 0 2-.9 2-2v-.41c2.93 1.19 5 4.06 5 7.41 0 2.08-.8 3.97-2.1 5.39z" />
-          </svg>
-        ) : (
-          <svg viewBox="0 0 24 24" fill="currentColor">
-            <path d="M12 22c1.1 0 2-.9 2-2h-4c0 1.1.89 2 2 2zm6-6v-5c0-3.07-1.64-5.64-4.5-6.32V4c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v.68C7.63 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2z" />
-          </svg>
-        )}
-      </div>
+      {icon}
       <div className={styles.notificationBody}>
         <p className={styles.notificationText}>{item.text}</p>
         <span className={styles.notificationTime}>{item.timeAgo}</span>

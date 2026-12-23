@@ -13,17 +13,11 @@ vi.mock("./v2_runtime_expo", () => ({
 vi.mock("./v2_history_backup", () => ({
   syncV2HistoryBackupForOwner: vi.fn(async () => undefined),
 }));
-vi.mock("./v2_auto_approve_consent", () => ({
-  postV2AutoApproveConsent: vi.fn(async () => ({ ok: false })),
-}));
 vi.mock("./v2_device_bootstrap", () => ({
   bootstrapV2DeviceForOwner: vi.fn(async () => ({ kind: "failed" })),
 }));
 vi.mock("./v2_device_identity", () => ({
   getOrCreateStoredV2DeviceUuid: vi.fn(() => DEVICE),
-}));
-vi.mock("./v2_enrollment_api", () => ({
-  getV2EnrollmentPrimaryEpoch: vi.fn(async () => ({ ok: false, code: "network" })),
 }));
 vi.mock("@flora/client-core/auth", () => ({
   apiGetSecurityStatus: vi.fn(async () => ({

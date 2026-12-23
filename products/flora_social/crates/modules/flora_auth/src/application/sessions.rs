@@ -32,6 +32,9 @@ impl SessionService {
                 ip_address: s.ip_address,
                 city: s.city,
                 country_code: s.country_code,
+                device_uuid: s.device_uuid,
+                device_name: s.device_name,
+                platform: s.platform,
             })
             .collect())
     }

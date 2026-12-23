@@ -589,6 +589,14 @@ pub async fn apply_password_reset(
         .await
         .map_err(|e| e.to_string())?;
 
+    // Revoked devices lose trust; only the resetting device is re-trusted via
+    // the reset marker below.
+    sqlx::query("DELETE FROM flora_core.user_trusted_devices_v2 WHERE user_uuid = $1")
+        .bind(user_uuid)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+
     if let Some(device_uuid) = reset_device_uuid {
         sqlx::query(
             r#"

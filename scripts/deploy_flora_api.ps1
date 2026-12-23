@@ -181,8 +181,8 @@ if ($BuildMode -eq "Binary" -or $SkipBuild) {
     }
     Write-Host "Using binaries: $builtBinary; $builtMigrator"
 } elseif ($BuildMode -eq "Local") {
-    Write-Host "cargo build -p flora-api -p flora-migrate --release ..."
-    cargo build -p flora-api -p flora-migrate --release
+    Write-Host "cargo build -p flora-api -p flora-migrate --release --features fcs2 ..."
+    cargo build -p flora-api -p flora-migrate --release --features fcs2
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed (exit $LASTEXITCODE)." }
     $builtBinary = Join-Path $RepoRoot "target\release\flora-api"
     $builtMigrator = Join-Path $RepoRoot "target\release\flora-migrate"
@@ -194,8 +194,8 @@ if ($BuildMode -eq "Binary" -or $SkipBuild) {
         throw "WSL bash/cargo unavailable. Use -BuildMode Remote or install a WSL distro with Rust."
     }
     $wslRoot = ConvertTo-WslPath $RepoRoot
-    Write-Host "WSL cargo build -p flora-api -p flora-migrate --release (cwd $wslRoot) ..."
-    & wsl -e bash -lc "set -euo pipefail; cd '$wslRoot'; cargo build -p flora-api -p flora-migrate --release"
+    Write-Host "WSL cargo build -p flora-api -p flora-migrate --release --features fcs2 (cwd $wslRoot) ..."
+    & wsl -e bash -lc "set -euo pipefail; cd '$wslRoot'; cargo build -p flora-api -p flora-migrate --release --features fcs2"
     if ($LASTEXITCODE -ne 0) { throw "WSL cargo build failed (exit $LASTEXITCODE)." }
     $builtBinary = Join-Path $RepoRoot "target\release\flora-api"
     $builtMigrator = Join-Path $RepoRoot "target\release\flora-migrate"
@@ -317,7 +317,7 @@ if ! command -v protoc >/dev/null 2>&1 && command -v apt-get >/dev/null 2>&1; th
   apt-get install -y -qq protobuf-compiler
 fi
 cd "`$SRC"
-cargo build -p flora-api -p flora-migrate --release
+cargo build -p flora-api -p flora-migrate --release --features fcs2
 BIN=
 for cand in target/release/flora-api target/release/flora-api; do
   if [ -x "`$cand" ]; then

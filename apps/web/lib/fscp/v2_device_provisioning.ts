@@ -25,7 +25,6 @@ import { apiGetSecurityStatus } from "@/lib/auth";
 import { bootstrapV2InitialAccount } from "./v2_auto_bootstrap";
 import { peekV2AccountPassword } from "./v2_account_password_store";
 import { createWebFscpTransport } from "./transport";
-import { postV2AutoApproveConsent } from "./v2_auto_approve_consent";
 import { getOrCreateV2DeviceUuid } from "./v2_device_identity";
 import {
   provisionV2DeviceOnce,
@@ -33,7 +32,7 @@ import {
   type V2WebProvisioningStage,
 } from "./v2_device_provisioning_core";
 import { emitV2ProvisioningEvent, subscribeV2ProvisioningEvents } from "./v2_provisioning_events";
-import { clearV2StepUp, peekV2StepUp } from "./v2_step_up_store";
+import { peekV2StepUp } from "./v2_step_up_store";
 import { getV2Facade } from "./v2_facade";
 import { syncV2HistoryBackupForOwner } from "./v2_history_backup";
 import type { V2BootstrapSubmitResult } from "./v2_bootstrap_gate";
@@ -47,11 +46,7 @@ export type V2WebProvisioningFailureStage = V2WebProvisioningStage | "state" | "
 /** Closed runtime verdict of one provisioning pass. */
 export type V2WebProvisioningOutcome =
   | Readonly<{ kind: "active" }>
-  | Readonly<{
-      kind: "pending";
-      keyEpochId: string;
-      consent: "registered" | "needs-step-up" | "failed";
-    }>
+  | Readonly<{ kind: "pending"; keyEpochId: string }>
   | Readonly<{ kind: "bootstrap-required"; state: "active"; requiresStepUp: boolean }>
   | Readonly<{ kind: "password-required"; purpose: "restore" | "bootstrap" }>
   | Readonly<{ kind: "recovery-required" }>
@@ -90,10 +85,7 @@ async function liveProvisionOnce(owner: string): Promise<V2ProvisioningCoreResul
     putDeviceBundle: (params) => putV2DeviceBundleV2(params),
     getApproval: (deviceUuid) => getV2DeviceApprovalV2(deviceUuid),
     getRecoveryEnvelope: (params) => getV2RecoveryEnvelopeV2(params),
-    postConsent: (params) => postV2AutoApproveConsent(params),
-    peekStepUpToken: (ownerUserUuid) => peekV2StepUp(ownerUserUuid),
-    clearStepUpToken: (ownerUserUuid) => clearV2StepUp(ownerUserUuid),
-    getRequireNewDeviceApproval: (ownerUserUuid) =>
+    getRequireNewDeviceApproval: () =>
       apiGetSecurityStatus().then((status) => status.requireNewDeviceApproval),
     getAccountPassword: (ownerUserUuid) => peekV2AccountPassword(ownerUserUuid),
     setTransport: (facade) =>

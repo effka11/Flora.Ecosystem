@@ -31,6 +31,15 @@ pub struct LoginRequest {
     pub password: Option<String>,
     #[serde(alias = "TwoFactorCode")]
     pub two_factor_code: Option<String>,
+    /// Stable per-installation device id (same id used by the FSCP v2 device registry).
+    #[serde(alias = "DeviceUuid")]
+    pub device_uuid: Option<String>,
+    /// Human-readable device name shown in login alerts and the device list.
+    #[serde(alias = "DeviceName")]
+    pub device_name: Option<String>,
+    /// Client platform (`web` / `android` / `ios`); header fallback is used when absent.
+    #[serde(alias = "Platform")]
+    pub platform: Option<String>,
 }
 
 /// Ответ login/refresh/verify: access + refresh пара и время истечения access-токена.
@@ -555,16 +564,69 @@ pub trait DeviceApprovalPolicy: Send + Sync {
 
 /// Check whether a device may change the account's new-device approval setting.
 ///
-/// A trusted device is an active device of the current primary v2 key epoch;
-/// accounts without any v2 primary epoch yet are trusted from their normal
-/// authenticated session. Messaging owns the device registry and implements
-/// this port for Auth at composition time.
+/// A trusted device is a device explicitly registered as trusted for the user;
+/// Messaging owns the trust registry and implements this port for Auth at
+/// composition time. Grant/revoke are explicit user actions (email-code
+/// confirmation); nothing is trusted automatically.
 pub trait TrustedDeviceVerifier: Send + Sync {
     fn is_trusted_device<'a>(
         &'a self,
         user_uuid: Uuid,
         device_uuid: Uuid,
     ) -> BoxFuture<'a, Result<bool, String>>;
+
+    /// Explicitly trust a device after email-code confirmation.
+    fn grant_trust<'a>(
+        &'a self,
+        user_uuid: Uuid,
+        device_uuid: Uuid,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        let _ = (user_uuid, device_uuid);
+        Box::pin(async { Ok(()) })
+    }
+
+    /// Remove trust from a device (used when the device is blocked).
+    fn revoke_trust<'a>(
+        &'a self,
+        user_uuid: Uuid,
+        device_uuid: Uuid,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        let _ = (user_uuid, device_uuid);
+        Box::pin(async { Ok(()) })
+    }
+
+    /// Whether the account already has at least one trusted device. Used to
+    /// decide the one-time bootstrap case for accounts with no device history.
+    fn has_trusted_devices<'a>(&'a self, user_uuid: Uuid) -> BoxFuture<'a, Result<bool, String>> {
+        let _ = user_uuid;
+        Box::pin(async { Ok(false) })
+    }
+}
+
+/// Login alert sent to the account's own inbox when a not-yet-trusted device
+/// signs in. Appears in the "От разработчика" tab; trusted devices can open
+/// it and trust/block the reported device or change the password.
+#[derive(Debug, Clone)]
+pub struct LoginAlert {
+    pub user_uuid: Uuid,
+    pub device_uuid: Uuid,
+    pub device_name: String,
+    pub platform: Option<String>,
+    pub session_id: Uuid,
+}
+
+/// Port implemented by Notifications and wired into Auth by product composition.
+pub trait LoginAlertNotifier: Send + Sync {
+    fn notify_login(&self, alert: LoginAlert) -> BoxFuture<'_, Result<(), String>>;
+}
+
+/// No-op notifier for profiles where Notifications is offline.
+pub struct NoopLoginAlertNotifier;
+
+impl LoginAlertNotifier for NoopLoginAlertNotifier {
+    fn notify_login(&self, _alert: LoginAlert) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 #[cfg(test)]

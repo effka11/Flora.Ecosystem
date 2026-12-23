@@ -1,35 +1,13 @@
 "use client";
 
-import Link from "next/link";
-import { useEffect, useState } from "react";
 import {
   fscpStatusNeedsPassword,
   useCurrentUser,
 } from "@/app/_dashboard/current_user_context";
-import { msgGetKeyBackup } from "@/lib/messaging_api";
 import styles from "./fscp_mobile_backup_callout.module.css";
 
 export function FscpMobileBackupCallout() {
   const { fscpReady, fscpBootstrapLoading, fscpStatus, openFscpUnlock } = useCurrentUser();
-  const [hasBackup, setHasBackup] = useState<boolean | null>(null);
-
-  useEffect(() => {
-    if (!fscpReady || fscpBootstrapLoading) {
-      setHasBackup(null);
-      return;
-    }
-    let cancelled = false;
-    void msgGetKeyBackup()
-      .then(() => {
-        if (!cancelled) setHasBackup(true);
-      })
-      .catch(() => {
-        if (!cancelled) setHasBackup(false);
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [fscpReady, fscpBootstrapLoading]);
 
   if (fscpBootstrapLoading) {
     return null;
@@ -51,22 +29,5 @@ export function FscpMobileBackupCallout() {
     );
   }
 
-  // Локальные ключи есть, но серверного backup нет: создаётся автоматически при следующем входе;
-  // как ручной fallback — Настройки → Безопасность (явная авторитетная загрузка).
-  if (hasBackup !== false) {
-    return null;
-  }
-
-  return (
-    <div className={styles.banner} role="status">
-      <p className={styles.text}>
-        Для мобильного приложения нужна резервная копия ключей на сервере. Она создастся при
-        следующем входе с паролем, либо обновите её в{" "}
-        <Link href="/settings" className={styles.link}>
-          Настройках → Безопасность
-        </Link>
-        .
-      </p>
-    </div>
-  );
+  return null;
 }

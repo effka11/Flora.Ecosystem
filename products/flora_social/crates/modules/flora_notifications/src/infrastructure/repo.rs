@@ -27,6 +27,8 @@ pub struct NotificationRow {
     pub post_uuid: Option<Uuid>,
 
     pub comment_uuid: Option<Uuid>,
+
+    pub payload_json: Option<serde_json::Value>,
 }
 
 /// Row used to build FSA-N `NotificationDoc` (recipient-scoped).
@@ -345,6 +347,7 @@ impl InboxRepo {
         text: &str,
         post_uuid: Option<Uuid>,
         comment_uuid: Option<Uuid>,
+        payload: Option<serde_json::Value>,
         created_at: OffsetDateTime,
     ) -> Result<(), String> {
         self.insert_with_target(
@@ -356,6 +359,7 @@ impl InboxRepo {
             text,
             post_uuid,
             comment_uuid,
+            payload,
             None,
             created_at,
         )
@@ -374,6 +378,7 @@ impl InboxRepo {
         text: &str,
         post_uuid: Option<Uuid>,
         comment_uuid: Option<Uuid>,
+        payload: Option<serde_json::Value>,
         target_platform: Option<&str>,
         created_at: OffsetDateTime,
     ) -> Result<(), String> {
@@ -381,8 +386,8 @@ impl InboxRepo {
             r#"
             INSERT INTO flora_core.user_notifications
                 (notification_uuid, recipient_user_uuid, actor_user_uuid, type, category, text,
-                 post_uuid, comment_uuid, target_platform, is_read, created_at)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, false, $10)
+                 post_uuid, comment_uuid, payload_json, target_platform, is_read, created_at)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, false, $11)
             "#,
         )
         .bind(notification_uuid)
@@ -393,6 +398,7 @@ impl InboxRepo {
         .bind(text)
         .bind(post_uuid)
         .bind(comment_uuid)
+        .bind(payload)
         .bind(target_platform)
         .bind(created_at)
         .execute(&self.pool)
@@ -411,7 +417,8 @@ impl InboxRepo {
     ) -> Result<Vec<NotificationRow>, String> {
         let rows = sqlx::query_as::<_, NotificationRow>(
             r#"
-            SELECT notification_uuid, type, category, text, created_at, is_read, post_uuid, comment_uuid
+            SELECT notification_uuid, type, category, text, created_at, is_read, post_uuid, comment_uuid,
+                   payload_json
             FROM flora_core.user_notifications
             WHERE recipient_user_uuid = $1
               AND CASE
@@ -448,7 +455,8 @@ impl InboxRepo {
         }
         let rows = sqlx::query_as::<_, NotificationRow>(
             r#"
-            SELECT notification_uuid, type, category, text, created_at, is_read, post_uuid, comment_uuid
+            SELECT notification_uuid, type, category, text, created_at, is_read, post_uuid, comment_uuid,
+                   payload_json
             FROM flora_core.user_notifications
             WHERE recipient_user_uuid = $1
               AND notification_uuid = ANY($2)

@@ -1,8 +1,6 @@
 //! sqlx-доступ к таблицам Messaging (`user_messages`, …).
 
 mod assets;
-#[cfg(feature = "fcs2")]
-mod auto_approve_consents;
 mod chat_list;
 mod e2e;
 mod e2e_d2d_recovery;
@@ -20,8 +18,6 @@ mod groups;
 mod repo;
 
 pub use assets::*;
-#[cfg(feature = "fcs2")]
-pub use auto_approve_consents::{AUTO_APPROVE_CONSENT_TTL_SECONDS, AutoApproveConsents};
 pub use chat_list::ChatListRepo;
 pub use e2e::*;
 pub use e2e_d2d_recovery::*;

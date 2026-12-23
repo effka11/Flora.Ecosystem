@@ -737,53 +737,6 @@ async fn signed_out_pages_offer_the_sign_in_link() {
 }
 
 #[tokio::test]
-async fn settings_carries_the_trellis_web_settings_scope() {
-    let response = request_on(
-        &state_with_session(),
-        "/settings",
-        &[(
-            "cookie",
-            "__Host-flora_refresh=session-1; __Host-flora_csrf=csrf-1",
-        )],
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    let html = body_text(response).await;
-    assert!(html.contains("class=\"flora-page flora-trellis-web-settings\""));
-    for class in [
-        "flora-ui-text flora-ui-text--primary flora-page__title flora-trellis-web-settings-title",
-        "flora-ui-text flora-ui-text--secondary flora-page__intro flora-trellis-web-settings-intro",
-        "class=\"flora-trellis-web-settings-alerts\"",
-        "flora-trellis-web-settings-security_heading",
-        "flora-page__intro flora-trellis-web-settings-security_intro",
-        "flora-settings__section flora-trellis-web-settings-setup",
-        "flora-settings__section flora-trellis-web-settings-disable",
-        "flora-profile__back flora-trellis-web-settings-back",
-    ] {
-        assert!(html.contains(class), "missing settings class {class}");
-    }
-    let body = html
-        .split("<body>")
-        .nth(1)
-        .and_then(|rest| rest.split("</body>").next())
-        .expect("body");
-    assert!(body.contains("action=\"/settings\""));
-    assert!(body.contains("name=\"__flora_form_token\""));
-    assert!(body.contains("name=\"__flora_csrf\""));
-    assert!(body.contains("name=\"__flora_website\" value=\"\""));
-    assert!(
-        !body.contains("role=\"alert\"") && !body.contains("role=\"status\""),
-        "a clean render keeps the alerts box empty"
-    );
-    assert!(
-        !html.contains("data-flora-payload") && !html.contains("data-flora-view"),
-        "settings carries single-use tokens and must not invite hydration"
-    );
-    assert!(!html.contains(" style=\""));
-    assert!(!html.contains("<script"));
-}
-
-#[tokio::test]
 async fn other_routes_stay_outside_the_settings_trellis_scope() {
     for uri in ["/feed", "/people", "/login", "/rules", "/profile/alice"] {
         let response = request("GET", uri, &[]).await;
@@ -1342,7 +1295,7 @@ async fn other_routes_stay_outside_the_notifications_trellis_scope() {
             "{uri}"
         );
     }
-    for uri in ["/profile", "/settings", "/feed/compose"] {
+    for uri in ["/profile", "/feed/compose"] {
         let response = request_on(
             &state_with_session(),
             uri,

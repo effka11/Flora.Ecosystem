@@ -46,11 +46,9 @@ import {
   buildOrganizerWire,
   clearFacadeProfile,
   clearFacadeProfiles,
-  createRecoveryBackupFromProfile,
   ensureFacadeProfile,
   ensureKeyBackup,
   forgetFacadeProfiles,
-  generateRecoveryPhrase,
   getFscpFacade,
   openGroupWire,
   openOrganizerWire,
@@ -1802,16 +1800,6 @@ test("openOrganizerWire returns the opened state and its revision", async () => 
   }
 });
 
-test("generateRecoveryPhrase uses the wasm facade", async () => {
-  const fake = createFakeFacade([SUMMARY]);
-  installHarness(fake, RECORD_JSON);
-  try {
-    assert.equal(await generateRecoveryPhrase(), "abandon ability");
-    assert.equal(fake.recoveryGenerations(), 1);
-  } finally {
-    setFscpFacadeHarnessForTests(null);
-  }
-});
 
 test("resolveMaterial migrates before the wasm entry and drops handles after it", async () => {
   const fake = createFakeFacade([null, SUMMARY]);
@@ -1917,34 +1905,6 @@ test("ensureKeyBackup forwards the explicit overwrite and keeps the profile cach
   }
 });
 
-test("createRecoveryBackupFromProfile seals the stored profile inside Rust", async () => {
-  const fake = createFakeFacade([SUMMARY]);
-  installHarness(fake, RECORD_JSON);
-  try {
-    const payload = await createRecoveryBackupFromProfile({
-      ownerUserUuid: OWNER,
-      recoveryPhrase: "one two three",
-      recoveryRevision: 2,
-      epochSetRevision: 1,
-      recoveryKeyId: "77777777-7777-4777-8777-777777777777",
-    });
-    assert.deepEqual(payload, RECOVERY_PAYLOAD);
-    assert.deepEqual(fake.recoveryCalls, [
-      {
-        ownerUserUuid: OWNER,
-        profileId: FSCP_PROFILE_ID,
-        recoveryPhrase: "one two three",
-        recoveryRevision: 2,
-        epochSetRevision: 1,
-        recoveryKeyId: "77777777-7777-4777-8777-777777777777",
-      },
-    ]);
-    // No wordlist override travels from JS: Rust applies the frozen defaults.
-    assert.equal("wordlistId" in (fake.recoveryCalls[0] ?? {}), false);
-  } finally {
-    setFscpFacadeHarnessForTests(null);
-  }
-});
 
 const ED25519_PUBLIC_KEY_B64 = Buffer.alloc(32).toString("base64url");
 const ML_DSA_65_PUBLIC_KEY_B64 = Buffer.alloc(1952, 7).toString("base64url");

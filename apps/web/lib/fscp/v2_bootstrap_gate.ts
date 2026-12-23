@@ -44,7 +44,6 @@ export type V2BootstrapGateAction =
   | "frozen"
   | "provisioning"
   | "awaiting-device"
-  | "enroll-step-up"
   | "provision-password"
   | "provisioning-error";
 

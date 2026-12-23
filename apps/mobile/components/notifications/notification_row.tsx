@@ -31,6 +31,7 @@ function iconForType(type: string): keyof typeof Ionicons.glyphMap {
   if (type === "like") return "heart";
   if (type === "reply" || type === "follow") return "arrow-undo";
   if (type === "app_update") return "cloud-download-outline";
+  if (type === "login_alert") return "log-in-outline";
   if (type === "developer") return "globe-outline";
   return "notifications-outline";
 }
@@ -45,7 +46,7 @@ function iconColorsForType(type: string) {
   if (type === "app_update") {
     return { bg: floraTokens.accentGreenOverlay20, color: floraColors.greenLight };
   }
-  if (type === "developer") {
+  if (type === "login_alert" || type === "developer") {
     return { bg: "rgba(29, 155, 240, 0.15)", color: "#1d9bf0" };
   }
   return { bg: floraColors.overlay(0.08), color: floraColors.overlay(0.7) };
@@ -185,6 +186,7 @@ export function NotificationRow({ item, onPress }: NotificationRowProps) {
           <Text style={styles.time}>{formatNotificationTimeAgoRu(item.createdAt)}</Text>
         </View>
       </Pressable>
+
       {isAppUpdate && alreadyInstalled ? (
         <Text style={styles.updatedLabel} accessibilityRole="text">
           Обновлено
@@ -290,6 +292,23 @@ const styles = liveGridStyles(() => StyleSheet.create({
   },
   updateBtnText: {
     color: floraColors.bg,
+    fontSize: kegl(13),
+    fontWeight: "400",
+    letterSpacing: tracking(0.39),
+  },
+  detailsBtn: {
+    flexShrink: 0,
+    marginRight: floraSpacing.grid,
+    paddingHorizontal: floraSpacing.grid,
+    paddingVertical: floraSpacing.gridFine * 2,
+    borderRadius: 9999,
+    borderWidth: 1,
+    borderColor: floraColors.greenLight,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  detailsBtnText: {
+    color: floraColors.greenLight,
     fontSize: kegl(13),
     fontWeight: "400",
     letterSpacing: tracking(0.39),

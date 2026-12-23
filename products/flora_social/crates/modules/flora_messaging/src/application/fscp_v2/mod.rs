@@ -26,8 +26,6 @@ pub mod step_up;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-pub(crate) use tests::auto_approve_route_store;
-#[cfg(test)]
 pub(crate) use tests::lifecycle_tests::{ProofTestFixture, empty_test_store};
 pub mod types;
 pub mod unlock;

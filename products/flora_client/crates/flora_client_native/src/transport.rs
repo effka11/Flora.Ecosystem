@@ -12,13 +12,16 @@
 //! glue free of FSCP semantics and the orchestration free of HTTP.
 
 use std::future::Future;
+#[cfg(feature = "fcs2")]
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use flora_client::TransportError;
 use flora_client_fscp::E2eApi;
+#[cfg(feature = "fcs2")]
 use flora_client_fscp::v2::{
     DEVICE_REQUEST_PROOF_NONCE_BYTES_V2, DeviceRequestProofHeaderV2, encode_base64url_v2,
 };
+#[cfg(feature = "fcs2")]
 use flora_client_fscp::v2_material::FscpV2DeviceMaterialV2;
 use serde_json::Value;
 
@@ -87,6 +90,7 @@ pub struct HostRequestProof {
 ///
 /// The key-backup routes carry the stored device uuid as the `deviceUuid` query parameter, so
 /// the signed `pathAndQuery` is exactly the URL the host then sends.
+#[cfg(feature = "fcs2")]
 #[must_use]
 pub fn device_request_proof_for_operation(
     material: &FscpV2DeviceMaterialV2,

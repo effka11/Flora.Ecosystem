@@ -9,20 +9,6 @@ import {
   type MsgMessagesPage,
 } from "../contracts/messaging.js";
 
-/** Structural match for `@flora/fscp` `RecoveryBackupPayloadOut` (avoid rootDir pull of FSCP sources). */
-export type MsgRecoveryBackupPutBody = {
-  version: 1;
-  recoveryRevision: number;
-  recoveryKeyId: string;
-  userUuid: string;
-  primaryKeyEpochId: string;
-  epochSetRevision: number;
-  epochSetHashBase64Url: string;
-  wordlist: { id: string; wordsCount: number };
-  kdf: Record<string, unknown>;
-  aead: { name: "xchacha20-poly1305"; nonceBase64Url: string };
-  ciphertextBase64Url: string;
-};
 export type MsgE2EState = {
   state:
     | "not_initialized"
@@ -169,56 +155,7 @@ export async function apiGetKeyBackup(): Promise<unknown> {
   return authGetJson("/api/messaging/e2e/key-backup");
 }
 
-export async function apiPutRecoveryBackup(body: MsgRecoveryBackupPutBody): Promise<unknown> {
-  return authPostJson(
-    "/api/messaging/e2e/recovery-backup",
-    body as unknown as Record<string, unknown>,
-  );
-}
-
-export async function apiGetRecoveryBackup(): Promise<unknown> {
-  return authGetJson("/api/messaging/e2e/recovery-backup");
-}
-
-// ── E2E recovery / unlock / devices (e2e_security.md §API, errata-5) ─────────
-
-/** GET recovery-backups — метаданные всех recovery-записей (без ciphertext). */
-export async function apiGetRecoveryBackups(): Promise<unknown> {
-  return authGetJson("/api/messaging/e2e/recovery-backups");
-}
-
-export type MsgRecoveryBackupWithToken = {
-  /** Полный payload recovery backup (ciphertext + KDF/AEAD параметры). */
-  raw: Record<string, unknown>;
-  /**
-   * Короткоживущий proof-токен для unlock-complete; сервер выдаёт его только
-   * в FSM `recovering` (errata-5). null — вне recovery-flow.
-   */
-  recoveryUnlockToken: string | null;
-  recoveryUnlockTokenExpiresAt: string | null;
-};
-
-/** GET recovery-backup/{recoveryKeyId} — ciphertext + recoveryUnlockToken в recovering. */
-export async function apiGetRecoveryBackupById(
-  recoveryKeyId: string,
-): Promise<MsgRecoveryBackupWithToken> {
-  const raw = await authGetJson(
-    `/api/messaging/e2e/recovery-backup/${encodeURIComponent(recoveryKeyId.trim())}`,
-  );
-  const o = asRecord(raw) ?? {};
-  const fb = getApiClientConfig().onPascalFallback;
-  const token = readStr(o, ["recoveryUnlockToken", "RecoveryUnlockToken"], fb);
-  const expires = readStr(
-    o,
-    ["recoveryUnlockTokenExpiresAt", "RecoveryUnlockTokenExpiresAt"],
-    fb,
-  );
-  return {
-    raw: o,
-    recoveryUnlockToken: token.length > 0 ? token : null,
-    recoveryUnlockTokenExpiresAt: expires.length > 0 ? expires : null,
-  };
-}
+// ── E2E unlock / devices (e2e_security.md §API, errata-5) ───────────────────
 
 export type MsgUnlockChallenge = {
   challengeId: string;

@@ -65,6 +65,9 @@ pub struct RealtimeNotificationSignal {
     /// Present for `app_update` broadcasts when the admin supplied a manifest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update: Option<AppUpdatePayload>,
+    /// Structured metadata for actionable notifications (e.g. `login_alert`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload: Option<serde_json::Value>,
 }
 
 /// Паритет `CreateUserNotificationCommand` (C# NotificationContracts).
@@ -77,6 +80,8 @@ pub struct CreateUserNotificationCommand {
     pub text: String,
     pub post_uuid: Option<Uuid>,
     pub comment_uuid: Option<Uuid>,
+    /// Structured metadata persisted alongside the inbox row and echoed on the wire.
+    pub payload: Option<serde_json::Value>,
 }
 
 /// Kind of social activity that Notifications may apply or retract.
@@ -295,6 +300,7 @@ mod wire_timestamp_tests {
             comment_uuid: None,
             created_at: datetime!(2026-07-14 11:20:00 UTC),
             update: None,
+            payload: None,
         };
 
         let json = serde_json::to_value(&signal).expect("serialize");

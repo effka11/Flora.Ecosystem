@@ -269,14 +269,11 @@
     "apps/web/app/(dashboard)/settings/settings_draft.ts",
     "apps/web/app/(dashboard)/settings/settings_feed_hidden_modal.tsx",
     "apps/web/app/(dashboard)/settings/settings_feed_tab.tsx",
-    "apps/web/app/(dashboard)/settings/settings_fscp_keys_modal.tsx",
     "apps/web/app/(dashboard)/settings/settings_leave_guard.tsx",
     "apps/web/app/(dashboard)/settings/settings_leave_modal.tsx",
     "apps/web/app/(dashboard)/settings/settings_notifications_tab.tsx",
     "apps/web/app/(dashboard)/settings/settings_privacy_tab.tsx",
-    "apps/web/app/(dashboard)/settings/settings_recovery_phrase_modal.tsx",
     "apps/web/app/(dashboard)/settings/settings_sections.ts",
-    "apps/web/app/(dashboard)/settings/settings_security2_fa_modal.tsx",
     "apps/web/app/(dashboard)/settings/settings_security_tab.tsx",
     "apps/web/app/(dashboard)/settings/settings_sidebar.tsx",
     "apps/web/app/_dashboard/account_blocked_wall.tsx",
@@ -372,6 +369,7 @@
     "apps/web/lib/dashboard_preload.ts",
     "apps/web/lib/dev_local_demo_data.ts",
     "apps/web/lib/dev_local_demo_flags.ts",
+    "apps/web/lib/device_identity.ts",
     "apps/web/lib/fetch_apk_channel_releases.ts",
     "apps/web/lib/flora_api_proxy.test.ts",
     "apps/web/lib/flora_api_proxy.ts",
@@ -402,10 +400,6 @@
     "apps/web/lib/fscp/transport.ts",
     "apps/web/lib/fscp/v2_account_password_store.test.ts",
     "apps/web/lib/fscp/v2_account_password_store.ts",
-    "apps/web/lib/fscp/v2_auto_approve.test.ts",
-    "apps/web/lib/fscp/v2_auto_approve.ts",
-    "apps/web/lib/fscp/v2_auto_approve_consent.test.ts",
-    "apps/web/lib/fscp/v2_auto_approve_consent.ts",
     "apps/web/lib/fscp/v2_auto_bootstrap.test.ts",
     "apps/web/lib/fscp/v2_auto_bootstrap.ts",
     "apps/web/lib/fscp/v2_backup_passphrase.test.ts",
@@ -423,8 +417,6 @@
     "apps/web/lib/fscp/v2_device_provisioning.ts",
     "apps/web/lib/fscp/v2_device_provisioning_core.test.ts",
     "apps/web/lib/fscp/v2_device_provisioning_core.ts",
-    "apps/web/lib/fscp/v2_device_recovery_source.test.ts",
-    "apps/web/lib/fscp/v2_device_recovery_source.ts",
     "apps/web/lib/fscp/v2_facade.test.ts",
     "apps/web/lib/fscp/v2_facade.ts",
     "apps/web/lib/fscp/v2_history_backup.ts",
@@ -445,6 +437,8 @@
     "apps/web/lib/fscp/v2_send_message.ts",
     "apps/web/lib/fscp/v2_send_recipients.test.ts",
     "apps/web/lib/fscp/v2_send_recipients.ts",
+    "apps/web/lib/fscp/v2_step_up.test.ts",
+    "apps/web/lib/fscp/v2_step_up.ts",
     "apps/web/lib/fscp/v2_step_up_store.test.ts",
     "apps/web/lib/fscp/v2_step_up_store.ts",
     "apps/web/lib/fscp/v2_thread_pins.test.ts",
@@ -658,12 +652,6 @@
       "@flora/client-core/fscp/v2"
     ],
     "apps/web/lib/fscp/v2_device_provisioning_core.ts": [
-      "@flora/client-core/fscp/v2"
-    ],
-    "apps/web/lib/fscp/v2_device_recovery_source.test.ts": [
-      "@flora/client-core/fscp/v2"
-    ],
-    "apps/web/lib/fscp/v2_device_recovery_source.ts": [
       "@flora/client-core/fscp/v2"
     ],
     "apps/web/lib/fscp/v2_facade.test.ts": [

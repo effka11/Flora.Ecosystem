@@ -692,3 +692,124 @@
   background: rgba(255, 255, 255, 0.06);
   color: var(--flora-text-primary);
 }
+
+/* Login alert row and "Подробнее" modal */
+.notificationItemAlert {
+  cursor: default;
+  gap: calc(2 * var(--flora-grid-step-fine));
+}
+
+.notificationDetailsBtn {
+  flex-shrink: 0;
+  margin: 0;
+  padding: calc(2 * var(--flora-grid-step-fine)) var(--flora-grid-step);
+  border-radius: 9999px;
+  border: 1px solid color-mix(in srgb, var(--flora-green-light) 45%, transparent);
+  background: transparent;
+  color: var(--flora-green-light);
+  font-family: var(--font-manrope), system-ui, sans-serif;
+  font-size: max(1px, var(--flora-sPx-13));
+  letter-spacing: var(--flora-tracking-15);
+  font-weight: 400;
+  cursor: pointer;
+}
+
+.notificationDetailsBtn:hover {
+  background: color-mix(in srgb, var(--flora-green-light) 12%, transparent);
+}
+
+.notificationsAlertDevice {
+  margin: 0;
+  font-size: max(1px, var(--flora-sPx-15));
+  letter-spacing: var(--flora-tracking-15);
+  font-weight: 300;
+  color: var(--flora-gray);
+}
+
+.notificationsAlertDeviceName {
+  color: var(--flora-text-primary);
+  font-weight: 400;
+}
+
+.notificationsAlertActions {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2 * var(--flora-grid-step-fine));
+}
+
+.notificationsAlertActionBtn {
+  width: 100%;
+  padding: calc(3 * var(--flora-grid-step-fine)) var(--g20);
+}
+
+.notificationsAlertDanger {
+  color: var(--flora-signal);
+  border-color: color-mix(in srgb, var(--flora-signal) 40%, transparent);
+}
+
+.notificationsAlertDanger:hover {
+  background: color-mix(in srgb, var(--flora-signal) 10%, transparent);
+  color: var(--flora-signal);
+}
+
+.notificationsAlertDangerSolid {
+  background: var(--flora-signal-solid);
+  color: var(--flora-white-template);
+}
+
+.notificationsAlertDangerSolid:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--flora-signal-solid) 85%, #000 15%);
+}
+
+.notificationsAlertLabel {
+  margin: 0;
+  font-size: max(1px, var(--flora-sPx-15));
+  letter-spacing: var(--flora-tracking-15);
+  font-weight: 300;
+  color: rgba(var(--flora-white-template-rgb), 0.8);
+}
+
+.notificationsAlertInput {
+  width: 100%;
+  box-sizing: border-box;
+  padding: calc(2 * var(--flora-grid-step-fine)) var(--flora-grid-step);
+  border-radius: var(--flora-sPx-10);
+  border: 1px solid rgba(var(--flora-white-template-rgb), 0.16);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--flora-text-primary);
+  font-family: var(--font-manrope), system-ui, sans-serif;
+  font-size: max(1px, var(--flora-sPx-15));
+  letter-spacing: var(--flora-tracking-15);
+  font-weight: 300;
+  outline: none;
+}
+
+.notificationsAlertInput:focus {
+  border-color: var(--flora-green-dark);
+}
+
+.notificationsAlertNote {
+  margin: 0;
+  font-size: max(1px, var(--flora-sPx-13));
+  letter-spacing: calc(0.39px * var(--flora-grid-s));
+  font-weight: 300;
+  line-height: 1.4;
+  color: var(--flora-gray);
+}
+
+.notificationsAlertError {
+  margin: 0;
+  font-size: max(1px, var(--flora-sPx-15));
+  letter-spacing: var(--flora-tracking-15);
+  font-weight: 300;
+  color: var(--flora-signal);
+}
+
+.notificationsAlertSuccess {
+  margin: 0;
+  font-size: max(1px, var(--flora-sPx-15));
+  letter-spacing: var(--flora-tracking-15);
+  font-weight: 300;
+  line-height: 1.45;
+  color: var(--flora-green-light);
+}

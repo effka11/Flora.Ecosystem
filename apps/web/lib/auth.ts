@@ -13,7 +13,6 @@ import {
 import {
   ApiRequestError,
   authDelete,
-  authDeleteWithBody,
   authGetJson,
   authPatchJson,
   authPostForm,
@@ -29,6 +28,7 @@ import {
 } from "@/lib/session_store";
 import { sharedPresenceStore } from "@flora/client-core/presence";
 import type { generatedAuth } from "@flora/client-core/contracts";
+import { getWebLoginDeviceIdentity } from "@/lib/device_identity";
 
 export {
   ApiRequestError,
@@ -54,8 +54,12 @@ export type LoginResponse = Omit<
   requiresProfileCompletion?: boolean;
 };
 
-/** Wire body of POST /api/auth/login (generated contract). */
-export type LoginRequest = generatedAuth.LoginRequest;
+/** Wire body of POST /api/auth/login (generated contract + additive device fields). */
+export type LoginRequest = generatedAuth.LoginRequest & {
+  deviceUuid?: string;
+  deviceName?: string;
+  platform?: string;
+};
 
 /** Server accepted the password but a TOTP (2FA) code is still required. No tokens yet. */
 export type TwoFactorChallenge = generatedAuth.TwoFactorChallengeResponse;
@@ -332,6 +336,7 @@ export async function apiLogin(
   twoFactorCode?: string
 ): Promise<LoginResult> {
   return runWebAuthExclusive(async () => {
+    const device = await getWebLoginDeviceIdentity();
     const raw = await postAuthJson<unknown>(
       authEndpoint("/api/auth/login"),
       {
@@ -339,6 +344,9 @@ export async function apiLogin(
         phone: email,
         password,
         twoFactorCode: twoFactorCode || undefined,
+        deviceUuid: device.deviceUuid,
+        deviceName: device.deviceName,
+        platform: device.platform,
       } satisfies LoginRequest,
       "Ошибка входа"
     );
@@ -414,9 +422,16 @@ export async function apiRegister(email: string, password: string): Promise<Regi
 
 export async function apiVerifyRegistration(verificationToken: string, code: string): Promise<LoginResponse> {
   return runWebAuthExclusive(async () => {
+    const device = await getWebLoginDeviceIdentity();
     const raw = await postAuthJson<unknown>(
       authEndpoint("/api/auth/verify-registration"),
-      { verificationToken, code },
+      {
+        verificationToken,
+        code,
+        deviceUuid: device.deviceUuid,
+        deviceName: device.deviceName,
+        platform: device.platform,
+      },
       "Ошибка верификации"
     );
     const result = parseLoginPayload(raw);
@@ -579,12 +594,6 @@ function parseBlocklistEntry(raw: unknown): BlocklistEntryDto | null {
   };
 }
 
-async function deleteAuthorizedJsonWithBody(
-  path: string,
-  payload: Record<string, unknown>,
-): Promise<void> {
-  await authDeleteWithBody(path, payload);
-}
 
 export async function apiGetBlocklist(): Promise<BlocklistEntryDto[]> {
   if (isDevLocalOfflineSession()) return [];
@@ -612,68 +621,9 @@ export async function apiUnblockUser(username: string): Promise<void> {
   await authDelete(`/api/auth/me/blocks/${enc}`);
 }
 
-export type SessionDto = {
-  sessionId: string;
-  createdAt: string;
-  lastActivity: string;
-  ipAddress: string;
-  city?: string;
-  countryCode?: string;
-  isCurrent: boolean;
-};
-
-function parseSessionDto(raw: unknown): SessionDto | null {
-  if (!raw || typeof raw !== "object") return null;
-  const o = raw as Record<string, unknown>;
-  const sessionId = readStr(o, ["sessionId", "SessionId"]);
-  if (!sessionId) return null;
-  const createdAt = readStr(o, ["createdAt", "CreatedAt"]);
-  const lastActivity = readStr(o, ["lastActivity", "LastActivity"]);
-  const ipAddress = readStr(o, ["ipAddress", "IpAddress"]);
-  const city = readStr(o, ["city", "City"]);
-  const countryCode = readStr(o, ["countryCode", "CountryCode"]);
-  return {
-    sessionId,
-    createdAt,
-    lastActivity,
-    ipAddress,
-    ...(city ? { city } : {}),
-    ...(countryCode ? { countryCode } : {}),
-    isCurrent: readBool(o, ["isCurrent", "IsCurrent"]),
-  };
-}
-
 export async function apiChangePassword(currentPassword: string, newPassword: string): Promise<void> {
   if (isDevLocalOfflineSession()) return;
   await authPatchJson("/api/auth/me/password", { currentPassword, newPassword });
-}
-
-export async function apiGetSessions(): Promise<SessionDto[]> {
-  if (isDevLocalOfflineSession()) {
-    const now = new Date().toISOString();
-    return [
-      {
-        sessionId: "dev-session",
-        createdAt: now,
-        lastActivity: now,
-        ipAddress: "127.0.0.1",
-        isCurrent: true,
-      },
-    ];
-  }
-  const raw = await authGetJson("/api/auth/me/sessions");
-  if (!Array.isArray(raw)) return [];
-  const out: SessionDto[] = [];
-  for (const item of raw) {
-    const row = parseSessionDto(item);
-    if (row) out.push(row);
-  }
-  return out;
-}
-
-export async function apiRevokeOtherSessions(): Promise<void> {
-  if (isDevLocalOfflineSession()) return;
-  await authDelete("/api/auth/me/sessions/others");
 }
 
 export async function apiDeleteAccount(password: string): Promise<void> {
@@ -724,87 +674,6 @@ export async function apiGetSecurityStatus(): Promise<SecurityStatusDto> {
   return parseSecurityStatus(raw);
 }
 
-export type NewDeviceApprovalBeginResult = {
-  changeToken: string;
-  expiresAt: string;
-  devVerificationCode?: string;
-};
-
-export async function apiBeginNewDeviceApprovalChange(
-  enabled: boolean,
-  deviceUuid: string,
-): Promise<NewDeviceApprovalBeginResult> {
-  if (isDevLocalOfflineSession()) {
-    return {
-      changeToken: "dev-approval-change",
-      expiresAt: new Date().toISOString(),
-      devVerificationCode: "000000",
-    };
-  }
-  const raw = (await authPostJson("/api/auth/me/new-device-approval/begin", {
-    enabled,
-    deviceUuid,
-  })) as Record<string, unknown>;
-  return {
-    changeToken: readStr(raw, ["changeToken", "ChangeToken"]),
-    expiresAt: readStr(raw, ["expiresAt", "ExpiresAt", "expiresAtUtc", "ExpiresAtUtc"]),
-    devVerificationCode: readStr(raw, ["devVerificationCode", "DevVerificationCode"]) || undefined,
-  };
-}
-
-export async function apiConfirmNewDeviceApprovalChange(
-  changeToken: string,
-  code: string,
-  deviceUuid: string,
-): Promise<boolean> {
-  if (isDevLocalOfflineSession()) return true;
-  const raw = (await authPostJson("/api/auth/me/new-device-approval/confirm", {
-    changeToken,
-    code,
-    deviceUuid,
-  })) as Record<string, unknown>;
-  return readBool(raw, ["requireNewDeviceApproval", "RequireNewDeviceApproval"]);
-}
-
-export async function apiBeginChatProtectionChange(
-  enabled: boolean,
-  deviceUuid: string,
-): Promise<NewDeviceApprovalBeginResult> {
-  if (isDevLocalOfflineSession()) {
-    return {
-      changeToken: "dev-chat-protection-change",
-      expiresAt: new Date().toISOString(),
-      devVerificationCode: "000000",
-    };
-  }
-  const raw = (await authPostJson("/api/auth/me/chat-protection/begin", {
-    enabled,
-    deviceUuid,
-  })) as Record<string, unknown>;
-  return {
-    changeToken: readStr(raw, ["changeToken", "ChangeToken"]),
-    expiresAt: readStr(raw, ["expiresAt", "ExpiresAt", "expiresAtUtc", "ExpiresAtUtc"]),
-    devVerificationCode: readStr(raw, ["devVerificationCode", "DevVerificationCode"]) || undefined,
-  };
-}
-
-export async function apiConfirmChatProtectionChange(
-  changeToken: string,
-  code: string,
-  deviceUuid: string,
-): Promise<boolean> {
-  if (isDevLocalOfflineSession()) return true;
-  const raw = (await authPostJson("/api/auth/me/chat-protection/confirm", {
-    changeToken,
-    code,
-    deviceUuid,
-  })) as Record<string, unknown>;
-  return readBool(raw, [
-    "requireChatProtectionFromUntrustedDevices",
-    "RequireChatProtectionFromUntrustedDevices",
-  ]);
-}
-
 export type EmailChangeBeginResult = {
   changeToken: string;
   expiresAt: string;
@@ -838,31 +707,6 @@ export async function apiConfirmEmailChange(changeToken: string, code: string): 
 export async function apiChangePhone(password: string, phone: string): Promise<void> {
   if (isDevLocalOfflineSession()) return;
   await authPatchJson("/api/auth/me/phone", { password, phone });
-}
-
-export type TwoFactorSetupResult = generatedAuth.TwoFactorSetupResponse;
-
-export async function apiBeginTwoFactorSetup(password: string): Promise<TwoFactorSetupResult> {
-  if (isDevLocalOfflineSession()) {
-    return { secret: "DEVSECRETDEVSECRET", otpAuthUri: "otpauth://totp/FLORA:dev?secret=DEVSECRETDEVSECRET&issuer=FLORA" };
-  }
-  const raw = (await authPostJson("/api/auth/me/2fa/setup", {
-    password,
-  })) as Record<string, unknown>;
-  return {
-    secret: readStr(raw, ["secret", "Secret"]),
-    otpAuthUri: readStr(raw, ["otpAuthUri", "OtpAuthUri"]),
-  };
-}
-
-export async function apiEnableTwoFactor(code: string): Promise<void> {
-  if (isDevLocalOfflineSession()) return;
-  await authPostJson("/api/auth/me/2fa/enable", { code });
-}
-
-export async function apiDisableTwoFactor(password: string, code: string): Promise<void> {
-  if (isDevLocalOfflineSession()) return;
-  await deleteAuthorizedJsonWithBody("/api/auth/me/2fa", { password, code });
 }
 
 export async function apiLogout(): Promise<void> {

@@ -14,7 +14,6 @@ import type {
 } from "../messaging_d2d_v2_api.js";
 import type { UserDevicesV2 } from "../messaging_e2e_v2_api.js";
 import type { PutV2DeviceBundleResult } from "../messaging_epochs_v2_api.js";
-import type { V2AutoApproveConsentResult } from "./v2_auto_approve_consent.js";
 import {
   provisionV2DeviceOnce,
   V2_WEB_BUNDLE_CODES,
@@ -26,7 +25,6 @@ const DEVICE = "33333333-3333-4333-8333-333333333333";
 const EPOCH = "22222222-2222-4222-8222-222222222222";
 const SOURCE = "44444444-4444-4444-8444-444444444444";
 const RECOVERY_ID = "55555555-5555-4555-8555-555555555555";
-const TOKEN = "step-up-token-canary";
 const EXPIRES_AT = "2026-01-02T03:14:05.000Z";
 
 type LocalOverrides = {
@@ -37,8 +35,6 @@ type LocalOverrides = {
   envelope?: V2RecoveryEnvelopeReadV2;
   approval?: V2DeviceApprovalReadV2;
   putResults?: PutV2DeviceBundleResult[];
-  consentResult?: V2AutoApproveConsentResult;
-  stepUpToken?: string | null;
   ensureMaterialOverride?: (spec: unknown) => FscpV2MaterialState;
   applyError?: unknown;
   devicesAfterConflict?: UserDevicesV2;
@@ -51,8 +47,6 @@ function setup(overrides: LocalOverrides = {}) {
   const calls: string[] = [];
   const specCalls: unknown[] = [];
   const envelopeRequests: FscpV2ApplyD2dRequest[] = [];
-  const consentRequests: Array<{ keyEpochId: string; deviceUuid: string; stepUpToken: string }> = [];
-  const clearedTokens: string[] = [];
   const putCalls: Array<{ keyEpochId: string; deviceUuid: string; bundle: Record<string, unknown> }> = [];
   const restoreRequests: Array<{ password: string; primaryKeyEpochId: string }> = [];
   const putQueue = [...(overrides.putResults ?? [{ ok: true }])];
@@ -163,19 +157,6 @@ function setup(overrides: LocalOverrides = {}) {
         }
       );
     },
-    postConsent: async (params) => {
-      calls.push("postConsent");
-      consentRequests.push(params);
-      return overrides.consentResult ?? { ok: true };
-    },
-    peekStepUpToken: () => {
-      calls.push("peekStepUpToken");
-      return overrides.stepUpToken === undefined ? TOKEN : overrides.stepUpToken;
-    },
-    clearStepUpToken: (owner) => {
-      calls.push(`clearStepUpToken:${owner}`);
-      clearedTokens.push(owner);
-    },
     newUuid: () => "66666666-6666-4666-8666-666666666666",
     nowUnixSeconds: () => 1_700_000_000,
     ...(overrides.requireApproval !== undefined
@@ -207,8 +188,6 @@ function setup(overrides: LocalOverrides = {}) {
     calls,
     specCalls,
     envelopeRequests,
-    consentRequests,
-    clearedTokens,
     putCalls,
     restoreRequests,
   };
@@ -287,8 +266,8 @@ test("foreign local material epoch or device fails rekey-required before writes"
   }
 });
 
-test("a new device enrolls pending, registers consent and waits for the recovery envelope", async () => {
-  const { deps, calls, specCalls, consentRequests, putCalls } = setup({
+test("a new device enrolls pending and waits for the recovery envelope", async () => {
+  const { deps, calls, specCalls, putCalls } = setup({
     local: null,
     envelope: { found: false },
   });
@@ -298,7 +277,6 @@ test("a new device enrolls pending, registers consent and waits for the recovery
   assert.deepEqual(result, {
     kind: "pending",
     keyEpochId: EPOCH,
-    consent: "registered",
   });
   assert.equal(specCalls.length, 1);
   const spec = specCalls[0] as Record<string, unknown>;
@@ -309,9 +287,6 @@ test("a new device enrolls pending, registers consent and waits for the recovery
   assert.equal(putCalls.length, 1);
   assert.equal(putCalls[0]?.keyEpochId, EPOCH);
   assert.equal(putCalls[0]?.deviceUuid, DEVICE);
-  assert.deepEqual(consentRequests, [
-    { keyEpochId: EPOCH, deviceUuid: DEVICE, stepUpToken: TOKEN },
-  ]);
   assert.deepEqual(calls, [
     "deviceUuid",
     `getFacade:${OWNER}`,
@@ -322,38 +297,9 @@ test("a new device enrolls pending, registers consent and waits for the recovery
     "persist",
     "pendingDeviceBundle",
     `putDeviceBundle:${DEVICE}`,
-    "peekStepUpToken",
-    "postConsent",
     `getRecoveryEnvelope:${DEVICE}`,
   ]);
-});
-
-test("enrollment without a step-up token still publishes pending and reports needs-step-up", async () => {
-  const { deps, calls, consentRequests } = setup({
-    local: null,
-    envelope: { found: false },
-    stepUpToken: null,
-  });
-
-  const result = await provisionV2DeviceOnce(deps);
-
-  assert.deepEqual(result, { kind: "pending", keyEpochId: EPOCH, consent: "needs-step-up" });
-  assert.equal(consentRequests.length, 0);
-  assert.equal(calls.includes("postConsent"), false);
-});
-
-test("a 403 consent clears the stored step-up token and reports needs-step-up", async () => {
-  const { deps, calls, clearedTokens } = setup({
-    local: null,
-    envelope: { found: false },
-    consentResult: { ok: false, status: 403, code: "messaging.e2e.epochs.step_up_required" },
-  });
-
-  const result = await provisionV2DeviceOnce(deps);
-
-  assert.deepEqual(result, { kind: "pending", keyEpochId: EPOCH, consent: "needs-step-up" });
-  assert.deepEqual(clearedTokens, [OWNER]);
-  assert.equal(calls.includes(`clearStepUpToken:${OWNER}`), true);
+  assert.equal(calls.some((call) => call.startsWith("getRequireNewDeviceApproval")), false);
 });
 
 test("a server-pending row without matching local material fails before generating new keys", async () => {
@@ -505,7 +451,7 @@ test("API failures map to their stage and never throw", async () => {
 });
 
 test("setting off restores the password backup and activates without another device", async () => {
-  const { deps, calls, restoreRequests, putCalls, envelopeRequests, consentRequests } = setup({
+  const { deps, calls, restoreRequests, putCalls, envelopeRequests } = setup({
     local: null,
     requireApproval: false,
     password: "  account password with spaces  ",
@@ -520,7 +466,6 @@ test("setting off restores the password backup and activates without another dev
   assert.equal(putCalls[0]?.bundle.bundleRevision, 1);
   assert.equal(putCalls[1]?.bundle.active, true);
   assert.deepEqual(envelopeRequests, []);
-  assert.deepEqual(consentRequests, []);
   assert.deepEqual(calls, [
     "deviceUuid",
     `getFacade:${OWNER}`,
@@ -587,6 +532,5 @@ test("a failed policy read keeps the approval flow instead of auto-activating", 
   assert.deepEqual(await provisionV2DeviceOnce(failingPolicy), {
     kind: "pending",
     keyEpochId: EPOCH,
-    consent: "registered",
   });
 });

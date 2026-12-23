@@ -10,11 +10,11 @@
 
 use std::sync::Arc;
 
-use flora_auth_contracts::{DeviceApprovalPolicy, StepUpTokenVerifier, TrustedDeviceVerifier};
+use flora_auth_contracts::{DeviceApprovalPolicy, TrustedDeviceVerifier};
 use flora_messaging_contracts::{
-    ApproveDeviceResponseDto, ApproveDeviceV2RequestDto, AutoApproveConsentV2RequestDto,
-    DeviceKeyStatusV2, FSCP_V2_MAX_DEVICE_BUNDLE_BYTES, FSCP_V2_MAX_ONE_TIME_PREKEYS,
-    FscpV2ErrorCode, PendingDevicesV2Dto, UserDeviceKeyV2Dto, UserDeviceRefV2Dto, UserDevicesV2Dto,
+    ApproveDeviceResponseDto, ApproveDeviceV2RequestDto, DeviceKeyStatusV2,
+    FSCP_V2_MAX_DEVICE_BUNDLE_BYTES, FSCP_V2_MAX_ONE_TIME_PREKEYS, FscpV2ErrorCode,
+    PendingDevicesV2Dto, UserDeviceKeyV2Dto, UserDeviceRefV2Dto, UserDevicesV2Dto,
 };
 use flora_shared::time_fmt::format_utc_millis;
 use fscp_core::v2::bundle::{DEVICE_KEY_BUNDLE_DOMAIN, verify_active_device_bundle_v2};
@@ -27,12 +27,11 @@ use uuid::Uuid;
 
 use crate::application::fscp_v2::error::{FscpV2LifecycleReject, lifecycle_internal};
 use crate::application::fscp_v2::registry::{self, PendingAdmission};
-use crate::application::fscp_v2::step_up::StepUpGate;
 use crate::application::fscp_v2::types::{
     FscpV2ApproveOutcome, FscpV2ApproveWrite, FscpV2DeviceBundleOutcome, FscpV2DeviceBundleWrite,
     FscpV2DeviceRecord, FscpV2EpochIdentity, FscpV2Store,
 };
-use crate::infrastructure::{AutoApproveConsents, E2eProofTokens};
+use crate::infrastructure::E2eProofTokens;
 
 /// Canonical payload §3.4:
 ///
@@ -103,24 +102,15 @@ pub struct DeviceBundleV2ResponseDto {
 pub struct FscpV2DeviceService {
     store: Arc<dyn FscpV2Store>,
     tokens: Arc<E2eProofTokens>,
-    step_up: StepUpGate,
-    auto_approve_consents: Arc<AutoApproveConsents>,
     device_approval_policy: Option<Arc<dyn DeviceApprovalPolicy>>,
     trusted_devices: Option<Arc<dyn TrustedDeviceVerifier>>,
 }
 
 impl FscpV2DeviceService {
-    pub fn new(
-        store: Arc<dyn FscpV2Store>,
-        tokens: Arc<E2eProofTokens>,
-        step_up: Option<Arc<dyn StepUpTokenVerifier>>,
-        auto_approve_consents: Arc<AutoApproveConsents>,
-    ) -> Self {
+    pub fn new(store: Arc<dyn FscpV2Store>, tokens: Arc<E2eProofTokens>) -> Self {
         Self {
             store,
             tokens,
-            step_up: StepUpGate::new(step_up),
-            auto_approve_consents,
             device_approval_policy: None,
             trusted_devices: None,
         }
@@ -307,7 +297,6 @@ impl FscpV2DeviceService {
                 allow_unapproved_activation: active
                     && !require_history_protection
                     && !require_chat_protection,
-                trust_on_activation: active && !require_history_protection,
                 reap: reuse_identity,
                 now,
             })
@@ -389,15 +378,14 @@ impl FscpV2DeviceService {
     /// `GET .../epochs/{keyEpochId}/pending-devices` (owner-scoped): pending
     /// enrollments of `user_uuid` in `key_epoch_id` for the D2D source flow.
     /// `deviceKeyId` is derived server-side from `(user, device, epoch)` rather
-    /// than read from stored JSON. `autoApproveDeviceUuids` carries the pending
-    /// devices of the same epoch with a live consent at `now`, sorted by
-    /// `deviceUuid`. An account/epoch without rows yields an empty list, never
-    /// `404`.
+    /// than read from stored JSON. `autoApproveDeviceUuids` is always empty:
+    /// automatic trust is disabled and approval stays manual. An account/epoch
+    /// without rows yields an empty list, never `404`.
     pub async fn list_pending_devices(
         &self,
         user_uuid: Uuid,
         key_epoch_id: Uuid,
-        now: OffsetDateTime,
+        _now: OffsetDateTime,
     ) -> Result<PendingDevicesV2Dto, String> {
         let mut devices: Vec<UserDeviceRefV2Dto> = self
             .store
@@ -410,98 +398,40 @@ impl FscpV2DeviceService {
             })
             .collect();
         // Under history-only protection a new device activates untrusted; surface it in the
-        // same pending list so a trusted device's auto-approve pass can mark it trusted.
-        if let Some(verifier) = &self.trusted_devices {
-            if self.store.current_primary_epoch(user_uuid).await? == Some(key_epoch_id) {
-                let active = self.store.active_devices(user_uuid, key_epoch_id).await?;
-                for device in active {
-                    if devices
-                        .iter()
-                        .any(|entry| entry.device_uuid == device.device_uuid)
-                    {
-                        continue;
-                    }
-                    let trusted = verifier
-                        .is_trusted_device(user_uuid, device.device_uuid)
-                        .await?;
-                    if !trusted {
-                        devices.push(UserDeviceRefV2Dto {
-                            device_uuid: device.device_uuid,
-                            device_key_id: device_key_id_v2(
-                                &user_uuid,
-                                &device.device_uuid,
-                                &key_epoch_id,
-                            ),
-                        });
-                    }
+        // same list so a trusted device can approve it explicitly.
+        if let Some(verifier) = &self.trusted_devices
+            && self.store.current_primary_epoch(user_uuid).await? == Some(key_epoch_id)
+        {
+            let active = self.store.active_devices(user_uuid, key_epoch_id).await?;
+            for device in active {
+                if devices
+                    .iter()
+                    .any(|entry| entry.device_uuid == device.device_uuid)
+                {
+                    continue;
+                }
+                let trusted = verifier
+                    .is_trusted_device(user_uuid, device.device_uuid)
+                    .await?;
+                if !trusted {
+                    devices.push(UserDeviceRefV2Dto {
+                        device_uuid: device.device_uuid,
+                        device_key_id: device_key_id_v2(
+                            &user_uuid,
+                            &device.device_uuid,
+                            &key_epoch_id,
+                        ),
+                    });
                 }
             }
         }
         devices.sort_by_key(|device| device.device_uuid);
-        let auto_approve_device_uuids = devices
-            .iter()
-            .filter(|device| {
-                self.auto_approve_consents.is_active(
-                    user_uuid,
-                    key_epoch_id,
-                    device.device_uuid,
-                    now,
-                )
-            })
-            .map(|device| device.device_uuid)
-            .collect();
         Ok(PendingDevicesV2Dto {
             devices,
-            auto_approve_device_uuids,
+            // Automatic trust approval is permanently disabled: a trusted device
+            // must explicitly approve another device.
+            auto_approve_device_uuids: Vec::new(),
         })
-    }
-
-    /// `POST .../epochs/{keyEpochId}/devices/{deviceUuid}/auto-approve-consent`
-    /// (fcs2): records a 300 s in-process consent for a pending device of the
-    /// caller after a fresh Auth step-up. Refusals write nothing.
-    pub async fn register_auto_approve_consent(
-        &self,
-        user_uuid: Uuid,
-        key_epoch_id: Uuid,
-        device_uuid: Uuid,
-        request: AutoApproveConsentV2RequestDto,
-        now: OffsetDateTime,
-    ) -> Result<(), FscpV2LifecycleReject> {
-        if request.step_up_token.trim().is_empty() {
-            return Err(FscpV2LifecycleReject::BadRequest(
-                "stepUpToken must not be empty.".into(),
-            ));
-        }
-        self.require_write_state(user_uuid).await?;
-        let records = self
-            .store
-            .device_records(user_uuid, device_uuid)
-            .await
-            .map_err(lifecycle_internal)?;
-        let Some(record) = records
-            .iter()
-            .find(|record| record.key_epoch_id == key_epoch_id)
-        else {
-            return Err(FscpV2LifecycleReject::NotFound(format!(
-                "Device {device_uuid} not found for epoch {key_epoch_id}."
-            )));
-        };
-        match record.status {
-            DeviceKeyStatusV2::Pending => {}
-            DeviceKeyStatusV2::Revoked => return Err(bundle_revision_conflict()),
-            DeviceKeyStatusV2::Active => {
-                return Err(FscpV2LifecycleReject::BadRequest(
-                    "auto-approve consent requires a pending device.".into(),
-                ));
-            }
-        }
-        self.step_up
-            .require_step_up(user_uuid, Some(request.step_up_token.as_str()))
-            .await
-            .map_err(FscpV2LifecycleReject::Code)?;
-        self.auto_approve_consents
-            .register(user_uuid, key_epoch_id, device_uuid, now);
-        Ok(())
     }
 
     /// `GET .../epochs/{keyEpochId}/devices/{deviceUuid}`: owner-scoped read of

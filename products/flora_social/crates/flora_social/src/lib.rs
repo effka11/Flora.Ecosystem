@@ -152,15 +152,11 @@ pub fn compose_product(cfg: &FloraConfig, pool: Option<PgPool>) -> ProductCompos
     let people_bundle = pool
         .as_ref()
         .map(|p| flora_users::people_search_bundle(p.clone()));
-
-    let (auth_routes, account_directory, auth_workers) = auth_router_with_directory(
-        cfg,
-        pool.clone(),
-        verification_port,
-        sessions.clone(),
-        people_bundle.as_ref(),
-    );
-    background.extend(auth_workers);
+    // Notifications is composed before Auth so Auth can dispatch login alerts
+    // through the inbox dispatcher port.
+    let notifications_account_directory = pool
+        .as_ref()
+        .map(|p| flora_auth::account_directory(p.clone()));
 
     #[cfg(feature = "fcs2")]
     let mut preview_wiring = PreviewWiring::default();
@@ -174,17 +170,28 @@ pub fn compose_product(cfg: &FloraConfig, pool: Option<PgPool>) -> ProductCompos
         message_read_notifier,
         push_preview_targets,
         notification_dispatcher,
+        login_alert_notifier,
         presence_publisher,
         realtime_hub,
     ) = notifications_router(
         cfg,
         pool.clone(),
-        account_directory.clone(),
+        notifications_account_directory,
         sessions.clone(),
         account_sanction_status.clone(),
         #[cfg(feature = "fcs2")]
         &mut preview_wiring,
     );
+
+    let (auth_routes, account_directory, auth_workers) = auth_router_with_directory(
+        cfg,
+        pool.clone(),
+        verification_port,
+        sessions.clone(),
+        people_bundle.as_ref(),
+        Some(login_alert_notifier),
+    );
+    background.extend(auth_workers);
 
     let presence_service = pool
         .as_ref()
@@ -293,6 +300,7 @@ fn auth_router_with_directory(
     verification: Option<Arc<dyn VerificationChallengePort>>,
     sessions: Option<SessionValidator>,
     people: Option<&flora_users::PeopleSearchBundle>,
+    login_alerts: Option<Arc<dyn flora_auth_contracts::LoginAlertNotifier>>,
 ) -> (
     axum::Router,
     Option<Arc<dyn flora_auth_contracts::AccountDirectory>>,
@@ -374,6 +382,7 @@ fn auth_router_with_directory(
         password_reset_hook,
         flora_auth::step_up_token_issuer(cfg),
         trusted_device_verifier,
+        login_alerts,
     );
     let directory = module.account_directory.clone();
     let workers: Vec<BackgroundHandle> = module.background;
@@ -496,6 +505,7 @@ type NotificationsRouterParts = (
     Arc<dyn flora_messaging_contracts::MessageReadNotifier>,
     Arc<dyn flora_messaging_contracts::PushPreviewTargetProvider>,
     Arc<dyn flora_notifications_contracts::UserNotificationDispatcher>,
+    Arc<dyn flora_auth_contracts::LoginAlertNotifier>,
     Arc<dyn flora_notifications_contracts::PresenceRealtimePublisher>,
     Option<Arc<flora_notifications::infrastructure::UserRealtimeHub>>,
 );
@@ -516,6 +526,8 @@ fn notifications_router(
         Arc::new(flora_messaging_contracts::NoopMessageReadNotifier);
     let noop_inbox: Arc<dyn flora_notifications_contracts::UserNotificationDispatcher> =
         Arc::new(flora_notifications_contracts::NoopUserNotificationDispatcher);
+    let noop_login_alert: Arc<dyn flora_auth_contracts::LoginAlertNotifier> =
+        Arc::new(flora_auth_contracts::NoopLoginAlertNotifier);
     let noop_targets: Arc<dyn flora_messaging_contracts::PushPreviewTargetProvider> =
         Arc::new(flora_messaging_contracts::NoopPushPreviewTargetProvider);
     let noop_presence: Arc<dyn flora_notifications_contracts::PresenceRealtimePublisher> =
@@ -528,6 +540,7 @@ fn notifications_router(
             noop_read,
             noop_targets,
             noop_inbox,
+            noop_login_alert.clone(),
             noop_presence,
             None,
         );
@@ -543,6 +556,7 @@ fn notifications_router(
             noop_read,
             noop_targets,
             noop_inbox,
+            noop_login_alert.clone(),
             noop_presence,
             None,
         );
@@ -558,6 +572,7 @@ fn notifications_router(
             noop_read,
             noop_targets,
             noop_inbox,
+            noop_login_alert,
             noop_presence,
             None,
         );
@@ -586,6 +601,7 @@ fn notifications_router(
         module.message_read_notifier,
         module.push_preview_targets,
         module.user_notification_dispatcher,
+        module.login_alert_notifier,
         module.presence_publisher,
         Some(module.hub),
     )

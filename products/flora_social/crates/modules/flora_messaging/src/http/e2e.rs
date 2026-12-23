@@ -7,13 +7,13 @@ use axum::response::{IntoResponse, Response};
 use flora_messaging_contracts::{
     AddPendingDeviceRequestDto, ApproveDeviceRequestDto, CreateEpochRequestDto,
     MigrateLegacyDeviceRequestDto, PostDeviceRecoveryEnvelopeRequestDto, PutKeyBackupRequestDto,
-    RecoveryBackupPayloadDto, SetE2ePublicKeyRequestDto, UnlockCompleteRequestDto,
+    SetE2ePublicKeyRequestDto, UnlockCompleteRequestDto,
 };
 
 use crate::application::{
     AddPendingDeviceError, ApproveDeviceError, CreateEpochError, GetE2ePublicKeyError,
-    MigrateLegacyDeviceError, PutKeyBackupError, PutRecoveryBackupError, RecoverKeyError,
-    RevokeDeviceError, SetE2ePublicKeyError, UnlockChallengeError, UnlockCompleteError,
+    MigrateLegacyDeviceError, PutKeyBackupError, RecoverKeyError, RevokeDeviceError,
+    SetE2ePublicKeyError, UnlockChallengeError, UnlockCompleteError,
 };
 use crate::http::{CurrentUser, MessagingState};
 
@@ -72,44 +72,6 @@ pub async fn put_key_backup(
         )
             .into_response(),
         Err(PutKeyBackupError::Internal(e)) => crate::http::internal(e),
-    }
-}
-
-pub async fn get_recovery_backups(
-    State(state): State<MessagingState>,
-    Extension(user): Extension<CurrentUser>,
-) -> Response {
-    match state.e2e.get_recovery_backups(user.0).await {
-        Ok(list) => Json(list).into_response(),
-        Err(e) => crate::http::internal(e),
-    }
-}
-
-pub async fn get_recovery_backup(
-    State(state): State<MessagingState>,
-    Extension(user): Extension<CurrentUser>,
-    Path(recovery_key_id): Path<uuid::Uuid>,
-) -> Response {
-    match state.e2e.get_recovery_backup(user.0, recovery_key_id).await {
-        Ok(Some(dto)) => Json(dto).into_response(),
-        Ok(None) => (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "Recovery backup not found." })),
-        )
-            .into_response(),
-        Err(e) => crate::http::internal(e),
-    }
-}
-
-pub async fn put_recovery_backup(
-    State(state): State<MessagingState>,
-    Extension(user): Extension<CurrentUser>,
-    Json(body): Json<RecoveryBackupPayloadDto>,
-) -> Response {
-    match state.e2e.put_recovery_backup(user.0, body).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(PutRecoveryBackupError::Forbidden) => StatusCode::FORBIDDEN.into_response(),
-        Err(PutRecoveryBackupError::Internal(e)) => crate::http::internal(e),
     }
 }
 

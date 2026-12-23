@@ -36,9 +36,7 @@ function gateFromOutcome(
     case "active":
       return null;
     case "pending":
-      return outcome.consent === "needs-step-up"
-        ? { action: "enroll-step-up", ownerUserUuid }
-        : { action: "awaiting-device", ownerUserUuid };
+      return { action: "awaiting-device", ownerUserUuid };
     case "bootstrap-required":
       return {
         action: "bootstrap-step-up",
@@ -207,8 +205,7 @@ export function V2BootstrapGate() {
 
   const canRecover =
     !recoveryRequested &&
-    (gate.allowRecovery ??
-      (gate.action === "enroll-step-up" || gate.action === "awaiting-device"));
+    (gate.allowRecovery ?? gate.action === "awaiting-device");
 
   return (
     <V2BootstrapModal

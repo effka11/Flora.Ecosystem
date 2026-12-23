@@ -1,50 +1,19 @@
 "use client";
 
 import { useCallback, useEffect, useId, useState } from "react";
-import { useAnimatedModal } from "@/app/(dashboard)/communities/use_animated_modal";
 import { useCurrentUser } from "@/app/_dashboard/current_user_context";
 import {
   ApiRequestError,
-  apiBeginChatProtectionChange,
   apiBeginEmailChange,
-  apiBeginNewDeviceApprovalChange,
   apiChangePassword,
   apiChangePhone,
-  apiConfirmChatProtectionChange,
   apiConfirmEmailChange,
-  apiConfirmNewDeviceApprovalChange,
   apiDeleteAccount,
   apiGetSecurityStatus,
-  apiGetSessions,
-  apiRevokeOtherSessions,
-  type SessionDto,
 } from "@/lib/auth";
-import { getOrCreateV2DeviceUuid } from "@/lib/fscp/v2_device_identity";
 import { resetFscpLocalProfile } from "@/lib/fscp_profile_reset";
 import { redirectToLogin } from "@/lib/login_redirect";
-import { SettingsFscpKeysModal } from "./settings_fscp_keys_modal";
-import { SettingsRecoveryPhraseModal } from "./settings_recovery_phrase_modal";
-import { SettingsSecurity2FAModal } from "./settings_security2_fa_modal";
 import styles from "./settings.module.css";
-
-function formatSessionDate(value: string): string {
-  if (!value) return "—";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return value;
-  return date.toLocaleString("ru-RU", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-}
-
-function formatSessionLocation(session: SessionDto): string {
-  const parts = [session.city, session.countryCode].filter(Boolean);
-  if (parts.length > 0) return parts.join(", ");
-  return session.ipAddress || "Неизвестно";
-}
 
 export function SettingsSecurityTab() {
   const { me, loading, refresh } = useCurrentUser();
@@ -53,27 +22,11 @@ export function SettingsSecurityTab() {
   const confirmPasswordId = useId();
   const deletePasswordId = useId();
 
-  const twoFaModal = useAnimatedModal();
-  const recoveryModal = useAnimatedModal();
-  const fscpModal = useAnimatedModal();
-
   const email = me?.email?.trim() ?? "";
   const phone = me?.phone?.trim() ?? "";
 
-  const [twoFactorEnabled, setTwoFactorEnabled] = useState(false);
   const [emailVerified, setEmailVerified] = useState(false);
   const [phoneVerified, setPhoneVerified] = useState(false);
-  const [requireNewDeviceApproval, setRequireNewDeviceApproval] = useState(false);
-  const [requireChatProtection, setRequireChatProtection] = useState(false);
-
-  const [approvalFormOpen, setApprovalFormOpen] = useState(false);
-  const [approvalTarget, setApprovalTarget] = useState<"history" | "chat">("history");
-  const [approvalStep, setApprovalStep] = useState<"confirm" | "code">("confirm");
-  const [approvalToken, setApprovalToken] = useState("");
-  const [approvalCode, setApprovalCode] = useState("");
-  const [approvalBusy, setApprovalBusy] = useState(false);
-  const [approvalError, setApprovalError] = useState<string | null>(null);
-  const [approvalSuccess, setApprovalSuccess] = useState<string | null>(null);
 
   const [emailFormOpen, setEmailFormOpen] = useState(false);
   const [emailStep, setEmailStep] = useState<"form" | "confirm">("form");
@@ -100,11 +53,6 @@ export function SettingsSecurityTab() {
   const [passwordError, setPasswordError] = useState<string | null>(null);
   const [passwordSuccess, setPasswordSuccess] = useState<string | null>(null);
 
-  const [sessions, setSessions] = useState<SessionDto[]>([]);
-  const [sessionsLoading, setSessionsLoading] = useState(true);
-  const [sessionsError, setSessionsError] = useState<string | null>(null);
-  const [revokingOthers, setRevokingOthers] = useState(false);
-
   const [deleteFormOpen, setDeleteFormOpen] = useState(false);
   const [deletePassword, setDeletePassword] = useState("");
   const [deleteConfirm, setDeleteConfirm] = useState(false);
@@ -114,134 +62,17 @@ export function SettingsSecurityTab() {
   const loadSecurityMeta = useCallback(async () => {
     try {
       const status = await apiGetSecurityStatus();
-      setTwoFactorEnabled(status.twoFactorEnabled);
       setEmailVerified(status.emailVerified);
       setPhoneVerified(status.phoneVerified);
-      setRequireNewDeviceApproval(status.requireNewDeviceApproval);
-      setRequireChatProtection(status.requireChatProtectionFromUntrustedDevices);
     } catch {
-      setTwoFactorEnabled(false);
-    }
-  }, []);
-
-  const resetApprovalForm = useCallback(() => {
-    setApprovalStep("confirm");
-    setApprovalToken("");
-    setApprovalCode("");
-    setApprovalError(null);
-  }, []);
-
-  const onToggleApprovalForm = useCallback(
-    (target: "history" | "chat") => {
-      setApprovalFormOpen((open) => {
-        if (open) resetApprovalForm();
-        return !(open && approvalTarget === target);
-      });
-      setApprovalTarget(target);
-      setApprovalSuccess(null);
-    },
-    [approvalTarget, resetApprovalForm],
-  );
-
-  const onBeginApprovalChange = useCallback(async () => {
-    setApprovalError(null);
-    setApprovalSuccess(null);
-    setApprovalBusy(true);
-    try {
-      const deviceUuid = getOrCreateV2DeviceUuid();
-      const result =
-        approvalTarget === "chat"
-          ? await apiBeginChatProtectionChange(!requireChatProtection, deviceUuid)
-          : await apiBeginNewDeviceApprovalChange(!requireNewDeviceApproval, deviceUuid);
-      setApprovalToken(result.changeToken);
-      setApprovalCode(result.devVerificationCode ?? "");
-      setApprovalStep("code");
-      const devHint = result.devVerificationCode
-        ? ` Код для разработки: ${result.devVerificationCode}`
-        : "";
-      setApprovalSuccess(
-        `Код отправлен на ${email || "email аккаунта"}.${devHint}`,
-      );
-    } catch (e) {
-      setApprovalError(
-        e instanceof ApiRequestError || e instanceof Error
-          ? e.message
-          : "Не удалось отправить код подтверждения.",
-      );
-    } finally {
-      setApprovalBusy(false);
-    }
-  }, [approvalTarget, email, requireChatProtection, requireNewDeviceApproval]);
-
-  const onConfirmApprovalChange = useCallback(async () => {
-    setApprovalError(null);
-    if (!approvalCode.trim()) {
-      setApprovalError("Введите код из письма.");
-      return;
-    }
-    setApprovalBusy(true);
-    try {
-      const deviceUuid = getOrCreateV2DeviceUuid();
-      const enabled =
-        approvalTarget === "chat"
-          ? await apiConfirmChatProtectionChange(approvalToken, approvalCode.trim(), deviceUuid)
-          : await apiConfirmNewDeviceApprovalChange(approvalToken, approvalCode.trim(), deviceUuid);
-      if (approvalTarget === "chat") {
-        setRequireChatProtection(enabled);
-        if (enabled) setRequireNewDeviceApproval(true);
-      } else {
-        setRequireNewDeviceApproval(enabled || requireChatProtection);
-      }
-      setApprovalFormOpen(false);
-      resetApprovalForm();
-      setApprovalSuccess(
-        approvalTarget === "chat"
-          ? enabled
-            ? "Защита чатов от недоверенных устройств включена."
-            : "Защита чатов от недоверенных устройств отключена."
-          : enabled
-            ? "Защита истории чатов включена."
-            : "Защита истории чатов отключена.",
-      );
-      await loadSecurityMeta();
-    } catch (e) {
-      setApprovalError(
-        e instanceof ApiRequestError || e instanceof Error
-          ? e.message
-          : "Не удалось изменить настройку.",
-      );
-    } finally {
-      setApprovalBusy(false);
-    }
-  }, [
-    approvalCode,
-    approvalTarget,
-    approvalToken,
-    loadSecurityMeta,
-    requireChatProtection,
-    resetApprovalForm,
-  ]);
-
-  const loadSessions = useCallback(async () => {
-    setSessionsLoading(true);
-    setSessionsError(null);
-    try {
-      const rows = await apiGetSessions();
-      setSessions(rows);
-    } catch (e) {
-      setSessions([]);
-      setSessionsError(
-        e instanceof ApiRequestError || e instanceof Error ? e.message : "Не удалось загрузить сессии.",
-      );
-    } finally {
-      setSessionsLoading(false);
+      setEmailVerified(false);
+      setPhoneVerified(false);
     }
   }, []);
 
   useEffect(() => {
     void loadSecurityMeta();
-    void loadSessions();
-  }, [loadSecurityMeta, loadSessions]);
+  }, [loadSecurityMeta]);
 
   const resetEmailForm = useCallback(() => {
     setNewEmail("");
@@ -411,7 +242,6 @@ export function SettingsSecurityTab() {
       setPasswordSuccess(backupWarning ?? "Пароль изменён.");
       setPasswordFormOpen(false);
       resetPasswordForm();
-      await loadSessions();
     } catch (e) {
       setPasswordError(
         e instanceof ApiRequestError || e instanceof Error ? e.message : "Не удалось сменить пароль.",
@@ -419,24 +249,7 @@ export function SettingsSecurityTab() {
     } finally {
       setPasswordBusy(false);
     }
-  }, [confirmPassword, currentPassword, loadSessions, me?.userUuid, newPassword, resetPasswordForm]);
-
-  const onRevokeOthers = useCallback(async () => {
-    setSessionsError(null);
-    setRevokingOthers(true);
-    try {
-      await apiRevokeOtherSessions();
-      await loadSessions();
-    } catch (e) {
-      setSessionsError(
-        e instanceof ApiRequestError || e instanceof Error
-          ? e.message
-          : "Не удалось завершить другие сессии.",
-      );
-    } finally {
-      setRevokingOthers(false);
-    }
-  }, [loadSessions]);
+  }, [confirmPassword, currentPassword, me?.userUuid, newPassword, resetPasswordForm]);
 
   const resetDeleteForm = useCallback(() => {
     setDeletePassword("");
@@ -478,8 +291,6 @@ export function SettingsSecurityTab() {
       setDeleteBusy(false);
     }
   }, [deleteConfirm, deletePassword, me?.userUuid]);
-
-  const otherSessionsCount = sessions.filter((session) => !session.isCurrent).length;
 
   return (
     <div className={styles.tabContent}>
@@ -734,216 +545,6 @@ export function SettingsSecurityTab() {
       </div>
 
       <div className={styles.formSection}>
-        <h3 className={styles.formSectionTitle}>Защита и шифрование</h3>
-        <div className={styles.listCard}>
-          <div className={styles.listCardInfo}>
-            <p className={styles.listCardTitle}>
-              Двухфакторная аутентификация (2FA)
-              {twoFactorEnabled ? <span className={styles.securitySessionCurrentBadge}>включена</span> : null}
-            </p>
-            <p className={styles.listCardDesc}>TOTP через приложение-аутентификатор</p>
-          </div>
-          <button type="button" className={`${styles.btn} ${styles.btnPrimary}`} onClick={twoFaModal.openModal}>
-            {twoFactorEnabled ? "Управление" : "Включить"}
-          </button>
-        </div>
-        <div className={styles.listCard}>
-          <div className={styles.listCardInfo}>
-            <p className={styles.listCardTitle}>
-              Защита истории чатов
-              {requireNewDeviceApproval ? (
-                <span className={styles.securitySessionCurrentBadge}>включено</span>
-              ) : null}
-            </p>
-            <p className={styles.listCardDesc}>
-              {requireChatProtection
-                ? "Автоматически включена, пока действует защита чатов от недоверенных устройств."
-                : requireNewDeviceApproval
-                  ? "Новое устройство не получает историю чатов до подтверждения с уже доверенного устройства. Если второго устройства нет, останется восстановление через email с потерей истории."
-                  : "По умолчанию выключено: новое устройство после ввода пароля получает историю чатов. Переключение подтверждается кодом на email и доступно только с доверенного устройства."}
-            </p>
-          </div>
-          <button
-            type="button"
-            className={`${styles.btn} ${styles.btnGhost}`}
-            onClick={() => onToggleApprovalForm("history")}
-            disabled={
-              approvalBusy ||
-              (requireChatProtection && !(approvalFormOpen && approvalTarget === "history"))
-            }
-          >
-            {approvalFormOpen && approvalTarget === "history"
-              ? "Отмена"
-              : requireChatProtection
-                ? "Недоступно"
-                : requireNewDeviceApproval
-                  ? "Отключить"
-                  : "Включить"}
-          </button>
-        </div>
-        <div className={styles.listCard}>
-          <div className={styles.listCardInfo}>
-            <p className={styles.listCardTitle}>
-              Защита чатов от недоверенных устройств
-              {requireChatProtection ? (
-                <span className={styles.securitySessionCurrentBadge}>включено</span>
-              ) : null}
-            </p>
-            <p className={styles.listCardDesc}>
-              {requireChatProtection
-                ? "Недоверенные устройства не могут читать и отправлять сообщения. Защита истории чатов включена и заблокирована."
-                : "Если включено, недоверенные устройства не смогут читать и отправлять сообщения, а защита истории чатов включится автоматически."}
-            </p>
-          </div>
-          <button
-            type="button"
-            className={`${styles.btn} ${styles.btnGhost}`}
-            onClick={() => onToggleApprovalForm("chat")}
-            disabled={approvalBusy}
-          >
-            {approvalFormOpen && approvalTarget === "chat"
-              ? "Отмена"
-              : requireChatProtection
-                ? "Отключить"
-                : "Включить"}
-          </button>
-        </div>
-        {approvalFormOpen ? (
-          <div className={styles.securityPasswordForm}>
-            {approvalStep === "confirm" ? (
-              <>
-                <p className={styles.formHint}>
-                  {approvalTarget === "chat"
-                    ? `${requireChatProtection ? "Отключаем" : "Включаем"} защиту чатов от недоверенных устройств. На email аккаунта придёт код.`
-                    : `${requireNewDeviceApproval ? "Отключаем" : "Включаем"} защиту истории чатов. На email аккаунта придёт код.`}
-                </p>
-                <div className={styles.securityPasswordActions}>
-                  <button
-                    type="button"
-                    className={`${styles.btn} ${styles.btnPrimary}`}
-                    disabled={approvalBusy}
-                    onClick={() => void onBeginApprovalChange()}
-                  >
-                    {approvalBusy ? "Отправка…" : "Отправить код"}
-                  </button>
-                </div>
-              </>
-            ) : (
-              <>
-                <input
-                  type="text"
-                  className={styles.input}
-                  value={approvalCode}
-                  onChange={(e) =>
-                    setApprovalCode(e.target.value.replace(/\D/g, "").slice(0, 6))
-                  }
-                  placeholder="Код из письма"
-                  disabled={approvalBusy}
-                  inputMode="numeric"
-                  autoComplete="one-time-code"
-                  autoFocus
-                />
-                <div className={styles.securityPasswordActions}>
-                  <button
-                    type="button"
-                    className={`${styles.btn} ${styles.btnPrimary}`}
-                    disabled={approvalBusy}
-                    onClick={() => void onConfirmApprovalChange()}
-                  >
-                    {approvalBusy ? "Проверка…" : "Подтвердить"}
-                  </button>
-                  <button
-                    type="button"
-                    className={`${styles.btn} ${styles.btnGhost}`}
-                    disabled={approvalBusy}
-                    onClick={() => setApprovalStep("confirm")}
-                  >
-                    Назад
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
-        ) : null}
-        {approvalError ? (
-          <p className={styles.formFeedbackError} role="alert">
-            {approvalError}
-          </p>
-        ) : null}
-        {approvalSuccess ? (
-          <p className={styles.formFeedbackSuccess} role="status">
-            {approvalSuccess}
-          </p>
-        ) : null}
-        <div className={styles.listCard}>
-          <div className={styles.listCardInfo}>
-            <p className={styles.listCardTitle}>Ключ-фраза</p>
-            <p className={styles.listCardDesc}>
-              12 слов для восстановления доступа к зашифрованным данным
-            </p>
-          </div>
-          <button type="button" className={`${styles.btn} ${styles.btnGhost}`} onClick={recoveryModal.openModal}>
-            Настроить
-          </button>
-        </div>
-        <div className={styles.listCard}>
-          <div className={styles.listCardInfo}>
-            <p className={styles.listCardTitle}>Ключ сообщений FSCP</p>
-            <p className={styles.listCardDesc}>Управление ключами сквозного шифрования (E2EE)</p>
-          </div>
-          <button type="button" className={`${styles.btn} ${styles.btnGhost}`} onClick={fscpModal.openModal}>
-            Управление
-          </button>
-        </div>
-      </div>
-
-      <div className={styles.formSection}>
-        <div className={styles.formSectionHeader}>
-          <h3 className={styles.formSectionTitle}>Активные сессии</h3>
-          <button
-            type="button"
-            className={`${styles.btn} ${styles.btnDanger}`}
-            disabled={revokingOthers || sessionsLoading || otherSessionsCount === 0}
-            onClick={() => void onRevokeOthers()}
-          >
-            {revokingOthers ? "Завершение…" : "Завершить все другие"}
-          </button>
-        </div>
-        {sessionsError ? (
-          <p className={styles.formFeedbackError} role="alert">
-            {sessionsError}
-          </p>
-        ) : null}
-        {sessionsLoading ? <p className={styles.formHint}>Загрузка сессий…</p> : null}
-        {!sessionsLoading && sessions.length === 0 ? (
-          <p className={styles.formHint}>Активных сессий нет.</p>
-        ) : null}
-        {!sessionsLoading && sessions.length > 0 ? (
-          <div className={styles.securitySessionsList}>
-            {sessions.map((session) => (
-              <div key={session.sessionId} className={styles.listCard}>
-                <div className={styles.listCardInfo}>
-                  <p className={styles.listCardTitle}>
-                    {formatSessionLocation(session)}
-                    {session.isCurrent ? (
-                      <span className={styles.securitySessionCurrentBadge}>Текущая</span>
-                    ) : null}
-                  </p>
-                  <p className={styles.listCardDesc}>
-                    Последняя активность: {formatSessionDate(session.lastActivity)}
-                  </p>
-                  <p className={styles.listCardDesc}>
-                    Создана: {formatSessionDate(session.createdAt)}
-                    {session.ipAddress ? ` · IP ${session.ipAddress}` : ""}
-                  </p>
-                </div>
-              </div>
-            ))}
-          </div>
-        ) : null}
-      </div>
-
-      <div className={styles.formSection}>
         <h3 className={styles.formSectionTitle}>Удаление аккаунта</h3>
         <div className={styles.listCard}>
           <div className={styles.listCardInfo}>
@@ -1008,20 +609,6 @@ export function SettingsSecurityTab() {
           </div>
         ) : null}
       </div>
-
-      <SettingsSecurity2FAModal
-        open={twoFaModal.open}
-        closing={twoFaModal.closing}
-        enabled={twoFactorEnabled}
-        onClose={twoFaModal.closeModal}
-        onChanged={() => void loadSecurityMeta()}
-      />
-      <SettingsRecoveryPhraseModal
-        open={recoveryModal.open}
-        closing={recoveryModal.closing}
-        onClose={recoveryModal.closeModal}
-      />
-      <SettingsFscpKeysModal open={fscpModal.open} closing={fscpModal.closing} onClose={fscpModal.closeModal} />
     </div>
   );
 }

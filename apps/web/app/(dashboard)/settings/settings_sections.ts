@@ -31,7 +31,7 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
   {
     id: "security",
     label: "Безопасность",
-    description: "Пароль, сессии и двухфакторная аутентификация.",
+    description: "Почта, телефон, пароль и удаление аккаунта.",
   },
   {
     id: "notifications",

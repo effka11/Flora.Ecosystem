@@ -41,7 +41,6 @@ import {
   type FscpOrganizerOpenedState,
   type FscpOrganizerState,
   type FscpProfileSummary,
-  type FscpRecoveryBackupPayload,
   type FscpResolveMaterialParams,
   type FscpSessionState,
   type FscpSyncOnLoginParams,
@@ -415,41 +414,6 @@ export async function ensureKeyBackup(
       : {}),
   } satisfies FscpEnsureKeyBackupParams);
 }
-
-/** Parameters of {@link createRecoveryBackupFromProfile}. */
-export type FacadeCreateRecoveryBackupParams = Readonly<{
-  /** Authenticated owner of the stored profile. */
-  ownerUserUuid: string;
-  /** The 12-word phrase, joined with spaces. */
-  recoveryPhrase: string;
-  /** Monotonically increasing revision; pass `1` for the first backup. */
-  recoveryRevision: number;
-  epochSetRevision: number;
-  /** Stable uuid of this recovery key, generated and persisted by the caller. */
-  recoveryKeyId: string;
-}>;
-
-/**
- * Seal the stored profile under a recovery phrase; the private halves stay in Rust.
- *
- * The payload is the server DTO (`RecoveryBackupPayload`): ciphertext and a public header, safe
- * to `msgPutRecoveryBackup` unchanged.
- */
-export async function createRecoveryBackupFromProfile(
-  params: FacadeCreateRecoveryBackupParams,
-): Promise<FscpRecoveryBackupPayload> {
-  await ensureFacadeReady(params.ownerUserUuid);
-  const facade = await getFscpFacade();
-  return facade.createRecoveryBackup({
-    ownerUserUuid: params.ownerUserUuid,
-    profileId: FSCP_PROFILE_ID,
-    recoveryPhrase: params.recoveryPhrase,
-    recoveryRevision: params.recoveryRevision,
-    epochSetRevision: params.epochSetRevision,
-    recoveryKeyId: params.recoveryKeyId,
-  });
-}
-
 
 function clearFacadeCaches(): void {
   for (const entry of sessionStates.values()) entry.state.free();
@@ -1185,7 +1149,3 @@ function toMessagePlaintext(opened: FscpOpenedPlaintext): FscpMessagePlaintext {
   return normalizeFscpMessagePlaintext(opened);
 }
 
-/** Generates a recovery phrase in the wasm facade (no TS wordlist RNG). */
-export async function generateRecoveryPhrase(): Promise<string> {
-  return (await getFscpFacade()).recoveryPhraseGenerate();
-}

@@ -901,8 +901,6 @@ pub struct ProfileOwnContent {
     pub public_href: String,
     /// Link to the people directory.
     pub people_label: String,
-    /// Link to account settings.
-    pub settings_label: String,
     /// Back-to-feed label.
     pub back_label: String,
 }
@@ -1862,7 +1860,6 @@ pub fn resolve(data: &PageData) -> Result<PageContent, ContentError> {
                     public_label: t(locale, "profile.own_public")?,
                     public_href: format!("/profile/{}", viewer.username),
                     people_label: t(locale, "nav.people")?,
-                    settings_label: t(locale, "profile.own_settings")?,
                     back_label: t(locale, "profile.back")?,
                 }),
             })

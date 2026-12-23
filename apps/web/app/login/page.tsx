@@ -160,7 +160,7 @@ async function provisionFscpBackupAfterAuth(
   // On an `fcs2` server the v1 key-backup route is served by the v2 handler: the legacy login
   // sync would only publish a dead v1 key or fail the backup upload. The v2 provisioning runtime
   // owns the first v2 epoch and device enrollment on web; exchange the proven password for a
-  // short-lived in-memory step-up token first so pending-device auto-approve consent can register.
+  // short-lived in-memory step-up token for the legacy-active first-epoch bootstrap.
   const { isFcs2Server } = await import("@/lib/fscp/fcs2_server_probe");
   if (await isFcs2Server(userUuid).catch(() => false)) {
     if (accountPassword.trim().length > 0) {
@@ -173,7 +173,7 @@ async function provisionFscpBackupAfterAuth(
       );
       await migrateLegacyV2BackupPassphrase(userUuid, accountPassword).catch(() => undefined);
     }
-    const { acquireV2StepUp } = await import("@/lib/fscp/v2_auto_approve_consent");
+    const { acquireV2StepUp } = await import("@/lib/fscp/v2_step_up");
     try {
       if (accountPassword.trim().length > 0) {
         await acquireV2StepUp(userUuid, accountPassword, twoFactorCode);

@@ -54,17 +54,15 @@ const FSCP_IMPLEMENTATION_DIRECTORY = "apps/web/lib/fscp";
  * The FSCP entries non-chat UI may import.
  *
  * The facade exposes the pure helpers, types and media opener; the v2 bootstrap gate, its
- * account-recovery flow, device identity, provisioning, auto-approve, step-up, sealed backup
- * passphrase, history backup session/key store, in-memory password handoff, request device
- * proof provider and facade modules are the UI-facing v2 orchestration layered over the wasm
- * facade. The TypeScript FSCP crypto entries stay forbidden everywhere.
+ * account-recovery flow, device identity, provisioning, step-up, sealed backup passphrase,
+ * history backup session/key store, in-memory password handoff, request device proof provider
+ * and facade modules are the UI-facing v2 orchestration layered over the wasm facade. The
+ * TypeScript FSCP crypto entries stay forbidden everywhere.
  */
 export const NON_CHAT_ALLOWED_SPECIFIERS = Object.freeze([
   "@/lib/fscp/facade",
   "@/lib/fscp/fcs2_server_probe",
   "@/lib/fscp/v2_account_password_store",
-  "@/lib/fscp/v2_auto_approve",
-  "@/lib/fscp/v2_auto_approve_consent",
   "@/lib/fscp/v2_auto_bootstrap",
   "@/lib/fscp/v2_backup_passphrase",
   "@/lib/fscp/v2_bootstrap_gate",
@@ -72,11 +70,11 @@ export const NON_CHAT_ALLOWED_SPECIFIERS = Object.freeze([
   "@/lib/fscp/v2_device_identity",
   "@/lib/fscp/v2_device_proof",
   "@/lib/fscp/v2_device_provisioning",
-  "@/lib/fscp/v2_device_recovery_source",
   "@/lib/fscp/v2_facade",
   "@/lib/fscp/v2_history_backup",
   "@/lib/fscp/v2_history_backup_key_store",
   "@/lib/fscp/v2_key_backup_password",
+  "@/lib/fscp/v2_step_up",
   "@/lib/fscp/v2_step_up_store",
 ]);
 

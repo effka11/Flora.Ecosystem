@@ -25,7 +25,6 @@ use crate::content::{
     NOTIFICATIONS_HREF, NOTIFICATIONS_LIST_ID, NOTIFICATIONS_STATUS_ID, NOTIFICATIONS_UNREAD_ID,
     NotificationsContent, PEOPLE_HREF, PROFILE_HREF, PageContent, Pagination, PeopleContent,
     PersonCard, PostCard, ProfileContent, ProfileOwnContent, ProfilePost, RULES_HREF, RulesContent,
-    SETTINGS_HREF,
 };
 #[cfg(feature = "leptos-ssr")]
 use crate::content::{
@@ -631,7 +630,6 @@ fn profile_own_children(route_key: &str, profile: ProfileOwnContent) -> Vec<AnyV
         public_label,
         public_href,
         people_label,
-        settings_label,
         back_label,
     } = profile;
     let mut children = vec![
@@ -676,15 +674,12 @@ fn profile_own_children(route_key: &str, profile: ProfileOwnContent) -> Vec<AnyV
     ));
     let public_id = hydration::link_node("profile-own-public", &public_href).dom_attr();
     let people_id = hydration::link_node("profile-own-people", PEOPLE_HREF).dom_attr();
-    let settings_id = hydration::link_node("profile-own-settings", SETTINGS_HREF).dom_attr();
     children.push(
         view! {
             <p class="flora-profile__links flora-trellis-web-profile-links">
                 <a href=public_href data-flora-id=public_id>{public_label}</a>
                 " "
                 <a href=PEOPLE_HREF data-flora-id=people_id>{people_label}</a>
-                " "
-                <a href=SETTINGS_HREF data-flora-id=settings_id>{settings_label}</a>
             </p>
         }
         .into_any(),
@@ -3077,7 +3072,6 @@ mod tests {
                 public_label: "Public profile".to_string(),
                 public_href: "/profile/dana".to_string(),
                 people_label: "People".to_string(),
-                settings_label: "Settings".to_string(),
                 back_label: "Back to feed".to_string(),
             },
         )
@@ -3323,7 +3317,6 @@ mod tests {
         );
         assert_eq!(html.matches("href=\"/profile/alice\"").count(), 1);
         assert!(html.contains("href=\"/profile\""));
-        assert!(html.contains("href=\"/settings\""));
         assert!(html.contains("aria-current=\"page\""));
         assert!(html.contains("form action=\"/logout\""));
         assert!(!html.contains("<script"));

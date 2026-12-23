@@ -22,6 +22,7 @@ pub enum SecurityMutationError {
     BadRequest(&'static str),
     Conflict(&'static str),
     Forbidden(&'static str),
+    NotFound(&'static str),
     Internal(String),
 }
 
@@ -72,13 +73,15 @@ impl SecurityService {
     ) -> Result<crate::http::SecurityStatusResponse, sqlx::Error> {
         Ok(match self.repo.get_security_status(user_uuid).await? {
             Some(row) => crate::http::SecurityStatusResponse {
-                two_factor_enabled: row.two_factor_enabled,
+                // Two-factor authentication is disabled until the feature is reworked;
+                // a stale stored flag must not advertise it.
+                two_factor_enabled: false,
                 email_verified: row.email_verified,
                 phone_verified: row.phone_verified,
-                require_new_device_approval: row.require_new_device_approval
-                    || row.require_chat_protection_from_untrusted_devices,
-                require_chat_protection_from_untrusted_devices: row
-                    .require_chat_protection_from_untrusted_devices,
+                // History/chat protection against untrusted devices is disabled until
+                // the feature is reworked; stale stored flags must not advertise it.
+                require_new_device_approval: false,
+                require_chat_protection_from_untrusted_devices: false,
             },
             None => crate::http::SecurityStatusResponse {
                 two_factor_enabled: false,

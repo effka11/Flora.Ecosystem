@@ -57,6 +57,8 @@ pub struct NotificationsModule {
     pub push_preview_targets: Arc<dyn PushPreviewTargetProvider>,
     /// Реализация `DispatchAsync` — inbox row + SSE `event: notification`.
     pub user_notification_dispatcher: Arc<dyn UserNotificationDispatcher>,
+    /// Login alerts for Auth (device sign-in notifications).
+    pub login_alert_notifier: Arc<dyn flora_auth_contracts::LoginAlertNotifier>,
     pub presence_publisher: Arc<dyn PresenceRealtimePublisher>,
     pub hub: Arc<UserRealtimeHub>,
     /// §14 preview validator/store. The host attaches the Messaging read ports
@@ -125,6 +127,9 @@ pub fn compose(
     let user_notification_dispatcher: Arc<dyn UserNotificationDispatcher> = Arc::new(
         InboxNotificationDispatcher::new(inbox_repo, realtime, search_index),
     );
+    let login_alert_notifier: Arc<dyn flora_auth_contracts::LoginAlertNotifier> = Arc::new(
+        crate::application::InboxLoginAlertNotifier::new(Arc::clone(&user_notification_dispatcher)),
+    );
 
     let configured_admin_token = cfg
         .get_non_empty("Flora:AdminBroadcastToken")
@@ -170,6 +175,7 @@ pub fn compose(
         message_read_notifier,
         push_preview_targets,
         user_notification_dispatcher,
+        login_alert_notifier,
         presence_publisher,
         hub,
         #[cfg(feature = "fcs2")]

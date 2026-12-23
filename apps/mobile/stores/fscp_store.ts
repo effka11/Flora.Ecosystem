@@ -6,7 +6,6 @@ import {
   decryptKeyBackup,
   decryptMessagePreview,
   decryptGroupMessagePreview,
-  decryptRecoveryBackup,
   extractTextFromPlaintext,
   finalizeRestoredMaterial,
   isFscpGroupWirePayload,
@@ -20,9 +19,8 @@ import {
   type FscpBootstrapStatus,
   type FscpMessagePlaintext,
   type FscpPendingOperation,
-  type RecoveryBackupPayloadOut,
 } from "@flora/client-core/fscp";
-import { apiGetKeyBackup, apiGetRecoveryBackup } from "@flora/client-core/api";
+import { apiGetKeyBackup } from "@flora/client-core/api";
 import { clearFscpMaterialForUser } from "@flora/client-core/fscp";
 import { getTelemetry } from "@flora/client-core/telemetry";
 import { mobileFscpKeyStorage } from "@/lib/fscp/storage";
@@ -71,7 +69,7 @@ type FscpState = {
   passwordSyncedForOwner: string | null;
   publishLocalKeyConfirmed: () => Promise<void>;
   retryPendingOperation: () => Promise<void>;
-  unlock: (input: { password?: string; phrase?: string }) => Promise<void>;
+  unlock: (input: { password?: string }) => Promise<void>;
   deleteLocalMaterial: () => Promise<void>;
   decryptWire: (wire: string, viewerUserUuid: string) => Promise<string>;
   decryptWirePlaintext: (wire: string, viewerUserUuid: string) => Promise<FscpMessagePlaintext>;
@@ -256,17 +254,8 @@ export const useFscpStore = create<FscpState>((set, get) => ({
         signingPrivateKey: keys.signingPrivateKey,
         deviceUuidFromServer: null,
       };
-    } else if (input.phrase) {
-      const raw = (await apiGetRecoveryBackup()) as RecoveryBackupPayloadOut;
-      const plaintext = await decryptRecoveryBackup(raw, input.phrase);
-      const keys = await restoreLocalMaterialFromBackupPlaintext(plaintext);
-      restored = {
-        agreementPrivateKey: keys.agreementPrivateKey,
-        signingPrivateKey: keys.signingPrivateKey,
-        deviceUuidFromServer: null,
-      };
     } else {
-      throw new Error("Укажите пароль или recovery phrase");
+      throw new Error("Укажите пароль");
     }
 
     const result = await finalizeRestoredMaterial({

@@ -1,4 +1,6 @@
 pub mod account;
+pub mod device_access;
+pub mod device_security;
 pub mod login;
 pub mod password_reset;
 pub mod refresh;

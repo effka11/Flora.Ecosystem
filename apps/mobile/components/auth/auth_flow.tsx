@@ -9,6 +9,7 @@ import {
   saveLoginResponse,
 } from "@flora/client-core/auth";
 import { getOrCreateStoredV2DeviceUuid } from "@/lib/fscp/v2_device_identity";
+import { getMobileLoginDevice } from "@/lib/device_identity";
 import { isTwoFactorChallenge } from "@flora/client-core/contracts";
 import { isApiRequestError } from "@flora/client-core/api";
 import { router } from "expo-router";
@@ -27,13 +28,11 @@ import { AuthScreenLayout } from "./auth_screen_layout";
 import { AuthSubmitButton } from "./auth_submit_button";
 import { authStyles } from "./styles";
 import { setV2AccountPassword } from "@/lib/fscp/v2_account_password_store";
-import { requestV2StepUpToken } from "@/lib/fscp/v2_auto_approve_consent";
 import { provisionV2DeviceForOwner } from "@/lib/fscp/v2_device_provisioning";
 import { useSPx } from "@/lib/flora_grid_provider";
 import { mobileSessionStore } from "@/lib/session";
 import { useSessionStore } from "@/stores/session_store";
 import { useFscpStore } from "@/stores/fscp_store";
-import { recordStepUp } from "@/stores/v2_step_up_store";
 
 export type AuthFlowMode =
   | "login"
@@ -167,7 +166,6 @@ export function AuthFlow({ initialMode = "login" }: AuthFlowProps) {
     requiresProfileCompletion: boolean,
     loginPassword?: string,
     isRegistration = false,
-    loginTwoFactorCode?: string,
   ) => {
     if (requiresProfileCompletion) {
       await mobileSessionStore.setPendingProfileSetup(true);
@@ -182,19 +180,6 @@ export function AuthFlow({ initialMode = "login" }: AuthFlowProps) {
     if (ownerUserUuid && loginPassword) {
       setV2AccountPassword(ownerUserUuid, loginPassword);
     }
-
-    // Fresh-auth proof for v2 auto-approve consent (D29). The login response is already saved and
-    // the session activated, so authFetch carries the new session. Best-effort and never logged.
-    const stepUpPromise: Promise<void> =
-      ownerUserUuid && loginPassword && !isRegistration
-        ? requestV2StepUpToken(loginPassword, loginTwoFactorCode)
-            .then((stepUp) => {
-              if (stepUp.ok) {
-                recordStepUp(ownerUserUuid, stepUp.stepUpToken, stepUp.expiresInSeconds);
-              }
-            })
-            .catch(() => undefined)
-        : Promise.resolve();
 
     if (me?.userUuid) {
       if (loginPassword && isRegistration) {
@@ -217,9 +202,6 @@ export function AuthFlow({ initialMode = "login" }: AuthFlowProps) {
         await useFscpStore.getState().bootstrap(me.userUuid);
       }
     }
-
-    // Ensure the token is stored before provisioning can report `pending` and register consent.
-    await stepUpPromise;
 
     if (me?.userUuid) {
       void provisionV2DeviceForOwner(me.userUuid).catch(() => {});
@@ -266,7 +248,12 @@ export function AuthFlow({ initialMode = "login" }: AuthFlowProps) {
     try {
       if (mode === "login") {
         const submittedTwoFactorCode = awaitingTwoFactor ? twoFactorCode.trim() : undefined;
-        const result = await apiLogin(email.trim(), password, submittedTwoFactorCode);
+        const result = await apiLogin(
+          email.trim(),
+          password,
+          submittedTwoFactorCode,
+          getMobileLoginDevice(),
+        );
         if (isTwoFactorChallenge(result)) {
           setAwaitingTwoFactor(true);
           setError(result.error ?? "Введите код двухфакторной аутентификации (2FA).");
@@ -276,12 +263,7 @@ export function AuthFlow({ initialMode = "login" }: AuthFlowProps) {
         setTwoFactorCode("");
         beginLogin();
         await saveLoginResponse(mobileSessionStore, result);
-        await finishAuth(
-          Boolean(result.requiresProfileCompletion),
-          password,
-          false,
-          submittedTwoFactorCode,
-        );
+        await finishAuth(Boolean(result.requiresProfileCompletion), password, false);
         return;
       }
 
@@ -332,6 +314,7 @@ export function AuthFlow({ initialMode = "login" }: AuthFlowProps) {
         const res = await apiVerifyRegistration({
           verificationToken,
           code: verificationCode.trim(),
+          ...getMobileLoginDevice(),
         });
         beginLogin();
         await saveLoginResponse(mobileSessionStore, res);

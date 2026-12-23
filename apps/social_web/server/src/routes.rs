@@ -57,9 +57,6 @@ pub struct RouteFlags {
     pub people: bool,
     /// Mount the signed-in `/profile` page on this shell.
     pub profile: bool,
-    /// Mount the signed-in `/settings` pages on this shell.
-    /// Mount `/settings` pages on this shell.
-    pub settings: bool,
     /// Mount the `/feed/compose` composer and its `/compose` alias on this
     /// shell.
     pub compose: bool,
@@ -101,7 +98,6 @@ impl RouteFlags {
             download: !disabled("SHELL_ROUTE_DOWNLOAD"),
             people: !disabled("SHELL_ROUTE_PEOPLE"),
             profile: !disabled("SHELL_ROUTE_PROFILE"),
-            settings: !disabled("SHELL_ROUTE_SETTINGS"),
             compose: !disabled("SHELL_ROUTE_COMPOSE"),
             communities_own: !disabled("SHELL_ROUTE_COMMUNITIES_OWN"),
             communities: !disabled("SHELL_ROUTE_COMMUNITIES"),
@@ -129,7 +125,6 @@ impl RouteFlags {
             download: true,
             people: true,
             profile: true,
-            settings: true,
             compose: true,
             communities_own: true,
             communities: true,
@@ -185,12 +180,6 @@ pub fn app_with(flags: RouteFlags) -> Router<ShellState> {
     }
     if flags.profile {
         router = router.route("/profile", get(profile_own));
-    }
-    if flags.settings {
-        router = router.route(
-            "/settings",
-            get(crate::settings::show).post(crate::settings::submit),
-        );
     }
     if flags.compose {
         router = router
@@ -824,7 +813,6 @@ mod tests {
         assert!(all.download);
         assert!(all.people);
         assert!(all.profile);
-        assert!(all.settings);
         assert!(all.compose);
         assert!(all.communities_own);
         assert!(all.communities);
@@ -1032,28 +1020,6 @@ mod tests {
         assert_eq!(people.status(), StatusCode::OK);
     }
 
-    #[tokio::test]
-    async fn the_settings_rollback_flag_unmounts_only_that_route() {
-        let app = app_with(RouteFlags {
-            settings: false,
-            ..RouteFlags::all()
-        })
-        .with_state(state_with_session());
-        let settings = app
-            .clone()
-            .oneshot(get("/settings", Some("__Host-flora_refresh=session-1")))
-            .await
-            .expect("settings");
-        assert_eq!(settings.status(), StatusCode::NOT_FOUND);
-        let profile = app
-            .clone()
-            .oneshot(get("/profile", Some("__Host-flora_refresh=session-1")))
-            .await
-            .expect("profile");
-        assert_eq!(profile.status(), StatusCode::OK);
-        let rules = app.oneshot(get("/rules", None)).await.expect("rules");
-        assert_eq!(rules.status(), StatusCode::OK);
-    }
 
     #[tokio::test]
     async fn the_community_settings_rollback_flag_unmounts_only_that_route() {

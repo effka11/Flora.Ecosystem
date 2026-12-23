@@ -1,12 +1,10 @@
 "use client";
 
 import { useEffect, useId, useState, type FormEvent } from "react";
-import { isStepUpTwoFactorChallenge } from "@/lib/auth";
 import {
   bootstrapV2ActiveAccount,
   bootstrapV2InitialAccount,
 } from "@/lib/fscp/v2_auto_bootstrap";
-import { acquireV2StepUp } from "@/lib/fscp/v2_auto_approve_consent";
 import type { V2BootstrapGateAction } from "@/lib/fscp/v2_bootstrap_gate";
 import { peekV2AccountPassword, setV2AccountPassword } from "@/lib/fscp/v2_account_password_store";
 import { getOrCreateV2DeviceUuid } from "@/lib/fscp/v2_device_identity";
@@ -17,7 +15,6 @@ import {
   AUTO_PASSPHRASE_HINT,
   BOOTSTRAP_PASSWORD_TEXT,
   DATA_LOSS_TEXT,
-  ENROLL_STEP_UP_TEXT,
   GENERIC_FAILURE,
   NO_SECOND_DEVICE_HINT,
   PASSWORD_REQUIRED,
@@ -42,7 +39,7 @@ type Props = {
   errorMessage?: string;
   onClose: () => void;
   onCompleted: () => void;
-  /** Re-run automatic provisioning / consent registration after a user action. */
+  /** Re-run automatic provisioning after a user action. */
   onRetry?: () => void;
   /** Switch a pending device to the email account-recovery bootstrap (no second device). */
   onRecover?: () => void;
@@ -64,9 +61,8 @@ function isAutoBootstrapAction(
  *
  * The key backup is sealed with the account password; no extra passphrase is invented. The
  * dialog asks for the account password only when the tab has no in-memory handoff: to open the
- * backup on a new device, to bootstrap the first epoch, or to register the pending-device
- * auto-approve consent / step-up. Credentials live in component state only, are never logged
- * and never reach an error text built from them.
+ * backup on a new device or to bootstrap the first epoch. Credentials live in component state
+ * only, are never logged and never reach an error text built from them.
  */
 export function V2BootstrapModal({
   open,
@@ -264,39 +260,6 @@ export function V2BootstrapModal({
     onRetry?.();
   };
 
-  const onEnrollStepUpSubmit = async (event: FormEvent) => {
-    event.preventDefault();
-    if (busy) return;
-    if (password.trim().length === 0) {
-      setError(PASSWORD_REQUIRED);
-      return;
-    }
-    setBusy(true);
-    setError(null);
-    try {
-      const result = await acquireV2StepUp(
-        ownerUserUuid,
-        password,
-        codeRevealed && twoFactorCode.trim().length > 0 ? twoFactorCode.trim() : undefined,
-      );
-      if (isStepUpTwoFactorChallenge(result)) {
-        setCodeRevealed(true);
-        setError(result.error && result.error.trim().length > 0 ? result.error : TWO_FACTOR_HINT);
-        return;
-      }
-      clearSecrets();
-      onRetry?.();
-    } catch (thrown) {
-      setError(
-        thrown instanceof Error && thrown.message.trim().length > 0
-          ? thrown.message
-          : GENERIC_FAILURE,
-      );
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const form = isAutoBootstrapAction(action);
   const recoveryFallback = onRecover ? (
     <div className={styles.recoveryFallback}>
@@ -463,68 +426,6 @@ export function V2BootstrapModal({
                   {busy ? "Обновляем…" : "Обновить шифрование"}
                 </button>
               </div>
-            </form>
-          ) : action === "enroll-step-up" ? (
-            <form className={styles.body} onSubmit={onEnrollStepUpSubmit}>
-              <p className={styles.text}>{ENROLL_STEP_UP_TEXT}</p>
-              <div className={styles.field}>
-                <label className={styles.label} htmlFor={passwordId}>
-                  Пароль аккаунта
-                </label>
-                <input
-                  id={passwordId}
-                  type="password"
-                  className={styles.input}
-                  value={password}
-                  disabled={busy}
-                  autoFocus
-                  autoComplete="current-password"
-                  onChange={(event) => {
-                    setPassword(event.target.value);
-                    if (error) setError(null);
-                  }}
-                />
-              </div>
-              {codeRevealed ? (
-                <div className={styles.field}>
-                  <label className={styles.label} htmlFor={codeId}>
-                    Код из приложения
-                  </label>
-                  <input
-                    id={codeId}
-                    type="text"
-                    className={styles.input}
-                    value={twoFactorCode}
-                    disabled={busy}
-                    autoFocus
-                    inputMode="numeric"
-                    autoComplete="one-time-code"
-                    onChange={(event) => {
-                      setTwoFactorCode(event.target.value);
-                      if (error) setError(null);
-                    }}
-                  />
-                </div>
-              ) : null}
-              {error ? (
-                <p className={styles.error} role="alert">
-                  {error}
-                </p>
-              ) : null}
-              <div className={styles.actions}>
-                <button
-                  type="button"
-                  className={styles.btnGhost}
-                  onClick={onClose}
-                  disabled={busy}
-                >
-                  Позже
-                </button>
-                <button type="submit" className={styles.btnPrimary} disabled={busy}>
-                  {busy ? "Проверяем…" : "Подтвердить устройство"}
-                </button>
-              </div>
-              {recoveryFallback}
             </form>
           ) : action === "awaiting-device" ? (
             <div className={styles.body}>

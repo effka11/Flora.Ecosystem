@@ -14,7 +14,6 @@ use std::time::Duration;
 
 use flora_auth::infrastructure::jwt::{AccessTokenClaims, JwtOptions, issue_access_token};
 use flora_auth::infrastructure::tokens::hash_refresh_token;
-use flora_auth::infrastructure::totp::current_totp_code;
 use flora_shared::config::FloraConfig;
 use flora_shared::npgsql::NpgsqlConnectionString;
 use sqlx::PgPool;
@@ -90,21 +89,6 @@ fn gateway_email_confirm_url() -> String {
 fn gateway_phone_url() -> String {
     std::env::var("FLORA_AUTH_PHONE_URL")
         .unwrap_or_else(|_| "http://127.0.0.1:5290/api/auth/me/phone".into())
-}
-
-fn gateway_2fa_setup_url() -> String {
-    std::env::var("FLORA_AUTH_2FA_SETUP_URL")
-        .unwrap_or_else(|_| "http://127.0.0.1:5290/api/auth/me/2fa/setup".into())
-}
-
-fn gateway_2fa_enable_url() -> String {
-    std::env::var("FLORA_AUTH_2FA_ENABLE_URL")
-        .unwrap_or_else(|_| "http://127.0.0.1:5290/api/auth/me/2fa/enable".into())
-}
-
-fn gateway_2fa_disable_url() -> String {
-    std::env::var("FLORA_AUTH_2FA_DISABLE_URL")
-        .unwrap_or_else(|_| "http://127.0.0.1:5290/api/auth/me/2fa".into())
 }
 
 fn smoke_user_uuid() -> Uuid {
@@ -1001,7 +985,7 @@ async fn change_password_and_delete_account_roundtrip() {
 }
 
 #[tokio::test]
-async fn email_phone_2fa_security_roundtrip() {
+async fn email_phone_security_roundtrip() {
     if std::env::var("FLORA_AUTH_SESSIONS_SMOKE").ok().as_deref() != Some("1") {
         eprintln!("skip: set FLORA_AUTH_SESSIONS_SMOKE=1");
         return;
@@ -1131,47 +1115,6 @@ async fn email_phone_2fa_security_roundtrip() {
         "{email_confirm_body}"
     );
     assert_eq!(email_confirm_body["email"], new_email);
-
-    // 2FA setup → enable → disable
-    let setup = client
-        .post(gateway_2fa_setup_url())
-        .header("Authorization", &auth)
-        .json(&serde_json::json!({ "password": password }))
-        .send()
-        .await
-        .expect("2fa setup");
-    let setup_status = setup.status();
-    let setup_body: serde_json::Value = setup.json().await.expect("json");
-    assert_eq!(setup_status, reqwest::StatusCode::OK, "{setup_body}");
-    let secret = setup_body["secret"].as_str().expect("secret").to_string();
-    assert!(
-        setup_body["otpAuthUri"]
-            .as_str()
-            .is_some_and(|u| u.starts_with("otpauth://totp/FLORA:"))
-    );
-    let totp = current_totp_code(&secret).expect("totp");
-    let enable = client
-        .post(gateway_2fa_enable_url())
-        .header("Authorization", &auth)
-        .json(&serde_json::json!({ "code": totp }))
-        .send()
-        .await
-        .expect("2fa enable");
-    let enable_status = enable.status();
-    let enable_body: serde_json::Value = enable.json().await.expect("json");
-    assert_eq!(enable_status, reqwest::StatusCode::OK, "{enable_body}");
-
-    let totp2 = current_totp_code(&secret).expect("totp2");
-    let disable = client
-        .delete(gateway_2fa_disable_url())
-        .header("Authorization", &auth)
-        .json(&serde_json::json!({ "password": password, "code": totp2 }))
-        .send()
-        .await
-        .expect("2fa disable");
-    let disable_status = disable.status();
-    let disable_body: serde_json::Value = disable.json().await.expect("json");
-    assert_eq!(disable_status, reqwest::StatusCode::OK, "{disable_body}");
 
     let deleted = client
         .post(gateway_delete_account_url())

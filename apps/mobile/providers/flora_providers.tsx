@@ -30,10 +30,6 @@ import { startChatCachePersist } from "@/lib/chat_cache_persist";
 import { startDecryptWarmPersist } from "@/lib/decrypt_warm_persist";
 import { initMobileSodium } from "@/lib/fscp/sodium";
 import {
-  autoApprovePendingV2DevicesForOwner,
-  V2_AUTO_APPROVE_INTERVAL_MS,
-} from "@/lib/fscp/v2_auto_approve_source";
-import {
   provisionV2DeviceForOwner,
   retryV2DeviceProvisioning,
   seedV2ProvisioningFromLocalMaterial,
@@ -180,56 +176,6 @@ export function FloraProviders({ children }: { children: ReactNode }) {
     sync();
     const unsubscribe = useV2ProvisioningStore.subscribe(sync);
     return () => {
-      unsubscribe();
-      stop();
-    };
-  }, [ready, isAuthenticated, userUuid]);
-
-  // While this installation is an active v2 device of the signed-in owner, approve pending
-  // devices the server marked for auto-approve (fresh step-up consent) and deliver their keys
-  // through the D2D recovery envelope. Stop on logout, owner switch, unmount or when the
-  // verdict stops being active.
-  useEffect(() => {
-    if (!ready || !isAuthenticated || !userUuid) return;
-    const owner = userUuid.trim().toLowerCase();
-    if (!owner) return;
-
-    let timer: ReturnType<typeof setInterval> | null = null;
-    let inFlight = false;
-    let cancelled = false;
-    const isActive = () => {
-      const kind = useV2ProvisioningStore.getState().byOwner[owner]?.kind;
-      return kind === "active" || kind === "already-active";
-    };
-    const stop = () => {
-      if (timer !== null) {
-        clearInterval(timer);
-        timer = null;
-      }
-    };
-    const run = () => {
-      if (cancelled || inFlight || !isActive()) return;
-      inFlight = true;
-      void autoApprovePendingV2DevicesForOwner(userUuid)
-        .catch(() => undefined)
-        .finally(() => {
-          inFlight = false;
-        });
-    };
-    const sync = () => {
-      if (!isActive()) {
-        stop();
-        return;
-      }
-      if (timer !== null) return;
-      run();
-      timer = setInterval(run, V2_AUTO_APPROVE_INTERVAL_MS);
-    };
-
-    sync();
-    const unsubscribe = useV2ProvisioningStore.subscribe(sync);
-    return () => {
-      cancelled = true;
       unsubscribe();
       stop();
     };

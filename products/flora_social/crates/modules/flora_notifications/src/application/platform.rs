@@ -36,7 +36,8 @@ pub fn normalize_category(category: &str) -> String {
 pub fn normalize_type(notification_type: &str) -> String {
     let t = notification_type.trim().to_ascii_lowercase();
     match t.as_str() {
-        "like" | "reply" | "follow" | "repost" | "developer" | "app_update" | "default" => t,
+        "like" | "reply" | "follow" | "repost" | "developer" | "app_update" | "login_alert"
+        | "default" => t,
         _ => "default".into(),
     }
 }

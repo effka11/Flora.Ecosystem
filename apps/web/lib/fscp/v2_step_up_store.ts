@@ -2,9 +2,8 @@
  * In-memory step-up token store for the FCS-2 web flows (D29).
  *
  * The token is obtained once after a password login and used for at most the server TTL (300 s) by
- * the v2 bootstrap step-up and pending-device auto-approve consent. It exists only in module
- * memory, never in localStorage/sessionStorage/IndexedDB/cookies, and is cleared on logout or a
- * 403 rejection. Mirrors mobile's `v2_step_up_store`.
+ * the legacy-active first-epoch bootstrap. It exists only in module memory, never in
+ * localStorage/sessionStorage/IndexedDB/cookies, and is cleared on logout or a 403 rejection.
  */
 
 /** Keep a safety margin so a token is never sent close to its server-side expiry. */

@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::application::refresh::REFRESH_BINDING_UNAVAILABLE;
 use crate::application::refresh_binding::{RefreshBindingError, RefreshBindingStore};
-use crate::http::{LoginResponse, TwoFactorChallengeResponse, format_utc};
+use crate::http::{LoginResponse, format_utc};
 use crate::infrastructure::jwt::{
     AccessTokenClaims, JwtOptions, dpop_token_type, issue_access_token_with_cnf,
 };
@@ -16,8 +16,6 @@ use crate::infrastructure::repo::AuthRepo;
 use crate::infrastructure::tokens::{
     generate_csrf_token, generate_hmac_key, generate_jwt_id, generate_refresh_token,
 };
-use crate::infrastructure::totp::verify_totp;
-use crate::infrastructure::totp_at_rest::TotpAtRest;
 
 const MAX_LOGIN_FAILURES: u8 = 5;
 const LOCKOUT_MINUTES: i64 = 15;
@@ -29,25 +27,29 @@ const DUMMY_PASSWORD_HASH: &str =
 pub struct SessionHints {
     pub ip: String,
     pub agent_hash: String,
+    pub device_uuid: Option<Uuid>,
+    pub device_name: Option<String>,
+    pub platform: Option<String>,
 }
 
 #[derive(Debug)]
 pub enum LoginError {
     BadRequest(&'static str),
     Unauthorized(String),
-    TwoFactor(TwoFactorChallengeResponse),
     Internal(String),
     /// DPoP-привязка не может быть зафиксирована (fail closed) — 503, retryable.
     Unavailable(&'static str),
+    /// The device was blocked from another trusted device.
+    DeviceBlocked,
 }
 
 pub struct LoginService {
     repo: Arc<AuthRepo>,
     jwt: JwtOptions,
     profiles: Arc<dyn UserProfileReadQueries>,
-    totp: Arc<TotpAtRest>,
     /// Привязка refresh-семейства к `jkt` (P7-1): общий стор с refresh-сервисом.
     binding: Arc<RefreshBindingStore>,
+    device_access: Option<Arc<crate::application::device_access::DeviceAccessService>>,
 }
 
 impl LoginService {
@@ -55,16 +57,24 @@ impl LoginService {
         repo: Arc<AuthRepo>,
         jwt: JwtOptions,
         profiles: Arc<dyn UserProfileReadQueries>,
-        totp: Arc<TotpAtRest>,
         binding: Arc<RefreshBindingStore>,
     ) -> Self {
         Self {
             repo,
             jwt,
             profiles,
-            totp,
             binding,
+            device_access: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_device_access(
+        mut self,
+        device_access: Option<Arc<crate::application::device_access::DeviceAccessService>>,
+    ) -> Self {
+        self.device_access = device_access;
+        self
     }
 
     /// Зафиксировать привязку семейства при DPoP-выдаче.
@@ -99,22 +109,23 @@ impl LoginService {
         email: Option<&str>,
         phone: Option<&str>,
         password: &str,
-        two_factor_code: Option<&str>,
         hints: SessionHints,
     ) -> Result<LoginResponse, LoginError> {
-        self.login_with_dpop(email, phone, password, two_factor_code, hints, None)
+        self.login_with_dpop(email, phone, password, hints, None)
             .await
     }
 
     /// Вход. `dpop_jkt` — `Some` только когда native listener уже проверил
     /// token-endpoint proof (RFC 9449 §5): тогда access-токен получает `cnf.jkt`
     /// и ответ возвращает `token_type: "DPoP"`.
+    ///
+    /// Two-factor authentication is disabled until the feature is reworked, so
+    /// a stored `two_factor_enabled` flag never gates the login path.
     pub async fn login_with_dpop(
         &self,
         email: Option<&str>,
         phone: Option<&str>,
         password: &str,
-        two_factor_code: Option<&str>,
         hints: SessionHints,
         dpop_jkt: Option<&str>,
     ) -> Result<LoginResponse, LoginError> {
@@ -180,26 +191,23 @@ impl LoginService {
             ));
         }
 
-        if user.two_factor_enabled {
-            let code = two_factor_code.unwrap_or("").trim();
-            if code.is_empty() {
-                return Err(LoginError::TwoFactor(TwoFactorChallengeResponse {
-                    requires_two_factor: true,
-                    error: None,
-                }));
-            }
-            let secret = self.totp_secret(user.user_uuid, user.two_factor_secret.as_deref())?;
-            if !verify_totp(secret.as_deref(), code) {
-                self.register_failure(user.user_uuid, now).await?;
-                return Err(LoginError::TwoFactor(TwoFactorChallengeResponse {
-                    requires_two_factor: true,
-                    error: Some("Неверный код двухфакторной аутентификации.".into()),
-                }));
-            }
-        }
-
         let jwt_id = generate_jwt_id();
         let session_id = Uuid::now_v7();
+        let registered_device = match &self.device_access {
+            Some(access) => match access
+                .register_login_device(user.user_uuid, &hints, now)
+                .await
+            {
+                Ok(device) => device,
+                Err(crate::application::device_access::DeviceAccessError::Blocked) => {
+                    return Err(LoginError::DeviceBlocked);
+                }
+                Err(crate::application::device_access::DeviceAccessError::Internal(error)) => {
+                    return Err(LoginError::Internal(error));
+                }
+            },
+            None => None,
+        };
         // Привязка создаётся до записи сессии: неудача не оставляет сессию,
         // чей refresh можно погасить без proof.
         self.bind_family(session_id, dpop_jkt, now)?;
@@ -210,7 +218,7 @@ impl LoginService {
         let hmac_key = generate_hmac_key();
 
         self.repo
-            .insert_session(
+            .insert_session_with_device(
                 session_id,
                 user.user_uuid,
                 &hints.agent_hash,
@@ -221,6 +229,13 @@ impl LoginService {
                 &refresh_token,
                 &csrf,
                 &hmac_key,
+                registered_device.as_ref().map(|device| device.device_uuid),
+                registered_device
+                    .as_ref()
+                    .map(|device| device.device_name.as_str()),
+                registered_device
+                    .as_ref()
+                    .and_then(|device| device.platform.as_deref()),
             )
             .await
             .map_err(|e| LoginError::Internal(e.to_string()))?;
@@ -266,23 +281,6 @@ impl LoginService {
             token_type: dpop_token_type(dpop_jkt.is_some()).into(),
             requires_profile_completion: requires_profile,
         })
-    }
-
-    /// base32-секрет для проверки кода. Сломанный ключ или ciphertext — 5xx
-    /// **до** `register_failure`: недоступность расшифровки не должна
-    /// блокировать аккаунт.
-    fn totp_secret(
-        &self,
-        user_uuid: Uuid,
-        stored: Option<&str>,
-    ) -> Result<Option<String>, LoginError> {
-        let Some(stored) = stored.map(str::trim).filter(|s| !s.is_empty()) else {
-            return Ok(None);
-        };
-        self.totp
-            .open(user_uuid, stored)
-            .map(Some)
-            .map_err(|e| LoginError::Internal(e.to_string()))
     }
 
     async fn register_failure(

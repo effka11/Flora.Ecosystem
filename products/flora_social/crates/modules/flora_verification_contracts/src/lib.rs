@@ -22,6 +22,12 @@ pub const KIND_NEW_DEVICE_APPROVAL_ENABLE: i32 = 4;
 pub const KIND_CHAT_PROTECTION_DISABLE: i32 = 5;
 /// Email confirmation of switching chat protection from untrusted devices on.
 pub const KIND_CHAT_PROTECTION_ENABLE: i32 = 6;
+/// Email confirmation of trusting a previously untrusted device.
+pub const KIND_DEVICE_TRUST: i32 = 7;
+/// Email confirmation of unblocking a blocked device.
+pub const KIND_DEVICE_UNBLOCK: i32 = 8;
+/// Email confirmation of changing the password and revoking other sessions.
+pub const KIND_PASSWORD_CHANGE_SESSIONS: i32 = 9;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]

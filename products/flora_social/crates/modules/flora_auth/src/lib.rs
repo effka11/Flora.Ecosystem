@@ -71,12 +71,14 @@ pub fn step_up_token_issuer(
 
 use std::sync::Arc;
 
-use flora_auth_contracts::PasswordResetHook;
+use flora_auth_contracts::{LoginAlertNotifier, PasswordResetHook};
 use flora_users_contracts::{UserProfileProvisioner, UserProfileReadQueries};
 use flora_verification_contracts::VerificationChallengePort;
 use sqlx::PgPool;
 
 use crate::application::account::AccountService;
+use crate::application::device_access::DeviceAccessService;
+
 use crate::application::login::LoginService;
 use crate::application::password_reset::PasswordResetService;
 use crate::application::refresh::{RefreshService, ReplayConfig};
@@ -143,6 +145,7 @@ pub fn compose(
         password_reset_hook,
         step_up_issuer,
         None,
+        None,
     )
 }
 
@@ -161,6 +164,7 @@ pub fn compose_with_replay(
     password_reset_hook: Option<Arc<dyn PasswordResetHook>>,
     step_up_issuer: Option<Arc<HmacStepUpTokenVerifier>>,
     device_trust: Option<Arc<dyn flora_auth_contracts::TrustedDeviceVerifier>>,
+    login_alerts: Option<Arc<dyn LoginAlertNotifier>>,
 ) -> AuthModule {
     let repo = Arc::new(AuthRepo::new(pool));
     let totp_at_rest = Arc::new(totp_at_rest);
@@ -169,8 +173,14 @@ pub fn compose_with_replay(
         repo.clone(),
         verification.clone(),
         totp_at_rest.clone(),
-        device_trust,
+        device_trust.clone(),
     ));
+    let device_access = Arc::new(DeviceAccessService::new(
+        repo.clone(),
+        device_trust,
+        login_alerts,
+    ));
+
     let account = Arc::new(AccountService::new(repo.clone(), provisioner.clone()));
     let mut background = Vec::new();
     if replay.is_some() {
@@ -200,35 +210,34 @@ pub fn compose_with_replay(
         replay,
         binding_gate,
     ));
-    let login = Arc::new(LoginService::new(
-        repo.clone(),
-        jwt.clone(),
-        profiles.clone(),
-        totp_at_rest.clone(),
-        binding_store.clone(),
-    ));
+    let login = Arc::new(
+        LoginService::new(
+            repo.clone(),
+            jwt.clone(),
+            profiles.clone(),
+            binding_store.clone(),
+        )
+        .with_device_access(Some(device_access.clone())),
+    );
     let password_reset = Arc::new(PasswordResetService::new(
         repo.clone(),
         verification.clone(),
         password_reset_hook,
     ));
-    let register = Arc::new(RegisterService::new(
-        repo.clone(),
-        jwt,
-        verification,
-        profiles,
-        provisioner,
-        binding_store,
-    ));
+    let register = Arc::new(
+        RegisterService::new(
+            repo.clone(),
+            jwt,
+            verification,
+            profiles,
+            provisioner,
+            binding_store,
+        )
+        .with_device_access(Some(device_access)),
+    );
     // Step-up issuance shares the Auth-owned secret source with the verifier
     // Messaging consumes; when unconfigured the route fails closed (503).
-    let step_up = step_up_issuer.map(|issuer| {
-        Arc::new(StepUpService::new(
-            repo.clone(),
-            totp_at_rest.clone(),
-            issuer,
-        ))
-    });
+    let step_up = step_up_issuer.map(|issuer| Arc::new(StepUpService::new(repo.clone(), issuer)));
     let account_directory = infrastructure::account_directory::as_directory(repo);
     AuthModule {
         protected_router: http::protected_router(AuthState {

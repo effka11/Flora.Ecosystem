@@ -195,10 +195,6 @@ pub fn protected_router(
             get(assets::get_video),
         )
         .route("/api/messaging/e2e/state", get(e2e::get_e2e_state))
-        .route(
-            "/api/messaging/e2e/recovery-backups",
-            get(e2e::get_recovery_backups),
-        )
         .route("/api/messaging/e2e/lock", post(e2e::lock_e2e))
         // FSCP epoch check: shell-internal + native public; один сервис и один handler.
         .route(
@@ -323,14 +319,6 @@ pub fn protected_router(
                 .put(e2e::put_key_backup)
                 .post(e2e::put_key_backup),
         )
-        .route(
-            "/api/messaging/e2e/recovery-backup/{recovery_key_id}",
-            get(e2e::get_recovery_backup),
-        )
-        .route(
-            "/api/messaging/e2e/recovery-backup",
-            put(e2e::put_recovery_backup),
-        )
         .route("/api/messaging/e2e/epochs", post(e2e::create_epoch))
         .route(
             "/api/messaging/e2e/unlock-complete/challenge",
@@ -361,14 +349,6 @@ pub fn protected_router(
             get(e2e_v2::get_history_backup)
                 .put(e2e_v2::put_history_backup)
                 .post(e2e_v2::put_history_backup),
-        )
-        .route(
-            "/api/messaging/e2e/recovery-backup/{recovery_key_id}",
-            get(e2e_v2::get_recovery_backup),
-        )
-        .route(
-            "/api/messaging/e2e/recovery-backup",
-            put(e2e_v2::put_recovery_backup),
         )
         .route("/api/messaging/e2e/epochs", post(e2e_v2::create_epoch))
         .route(
@@ -1276,8 +1256,6 @@ mod route_tests {
             fscp_v2_devices: Arc::new(crate::application::fscp_v2::FscpV2DeviceService::new(
                 fscp_v2_store.clone(),
                 Arc::new(crate::infrastructure::E2eProofTokens::disabled()),
-                step_up,
-                Arc::new(crate::infrastructure::AutoApproveConsents::new()),
             )),
             #[cfg(feature = "fcs2")]
             fscp_v2_proof: Arc::new(crate::application::fscp_v2::FscpV2DeviceProofService::new(
@@ -1455,36 +1433,6 @@ mod route_tests {
     }
 
     #[cfg(feature = "fcs2")]
-    struct RouteStepUp {
-        user_uuid: Uuid,
-    }
-
-    #[cfg(feature = "fcs2")]
-    impl flora_auth_contracts::StepUpTokenVerifier for RouteStepUp {
-        fn verify_step_up_token<'a>(
-            &'a self,
-            _user_uuid: Uuid,
-            token: &'a str,
-        ) -> flora_auth_contracts::BoxFuture<
-            'a,
-            Result<
-                flora_auth_contracts::VerifiedStepUpToken,
-                flora_auth_contracts::StepUpTokenError,
-            >,
-        > {
-            let user_uuid = self.user_uuid;
-            let valid = token == "route-step-up-token";
-            Box::pin(async move {
-                if valid {
-                    Ok(flora_auth_contracts::VerifiedStepUpToken { user_uuid })
-                } else {
-                    Err(flora_auth_contracts::StepUpTokenError::Malformed)
-                }
-            })
-        }
-    }
-
-    #[cfg(feature = "fcs2")]
     async fn send_json_with_user(
         router: &axum::Router,
         method: Method,
@@ -1514,58 +1462,22 @@ mod route_tests {
         (status, value)
     }
 
-    /// Auto-approve consent route (fcs2): closed body validation, step-up
-    /// refusal, 204 on success and the consent surfaced in pending-devices.
+    /// Auto-approve consent route (fcs2): automatic trust approval is disabled
+    /// and the stale route answers an explicit 403 code.
     #[cfg(feature = "fcs2")]
     #[tokio::test]
-    async fn auto_approve_consent_route_validates_body_and_records_consent() {
+    async fn auto_approve_consent_route_is_disabled() {
         let user = Uuid::from_u128(0x196);
         let epoch = Uuid::from_u128(0xe1);
         let device = Uuid::from_u128(0xe2);
-        let step_up: Arc<dyn flora_auth_contracts::StepUpTokenVerifier> =
-            Arc::new(RouteStepUp { user_uuid: user });
-        let mut state = state_with(lazy_pool(), Some(step_up.clone()), None);
-        state.fscp_v2_devices = Arc::new(crate::application::fscp_v2::FscpV2DeviceService::new(
-            crate::application::fscp_v2::auto_approve_route_store(user, epoch, device),
-            Arc::new(E2eProofTokens::disabled()),
-            Some(step_up),
-            Arc::new(crate::infrastructure::AutoApproveConsents::new()),
-        ));
-        let router = protected_router(state, Arc::new(StubSanctionStatus));
+        let router = protected_router(
+            state_with(lazy_pool(), None, None),
+            Arc::new(StubSanctionStatus),
+        );
         let path =
             format!("/api/messaging/e2e/epochs/{epoch}/devices/{device}/auto-approve-consent");
 
-        for body in [
-            r#"{"stepUpToken":"route-step-up-token","extra":true}"#,
-            r#"{}"#,
-            r#"{"stepUpToken":"   "}"#,
-        ] {
-            let (status, _) = send_json_with_user(&router, Method::POST, &path, user, body).await;
-            assert_eq!(status, StatusCode::BAD_REQUEST, "body {body}");
-        }
-
-        let (status, _) = send_json_with_user(&router, Method::GET, &path, user, "").await;
-        assert_eq!(
-            status,
-            StatusCode::METHOD_NOT_ALLOWED,
-            "GET {path}: the route is registered for POST only"
-        );
-
         let (status, error) = send_json_with_user(
-            &router,
-            Method::POST,
-            &path,
-            user,
-            r#"{"stepUpToken":"wrong-token"}"#,
-        )
-        .await;
-        assert_eq!(status, StatusCode::FORBIDDEN);
-        assert_eq!(
-            error["code"], "messaging.e2e.epochs.step_up_required",
-            "{error}"
-        );
-
-        let (status, _) = send_json_with_user(
             &router,
             Method::POST,
             &path,
@@ -1573,17 +1485,18 @@ mod route_tests {
             r#"{"stepUpToken":"route-step-up-token"}"#,
         )
         .await;
-        assert_eq!(status, StatusCode::NO_CONTENT);
-
-        let pending_path = format!("/api/messaging/e2e/epochs/{epoch}/pending-devices");
-        let (status, pending) =
-            send_json_with_user(&router, Method::GET, &pending_path, user, "").await;
-        assert_eq!(status, StatusCode::OK);
+        assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(
-            pending["autoApproveDeviceUuids"],
-            serde_json::json!([device.to_string()])
+            error["code"], "messaging.e2e.devices.auto_approve_disabled",
+            "{error}"
         );
-        assert_eq!(pending["devices"][0]["deviceUuid"], device.to_string());
+
+        let (status, _) = send_json_with_user(&router, Method::GET, &path, user, "").await;
+        assert_eq!(
+            status,
+            StatusCode::METHOD_NOT_ALLOWED,
+            "GET {path}: the route is registered for POST only"
+        );
     }
 
     #[cfg(not(feature = "fcs2"))]

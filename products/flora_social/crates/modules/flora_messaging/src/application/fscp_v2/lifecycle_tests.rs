@@ -13,13 +13,12 @@ use flora_auth_contracts::{
     VerifiedAccountRecoverySession, VerifiedStepUpToken,
 };
 use flora_messaging_contracts::{
-    AeadParamsDto, ApproveDeviceV2RequestDto, AutoApproveConsentV2RequestDto,
-    CreateEpochV2RequestDto, DeviceKeyStatusV2, EpochIdentityPublicKeyV2Dto,
-    EpochSetManifestEntryV2Dto, EpochSetManifestV2Dto, EpochStatusV2, EpochUnlockSignatureV2Dto,
-    FscpV2ErrorCode, HistoryBackupAeadParamsV2Dto, HistoryBackupKdfParamsV2Dto,
-    HistoryBackupRecordV2Dto, KdfParamsDto, KeyBackupV2Dto, PostDeviceRecoveryEnvelopeRequestDto,
-    PutKeyBackupV2RequestDto, RecoveryBackupV2Dto, UnlockCompleteV2RequestDto, UserDeviceKeyV2Dto,
-    WordlistInfoDto,
+    AeadParamsDto, ApproveDeviceV2RequestDto, CreateEpochV2RequestDto, DeviceKeyStatusV2,
+    EpochIdentityPublicKeyV2Dto, EpochSetManifestEntryV2Dto, EpochSetManifestV2Dto, EpochStatusV2,
+    EpochUnlockSignatureV2Dto, FscpV2ErrorCode, HistoryBackupAeadParamsV2Dto,
+    HistoryBackupKdfParamsV2Dto, HistoryBackupRecordV2Dto, KdfParamsDto, KeyBackupV2Dto,
+    PostDeviceRecoveryEnvelopeRequestDto, PutKeyBackupV2RequestDto, RecoveryBackupV2Dto,
+    UnlockCompleteV2RequestDto, UserDeviceKeyV2Dto, WordlistInfoDto,
 };
 use flora_shared::time_fmt::format_utc_millis;
 use fscp_core::v2::backup::{EpochSetEntryV2, epoch_set_hash_v2};
@@ -32,9 +31,9 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{
-    FakeState, FakeStore, OTHER_EPOCH, RECEIVER, RECEIVER_DEVICE, RECEIVER_DEVICE_KEY_ID,
-    RECEIVER_EPOCH, SENDER, SENDER_DEVICE, SENDER_DEVICE_KEY_ID, SENDER_EPOCH, block_on, now,
-    record, seed_epoch, store,
+    FakeState, FakeStore, RECEIVER, RECEIVER_DEVICE, RECEIVER_DEVICE_KEY_ID, RECEIVER_EPOCH,
+    SENDER, SENDER_DEVICE, SENDER_DEVICE_KEY_ID, SENDER_EPOCH, block_on, now, record, seed_epoch,
+    store,
 };
 use crate::application::fscp_v2::backup::FscpV2BackupService;
 use crate::application::fscp_v2::d2d::FscpV2D2dService;
@@ -59,7 +58,7 @@ use crate::application::fscp_v2::types::{
     FscpV2UnlockWrite, FscpV2UnlockWriteOutcome, FscpV2WriteOutcome,
 };
 use crate::application::fscp_v2::unlock::FscpV2UnlockService;
-use crate::infrastructure::{AutoApproveConsents, E2eProofTokens};
+use crate::infrastructure::E2eProofTokens;
 
 // ── Signing fixtures ────────────────────────────────────────────────────────
 
@@ -373,15 +372,7 @@ fn epoch_service_with_recovery(
 }
 
 fn device_service(store: Arc<FakeStore>) -> FscpV2DeviceService {
-    device_service_with(store, None, Arc::new(AutoApproveConsents::new()))
-}
-
-fn device_service_with(
-    store: Arc<FakeStore>,
-    step_up: Option<Arc<dyn StepUpTokenVerifier>>,
-    consents: Arc<AutoApproveConsents>,
-) -> FscpV2DeviceService {
-    FscpV2DeviceService::new(store, tokens(), step_up, consents)
+    FscpV2DeviceService::new(store, tokens())
 }
 
 struct StubDeviceApprovalPolicy {
@@ -409,8 +400,7 @@ fn device_service_with_policy(
     store: Arc<FakeStore>,
     policy: Option<Arc<dyn DeviceApprovalPolicy>>,
 ) -> FscpV2DeviceService {
-    device_service_with(store, None, Arc::new(AutoApproveConsents::new()))
-        .with_device_approval_policy(policy)
+    device_service(store).with_device_approval_policy(policy)
 }
 
 struct StubTrustedDevices(bool);
@@ -431,7 +421,7 @@ fn history_record_for(user_uuid: Uuid, history_revision: u64) -> HistoryBackupRe
         version: 2,
         history_format_version: 2,
         history_revision,
-        history_backup_key_id: Uuid::from_u128(0x0102_0304_0506_4708_890a_0b0c0d0e0f10),
+        history_backup_key_id: Uuid::from_u128(0x0102_0304_0506_4708_890a_0b0c_0d0e_0f10),
         user_uuid,
         primary_key_epoch_id: SENDER_EPOCH,
         kdf: HistoryBackupKdfParamsV2Dto {
@@ -3614,13 +3604,7 @@ fn g1_approval_read_prefers_the_primary_epoch() {
     assert_eq!(approval.device_key_id, Uuid::from_u128(0x7601));
 }
 
-// ── Auto-approve consents for pending devices ──────────────────────────────
-
-fn auto_approve_request(token: &str) -> AutoApproveConsentV2RequestDto {
-    AutoApproveConsentV2RequestDto {
-        step_up_token: token.to_string(),
-    }
-}
+// ── Pending devices never advertise automatic trust approval ───────────────
 
 fn state_with_pending_devices(identity: &TestSigner, devices: &[Uuid]) -> FakeState {
     let mut state = FakeState::default();
@@ -3640,240 +3624,21 @@ fn state_with_pending_devices(identity: &TestSigner, devices: &[Uuid]) -> FakeSt
     state
 }
 
-fn step_up_verifier(valid: bool) -> Option<Arc<dyn StepUpTokenVerifier>> {
-    Some(Arc::new(StubStepUp {
-        user_uuid: SENDER,
-        valid,
-    }))
-}
-
 #[test]
-fn auto_approve_consent_requires_step_up_and_records_nothing_on_refusal() {
+fn pending_devices_never_advertise_automatic_approval() {
     let identity = TestSigner::from_seed(28);
     let device = Uuid::from_u128(0x2801);
     let store = store(state_with_pending_devices(&identity, &[device]));
-    let consents = Arc::new(AutoApproveConsents::new());
+    let service = device_service(store);
 
-    // No Auth verifier configured (fail-closed) -> 403 step_up_required.
-    let without_port = device_service_with(store.clone(), None, consents.clone());
-    let reject = block_on(without_port.register_auto_approve_consent(
-        SENDER,
-        SENDER_EPOCH,
-        device,
-        auto_approve_request("step-up-token"),
-        now(),
-    ))
-    .expect_err("missing port must fail closed");
-    assert_eq!(
-        reject.code(),
-        Some(FscpV2ErrorCode::EpochsStepUpRequired),
-        "{reject:?}"
-    );
-    assert_eq!(reject.status(), 403);
-
-    // Invalid token -> the same 403 step_up_required.
-    let invalid = device_service_with(store.clone(), step_up_verifier(false), consents.clone());
-    let reject = block_on(invalid.register_auto_approve_consent(
-        SENDER,
-        SENDER_EPOCH,
-        device,
-        auto_approve_request("step-up-token"),
-        now(),
-    ))
-    .expect_err("invalid token must be rejected");
-    assert_eq!(
-        reject.code(),
-        Some(FscpV2ErrorCode::EpochsStepUpRequired),
-        "{reject:?}"
-    );
-
-    // A blank token is a malformed request (400), not a step-up verdict (403).
-    let valid = device_service_with(store, step_up_verifier(true), consents.clone());
-    expect_status(
-        block_on(valid.register_auto_approve_consent(
-            SENDER,
-            SENDER_EPOCH,
-            device,
-            auto_approve_request("   "),
-            now(),
-        )),
-        400,
-    );
-
-    assert!(!consents.is_active(SENDER, SENDER_EPOCH, device, now()));
-    let pending =
-        block_on(valid.list_pending_devices(SENDER, SENDER_EPOCH, now())).expect("pending devices");
-    assert!(pending.auto_approve_device_uuids.is_empty());
-}
-
-#[test]
-fn auto_approve_consent_requires_a_pending_device_in_the_epoch() {
-    let identity = TestSigner::from_seed(29);
-    let approver = TestSigner::from_seed(169);
-    let pending = Uuid::from_u128(0x2901);
-    let revoked = Uuid::from_u128(0x2902);
-    let other_epoch = Uuid::from_u128(0x2903);
-    let other_epoch_device = Uuid::from_u128(0x2904);
-    let mut state = state_with_pending_devices(&identity, &[pending]);
-    seed_active_device(&mut state, SENDER_EPOCH, &approver, &identity);
-    state.records.push(record(
-        SENDER,
-        SENDER_EPOCH,
-        revoked,
-        device_key_id_v2(&SENDER, &revoked, &SENDER_EPOCH),
-        DeviceKeyStatusV2::Revoked,
-        1,
-        json!({}),
-    ));
-    state.records.push(record(
-        SENDER,
-        other_epoch,
-        other_epoch_device,
-        device_key_id_v2(&SENDER, &other_epoch_device, &other_epoch),
-        DeviceKeyStatusV2::Pending,
-        1,
-        json!({}),
-    ));
-    let store = store(state);
-    let consents = Arc::new(AutoApproveConsents::new());
-    let service = device_service_with(store, step_up_verifier(true), consents.clone());
-
-    // Unknown device -> 404.
-    expect_status(
-        block_on(service.register_auto_approve_consent(
-            SENDER,
-            SENDER_EPOCH,
-            Uuid::from_u128(0x2905),
-            auto_approve_request("step-up-token"),
-            now(),
-        )),
-        404,
-    );
-    // Pending row of another epoch is not found for the requested epoch.
-    expect_status(
-        block_on(service.register_auto_approve_consent(
-            SENDER,
-            SENDER_EPOCH,
-            other_epoch_device,
-            auto_approve_request("step-up-token"),
-            now(),
-        )),
-        404,
-    );
-    // Active device -> 400 (consent applies only to pending enrollments).
-    expect_status(
-        block_on(service.register_auto_approve_consent(
-            SENDER,
-            SENDER_EPOCH,
-            SENDER_DEVICE,
-            auto_approve_request("step-up-token"),
-            now(),
-        )),
-        400,
-    );
-    // Revoked device -> the existing bundle revision conflict (409).
-    expect_code(
-        block_on(service.register_auto_approve_consent(
-            SENDER,
-            SENDER_EPOCH,
-            revoked,
-            auto_approve_request("step-up-token"),
-            now(),
-        )),
-        FscpV2ErrorCode::DevicesBundleRevisionConflict,
-    );
-
-    for device_uuid in [pending, revoked, SENDER_DEVICE, other_epoch_device] {
-        assert!(
-            !consents.is_active(SENDER, SENDER_EPOCH, device_uuid, now()),
-            "refusals must not record a consent"
-        );
-    }
-}
-
-#[test]
-fn auto_approve_consent_marks_only_the_pending_device_and_expires_after_ttl() {
-    let identity = TestSigner::from_seed(30);
-    let device = Uuid::from_u128(0x3001);
-    let other = Uuid::from_u128(0x3000);
-    let store = store(state_with_pending_devices(&identity, &[device, other]));
-    let consents = Arc::new(AutoApproveConsents::new());
-    let service = device_service_with(store, step_up_verifier(true), consents.clone());
-
-    let start = now();
-    block_on(service.register_auto_approve_consent(
-        SENDER,
-        SENDER_EPOCH,
-        device,
-        auto_approve_request("step-up-token"),
-        start,
-    ))
-    .expect("consent");
-
-    let listed = block_on(service.list_pending_devices(SENDER, SENDER_EPOCH, start))
+    let listed = block_on(service.list_pending_devices(SENDER, SENDER_EPOCH, now()))
         .expect("pending devices");
-    assert_eq!(listed.devices.len(), 2, "devices stays the pending list");
-    assert_eq!(
-        listed.auto_approve_device_uuids,
-        vec![device],
-        "consent of one device does not cover another"
+    assert_eq!(listed.devices.len(), 1);
+    assert_eq!(listed.devices[0].device_uuid, device);
+    assert!(
+        listed.auto_approve_device_uuids.is_empty(),
+        "automatic trust approval is disabled"
     );
-
-    // Live one second before the 300 s boundary.
-    let before_expiry = start + time::Duration::seconds(299);
-    let listed = block_on(service.list_pending_devices(SENDER, SENDER_EPOCH, before_expiry))
-        .expect("pending devices");
-    assert_eq!(listed.auto_approve_device_uuids, vec![device]);
-
-    // Expired at the exact TTL boundary.
-    let expired_at = start + time::Duration::seconds(300);
-    let listed = block_on(service.list_pending_devices(SENDER, SENDER_EPOCH, expired_at))
-        .expect("pending devices");
-    assert!(listed.auto_approve_device_uuids.is_empty());
-    assert_eq!(listed.devices.len(), 2);
-
-    // Consenting a second device sorts the list by deviceUuid (other < device).
-    block_on(service.register_auto_approve_consent(
-        SENDER,
-        SENDER_EPOCH,
-        other,
-        auto_approve_request("step-up-token"),
-        start + time::Duration::seconds(200),
-    ))
-    .expect("second consent");
-    let listed = block_on(service.list_pending_devices(
-        SENDER,
-        SENDER_EPOCH,
-        start + time::Duration::seconds(200),
-    ))
-    .expect("pending devices");
-    assert_eq!(listed.auto_approve_device_uuids, vec![other, device]);
-
-    // Repeat consent for the same device is idempotent and refreshes the TTL.
-    block_on(service.register_auto_approve_consent(
-        SENDER,
-        SENDER_EPOCH,
-        device,
-        auto_approve_request("step-up-token"),
-        start + time::Duration::seconds(200),
-    ))
-    .expect("repeat consent");
-    let within_refreshed = start + time::Duration::seconds(200 + 299);
-    let listed = block_on(service.list_pending_devices(SENDER, SENDER_EPOCH, within_refreshed))
-        .expect("pending devices");
-    assert_eq!(listed.auto_approve_device_uuids, vec![other, device]);
-    let after_refreshed = start + time::Duration::seconds(200 + 300);
-    let listed = block_on(service.list_pending_devices(SENDER, SENDER_EPOCH, after_refreshed))
-        .expect("pending devices");
-    assert!(listed.auto_approve_device_uuids.is_empty());
-
-    // The consent is scoped to this epoch.
-    assert!(!consents.is_active(
-        SENDER,
-        OTHER_EPOCH,
-        device,
-        start + time::Duration::seconds(200)
-    ));
 }
 
 #[test]

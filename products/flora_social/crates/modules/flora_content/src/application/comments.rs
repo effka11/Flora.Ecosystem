@@ -542,6 +542,7 @@ impl CommentsService {
                     text: text.clone(),
                     post_uuid: Some(post_uuid),
                     comment_uuid: Some(comment_uuid),
+                    payload: None,
                 })
                 .await?;
         }

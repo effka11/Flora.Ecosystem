@@ -361,7 +361,6 @@ async fn device_bundle_requires_the_approval_row_before_going_active() {
             account_identity: None,
             active: false,
             allow_unapproved_activation: false,
-            trust_on_activation: true,
             reap: Vec::new(),
             now,
         })
@@ -386,7 +385,6 @@ async fn device_bundle_requires_the_approval_row_before_going_active() {
             account_identity: Some(activation_identity()),
             active: true,
             allow_unapproved_activation: false,
-            trust_on_activation: true,
             reap: Vec::new(),
             now,
         })
@@ -485,7 +483,6 @@ async fn device_bundle_requires_the_approval_row_before_going_active() {
             account_identity: Some(activation_identity()),
             active: true,
             allow_unapproved_activation: false,
-            trust_on_activation: true,
             reap: Vec::new(),
             now,
         })
@@ -525,7 +522,6 @@ async fn device_bundle_requires_the_approval_row_before_going_active() {
             account_identity: Some(activation_identity()),
             active: true,
             allow_unapproved_activation: false,
-            trust_on_activation: true,
             reap: Vec::new(),
             now,
         })
@@ -864,7 +860,6 @@ async fn normal_rotation_locks_the_previous_primary_and_starts_the_new_epoch_at_
             account_identity: None,
             active: false,
             allow_unapproved_activation: false,
-            trust_on_activation: true,
             reap: Vec::new(),
             now,
         })
@@ -1061,7 +1056,6 @@ async fn normal_rotation_cas_miss_rolls_back_the_lock_and_the_revocation() {
             account_identity: None,
             active: false,
             allow_unapproved_activation: false,
-            trust_on_activation: true,
             reap: Vec::new(),
             now,
         })
@@ -1185,10 +1179,30 @@ async fn password_reset_revokes_devices_and_trusts_only_the_reset_device_until_r
     cleanup(&pool, user).await;
     let verifier = FscpV2TrustedDeviceVerifier::new(pool.clone());
     assert!(
+        !verifier
+            .is_trusted_device(user, GENESIS_DEVICE)
+            .await
+            .expect("an unknown device is untrusted without a trust row")
+    );
+    verifier
+        .grant_trust(user, GENESIS_DEVICE)
+        .await
+        .expect("grant trust");
+    assert!(
         verifier
             .is_trusted_device(user, GENESIS_DEVICE)
             .await
-            .expect("no primary epoch trusts the authenticated session")
+            .expect("an explicitly trusted device is trusted")
+    );
+    verifier
+        .revoke_trust(user, GENESIS_DEVICE)
+        .await
+        .expect("revoke trust");
+    assert!(
+        !verifier
+            .is_trusted_device(user, GENESIS_DEVICE)
+            .await
+            .expect("revoked trust is removed")
     );
     set_state(&pool, user, "Active", false).await;
     let store = FscpV2PgStore::new(pool.clone());
@@ -1214,7 +1228,6 @@ async fn password_reset_revokes_devices_and_trusts_only_the_reset_device_until_r
             account_identity: None,
             active: false,
             allow_unapproved_activation: false,
-            trust_on_activation: true,
             reap: Vec::new(),
             now,
         })
@@ -1306,7 +1319,7 @@ async fn password_reset_revokes_devices_and_trusts_only_the_reset_device_until_r
         EPOCH_ROTATED,
         FscpV2StateTransition {
             from: Some("Locked".into()),
-            to: "ActiveNewEpoch".into(),
+            to: "ActiveNewEpoch",
         },
     );
     rotation.genesis_device.device_uuid = NEW_DEVICE;

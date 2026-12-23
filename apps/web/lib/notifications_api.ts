@@ -13,6 +13,14 @@ function apiUrl(path: string): string {
   return path.startsWith("/") ? path : `/${path}`;
 }
 
+export type NotificationPayload = {
+  kind?: string;
+  deviceUuid?: string;
+  deviceName?: string;
+  platform?: string | null;
+  sessionId?: string;
+};
+
 export type NotificationDto = {
   notificationUuid: string;
   type: string;
@@ -22,9 +30,29 @@ export type NotificationDto = {
   isRead: boolean;
   postUuid?: string | null;
   commentUuid?: string | null;
+  payload?: NotificationPayload | null;
 };
 
 const devNotifications: NotificationDto[] = [];
+
+function parsePayload(raw: unknown): NotificationPayload | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const o = raw as Record<string, unknown>;
+  const platformRaw = o.platform ?? o.Platform;
+  return {
+    ...(readStr(o, ["kind", "Kind"]) ? { kind: readStr(o, ["kind", "Kind"]) } : {}),
+    ...(readStr(o, ["deviceUuid", "DeviceUuid"])
+      ? { deviceUuid: readStr(o, ["deviceUuid", "DeviceUuid"]) }
+      : {}),
+    ...(readStr(o, ["deviceName", "DeviceName"])
+      ? { deviceName: readStr(o, ["deviceName", "DeviceName"]) }
+      : {}),
+    ...(typeof platformRaw === "string" ? { platform: platformRaw } : {}),
+    ...(readStr(o, ["sessionId", "SessionId"])
+      ? { sessionId: readStr(o, ["sessionId", "SessionId"]) }
+      : {}),
+  };
+}
 
 function parseNotification(raw: unknown): NotificationDto | null {
   if (!raw || typeof raw !== "object") return null;
@@ -32,6 +60,7 @@ function parseNotification(raw: unknown): NotificationDto | null {
   const notificationUuid = readStr(o, ["notificationUuid", "NotificationUuid"]);
   if (!notificationUuid) return null;
   const categoryRaw = readStr(o, ["category", "Category"]).toLowerCase();
+  const payload = parsePayload(o.payload ?? o.Payload);
   return {
     notificationUuid,
     type: readStr(o, ["type", "Type"]) || "default",
@@ -41,6 +70,7 @@ function parseNotification(raw: unknown): NotificationDto | null {
     isRead: Boolean(o.isRead ?? o.IsRead),
     postUuid: readStr(o, ["postUuid", "PostUuid"]) || null,
     commentUuid: readStr(o, ["commentUuid", "CommentUuid"]) || null,
+    ...(payload ? { payload } : {}),
   };
 }
 

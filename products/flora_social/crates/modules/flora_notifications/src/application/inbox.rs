@@ -301,6 +301,7 @@ impl InboxService {
                     &body,
                     None,
                     None,
+                    None,
                     target_platform.as_deref(),
                     created_at,
                 )
@@ -331,6 +332,7 @@ impl InboxService {
                 comment_uuid: None,
                 created_at: *created_at,
                 update: update.clone(),
+                payload: None,
             };
             self.realtime
                 .publish_notification(*recipient, &signal, skip_push)
@@ -383,6 +385,7 @@ fn row_to_json(row: NotificationRow) -> Result<Value, String> {
         "isRead": row.is_read,
         "postUuid": row.post_uuid,
         "commentUuid": row.comment_uuid,
+        "payload": row.payload_json,
     }))
 }
 

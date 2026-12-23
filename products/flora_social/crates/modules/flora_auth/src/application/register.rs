@@ -48,6 +48,7 @@ pub struct RegisterService {
     provisioner: Arc<dyn UserProfileProvisioner>,
     /// Привязка refresh-семейства к `jkt` (P7-1): общий стор с refresh-сервисом.
     binding: Arc<RefreshBindingStore>,
+    device_access: Option<Arc<crate::application::device_access::DeviceAccessService>>,
 }
 
 impl RegisterService {
@@ -66,7 +67,17 @@ impl RegisterService {
             profiles,
             provisioner,
             binding,
+            device_access: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_device_access(
+        mut self,
+        device_access: Option<Arc<crate::application::device_access::DeviceAccessService>>,
+    ) -> Self {
+        self.device_access = device_access;
+        self
     }
 
     /// Зафиксировать привязку семейства при DPoP-выдаче (см. `LoginService::bind_family`).
@@ -275,6 +286,20 @@ impl RegisterService {
 
         let jwt_id = generate_jwt_id();
         let session_id = new_uuid();
+        let registered_device = match &self.device_access {
+            Some(access) => match access.register_login_device(user_uuid, &hints, now).await {
+                Ok(device) => device,
+                Err(crate::application::device_access::DeviceAccessError::Blocked) => {
+                    return Err(RegisterVerifyError::BadRequest(
+                        "Это устройство заблокировано.",
+                    ));
+                }
+                Err(crate::application::device_access::DeviceAccessError::Internal(error)) => {
+                    return Err(RegisterVerifyError::Internal(error));
+                }
+            },
+            None => None,
+        };
         // Привязка создаётся до записи сессии: неудача не оставляет сессию,
         // чей refresh можно погасить без proof.
         self.bind_family(session_id, dpop_jkt, now)?;
@@ -283,7 +308,7 @@ impl RegisterService {
         let refresh_expires = now + Duration::days(self.jwt.refresh_token_days);
 
         self.repo
-            .insert_session(
+            .insert_session_with_device(
                 session_id,
                 user_uuid,
                 &hints.agent_hash,
@@ -294,9 +319,19 @@ impl RegisterService {
                 &refresh_token,
                 &generate_csrf_token(),
                 &generate_hmac_key(),
+                registered_device.as_ref().map(|device| device.device_uuid),
+                registered_device
+                    .as_ref()
+                    .map(|device| device.device_name.as_str()),
+                registered_device
+                    .as_ref()
+                    .and_then(|device| device.platform.as_deref()),
             )
             .await
             .map_err(|e| RegisterVerifyError::Internal(e.to_string()))?;
+
+        // A brand-new account has no other devices yet: the bootstrap device is
+        // already trusted, so no login alert is emitted for registration.
 
         self.repo
             .delete_pending(verification_token)

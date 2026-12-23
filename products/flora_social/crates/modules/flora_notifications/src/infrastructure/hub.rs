@@ -242,6 +242,7 @@ mod tests {
             comment_uuid: None,
             created_at: OffsetDateTime::now_utc(),
             update: None,
+            payload: None,
         };
         hub.publish_notification(user, &signal);
         let frame = tokio::time::timeout(std::time::Duration::from_secs(1), stream.next())

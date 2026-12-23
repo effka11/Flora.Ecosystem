@@ -9,13 +9,14 @@ use axum::Router;
 use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, patch, post};
+use axum::routing::{get, patch, post};
 use flora_auth_contracts::VerifiedDpopJkt;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::application::account::{AccountService, ChangePasswordError, DeleteAccountError};
+use crate::application::device_access::normalize_platform;
 use crate::application::login::{
     LoginError, LoginService, SessionHints, agent_hash_from_user_agent, clamp_ip,
     resolve_identifier,
@@ -77,37 +78,13 @@ pub struct PublicAuthState {
 pub fn protected_router(state: AuthState) -> Router {
     let sensitive = account_sensitive_limiter();
     Router::new()
-        .route("/api/auth/me/sessions", get(list_my_sessions))
-        .route(
-            "/api/auth/me/sessions/others",
-            delete(revoke_other_sessions),
-        )
         .route("/api/auth/logout", post(logout))
         .route("/api/auth/me/security", get(get_my_security))
         .route("/api/auth/me/password", patch(change_password))
         .route("/api/auth/delete-account", post(delete_account))
         .route("/api/auth/me/email/change", post(begin_email_change))
         .route("/api/auth/me/email/confirm", post(confirm_email_change))
-        .route(
-            "/api/auth/me/new-device-approval/begin",
-            post(begin_new_device_approval_change),
-        )
-        .route(
-            "/api/auth/me/new-device-approval/confirm",
-            post(confirm_new_device_approval_change),
-        )
-        .route(
-            "/api/auth/me/chat-protection/begin",
-            post(begin_chat_protection_change),
-        )
-        .route(
-            "/api/auth/me/chat-protection/confirm",
-            post(confirm_chat_protection_change),
-        )
         .route("/api/auth/me/phone", patch(change_phone))
-        .route("/api/auth/me/2fa/setup", post(begin_two_factor_setup))
-        .route("/api/auth/me/2fa/enable", post(enable_two_factor))
-        .route("/api/auth/me/2fa", delete(disable_two_factor))
         .route("/api/auth/step-up", post(issue_step_up_token))
         .with_state(state)
         .layer(axum::middleware::from_fn_with_state(
@@ -139,48 +116,6 @@ pub fn public_router(state: PublicAuthState) -> Router {
             limiters,
             anonymous_auth_rate_limit,
         ))
-}
-
-async fn list_my_sessions(
-    State(state): State<AuthState>,
-    Extension(user): Extension<AuthUser>,
-) -> Response {
-    match state
-        .sessions
-        .list_active(user.user_uuid, user.session_id)
-        .await
-    {
-        Ok(items) => Json(items).into_response(),
-        Err(e) => {
-            tracing::error!(error = %e, "list sessions failed");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": "Внутренняя ошибка сервера." })),
-            )
-                .into_response()
-        }
-    }
-}
-
-async fn revoke_other_sessions(
-    State(state): State<AuthState>,
-    Extension(user): Extension<AuthUser>,
-) -> Response {
-    match state
-        .sessions
-        .revoke_others(user.user_uuid, user.session_id)
-        .await
-    {
-        Ok(revoked) => Json(RevokeOthersResponse { revoked }).into_response(),
-        Err(e) => {
-            tracing::error!(error = %e, "revoke other sessions failed");
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(serde_json::json!({ "error": "Внутренняя ошибка сервера." })),
-            )
-                .into_response()
-        }
-    }
 }
 
 async fn logout(State(state): State<AuthState>, Extension(user): Extension<AuthUser>) -> Response {
@@ -343,6 +278,11 @@ fn security_mutation_response(err: SecurityMutationError) -> Response {
             Json(serde_json::json!({ "error": msg })),
         )
             .into_response(),
+        SecurityMutationError::NotFound(msg) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": msg })),
+        )
+            .into_response(),
         SecurityMutationError::Internal(e) => {
             tracing::error!(error = %e, "account security mutation failed");
             (
@@ -396,162 +336,6 @@ async fn confirm_email_change(
     }
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct NewDeviceApprovalChangeRequest {
-    #[serde(alias = "Enabled")]
-    pub enabled: Option<bool>,
-    #[serde(alias = "DeviceUuid")]
-    pub device_uuid: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ConfirmNewDeviceApprovalRequest {
-    #[serde(alias = "ChangeToken")]
-    pub change_token: Option<String>,
-    #[serde(alias = "Code")]
-    pub code: Option<String>,
-    #[serde(alias = "DeviceUuid")]
-    pub device_uuid: Option<String>,
-}
-
-fn parse_device_uuid(raw: Option<&str>) -> Result<Uuid, SecurityMutationError> {
-    Uuid::parse_str(raw.unwrap_or("").trim()).map_err(|_| {
-        SecurityMutationError::BadRequest("Укажите корректный идентификатор устройства.")
-    })
-}
-
-async fn begin_new_device_approval_change(
-    State(state): State<AuthState>,
-    Extension(user): Extension<AuthUser>,
-    Json(body): Json<NewDeviceApprovalChangeRequest>,
-) -> Response {
-    let Some(enabled) = body.enabled else {
-        return security_mutation_response(SecurityMutationError::BadRequest(
-            "Укажите новое значение настройки.",
-        ));
-    };
-    let device_uuid = match parse_device_uuid(body.device_uuid.as_deref()) {
-        Ok(uuid) => uuid,
-        Err(error) => return security_mutation_response(error),
-    };
-    match state
-        .security
-        .begin_new_device_approval_change(user.user_uuid, device_uuid, enabled)
-        .await
-    {
-        Ok(resp) => Json(resp).into_response(),
-        Err(e) => security_mutation_response(e),
-    }
-}
-
-async fn confirm_new_device_approval_change(
-    State(state): State<AuthState>,
-    Extension(user): Extension<AuthUser>,
-    Json(body): Json<ConfirmNewDeviceApprovalRequest>,
-) -> Response {
-    let device_uuid = match parse_device_uuid(body.device_uuid.as_deref()) {
-        Ok(uuid) => uuid,
-        Err(error) => return security_mutation_response(error),
-    };
-    match state
-        .security
-        .confirm_new_device_approval_change(
-            user.user_uuid,
-            device_uuid,
-            body.change_token.as_deref().unwrap_or(""),
-            body.code.as_deref().unwrap_or(""),
-        )
-        .await
-    {
-        Ok(enabled) => {
-            let chat_protection = state
-                .security
-                .status(user.user_uuid)
-                .await
-                .map(|status| status.require_chat_protection_from_untrusted_devices)
-                .unwrap_or(false);
-            Json(serde_json::json!({
-                "requireNewDeviceApproval": enabled || chat_protection,
-                "requireChatProtectionFromUntrustedDevices": chat_protection,
-                "message": if enabled {
-                    "Защита истории чатов включена."
-                } else {
-                    "Защита истории чатов отключена."
-                }
-            }))
-            .into_response()
-        }
-        Err(e) => security_mutation_response(e),
-    }
-}
-
-async fn begin_chat_protection_change(
-    State(state): State<AuthState>,
-    Extension(user): Extension<AuthUser>,
-    Json(body): Json<NewDeviceApprovalChangeRequest>,
-) -> Response {
-    let Some(enabled) = body.enabled else {
-        return security_mutation_response(SecurityMutationError::BadRequest(
-            "Укажите новое значение настройки.",
-        ));
-    };
-    let device_uuid = match parse_device_uuid(body.device_uuid.as_deref()) {
-        Ok(uuid) => uuid,
-        Err(error) => return security_mutation_response(error),
-    };
-    match state
-        .security
-        .begin_chat_protection_change(user.user_uuid, device_uuid, enabled)
-        .await
-    {
-        Ok(resp) => Json(resp).into_response(),
-        Err(e) => security_mutation_response(e),
-    }
-}
-
-async fn confirm_chat_protection_change(
-    State(state): State<AuthState>,
-    Extension(user): Extension<AuthUser>,
-    Json(body): Json<ConfirmNewDeviceApprovalRequest>,
-) -> Response {
-    let device_uuid = match parse_device_uuid(body.device_uuid.as_deref()) {
-        Ok(uuid) => uuid,
-        Err(error) => return security_mutation_response(error),
-    };
-    match state
-        .security
-        .confirm_chat_protection_change(
-            user.user_uuid,
-            device_uuid,
-            body.change_token.as_deref().unwrap_or(""),
-            body.code.as_deref().unwrap_or(""),
-        )
-        .await
-    {
-        Ok(enabled) => {
-            let history_protection = state
-                .security
-                .status(user.user_uuid)
-                .await
-                .map(|status| status.require_new_device_approval)
-                .unwrap_or(enabled);
-            Json(serde_json::json!({
-                "requireNewDeviceApproval": history_protection,
-                "requireChatProtectionFromUntrustedDevices": enabled,
-                "message": if enabled {
-                    "Защита чатов от недоверенных устройств включена."
-                } else {
-                    "Защита чатов от недоверенных устройств отключена."
-                }
-            }))
-            .into_response()
-        }
-        Err(e) => security_mutation_response(e),
-    }
-}
-
 async fn change_phone(
     State(state): State<AuthState>,
     Extension(user): Extension<AuthUser>,
@@ -574,61 +358,6 @@ async fn change_phone(
     }
 }
 
-async fn begin_two_factor_setup(
-    State(state): State<AuthState>,
-    Extension(user): Extension<AuthUser>,
-    Json(body): Json<TwoFactorPasswordRequest>,
-) -> Response {
-    match state
-        .security
-        .begin_two_factor_setup(user.user_uuid, body.password.as_deref().unwrap_or(""))
-        .await
-    {
-        Ok(resp) => Json(resp).into_response(),
-        Err(e) => security_mutation_response(e),
-    }
-}
-
-async fn enable_two_factor(
-    State(state): State<AuthState>,
-    Extension(user): Extension<AuthUser>,
-    Json(body): Json<TwoFactorCodeRequest>,
-) -> Response {
-    match state
-        .security
-        .enable_two_factor(user.user_uuid, body.code.as_deref().unwrap_or(""))
-        .await
-    {
-        Ok(()) => Json(serde_json::json!({
-            "message": "Двухфакторная аутентификация включена."
-        }))
-        .into_response(),
-        Err(e) => security_mutation_response(e),
-    }
-}
-
-async fn disable_two_factor(
-    State(state): State<AuthState>,
-    Extension(user): Extension<AuthUser>,
-    Json(body): Json<DisableTwoFactorRequest>,
-) -> Response {
-    match state
-        .security
-        .disable_two_factor(
-            user.user_uuid,
-            body.password.as_deref().unwrap_or(""),
-            body.code.as_deref().unwrap_or(""),
-        )
-        .await
-    {
-        Ok(()) => Json(serde_json::json!({
-            "message": "Двухфакторная аутентификация отключена."
-        }))
-        .into_response(),
-        Err(e) => security_mutation_response(e),
-    }
-}
-
 async fn issue_step_up_token(
     State(state): State<AuthState>,
     Extension(user): Extension<AuthUser>,
@@ -638,11 +367,7 @@ async fn issue_step_up_token(
         return step_up_error_response(StepUpError::Unavailable);
     };
     match service
-        .issue(
-            user.user_uuid,
-            body.password.as_deref().unwrap_or(""),
-            body.two_factor_code.as_deref(),
-        )
+        .issue(user.user_uuid, body.password.as_deref().unwrap_or(""))
         .await
     {
         Ok(issued) => Json(StepUpTokenResponse {
@@ -731,6 +456,12 @@ pub struct VerifyRegistrationRequest {
     pub verification_token: Option<String>,
     #[serde(alias = "Code")]
     pub code: Option<String>,
+    #[serde(alias = "DeviceUuid")]
+    pub device_uuid: Option<String>,
+    #[serde(alias = "DeviceName")]
+    pub device_name: Option<String>,
+    #[serde(alias = "Platform")]
+    pub platform: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -804,7 +535,21 @@ async fn login(
     headers: HeaderMap,
     Json(body): Json<LoginRequest>,
 ) -> Response {
-    let hints = session_hints_from_headers(&headers);
+    let hints = match session_hints_from_request(
+        &headers,
+        body.device_uuid.as_deref(),
+        body.device_name.as_deref(),
+        body.platform.as_deref(),
+    ) {
+        Ok(hints) => hints,
+        Err(message) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": message })),
+            )
+                .into_response();
+        }
+    };
     let dpop_jkt = dpop.as_ref().map(|Extension(jkt)| jkt.as_str());
     match state
         .login
@@ -812,7 +557,6 @@ async fn login(
             body.email.as_deref(),
             body.phone.as_deref(),
             body.password.as_deref().unwrap_or(""),
-            body.two_factor_code.as_deref(),
             hints,
             dpop_jkt,
         )
@@ -829,10 +573,17 @@ async fn login(
             Json(serde_json::json!({ "error": msg })),
         )
             .into_response(),
-        Err(LoginError::TwoFactor(challenge)) => Json(challenge).into_response(),
         Err(LoginError::Unavailable(msg)) => (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(serde_json::json!({ "error": msg })),
+        )
+            .into_response(),
+        Err(LoginError::DeviceBlocked) => (
+            StatusCode::FORBIDDEN,
+            Json(serde_json::json!({
+                "error": "Это устройство заблокировано. Разблокируйте его с доверенного устройства.",
+                "code": "auth.device.blocked"
+            })),
         )
             .into_response(),
         Err(LoginError::Internal(e)) => {
@@ -895,7 +646,21 @@ async fn verify_registration(
         )
             .into_response();
     };
-    let hints = session_hints_from_headers(&headers);
+    let hints = match session_hints_from_request(
+        &headers,
+        body.device_uuid.as_deref(),
+        body.device_name.as_deref(),
+        body.platform.as_deref(),
+    ) {
+        Ok(hints) => hints,
+        Err(message) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({ "error": message })),
+            )
+                .into_response();
+        }
+    };
     let dpop_jkt = dpop.as_ref().map(|Extension(jkt)| jkt.as_str());
     match state
         .register
@@ -1133,7 +898,20 @@ async fn password_reset_complete(
     }
 }
 
-fn session_hints_from_headers(headers: &HeaderMap) -> SessionHints {
+fn header_platform(headers: &HeaderMap) -> Option<String> {
+    let header = headers
+        .get("X-Flora-Client")
+        .and_then(|v| v.to_str().ok())?;
+    let platform = header.split('/').next().unwrap_or(header);
+    normalize_platform(Some(platform))
+}
+
+fn session_hints_from_request(
+    headers: &HeaderMap,
+    device_uuid: Option<&str>,
+    device_name: Option<&str>,
+    platform: Option<&str>,
+) -> Result<SessionHints, &'static str> {
     let ip = headers
         .get("x-forwarded-for")
         .and_then(|v| v.to_str().ok())
@@ -1143,10 +921,23 @@ fn session_hints_from_headers(headers: &HeaderMap) -> SessionHints {
         .get(axum::http::header::USER_AGENT)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    SessionHints {
+    let device_uuid = match device_uuid.map(str::trim).filter(|raw| !raw.is_empty()) {
+        Some(raw) => {
+            Some(Uuid::parse_str(raw).map_err(|_| "Некорректный идентификатор устройства.")?)
+        }
+        None => None,
+    };
+    let platform = normalize_platform(platform).or_else(|| header_platform(headers));
+    Ok(SessionHints {
         ip: clamp_ip(ip),
         agent_hash: agent_hash_from_user_agent(ua),
-    }
+        device_uuid,
+        device_name: device_name
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string),
+        platform,
+    })
 }
 
 #[derive(Debug, Serialize)]
@@ -1159,12 +950,22 @@ pub struct SessionListItem {
     pub city: Option<String>,
     pub country_code: Option<String>,
     pub is_current: bool,
+    pub device_uuid: Option<Uuid>,
+    pub device_name: Option<String>,
+    pub platform: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct RevokeOthersResponse {
-    pub revoked: u64,
+pub struct DeviceListItem {
+    pub device_uuid: Uuid,
+    pub device_name: String,
+    pub platform: Option<String>,
+    pub status: String,
+    pub is_current: bool,
+    pub last_seen_at: String,
+    pub last_active_at: Option<String>,
+    pub has_active_session: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -1265,6 +1066,9 @@ mod tests {
             city: None,
             country_code: Some("RU".into()),
             is_current: true,
+            device_uuid: None,
+            device_name: None,
+            platform: None,
         };
         let v = serde_json::to_value(&item).unwrap();
         assert_eq!(v["sessionId"], "01900000-0000-7000-8000-000000000001");
@@ -1278,12 +1082,6 @@ mod tests {
             ),
             "2026-07-14T12:00:00.000Z"
         );
-    }
-
-    #[test]
-    fn revoke_others_response_json_shape() {
-        let v = serde_json::to_value(RevokeOthersResponse { revoked: 3 }).unwrap();
-        assert_eq!(v, serde_json::json!({ "revoked": 3 }));
     }
 
     #[test]

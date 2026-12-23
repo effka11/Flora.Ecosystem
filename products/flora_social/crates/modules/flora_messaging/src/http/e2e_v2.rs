@@ -1,7 +1,7 @@
 //! FCS-2 v2 HTTP surface (`fscp_v2.md` §3.3–§3.7/§10; feature `fcs2`).
 //!
 //! В `fcs2`-профиле эти handler'ы заменяют v1-обработчики на тех же путях
-//! (`key-backup`, `recovery-backup`, `epochs`, `unlock-complete`, `approve`,
+//! (`key-backup`, `epochs`, `unlock-complete`, `approve`,
 //! `recover-key`) и добавляют `GET .../pre-key` (3a-2a) и `PUT .../bundle` (D42).
 //! `default`-профиль не компилирует этот файл и не меняет v1-поведение.
 //!
@@ -14,9 +14,8 @@ use axum::extract::{Extension, Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use flora_messaging_contracts::{
-    ApproveDeviceV2RequestDto, AutoApproveConsentV2RequestDto, CreateEpochV2RequestDto,
-    FscpV2ErrorCode, HistoryBackupRecordV2Dto, PostDeviceRecoveryEnvelopeRequestDto,
-    PreKeyLeaseRequestV2Dto, PutKeyBackupV2RequestDto, RecoveryBackupV2Dto,
+    ApproveDeviceV2RequestDto, CreateEpochV2RequestDto, FscpV2ErrorCode, HistoryBackupRecordV2Dto,
+    PostDeviceRecoveryEnvelopeRequestDto, PreKeyLeaseRequestV2Dto, PutKeyBackupV2RequestDto,
     UnlockCompleteV2RequestDto, UserDeviceKeyV2Dto,
 };
 use time::OffsetDateTime;
@@ -72,6 +71,7 @@ pub struct DeviceUuidQuery {
     pub device_uuid: Option<String>,
 }
 
+#[allow(clippy::result_large_err)]
 fn optional_device_uuid(raw: Option<&str>) -> Result<Option<Uuid>, Response> {
     match raw.map(str::trim).filter(|value| !value.is_empty()) {
         None => Ok(None),
@@ -95,6 +95,7 @@ fn forbidden_proof(message: &'static str) -> Response {
         .into_response()
 }
 
+#[allow(clippy::result_large_err)]
 fn verified_proof(
     proof: Option<&Extension<DeviceProofContext>>,
 ) -> Result<Option<VerifiedV2Device>, Response> {
@@ -108,6 +109,7 @@ fn verified_proof(
     }
 }
 
+#[allow(clippy::result_large_err)]
 fn require_bound_proof(
     proof: Option<&Extension<DeviceProofContext>>,
     expected_device_uuid: Uuid,
@@ -122,6 +124,7 @@ fn require_bound_proof(
     Ok(Some(verified))
 }
 
+#[allow(clippy::result_large_err)]
 fn resolve_backup_device_uuid(
     raw_query: Option<&str>,
     proof: Option<&Extension<DeviceProofContext>>,
@@ -130,12 +133,12 @@ fn resolve_backup_device_uuid(
     let Some(verified) = verified_proof(proof)? else {
         return Ok(requested);
     };
-    if let Some(requested) = requested {
-        if requested != verified.device_uuid {
-            return Err(forbidden_proof(
-                "deviceUuid does not match the verified device.",
-            ));
-        }
+    if let Some(requested) = requested
+        && requested != verified.device_uuid
+    {
+        return Err(forbidden_proof(
+            "deviceUuid does not match the verified device.",
+        ));
     }
     Ok(Some(verified.device_uuid))
 }
@@ -227,40 +230,6 @@ pub async fn put_history_backup(
     match state
         .fscp_v2_backup
         .put_history_backup_for_device(user.0, record, OffsetDateTime::now_utc(), device_uuid)
-        .await
-    {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(reject) => lifecycle_reject(reject),
-    }
-}
-
-pub async fn get_recovery_backup(
-    State(state): State<MessagingState>,
-    Extension(user): Extension<CurrentUser>,
-    Path(recovery_key_id): Path<Uuid>,
-) -> Response {
-    match state
-        .fscp_v2_backup
-        .get_recovery_backup(user.0, recovery_key_id)
-        .await
-    {
-        Ok(dto) => Json(dto).into_response(),
-        Err(reject) => lifecycle_reject(reject),
-    }
-}
-
-pub async fn put_recovery_backup(
-    State(state): State<MessagingState>,
-    Extension(user): Extension<CurrentUser>,
-    body: Result<Json<RecoveryBackupV2Dto>, JsonRejection>,
-) -> Response {
-    let body = match body {
-        Ok(Json(body)) => body,
-        Err(rejection) => return body_rejected("recovery-backup", rejection),
-    };
-    match state
-        .fscp_v2_backup
-        .put_recovery_backup(user.0, body, OffsetDateTime::now_utc())
         .await
     {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
@@ -389,40 +358,16 @@ pub async fn approve_device(
 }
 
 /// `POST .../epochs/{keyEpochId}/devices/{deviceUuid}/auto-approve-consent`
-/// (fcs2): records a short-lived consent that lets the pending device appear in
-/// `pending-devices.autoApproveDeviceUuids` after a fresh step-up.
+/// (fcs2): automatic trust approval is permanently disabled. The route stays
+/// mounted so stale clients receive an explicit refusal instead of a 404.
 pub async fn register_auto_approve_consent(
-    State(state): State<MessagingState>,
-    Extension(user): Extension<CurrentUser>,
-    Path((key_epoch_id, device_uuid)): Path<(Uuid, Uuid)>,
-    proof: Option<Extension<DeviceProofContext>>,
-    body: Result<Json<AutoApproveConsentV2RequestDto>, JsonRejection>,
+    Extension(_user): Extension<CurrentUser>,
+    Path((_key_epoch_id, _device_uuid)): Path<(Uuid, Uuid)>,
 ) -> Response {
-    let request = match body {
-        Ok(Json(request)) => request,
-        Err(rejection) => return body_rejected("auto-approve-consent", rejection),
-    };
-    if let Err(response) = require_bound_proof(
-        proof.as_ref(),
-        device_uuid,
-        "Device proof does not match the deviceUuid in the route.",
-    ) {
-        return response;
-    }
-    match state
-        .fscp_v2_devices
-        .register_auto_approve_consent(
-            user.0,
-            key_epoch_id,
-            device_uuid,
-            request,
-            OffsetDateTime::now_utc(),
-        )
-        .await
-    {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(reject) => lifecycle_reject(reject),
-    }
+    lifecycle_reject(FscpV2LifecycleReject::LegacyCode {
+        code: "messaging.e2e.devices.auto_approve_disabled",
+        status: 403,
+    })
 }
 
 /// `GET .../devices/{deviceId}/approve` (G1): the approve record for the

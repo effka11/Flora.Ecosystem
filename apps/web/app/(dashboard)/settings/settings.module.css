@@ -750,6 +750,36 @@
   font-weight: 300;
 }
 
+.securityDeviceBadge {
+  display: inline-block;
+  margin-left: calc(2 * var(--flora-grid-step-fine));
+  padding: 0 calc(var(--flora-grid-step-fine));
+  font-size: max(1px, var(--flora-sPx-12));
+  line-height: calc(2 * var(--flora-grid-step-fine) + var(--flora-sPx-8));
+  color: var(--flora-gray);
+  border: 1px solid rgba(var(--flora-white-template-rgb), 0.18);
+  border-radius: 999px;
+  vertical-align: middle;
+}
+
+.securityDeviceBadgeTrusted {
+  color: var(--flora-green-light);
+  border-color: color-mix(in srgb, var(--flora-green-light) 40%, transparent);
+}
+
+.securityDeviceBadgeBlocked {
+  color: var(--flora-signal);
+  border-color: color-mix(in srgb, var(--flora-signal) 40%, transparent);
+}
+
+.securityDeviceActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--flora-grid-step-fine);
+  justify-content: flex-end;
+  flex-shrink: 0;
+}
+
 .securityMonospaceBlock {
   margin: 0;
   padding: calc(2 * var(--flora-grid-step-fine));

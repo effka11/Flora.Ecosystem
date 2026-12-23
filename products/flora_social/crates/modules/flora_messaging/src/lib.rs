@@ -291,6 +291,8 @@ pub fn compose_with_step_up(
     let _ = step_up;
     #[cfg(not(feature = "fcs2"))]
     let _ = recovery_session;
+    #[cfg(not(feature = "fcs2"))]
+    let _ = device_approval_policy;
     #[cfg(feature = "fcs2")]
     let message_wire_digest: Arc<dyn flora_messaging_contracts::MessageWireDigestPort> = Arc::new(
         infrastructure::FscpV2MessageWireDigestPort::new(pool.clone()),
@@ -344,8 +346,6 @@ pub fn compose_with_step_up(
                     crate::application::fscp_v2::FscpV2DeviceService::new(
                         fscp_v2_store.clone(),
                         proof_tokens,
-                        step_up,
-                        Arc::new(infrastructure::AutoApproveConsents::new()),
                     )
                     .with_device_approval_policy(device_approval_policy)
                     .with_trusted_device_verifier(Some(trusted_device_verifier.clone())),

@@ -3,10 +3,11 @@
  *
  * Mirrors the mobile lifecycle without native FFI: probes the sealed facade material, ensures the
  * device material for the server primary epoch, publishes the pending §3.2 bundle when the server
- * does not know this device yet, registers the auto-approve consent with a fresh step-up token,
- * applies the stored D2D recovery envelope from an active source device and publishes the active
- * bundle. Every outside call is injected; this module owns no HTTP, storage, React or wasm imports
- * (only types and error classes), so it runs in node tests and in the browser bundle.
+ * does not know this device yet, applies the stored D2D recovery envelope from an active source
+ * device and publishes the active bundle. Trust is never granted automatically: a protected
+ * account waits in `pending` until a trusted device confirms it. Every outside call is injected;
+ * this module owns no HTTP, storage, React or wasm imports (only types and error classes), so it
+ * runs in node tests and in the browser bundle.
  *
  * Every failure maps onto the closed result union and never throws. No token or key material is
  * logged or placed into a returned message.
@@ -21,7 +22,6 @@ import {
 import type { V2DeviceApprovalReadV2, V2DeviceBundleReadV2, V2RecoveryEnvelopeReadV2 } from "../messaging_d2d_v2_api";
 import type { UserDevicesV2 } from "../messaging_e2e_v2_api";
 import type { PutV2DeviceBundleResult } from "../messaging_epochs_v2_api";
-import type { V2AutoApproveConsentResult } from "./v2_auto_approve_consent";
 
 /** One-time pre-key ids of a web pending enrollment (same pool size as mobile). */
 export const V2_WEB_ENROLL_ONE_TIME_PREKEY_COUNT = 16;
@@ -47,13 +47,10 @@ export type V2WebProvisioningStage =
   | "activate"
   | "unexpected";
 
-/** Consent registration outcome of a pending device. */
-export type V2ConsentStatus = "registered" | "needs-step-up" | "failed";
-
 /** Closed terminal verdict of one provisioning pass over the existing v2 lifecycle. */
 export type V2ProvisioningCoreResult =
   | Readonly<{ kind: "active" }>
-  | Readonly<{ kind: "pending"; keyEpochId: string; consent: V2ConsentStatus }>
+  | Readonly<{ kind: "pending"; keyEpochId: string }>
   | Readonly<{ kind: "needs-bootstrap" }>
   | Readonly<{ kind: "password-required"; purpose: "restore" }>
   | Readonly<{
@@ -81,17 +78,12 @@ export type V2ProvisioningCoreDeps = Readonly<{
   getRecoveryEnvelope: (
     params: Readonly<{ keyEpochId: string; deviceUuid: string }>,
   ) => Promise<V2RecoveryEnvelopeReadV2>;
-  postConsent?: (
-    params: Readonly<{ keyEpochId: string; deviceUuid: string; stepUpToken: string }>,
-  ) => Promise<V2AutoApproveConsentResult>;
   /** Auth-owned new-device approval setting; omitted means approval is required. */
   getRequireNewDeviceApproval?: (ownerUserUuid: string) => Promise<boolean>;
   /** In-memory account password stashed by the login/account-recovery flow. */
   getAccountPassword?: (ownerUserUuid: string) => string | null;
   /** Install the host transport before the password-based backup call. */
   setTransport?: (facade: FscpV2Facade) => void;
-  peekStepUpToken: (ownerUserUuid: string) => string | null;
-  clearStepUpToken: (ownerUserUuid: string) => void;
   newUuid?: () => string;
   nowUnixSeconds?: () => number;
 }>;
@@ -297,30 +289,6 @@ export async function provisionV2DeviceOnce(
       return uploadActiveBundle(deps, facade, owner, primary, device);
     }
 
-    let consent: V2ConsentStatus = "needs-step-up";
-    if (deps.postConsent !== undefined) {
-      const token = deps.peekStepUpToken(owner);
-      if (token !== null && token.trim().length > 0) {
-        try {
-          const registered = await deps.postConsent({
-            keyEpochId: primary,
-            deviceUuid: device,
-            stepUpToken: token,
-          });
-          if (registered.ok) {
-            consent = "registered";
-          } else if (registered.status === 403) {
-            deps.clearStepUpToken(owner);
-            consent = "needs-step-up";
-          } else {
-            consent = "failed";
-          }
-        } catch {
-          consent = "failed";
-        }
-      }
-    }
-
     let envelopeRead: V2RecoveryEnvelopeReadV2;
     try {
       envelopeRead = await deps.getRecoveryEnvelope({ keyEpochId: primary, deviceUuid: device });
@@ -328,7 +296,7 @@ export async function provisionV2DeviceOnce(
       return apiFailure("recovery", error);
     }
     if (!envelopeRead.found) {
-      return { kind: "pending", keyEpochId: primary, consent };
+      return { kind: "pending", keyEpochId: primary };
     }
 
     let sourceBundle: V2DeviceBundleReadV2;

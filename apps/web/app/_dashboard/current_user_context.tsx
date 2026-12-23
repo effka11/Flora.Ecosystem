@@ -27,10 +27,6 @@ import {
   takeProvenAccountPassword,
 } from "@/lib/fscp/facade";
 import { isFcs2Server } from "@/lib/fscp/fcs2_server_probe";
-import {
-  autoApprovePendingV2Devices,
-  V2_AUTO_APPROVE_INTERVAL_MS,
-} from "@/lib/fscp/v2_auto_approve";
 import { forgetV2HistoryBackupSession } from "@/lib/fscp/v2_history_backup";
 import {
   provisionV2DeviceForOwner,
@@ -441,8 +437,6 @@ export function CurrentUserProvider({ children }: { children: ReactNode }) {
     };
   }, [me?.userUuid, applyFscpBootstrapResult, clearFscpRetryTimer, applyFscpReadiness]);
 
-  const autoApproveOwnerUuid = me?.userUuid ?? null;
-
   // Keep `fscpV2Ready` in sync with material changes applied by the automatic provisioning runtime.
   useEffect(() => {
     if (!fcs2Owner) return;
@@ -510,39 +504,6 @@ export function CurrentUserProvider({ children }: { children: ReactNode }) {
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [fcs2Owner, fscpV2Ready]);
-
-  useEffect(() => {
-    if (!autoApproveOwnerUuid || !fscpV2Ready) return;
-    const owner = autoApproveOwnerUuid;
-    let cancelled = false;
-    let inFlight = false;
-
-    const run = () => {
-      if (cancelled || inFlight) return;
-      inFlight = true;
-      void autoApprovePendingV2Devices(owner)
-        .catch(() => undefined)
-        .finally(() => {
-          inFlight = false;
-        });
-    };
-
-    run();
-    const timer = window.setInterval(run, V2_AUTO_APPROVE_INTERVAL_MS);
-    const onFocus = () => run();
-    const onVisibilityChange = () => {
-      if (document.visibilityState === "visible") run();
-    };
-    window.addEventListener("focus", onFocus);
-    document.addEventListener("visibilitychange", onVisibilityChange);
-
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
-      window.removeEventListener("focus", onFocus);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-    };
-  }, [autoApproveOwnerUuid, fscpV2Ready]);
 
   const openFscpUnlock = useCallback(() => {
     fscpUnlockDismissedRef.current = false;

@@ -410,10 +410,8 @@ pub struct FscpV2DeviceBundleWrite {
     /// `true` — active bundle (обе подписи проверены), `false` — pending (`deviceSignature`).
     pub active: bool,
     /// Account setting allows activating this pending row without an approve record.
+    /// Activation without an approve record never grants device trust.
     pub allow_unapproved_activation: bool,
-    /// Without an approve record, an activation marks the device trusted only
-    /// when history protection is off; otherwise it activates untrusted.
-    pub trust_on_activation: bool,
     /// Истёкшие pending, которые reaping-проверка разрешила удалить до подсчёта cap'а.
     pub reap: Vec<Uuid>,
     pub now: OffsetDateTime,

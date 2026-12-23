@@ -22,6 +22,33 @@ pub struct SessionRow {
     pub city: Option<String>,
     pub country_code: Option<String>,
     pub jwt_id: String,
+    pub device_uuid: Option<Uuid>,
+    pub device_name: Option<String>,
+    pub platform: Option<String>,
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct DeviceRow {
+    pub device_uuid: Uuid,
+    pub device_name: String,
+    pub platform: Option<String>,
+    pub first_seen_at: OffsetDateTime,
+    pub last_seen_at: OffsetDateTime,
+    pub blocked_at: Option<OffsetDateTime>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct DeviceLoginRegistration {
+    pub is_new: bool,
+    pub first_device: bool,
+    pub blocked: bool,
+}
+
+#[derive(Debug, Clone, Default, sqlx::FromRow)]
+pub struct SessionDeviceRow {
+    pub device_uuid: Option<Uuid>,
+    pub device_name: Option<String>,
+    pub platform: Option<String>,
 }
 
 #[derive(Debug, Clone, sqlx::FromRow)]
@@ -87,7 +114,8 @@ impl AuthRepo {
     ) -> Result<Vec<SessionRow>, sqlx::Error> {
         sqlx::query_as::<_, SessionRow>(
             r#"
-            SELECT session_id, created_at, last_activity, ip_address, city, country_code, jwt_id
+            SELECT session_id, created_at, last_activity, ip_address, city, country_code, jwt_id,
+                   device_uuid, device_name, platform
             FROM flora_core.user_sessions
             WHERE user_uuid = $1
               AND status = $2
@@ -781,18 +809,54 @@ impl AuthRepo {
         csrf_token: &str,
         hmac_key: &str,
     ) -> Result<(), sqlx::Error> {
+        self.insert_session_with_device(
+            session_id,
+            user_uuid,
+            agent_hash,
+            ip_address,
+            expires_at,
+            now,
+            jwt_id,
+            refresh_token,
+            csrf_token,
+            hmac_key,
+            None,
+            None,
+            None,
+        )
+        .await
+    }
+
+    /// Insert a session bound to the device identity captured at login.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn insert_session_with_device(
+        &self,
+        session_id: Uuid,
+        user_uuid: Uuid,
+        agent_hash: &str,
+        ip_address: &str,
+        expires_at: OffsetDateTime,
+        now: OffsetDateTime,
+        jwt_id: &str,
+        refresh_token: &str,
+        csrf_token: &str,
+        hmac_key: &str,
+        device_uuid: Option<Uuid>,
+        device_name: Option<&str>,
+        platform: Option<&str>,
+    ) -> Result<(), sqlx::Error> {
         sqlx::query(
             r#"
             INSERT INTO flora_core.user_sessions (
                 session_id, user_uuid, agent_hash, ip_address,
                 created_at, expires_at, last_activity,
                 jwt_id, refresh_token, rotation_id, status,
-                csrf_token, hmac_key
+                csrf_token, hmac_key, device_uuid, device_name, platform
             ) VALUES (
                 $1, $2, $3, $4,
                 $5, $6, $5,
                 $7, $8, 0, 0,
-                $9, $10
+                $9, $10, $11, $12, $13
             )
             "#,
         )
@@ -806,9 +870,224 @@ impl AuthRepo {
         .bind(hash_refresh_token(refresh_token))
         .bind(csrf_token)
         .bind(hmac_key)
+        .bind(device_uuid)
+        .bind(device_name)
+        .bind(platform)
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+
+    pub async fn get_session_device(
+        &self,
+        session_id: Uuid,
+    ) -> Result<Option<SessionDeviceRow>, sqlx::Error> {
+        sqlx::query_as::<_, SessionDeviceRow>(
+            r#"
+            SELECT device_uuid, device_name, platform
+            FROM flora_core.user_sessions
+            WHERE session_id = $1
+            "#,
+        )
+        .bind(session_id)
+        .fetch_optional(&self.pool)
+        .await
+    }
+
+    /// Register a device seen at login. First device of an account is the
+    /// explicitly allowed bootstrap; all later new devices stay untrusted until
+    /// email-confirmed. A blocked device is returned without touching its row.
+    pub async fn register_device_login(
+        &self,
+        user_uuid: Uuid,
+        device_uuid: Uuid,
+        device_name: &str,
+        platform: Option<&str>,
+        ip_address: &str,
+        now: OffsetDateTime,
+    ) -> Result<DeviceLoginRegistration, sqlx::Error> {
+        let mut tx = self.pool.begin().await?;
+        let lock_key = format!("user-device:{user_uuid}");
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(&lock_key)
+            .execute(&mut *tx)
+            .await?;
+
+        let existing: Option<Option<OffsetDateTime>> = sqlx::query_scalar(
+            r#"
+            SELECT blocked_at
+            FROM flora_core.user_devices
+            WHERE user_uuid = $1 AND device_uuid = $2
+            "#,
+        )
+        .bind(user_uuid)
+        .bind(device_uuid)
+        .fetch_optional(&mut *tx)
+        .await?;
+
+        if let Some(blocked_at) = existing {
+            let blocked = blocked_at.is_some();
+            if !blocked {
+                sqlx::query(
+                    r#"
+                    UPDATE flora_core.user_devices
+                    SET device_name = CASE
+                            WHEN NULLIF(BTRIM($3), '') IS NULL THEN device_name
+                            ELSE LEFT(BTRIM($3), 120)
+                        END,
+                        platform = COALESCE(NULLIF(BTRIM($4), ''), platform),
+                        last_seen_at = $5,
+                        last_ip = $6
+                    WHERE user_uuid = $1 AND device_uuid = $2
+                    "#,
+                )
+                .bind(user_uuid)
+                .bind(device_uuid)
+                .bind(device_name)
+                .bind(platform)
+                .bind(now)
+                .bind(ip_address)
+                .execute(&mut *tx)
+                .await?;
+            }
+            tx.commit().await?;
+            return Ok(DeviceLoginRegistration {
+                is_new: false,
+                first_device: false,
+                blocked,
+            });
+        }
+
+        let existing_count: i64 = sqlx::query_scalar(
+            r#"
+            SELECT COUNT(*)
+            FROM flora_core.user_devices
+            WHERE user_uuid = $1
+            "#,
+        )
+        .bind(user_uuid)
+        .fetch_one(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            r#"
+            INSERT INTO flora_core.user_devices
+                (user_uuid, device_uuid, device_name, platform, first_seen_at, last_seen_at, last_ip)
+            VALUES ($1, $2, $3, $4, $5, $5, $6)
+            "#,
+        )
+        .bind(user_uuid)
+        .bind(device_uuid)
+        .bind(device_name)
+        .bind(platform)
+        .bind(now)
+        .bind(ip_address)
+        .execute(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(DeviceLoginRegistration {
+            is_new: true,
+            first_device: existing_count == 0,
+            blocked: false,
+        })
+    }
+
+    pub async fn list_devices(&self, user_uuid: Uuid) -> Result<Vec<DeviceRow>, sqlx::Error> {
+        sqlx::query_as::<_, DeviceRow>(
+            r#"
+            SELECT device_uuid, device_name, platform, first_seen_at, last_seen_at, blocked_at
+            FROM flora_core.user_devices
+            WHERE user_uuid = $1
+            ORDER BY last_seen_at DESC, device_uuid
+            "#,
+        )
+        .bind(user_uuid)
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    pub async fn get_device(
+        &self,
+        user_uuid: Uuid,
+        device_uuid: Uuid,
+    ) -> Result<Option<DeviceRow>, sqlx::Error> {
+        sqlx::query_as::<_, DeviceRow>(
+            r#"
+            SELECT device_uuid, device_name, platform, first_seen_at, last_seen_at, blocked_at
+            FROM flora_core.user_devices
+            WHERE user_uuid = $1 AND device_uuid = $2
+            "#,
+        )
+        .bind(user_uuid)
+        .bind(device_uuid)
+        .fetch_optional(&self.pool)
+        .await
+    }
+
+    pub async fn block_device(
+        &self,
+        user_uuid: Uuid,
+        device_uuid: Uuid,
+        now: OffsetDateTime,
+    ) -> Result<bool, sqlx::Error> {
+        let result = sqlx::query(
+            r#"
+            UPDATE flora_core.user_devices
+            SET blocked_at = COALESCE(blocked_at, $3)
+            WHERE user_uuid = $1 AND device_uuid = $2
+            "#,
+        )
+        .bind(user_uuid)
+        .bind(device_uuid)
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    pub async fn unblock_device(
+        &self,
+        user_uuid: Uuid,
+        device_uuid: Uuid,
+    ) -> Result<bool, sqlx::Error> {
+        let result = sqlx::query(
+            r#"
+            UPDATE flora_core.user_devices
+            SET blocked_at = NULL
+            WHERE user_uuid = $1 AND device_uuid = $2
+            "#,
+        )
+        .bind(user_uuid)
+        .bind(device_uuid)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected() > 0)
+    }
+
+    pub async fn revoke_sessions_for_device(
+        &self,
+        user_uuid: Uuid,
+        device_uuid: Uuid,
+        now: OffsetDateTime,
+    ) -> Result<u64, sqlx::Error> {
+        let result = sqlx::query(
+            r#"
+            UPDATE flora_core.user_sessions
+            SET status = $1
+            WHERE user_uuid = $2
+              AND device_uuid = $3
+              AND status = $4
+              AND expires_at > $5
+            "#,
+        )
+        .bind(STATUS_REVOKED_USER)
+        .bind(user_uuid)
+        .bind(device_uuid)
+        .bind(STATUS_ACTIVE)
+        .bind(now)
+        .execute(&self.pool)
+        .await?;
+        Ok(result.rows_affected())
     }
 
     pub async fn email_exists(&self, email: &str) -> Result<bool, sqlx::Error> {
@@ -1919,13 +2198,13 @@ impl AuthRepo {
 }
 
 /// Auth-owned implementation of the new-device approval read port.
-pub struct PgDeviceApprovalPolicy {
-    pool: PgPool,
-}
+///
+/// History/chat protection is disabled until the feature is reworked.
+pub struct PgDeviceApprovalPolicy;
 
 impl PgDeviceApprovalPolicy {
-    pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+    pub fn new(_pool: PgPool) -> Self {
+        Self
     }
 }
 
@@ -1934,40 +2213,17 @@ impl flora_auth_contracts::DeviceApprovalPolicy for PgDeviceApprovalPolicy {
         &'a self,
         user_uuid: Uuid,
     ) -> flora_auth_contracts::BoxFuture<'a, Result<bool, String>> {
-        Box::pin(async move {
-            sqlx::query_scalar::<_, bool>(
-                r#"
-                SELECT require_new_device_approval
-                       OR require_chat_protection_from_untrusted_devices
-                FROM flora_core.user_accounts
-                WHERE user_uuid = $1
-                "#,
-            )
-            .bind(user_uuid)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(|error| error.to_string())
-            .map(|value| value.unwrap_or(false))
-        })
+        // History/chat protection is disabled until the feature is reworked; stored
+        // flags must not gate FSCP traffic or new-device activation.
+        let _ = user_uuid;
+        Box::pin(async { Ok(false) })
     }
 
     fn requires_chat_protection<'a>(
         &'a self,
         user_uuid: Uuid,
     ) -> flora_auth_contracts::BoxFuture<'a, Result<bool, String>> {
-        Box::pin(async move {
-            sqlx::query_scalar::<_, bool>(
-                r#"
-                SELECT require_chat_protection_from_untrusted_devices
-                FROM flora_core.user_accounts
-                WHERE user_uuid = $1
-                "#,
-            )
-            .bind(user_uuid)
-            .fetch_optional(&self.pool)
-            .await
-            .map_err(|error| error.to_string())
-            .map(|value| value.unwrap_or(false))
-        })
+        let _ = user_uuid;
+        Box::pin(async { Ok(false) })
     }
 }

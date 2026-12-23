@@ -8,11 +8,9 @@
  */
 
 import { apiGetSecurityStatus } from "@flora/client-core/auth";
-import { clearStepUp, peekStepUp } from "@/stores/v2_step_up_store";
 import { useV2ProvisioningStore } from "@/stores/v2_provisioning_store";
 import { peekV2AccountPassword } from "./v2_account_password_store";
 import { syncV2HistoryBackupForOwner } from "./v2_history_backup";
-import { postV2AutoApproveConsent } from "./v2_auto_approve_consent";
 import { bootstrapV2DeviceForOwner } from "./v2_device_bootstrap";
 import { getOrCreateStoredV2DeviceUuid } from "./v2_device_identity";
 import {
@@ -20,40 +18,9 @@ import {
   type V2DeviceProvisioningResult,
 } from "./v2_device_provisioning_core";
 import { createV2DeviceProvisioningRunner } from "./v2_device_provisioning_retry_core";
-import { getV2EnrollmentPrimaryEpoch } from "./v2_enrollment_api";
 import { floraV2Runtime } from "./v2_runtime_expo";
 
 export type { V2DeviceProvisioningResult };
-
-/**
- * Register the auto-approve consent of this pending device when a fresh step-up token exists.
- *
- * Best-effort: a missing token, a failed primary-epoch read, an HTTP refusal or a transport throw
- * never changes or delays the provisioning verdict. A 403 step-up rejection drops the stored
- * token so a stale proof is not reused; other failures keep it until its TTL.
- */
-async function registerV2AutoApproveConsentBestEffort(ownerUserUuid: string): Promise<void> {
-  try {
-    const owner = ownerUserUuid.trim();
-    if (!owner) return;
-    const stepUpToken = peekStepUp(owner);
-    if (stepUpToken === null) return;
-    const deviceUuid = getOrCreateStoredV2DeviceUuid();
-    if (!deviceUuid.trim()) return;
-    const primary = await getV2EnrollmentPrimaryEpoch(owner);
-    if (!primary.ok || primary.primaryKeyEpochId === null) return;
-    const consent = await postV2AutoApproveConsent({
-      keyEpochId: primary.primaryKeyEpochId,
-      deviceUuid,
-      stepUpToken,
-    });
-    if (!consent.ok && consent.status === 403) {
-      clearStepUp(owner);
-    }
-  } catch {
-    // Best-effort: consent registration never affects the provisioning verdict.
-  }
-}
 
 function attemptV2DeviceProvisioning(
   ownerUserUuid: string,
@@ -73,9 +40,7 @@ function attemptV2DeviceProvisioning(
     .provision(ownerUserUuid)
     .then((result) => {
       useV2ProvisioningStore.getState().record(ownerUserUuid, result);
-      if (result.kind === "pending") {
-        void registerV2AutoApproveConsentBestEffort(ownerUserUuid);
-      } else if (result.kind === "active" || result.kind === "already-active") {
+      if (result.kind === "active" || result.kind === "already-active") {
         void syncV2HistoryBackupForOwner(ownerUserUuid);
       }
       return result;

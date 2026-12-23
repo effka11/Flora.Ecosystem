@@ -23,6 +23,20 @@ pub enum DeleteAccountError {
     Internal(String),
 }
 
+/// Shared password policy for every password-change path.
+pub fn validate_new_password(new_password: &str) -> Result<(), &'static str> {
+    if new_password.trim().is_empty() {
+        return Err("Укажите новый пароль.");
+    }
+    if new_password.chars().count() < 8 {
+        return Err("Новый пароль должен быть не короче 8 символов.");
+    }
+    if new_password.len() > MAX_PASSWORD_BYTES {
+        return Err("Новый пароль слишком длинный.");
+    }
+    Ok(())
+}
+
 pub struct AccountService {
     repo: Arc<AuthRepo>,
     provisioner: Arc<dyn UserProfileProvisioner>,
@@ -43,19 +57,7 @@ impl AccountService {
         if current_password.trim().is_empty() {
             return Err(ChangePasswordError::BadRequest("Укажите текущий пароль."));
         }
-        if new_password.trim().is_empty() {
-            return Err(ChangePasswordError::BadRequest("Укажите новый пароль."));
-        }
-        if new_password.chars().count() < 8 {
-            return Err(ChangePasswordError::BadRequest(
-                "Новый пароль должен быть не короче 8 символов.",
-            ));
-        }
-        if new_password.len() > MAX_PASSWORD_BYTES {
-            return Err(ChangePasswordError::BadRequest(
-                "Новый пароль слишком длинный.",
-            ));
-        }
+        validate_new_password(new_password).map_err(ChangePasswordError::BadRequest)?;
 
         let Some(stored) = self
             .repo

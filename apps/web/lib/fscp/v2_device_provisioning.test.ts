@@ -13,7 +13,6 @@ const EPOCH = "22222222-2222-4222-8222-222222222222";
 const PENDING: V2ProvisioningCoreResult = {
   kind: "pending",
   keyEpochId: EPOCH,
-  consent: "registered",
 };
 
 type State = MsgE2EState["state"];

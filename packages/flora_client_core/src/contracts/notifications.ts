@@ -1,5 +1,13 @@
 import { asRecord, readBool, readNum, readStr, type ParseContext } from "./parse.js";
 
+export type NotificationPayload = {
+  kind?: string;
+  deviceUuid?: string;
+  deviceName?: string;
+  platform?: string | null;
+  sessionId?: string;
+};
+
 export type NotificationDto = {
   notificationUuid: string;
   type: string;
@@ -9,7 +17,26 @@ export type NotificationDto = {
   isRead: boolean;
   postUuid?: string | null;
   commentUuid?: string | null;
+  payload?: NotificationPayload | null;
 };
+
+function parseNotificationPayload(raw: unknown, ctx?: ParseContext): NotificationPayload | null {
+  const o = asRecord(raw);
+  if (!o) return null;
+  const fb = ctx?.onPascalFallback;
+  const kind = readStr(o, ["kind", "Kind"], fb);
+  const deviceUuid = readStr(o, ["deviceUuid", "DeviceUuid"], fb);
+  const deviceName = readStr(o, ["deviceName", "DeviceName"], fb);
+  const platform = readStr(o, ["platform", "Platform"], fb);
+  const sessionId = readStr(o, ["sessionId", "SessionId"], fb);
+  return {
+    ...(kind ? { kind } : {}),
+    ...(deviceUuid ? { deviceUuid } : {}),
+    ...(deviceName ? { deviceName } : {}),
+    ...(platform ? { platform } : {}),
+    ...(sessionId ? { sessionId } : {}),
+  };
+}
 
 export function parseNotification(raw: unknown, ctx?: ParseContext): NotificationDto | null {
   const o = asRecord(raw);
@@ -18,6 +45,7 @@ export function parseNotification(raw: unknown, ctx?: ParseContext): Notificatio
   const notificationUuid = readStr(o, ["notificationUuid", "NotificationUuid"], fb);
   if (!notificationUuid) return null;
   const categoryRaw = readStr(o, ["category", "Category"], fb).toLowerCase();
+  const payload = parseNotificationPayload(o.payload ?? o.Payload, ctx);
   return {
     notificationUuid,
     type: readStr(o, ["type", "Type"], fb) || "default",
@@ -27,6 +55,7 @@ export function parseNotification(raw: unknown, ctx?: ParseContext): Notificatio
     isRead: readBool(o, ["isRead", "IsRead"], fb),
     postUuid: readStr(o, ["postUuid", "PostUuid"], fb) || null,
     commentUuid: readStr(o, ["commentUuid", "CommentUuid"], fb) || null,
+    ...(payload ? { payload } : {}),
   };
 }
 

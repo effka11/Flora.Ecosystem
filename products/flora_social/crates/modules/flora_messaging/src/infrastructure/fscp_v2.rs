@@ -1712,7 +1712,7 @@ impl FscpV2Store for FscpV2PgStore {
                         .execute(&mut *tx)
                         .await
                         .map_err(|e| e.to_string())?;
-                        if approval_ok || write.trust_on_activation {
+                        if approval_ok {
                             touch_trusted_device_in_tx(
                                 &mut tx,
                                 write.user_uuid,
@@ -2370,11 +2370,12 @@ fn lease_row_from_row(row: sqlx::postgres::PgRow) -> Result<FscpV2LeaseRow, Stri
 
 /// Trusted-device check for Auth's optional new-device approval toggle.
 ///
-/// A device is trusted when it is an active device of the current primary v2
-/// key epoch, or when it is the device that completed the latest email
-/// password reset and no new primary epoch has been created yet. An account
-/// that has no primary v2 epoch yet has no device registry to protect, so its
-/// authenticated session is trusted.
+/// A device is trusted only when it is listed in
+/// `user_trusted_devices_v2` (explicit approval or first-device bootstrap)
+/// or in `user_trusted_reset_devices_v2` (the device that completed the
+/// latest email password reset, until the next primary epoch). An account
+/// without a primary v2 epoch has no implicit trust; bootstrap trust is
+/// granted explicitly by Auth's login device registration.
 pub struct FscpV2TrustedDeviceVerifier {
     pool: PgPool,
 }
@@ -2416,37 +2417,13 @@ impl flora_auth_contracts::TrustedDeviceVerifier for FscpV2TrustedDeviceVerifier
         device_uuid: Uuid,
     ) -> flora_auth_contracts::BoxFuture<'a, Result<bool, String>> {
         Box::pin(async move {
-            let has_primary = sqlx::query_scalar::<_, bool>(
-                r#"
-                SELECT EXISTS(
-                    SELECT 1
-                    FROM flora_core.user_e2e_key_epochs_v2
-                    WHERE user_uuid = $1 AND is_primary
-                )
-                "#,
-            )
-            .bind(user_uuid)
-            .fetch_one(&self.pool)
-            .await
-            .map_err(|error| error.to_string())?;
-            if !has_primary {
-                return Ok(true);
-            }
             sqlx::query_scalar::<_, bool>(
                 r#"
                 SELECT EXISTS(
                     SELECT 1
-                    FROM flora_core.user_e2e_key_epochs_v2 e
-                    JOIN flora_core.user_device_keys_v2 d
-                      ON d.user_uuid = e.user_uuid
-                     AND d.key_epoch_id = e.key_epoch_id
-                    JOIN flora_core.user_trusted_devices_v2 t
-                      ON t.user_uuid = d.user_uuid
-                     AND t.device_uuid = d.device_uuid
-                    WHERE e.user_uuid = $1
-                      AND e.is_primary
-                      AND d.device_uuid = $2
-                      AND d.status = 'active'
+                    FROM flora_core.user_trusted_devices_v2 t
+                    WHERE t.user_uuid = $1
+                      AND t.device_uuid = $2
                 )
                 OR EXISTS(
                     SELECT 1
@@ -2458,6 +2435,81 @@ impl flora_auth_contracts::TrustedDeviceVerifier for FscpV2TrustedDeviceVerifier
             )
             .bind(user_uuid)
             .bind(device_uuid)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|error| error.to_string())
+        })
+    }
+
+    fn grant_trust<'a>(
+        &'a self,
+        user_uuid: Uuid,
+        device_uuid: Uuid,
+    ) -> flora_auth_contracts::BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            sqlx::query(
+                r#"
+                INSERT INTO flora_core.user_trusted_devices_v2 (user_uuid, device_uuid, trusted_at)
+                VALUES ($1, $2, NOW())
+                ON CONFLICT (user_uuid, device_uuid) DO NOTHING
+                "#,
+            )
+            .bind(user_uuid)
+            .bind(device_uuid)
+            .execute(&self.pool)
+            .await
+            .map_err(|error| error.to_string())?;
+            Ok(())
+        })
+    }
+
+    fn revoke_trust<'a>(
+        &'a self,
+        user_uuid: Uuid,
+        device_uuid: Uuid,
+    ) -> flora_auth_contracts::BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            sqlx::query(
+                r#"
+                DELETE FROM flora_core.user_trusted_devices_v2
+                WHERE user_uuid = $1 AND device_uuid = $2
+                "#,
+            )
+            .bind(user_uuid)
+            .bind(device_uuid)
+            .execute(&self.pool)
+            .await
+            .map_err(|error| error.to_string())?;
+            sqlx::query(
+                r#"
+                DELETE FROM flora_core.user_trusted_reset_devices_v2
+                WHERE user_uuid = $1 AND device_uuid = $2
+                "#,
+            )
+            .bind(user_uuid)
+            .bind(device_uuid)
+            .execute(&self.pool)
+            .await
+            .map_err(|error| error.to_string())?;
+            Ok(())
+        })
+    }
+
+    fn has_trusted_devices<'a>(
+        &'a self,
+        user_uuid: Uuid,
+    ) -> flora_auth_contracts::BoxFuture<'a, Result<bool, String>> {
+        Box::pin(async move {
+            sqlx::query_scalar::<_, bool>(
+                r#"
+                SELECT EXISTS(
+                    SELECT 1 FROM flora_core.user_trusted_devices_v2 WHERE user_uuid = $1
+                ) OR EXISTS(
+                    SELECT 1 FROM flora_core.user_trusted_reset_devices_v2 WHERE user_uuid = $1
+                )
+                "#,
+            )
+            .bind(user_uuid)
             .fetch_one(&self.pool)
             .await
             .map_err(|error| error.to_string())

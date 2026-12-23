@@ -87,6 +87,7 @@ impl InboxNotificationDispatcher {
                 &text,
                 command.post_uuid,
                 command.comment_uuid,
+                command.payload.clone(),
                 created_at,
             )
             .await?;
@@ -114,6 +115,7 @@ impl InboxNotificationDispatcher {
             comment_uuid: command.comment_uuid,
             created_at,
             update: None,
+            payload: command.payload.clone(),
         };
 
         self.realtime
@@ -265,6 +267,7 @@ impl InboxNotificationDispatcher {
             comment_uuid: None,
             created_at,
             update: None,
+            payload: None,
         };
 
         let push = match decision {
@@ -441,6 +444,7 @@ impl InboxNotificationDispatcher {
             comment_uuid: None,
             created_at: existing.created_at,
             update: None,
+            payload: None,
         };
 
         let _ = self

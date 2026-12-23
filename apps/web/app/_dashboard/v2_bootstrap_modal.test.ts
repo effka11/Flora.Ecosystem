@@ -134,19 +134,9 @@ test("recovery-required renders the recovery wizard on its email step", async ()
   assert.match(html, /Позже/);
 });
 
-test("enroll-step-up asks for the password and supports a 2FA code step", async () => {
-  const html = await render({ action: "enroll-step-up" });
-  assert.match(html, /Введите пароль аккаунта, чтобы автоматически подтвердить это устройство/);
-  assert.match(html, /Пароль аккаунта/);
-  assert.match(html, /type="password"/);
-  assert.equal(html.includes("Парольная фраза"), false);
-  assert.equal(html.includes("Код из приложения"), false);
-  assert.match(html, /Подтвердить устройство/);
-});
-
 test("awaiting-device, provisioning and error states render status without credential fields", async () => {
   const awaiting = await render({ action: "awaiting-device", onRetry: () => {} });
-  assert.match(awaiting, /Ожидаем подтверждения с другого устройства/);
+  assert.match(awaiting, /Ожидаем подтверждения с доверенного устройства/);
   assert.match(awaiting, /Проверить/);
   assert.equal(awaiting.includes("<input"), false);
   assert.equal(awaiting.includes("<form"), false);
@@ -182,15 +172,13 @@ test("wait and frozen show their status without a form", async () => {
 });
 
 test("pending device offers account recovery when no second device is available", async () => {
-  for (const action of ["awaiting-device", "enroll-step-up"] as const) {
-    const without = await render({ action });
-    assert.equal(without.includes("Восстановить доступ"), false);
+  const without = await render({ action: "awaiting-device" });
+  assert.equal(without.includes("Восстановить доступ"), false);
 
-    const withRecovery = await render({ action, onRecover: () => {} });
-    assert.match(withRecovery, /Если другого устройства нет, восстановите доступ через email/);
-    assert.match(withRecovery, /Восстановить доступ/);
-    assert.equal(withRecovery.includes("\u2014"), false);
-  }
+  const withRecovery = await render({ action: "awaiting-device", onRecover: () => {} });
+  assert.match(withRecovery, /Если другого устройства нет, восстановите доступ через email/);
+  assert.match(withRecovery, /Восстановить доступ/);
+  assert.equal(withRecovery.includes("\u2014"), false);
 });
 
 test("no rendered state contains a long dash (U+2014)", async () => {
@@ -202,7 +190,6 @@ test("no rendered state contains a long dash (U+2014)", async () => {
     "frozen",
     "provisioning",
     "awaiting-device",
-    "enroll-step-up",
     "provision-password",
     "provisioning-error",
   ];

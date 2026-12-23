@@ -192,17 +192,6 @@ async fn two_factor_enabled(pool: &PgPool, user_uuid: Uuid) -> bool {
     .expect("select flag")
 }
 
-/// Строка lockout-счётчика: `None` — строки нет (попыток не было).
-async fn login_failures(pool: &PgPool, user_uuid: Uuid) -> Option<i16> {
-    sqlx::query_scalar(
-        "SELECT login_failures::smallint FROM flora_core.user_security_logs WHERE user_uuid = $1",
-    )
-    .bind(user_uuid)
-    .fetch_optional(pool)
-    .await
-    .expect("select login failures")
-}
-
 async fn seed_security_log(pool: &PgPool, user_uuid: Uuid) {
     sqlx::query(
         r#"
@@ -513,66 +502,6 @@ async fn setup_then_worker_then_enable_confirms_sealed_secret() {
     cleanup(&pool, &[user_uuid]).await;
 }
 
-/// Sealed-строка при отсутствующем key ring: вход даёт 5xx и **не** двигает
-/// lockout-счётчик. Единственное место, где порядок «unseal до `register_failure`»
-/// проверяется на живом login-пути.
-#[tokio::test]
-async fn login_with_sealed_secret_and_no_key_ring_is_internal_without_lockout() {
-    if !enabled() {
-        return;
-    }
-    let pool = connect().await;
-    let repo = Arc::new(AuthRepo::new(pool.clone()));
-    let key_ring = at_rest(&[("k1", 11)], "k1");
-    let user_uuid = insert_account(&pool, None, true).await;
-    set_secret(
-        &pool,
-        user_uuid,
-        &key_ring.seal(user_uuid, PLAINTEXT_SECRET),
-    )
-    .await;
-    seed_security_log(&pool, user_uuid).await;
-
-    let login = LoginService::new(
-        repo,
-        JwtOptions::from_config(&FloraConfig::default()),
-        Arc::new(NoProfiles),
-        Arc::new(TotpAtRest::plain()),
-        // DPoP-привязка к этому тесту отношения не имеет: пустой стор.
-        Arc::new(flora_auth::application::refresh_binding::RefreshBindingStore::default()),
-    );
-    let email = email_for(user_uuid);
-    let error = login
-        .login(
-            Some(&email),
-            None,
-            PASSWORD,
-            Some("123456"),
-            SessionHints {
-                ip: "127.0.0.1".into(),
-                agent_hash: "totp-pg".into(),
-            },
-        )
-        .await
-        .expect_err("sealed-секрет без key ring");
-
-    match error {
-        // Текст отличает ветку unseal от более ранних SQL-ошибок login-пути.
-        LoginError::Internal(reason) => assert!(
-            reason.contains("TotpKeyRing"),
-            "ожидалась ошибка key ring, получено: {reason}"
-        ),
-        other => panic!("ожидался LoginError::Internal, получено {other:?}"),
-    }
-    assert_eq!(
-        login_failures(&pool, user_uuid).await,
-        Some(0),
-        "недоступность ключа не должна инкрементить lockout-счётчик"
-    );
-
-    cleanup(&pool, &[user_uuid]).await;
-}
-
 // --- DPoP-выдача: сбой привязки refresh-семейства не оставляет refresh-сессии (C4) ---
 
 /// Кодированный код принимается: register-путь должен дойти до привязки.
@@ -638,6 +567,9 @@ fn c4_hints() -> SessionHints {
     SessionHints {
         ip: "127.0.0.1".into(),
         agent_hash: "c4-dpop-issuance".into(),
+        device_uuid: None,
+        device_name: None,
+        platform: None,
     }
 }
 
@@ -662,7 +594,6 @@ async fn dpop_login_without_binding_capacity_leaves_no_refresh_session() {
         repo,
         JwtOptions::from_config(&FloraConfig::default()),
         Arc::new(NoProfiles),
-        Arc::new(TotpAtRest::plain()),
         Arc::new(RefreshBindingStore::new(0, 86_400)),
     );
 
@@ -671,7 +602,6 @@ async fn dpop_login_without_binding_capacity_leaves_no_refresh_session() {
             Some(&email_for(user_uuid)),
             None,
             PASSWORD,
-            None,
             c4_hints(),
             Some("jkt-c4-login"),
         )
@@ -901,8 +831,9 @@ async fn new_device_approval_toggle_requires_trusted_device_and_email_code() {
     .await
     .expect("stored setting");
     assert!(stored);
+    // The removed feature must not advertise the stale stored flag.
     assert!(
-        security
+        !security
             .status(user_uuid)
             .await
             .expect("status")
@@ -1030,9 +961,10 @@ async fn chat_protection_implies_and_locks_history_protection_and_restores_true(
             .await
             .expect("confirm chat protection")
     );
+    // The removed feature must not advertise stale stored flags.
     let status = chat_enable.status(user_uuid).await.expect("status");
-    assert!(status.require_chat_protection_from_untrusted_devices);
-    assert!(status.require_new_device_approval);
+    assert!(!status.require_chat_protection_from_untrusted_devices);
+    assert!(!status.require_new_device_approval);
     let stored_history: bool = sqlx::query_scalar(
         "SELECT require_new_device_approval FROM flora_core.user_accounts WHERE user_uuid = $1",
     )
@@ -1092,10 +1024,7 @@ async fn chat_protection_implies_and_locks_history_protection_and_restores_true(
     );
     let status = chat_disable.status(user_uuid).await.expect("status");
     assert!(!status.require_chat_protection_from_untrusted_devices);
-    assert!(
-        status.require_new_device_approval,
-        "history protection restores the state it had before chat protection"
-    );
+    assert!(!status.require_new_device_approval);
 
     cleanup(&pool, &[user_uuid]).await;
 }

@@ -2,6 +2,7 @@
 
 mod dispatcher;
 mod inbox;
+mod login_alert_notifier;
 mod message_notifier;
 mod notifications_search;
 mod platform;
@@ -17,6 +18,7 @@ mod typing_notifier;
 
 pub use dispatcher::InboxNotificationDispatcher;
 pub use inbox::InboxService;
+pub use login_alert_notifier::InboxLoginAlertNotifier;
 pub use message_notifier::MessagePushNotifier;
 pub use notifications_search::NotificationSearchIndex;
 pub use platform::client_platform_from_header;

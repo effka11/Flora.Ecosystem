@@ -9,7 +9,6 @@ import {
   authGetJson,
   authPost204,
   authPostJson,
-  authPutJson,
 } from "@/lib/authorized_fetch";
 import { parseMessageFrankingFields } from "@flora/client-core/contracts";
 import { dmConversationUuid } from "@/lib/fscp/facade";
@@ -437,30 +436,6 @@ export async function msgPutKeyBackup(request: {
   );
 }
 
-/** GET /api/messaging/e2e/recovery-backups */
-export async function msgGetRecoveryBackups(): Promise<unknown[]> {
-  const raw = (await authGetJson(
-    apiUrl("/api/messaging/e2e/recovery-backups")
-  )) as unknown[];
-  return Array.isArray(raw) ? raw : [];
-}
-
-/** GET /api/messaging/e2e/recovery-backup/{recoveryKeyId} */
-export async function msgGetRecoveryBackup(recoveryKeyId: string): Promise<unknown> {
-  return authGetJson(
-    apiUrl(
-      `/api/messaging/e2e/recovery-backup/${encodeURIComponent(recoveryKeyId)}`
-    )
-  );
-}
-
-/** PUT /api/messaging/e2e/recovery-backup */
-export async function msgPutRecoveryBackup(payload: unknown): Promise<void> {
-  await authPutJson(
-    apiUrl("/api/messaging/e2e/recovery-backup"),
-    payload as Record<string, unknown>
-  );
-}
 
 /** POST /api/messaging/e2e/lock */
 export async function msgLockE2E(): Promise<void> {
