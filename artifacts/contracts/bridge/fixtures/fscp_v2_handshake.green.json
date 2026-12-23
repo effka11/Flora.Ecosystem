@@ -1,0 +1,7 @@
+{
+  "recipientDeviceKeyId": "8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
+  "recipientSignedPreKeyId": "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f",
+  "recipientOneTimePreKeyId": null,
+  "ephemeralPublicKeyBase64Url": "EBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8",
+  "mlKemCiphertextBase64Url": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8"
+}

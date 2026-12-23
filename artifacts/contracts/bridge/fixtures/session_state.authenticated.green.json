@@ -1,0 +1,7 @@
+{
+  "status": "authenticated",
+  "expiresAtMs": 1764500000000,
+  "requiresProfileCompletion": false,
+  "twoFactorEnabled": true,
+  "challengeError": null
+}

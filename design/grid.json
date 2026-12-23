@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "quantum": {
+    "finePx": 5,
+    "primaryPx": 15
+  },
+  "web": {
+    "cols": 128,
+    "rows": 63,
+    "scales": [0.6, 0.8, 1.0, 1.2, 1.4, 1.6, 1.8, 2.0]
+  },
+  "mobile": {
+    "templates": [
+      { "id": "mobile-1", "scale": 1.0, "minShortSide": 0 },
+      { "id": "mobile-1-2", "scale": 1.2, "minShortSide": 768 },
+      { "id": "mobile-1-4", "scale": 1.4, "minShortSide": 1024 }
+    ]
+  },
+  "spxLadder": [2, 3, 4, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18, 20, 22, 24]
+}

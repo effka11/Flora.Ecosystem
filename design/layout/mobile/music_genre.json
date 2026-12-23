@@ -1,0 +1,11 @@
+{
+  "surface": "music_genre",
+  "platform": "mobile",
+  "frame": { "cols": 72, "rows": 156 },
+  "boxes": [
+    { "id": "top_bar", "parent": null, "kind": "content", "anchor": { "left": 0, "top": 0, "right": 0 }, "size": { "h": 17 } },
+    { "id": "flow", "parent": null, "kind": "content", "anchor": { "left": 0, "top": 22, "right": 0 }, "size": { "h": 24 } },
+    { "id": "subgenres", "parent": null, "kind": "content", "anchor": { "left": 0, "top": 48, "right": 0 }, "size": { "h": 7 } },
+    { "id": "empty", "parent": null, "kind": "content", "anchor": { "left": 0, "top": 55, "right": 0 }, "size": { "h": 101 } }
+  ]
+}

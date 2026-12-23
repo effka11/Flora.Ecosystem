@@ -28,7 +28,7 @@ Findings with severity `unknown` go only under `### Unknowns` in the report (nev
 | `flora_boundary` | M | blocker | violates AGENTS dependency/ownership rules |
 | `flora_frozen` | M | blocker | touches a frozen surface without an explicit user decision |
 | `flora_gate_missing` | M | major | risky change with no named gate command |
-| `flora_skill_gap` | M | major | touches Web/Mobile/FSCP/migration zone without naming required skill/AGENTS |
+| `flora_skill_gap` | M | major | touches Web/mobile/fscp/migration zone without naming required skill/AGENTS |
 | `risk_unaddressed` | M | major | auth/crypto/payments/PII change without risk/review step (blocker if frozen/auth contract change) |
 | `rollback_missing` | M | major | migration/data change without rollback/verify |
 | `test_strategy_missing` | M | major | non-trivial logic with no test/gate step |
@@ -41,6 +41,7 @@ Findings with severity `unknown` go only under `### Unknowns` in the report (nev
 
 - Goal map row `partial` → at least `major` (usually `goal_insufficient` or `goal_uncovered`).
 - Goal map row `no` → `goal_uncovered` / `blocker`.
+- `contradiction` default is `blocker`; grade `major` when an artifact owner/path/dependency is ambiguous but the required work is unchanged, `minor` for cross-reference/bookkeeping drift that changes nothing that is built. Any de-escalation states the reason in `why`.
 - Escalate `risk_unaddressed` / `flora_skill_gap` to `blocker` when the change hits frozen HTTP/auth contracts or DB schema.
 - De-escalate to `minor` only for wording/order nits that do not affect DoD, goal closure, or boundaries — never for boundary/frozen/uncovered-goal holes.
 - De-escalate `approach_unjustified` to `minor` only when a single spec-prescribed path is obvious and only the one-line why is missing. Never de-escalate `approach_mismatch`.

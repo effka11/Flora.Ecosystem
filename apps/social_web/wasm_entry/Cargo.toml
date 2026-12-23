@@ -1,0 +1,129 @@
+[package]
+name = "social-web-wasm-entry"
+description = "Single Stage 2B web route-group cdylib for social.*: entry facade + Leptos hydration (P5-3)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+# One wasm artifact per route group: `cdylib` is the browser artifact, `rlib`
+# keeps the snapshot/entry contracts testable on the host. `flora-client-web`
+# stays a library and is linked into this entry, never shipped as a second wasm.
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# `hydrate` is the production route-group feature: Leptos hydration plus the
+# token-free client `core` profile. `core` can be built alone to measure the
+# domain sub-budget; `hydrate` alone measures the UI sub-budget.
+default = []
+hydrate = [
+  "dep:leptos",
+  "dep:wasm-bindgen",
+  "dep:web-sys",
+  "leptos/hydrate",
+  "leptos/csr",
+  "social-web-view/leptos-hydrate",
+]
+core = ["dep:flora-client-web", "flora-client-web/core"]
+# Messaging-origin route group: SSR-only page plus the origin-bridge
+# handshake in wasm. It links no Leptos, so it is a separate artifact from the
+# shell route group. FSCP/unlock linkage is a later slice.
+chat = [
+  "dep:flora-client-web",
+  "flora-client-web/fscp",
+  "dep:aes-gcm",
+  "dep:js-sys",
+  "dep:uuid",
+  "dep:wasm-bindgen",
+  "dep:wasm-bindgen-futures",
+  "dep:web-sys",
+  "dep:zeroize",
+  "social-web-view/messaging",
+]
+
+[dependencies]
+flora-client-api-contracts = { path = "../../../products/flora_client/crates/flora_client_api_contracts" }
+flora-client-web = { path = "../../../products/flora_client/crates/flora_client_web", optional = true }
+aes-gcm = { workspace = true, optional = true }
+js-sys = { workspace = true, optional = true }
+leptos = { workspace = true, optional = true, default-features = false }
+serde = { workspace = true }
+serde_json = { workspace = true }
+social-web-view = { path = "../view" }
+thiserror = { workspace = true }
+uuid = { workspace = true, optional = true }
+wasm-bindgen = { workspace = true, optional = true }
+wasm-bindgen-futures = { workspace = true, optional = true }
+zeroize = { workspace = true, optional = true }
+web-sys = { workspace = true, optional = true, features = [
+  "AbortController",
+  "AbortSignal",
+  "AnalyserNode",
+  "AudioBuffer",
+  "AudioContext",
+  "AudioNode",
+  "BaseAudioContext",
+  "Blob",
+  "BlobEvent",
+  "BlobPropertyBag",
+  "BroadcastChannel",
+  "CanvasRenderingContext2d",
+  "CssStyleDeclaration",
+  "Document",
+  "Element",
+  "Event",
+  "File",
+  "FileList",
+  "FormData",
+  "Headers",
+  "HtmlAnchorElement",
+  "HtmlAudioElement",
+  "HtmlCanvasElement",
+  "HtmlElement",
+  "HtmlImageElement",
+  "HtmlInputElement",
+  "HtmlMediaElement",
+  "HtmlTextAreaElement",
+  "HtmlVideoElement",
+  "ImageBitmap",
+  "ImageData",
+  "MediaDevices",
+  "MediaElementAudioSourceNode",
+  "MediaRecorder",
+  "MediaRecorderOptions",
+  "MediaStream",
+  "MediaStreamAudioDestinationNode",
+  "MediaStreamAudioSourceNode",
+  "MediaStreamAudioSourceOptions",
+  "MediaStreamConstraints",
+  "MediaStreamTrack",
+  "RecordingState",
+  "MessageEvent",
+  "Navigator",
+  "Node",
+  "NodeList",
+  "ReadableStream",
+  "ReadableStreamDefaultReader",
+  "ReadableStreamReadResult",
+  "Request",
+  "RequestCredentials",
+  "RequestInit",
+  "RequestMode",
+  "Response",
+  "TextDecodeOptions",
+  "TextDecoder",
+  "TextMetrics",
+  "Url",
+  "Window",
+  "console",
+] }
+
+# `uuid` v7 needs a randomness backend on wasm; the `js` feature binds it to
+# `crypto.getRandomValues` through the same platform source as `WebRng`.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+uuid = { workspace = true, features = ["js"], optional = true }

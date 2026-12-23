@@ -1,0 +1,16 @@
+{
+  "items": [
+    {
+      "url": "https://media.flora-s.net/m/cnt_01900000-0000-7000-8000-0000000000a1?exp=1893459600&kid=content:k7&scope=public&uid=&sig=ZmFrZS1zaWduYXR1cmU",
+      "kid": "content:k7",
+      "ownerModule": "content",
+      "exp": 1893459600
+    },
+    {
+      "url": "https://media.flora-s.net/m/msg_01900000-0000-7000-8000-0000000000b2?exp=1893456300&kid=messaging:k1&scope=user&uid=01900000-0000-7000-8000-0000000000c3&sig=ZmFrZS1zaWduYXR1cmU",
+      "kid": "messaging:k1",
+      "ownerModule": "messaging",
+      "exp": 1893456300
+    }
+  ]
+}

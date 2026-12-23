@@ -1,75 +1,96 @@
-# Flora.Ecosystem Cargo workspace (next-architecture.md §2).
+# Flora.Ecosystem Cargo workspace (architecture.md §2).
 # Root includes backend/crates (host) + products/* (App + Functional).
-# Future "Platform" rename = this root layout. Rules: §2.3, tools/validate-architecture-rust.ps1.
+# Future "Platform" rename = this root layout. Rules: §2.3, tools/validate_architecture_rust.ps1.
 
 [workspace]
 resolver = "3"
 members = [
-    "backend/crates/flora-api",
-    "backend/crates/flora-shared",
-    "backend/crates/flora-migrate",
-    "backend/crates/infrastructure/flora-grpc-bridge",
-    "backend/Tests/parity",
+    "backend/crates/flora_api",
+    "backend/crates/flora_shared",
+    "backend/crates/flora_migrate",
+    "backend/crates/flora_contracts_schema",
+    "backend/crates/infrastructure/flora_grpc_bridge",
+    "backend/tests/parity",
+    # Host-neutral libraries (Stage 2B P4-1a)
+    "libs/flora_tokens",
+    "libs/flora_trellis",
+    "libs/render_contracts",
+    "libs/service_auth",
+    "libs/view_id",
+    # Host-side shared UI (Stage 2B P4-1a)
+    "apps/_shared/ui",
+    # Host-side shared shell (Stage 2B P4-2a)
+    "apps/_shared/server",
+    # Thin Stage 2B shell binaries (P4-2a)
+    "apps/social_web/server",
+    "apps/social_web/messaging_server",
+    "apps/gov_web/server",
+    # Stage 2B web route group (P5-3): shared view model + single cdylib entry
+    "apps/social_web/view",
+    "apps/social_web/wasm_entry",
     # App: Flora.Social
-    "products/Flora.Social/crates/flora-social",
-    "products/Flora.Social/crates/modules/flora-auth",
-    "products/Flora.Social/crates/modules/flora-auth-contracts",
-    "products/Flora.Social/crates/modules/flora-users",
-    "products/Flora.Social/crates/modules/flora-users-contracts",
-    "products/Flora.Social/crates/modules/flora-content",
-    "products/Flora.Social/crates/modules/flora-content-contracts",
-    "products/Flora.Social/crates/modules/flora-messaging",
-    "products/Flora.Social/crates/modules/flora-messaging-contracts",
-    "products/Flora.Social/crates/modules/flora-chat-organizer",
-    "products/Flora.Social/crates/modules/flora-chat-organizer-contracts",
-    "products/Flora.Social/crates/modules/flora-music",
-    "products/Flora.Social/crates/modules/flora-music-contracts",
-    "products/Flora.Social/crates/modules/flora-notifications",
-    "products/Flora.Social/crates/modules/flora-notifications-contracts",
-    "products/Flora.Social/crates/modules/flora-verification",
-    "products/Flora.Social/crates/modules/flora-verification-contracts",
+    "products/flora_social/crates/flora_social",
+    "products/flora_social/crates/modules/flora_auth",
+    "products/flora_social/crates/modules/flora_auth_contracts",
+    "products/flora_social/crates/modules/flora_users",
+    "products/flora_social/crates/modules/flora_users_contracts",
+    "products/flora_social/crates/modules/flora_content",
+    "products/flora_social/crates/modules/flora_content_contracts",
+    "products/flora_social/crates/modules/flora_messaging",
+    "products/flora_social/crates/modules/flora_messaging_contracts",
+    "products/flora_social/crates/modules/flora_chat_organizer",
+    "products/flora_social/crates/modules/flora_chat_organizer_contracts",
+    "products/flora_social/crates/modules/flora_music",
+    "products/flora_social/crates/modules/flora_music_contracts",
+    "products/flora_social/crates/modules/flora_notifications",
+    "products/flora_social/crates/modules/flora_notifications_contracts",
+    "products/flora_social/crates/modules/flora_verification",
+    "products/flora_social/crates/modules/flora_verification_contracts",
+    "products/flora_social/crates/modules/media_signing_contracts",
     # Functional: FSCP
-    "products/FSCP/crates/fscp-contracts",
-    "products/FSCP/crates/fscp-core",
-    "products/FSCP/crates/fscp-crypto",
-    "products/FSCP/crates/fscp-mobile-ffi",
+    "products/fscp/crates/fscp_contracts",
+    "products/fscp/crates/fscp_core",
+    "products/fscp/crates/fscp_crypto",
+    "products/fscp/crates/fscp_client",
+    "products/fscp/crates/fscp_mobile_ffi",
+    # Functional: Flora.Client
+    "products/flora_client/crates/flora_client_api_contracts",
+    "products/flora_client/crates/flora_client_request",
+    "products/flora_client/crates/flora_client_state",
+    "products/flora_client/crates/flora_client_bridge_contracts",
+    "products/flora_client/crates/flora_client_fscp_state",
+    "products/flora_client/crates/flora_client_fscp",
+    "products/flora_client/crates/flora_client_http",
+    "products/flora_client/crates/flora_client",
+    "products/flora_client/crates/flora_client_chat",
+    "products/flora_client/crates/flora_client_web",
+    "products/flora_client/crates/flora_client_native",
+    "products/flora_client/crates/flora_client_ffi",
     # Functional: FIRA
-    "products/FIRA/crates/fira-contracts",
-    "products/FIRA/crates/fira-core",
+    "products/fira/crates/fira_contracts",
+    "products/fira/crates/fira_core",
     # Functional: FSA
-    "products/FSA/crates/fsa-contracts",
-    "products/FSA/crates/fsa-core",
-    # Functional: FEP
-    "products/FEP/crates/flora-economy",
-    "products/FEP/crates/flora-economy-contracts",
-    "products/FEP/crates/flora-economy-crypto",
-    "products/FEP/crates/flora-economy-wasm",
-    "products/FEP/crates/flora-economy-witness",
-    # Functional: FGP
-    "products/FGP/crates/flora-governance-crypto",
-    "products/FGP/crates/flora-governance-contracts",
-    # Functional: FPP
-    "products/FPP/crates/fpp-contracts",
-    "products/FPP/crates/fpp-core",
-    "products/FPP/crates/fpp-crypto",
+    "products/fsa/crates/fsa_contracts",
+    "products/fsa/crates/fsa_core",
+
     # Functional: FRC
-    "products/FRC/crates/frc-i",
-    "products/FRC/crates/frc-i-integration",
-    "products/FRC/crates/frc-i-mobile-ffi",
-    "products/FRC/crates/frc-i-polygon",
-    "products/FRC/crates/flora-codec-tools",
-    "products/FRC/crates/frc-a-core",
-    "products/FRC/crates/frc-a-cli",
-    "products/FRC/crates/frc-a-polygon",
-    "products/FRC/crates/frc-v",
-    "products/FRC/crates/frc-v-cli",
-    "products/FRC/crates/frc-v-polygon",
-    "products/FRC/crates/frc-v-wasm",
-    "products/FRC/crates/frc-i-wasm",
+    "products/frc/crates/frc_i",
+    "products/frc/crates/frc_i_integration",
+    "products/frc/crates/frc_i_mobile_ffi",
+    "products/frc/crates/frc_i_polygon",
+    "products/frc/crates/flora_codec_tools",
+    "products/frc/crates/frc_a_core",
+    "products/frc/crates/frc_a_cli",
+    "products/frc/crates/frc_a_polygon",
+    "products/frc/crates/frc_v",
+    "products/frc/crates/frc_v_cli",
+    "products/frc/crates/frc_v_polygon",
+    "products/frc/crates/frc_v_wasm",
+    "products/frc/crates/frc_i_wasm",
 ]
 
 [workspace.package]
-version = "0.15.0-alpha" # synced-from-VERSION
+version = "0.16.0-alpha" # synced-from-VERSION
 edition = "2024"
 rust-version = "1.97"
 license = "AGPL-3.0-only"
@@ -79,47 +100,43 @@ publish = false
 unsafe_code = "forbid"
 
 [workspace.dependencies]
-flora-shared = { path = "backend/crates/flora-shared" }
-flora-social = { path = "products/Flora.Social/crates/flora-social" }
-flora-auth = { path = "products/Flora.Social/crates/modules/flora-auth" }
-flora-auth-contracts = { path = "products/Flora.Social/crates/modules/flora-auth-contracts" }
-flora-users = { path = "products/Flora.Social/crates/modules/flora-users" }
-flora-users-contracts = { path = "products/Flora.Social/crates/modules/flora-users-contracts" }
-flora-content = { path = "products/Flora.Social/crates/modules/flora-content" }
-flora-content-contracts = { path = "products/Flora.Social/crates/modules/flora-content-contracts" }
-flora-messaging = { path = "products/Flora.Social/crates/modules/flora-messaging" }
-flora-messaging-contracts = { path = "products/Flora.Social/crates/modules/flora-messaging-contracts" }
-flora-chat-organizer = { path = "products/Flora.Social/crates/modules/flora-chat-organizer" }
-flora-chat-organizer-contracts = { path = "products/Flora.Social/crates/modules/flora-chat-organizer-contracts" }
-flora-music = { path = "products/Flora.Social/crates/modules/flora-music" }
-flora-music-contracts = { path = "products/Flora.Social/crates/modules/flora-music-contracts" }
-flora-notifications = { path = "products/Flora.Social/crates/modules/flora-notifications" }
-flora-notifications-contracts = { path = "products/Flora.Social/crates/modules/flora-notifications-contracts" }
-flora-verification = { path = "products/Flora.Social/crates/modules/flora-verification" }
-flora-verification-contracts = { path = "products/Flora.Social/crates/modules/flora-verification-contracts" }
-fscp-contracts = { path = "products/FSCP/crates/fscp-contracts" }
-fscp-core = { path = "products/FSCP/crates/fscp-core" }
-fscp-crypto = { path = "products/FSCP/crates/fscp-crypto" }
-fscp-mobile-ffi = { path = "products/FSCP/crates/fscp-mobile-ffi" }
-fira-contracts = { path = "products/FIRA/crates/fira-contracts" }
-fira-core = { path = "products/FIRA/crates/fira-core" }
-fsa-contracts = { path = "products/FSA/crates/fsa-contracts" }
-fsa-core = { path = "products/FSA/crates/fsa-core" }
-flora-economy = { path = "products/FEP/crates/flora-economy" }
-flora-economy-contracts = { path = "products/FEP/crates/flora-economy-contracts" }
-flora-economy-crypto = { path = "products/FEP/crates/flora-economy-crypto" }
-flora-governance-crypto = { path = "products/FGP/crates/flora-governance-crypto" }
-flora-governance-contracts = { path = "products/FGP/crates/flora-governance-contracts" }
-fpp-contracts = { path = "products/FPP/crates/fpp-contracts" }
-fpp-core = { path = "products/FPP/crates/fpp-core" }
-fpp-crypto = { path = "products/FPP/crates/fpp-crypto" }
-frc-i = { path = "products/FRC/crates/frc-i" }
-frc-i-integration = { path = "products/FRC/crates/frc-i-integration" }
-frc-i-mobile-ffi = { path = "products/FRC/crates/frc-i-mobile-ffi" }
-frc-a-core = { path = "products/FRC/crates/frc-a-core" }
-frc-v = { path = "products/FRC/crates/frc-v" }
-frc-i-wasm = { path = "products/FRC/crates/frc-i-wasm" }
-flora-grpc-bridge = { path = "backend/crates/infrastructure/flora-grpc-bridge" }
+flate2 = "1.1.9"
+flora-shared = { path = "backend/crates/flora_shared" }
+flora-social = { path = "products/flora_social/crates/flora_social" }
+flora-auth = { path = "products/flora_social/crates/modules/flora_auth" }
+flora-auth-contracts = { path = "products/flora_social/crates/modules/flora_auth_contracts" }
+flora-users = { path = "products/flora_social/crates/modules/flora_users" }
+flora-users-contracts = { path = "products/flora_social/crates/modules/flora_users_contracts" }
+flora-content = { path = "products/flora_social/crates/modules/flora_content" }
+flora-content-contracts = { path = "products/flora_social/crates/modules/flora_content_contracts" }
+flora-messaging = { path = "products/flora_social/crates/modules/flora_messaging" }
+flora-messaging-contracts = { path = "products/flora_social/crates/modules/flora_messaging_contracts" }
+media-signing-contracts = { path = "products/flora_social/crates/modules/media_signing_contracts" }
+flora-chat-organizer = { path = "products/flora_social/crates/modules/flora_chat_organizer" }
+flora-chat-organizer-contracts = { path = "products/flora_social/crates/modules/flora_chat_organizer_contracts" }
+flora-music = { path = "products/flora_social/crates/modules/flora_music" }
+flora-music-contracts = { path = "products/flora_social/crates/modules/flora_music_contracts" }
+flora-notifications = { path = "products/flora_social/crates/modules/flora_notifications" }
+flora-notifications-contracts = { path = "products/flora_social/crates/modules/flora_notifications_contracts" }
+flora-verification = { path = "products/flora_social/crates/modules/flora_verification" }
+flora-verification-contracts = { path = "products/flora_social/crates/modules/flora_verification_contracts" }
+fscp-contracts = { path = "products/fscp/crates/fscp_contracts" }
+fscp-core = { path = "products/fscp/crates/fscp_core" }
+fscp-crypto = { path = "products/fscp/crates/fscp_crypto" }
+fscp-mobile-ffi = { path = "products/fscp/crates/fscp_mobile_ffi" }
+fira-contracts = { path = "products/fira/crates/fira_contracts" }
+fira-core = { path = "products/fira/crates/fira_core" }
+fsa-contracts = { path = "products/fsa/crates/fsa_contracts" }
+fsa-core = { path = "products/fsa/crates/fsa_core" }
+
+frc-i = { path = "products/frc/crates/frc_i" }
+frc-i-integration = { path = "products/frc/crates/frc_i_integration" }
+frc-i-mobile-ffi = { path = "products/frc/crates/frc_i_mobile_ffi" }
+frc-a-core = { path = "products/frc/crates/frc_a_core" }
+frc-v = { path = "products/frc/crates/frc_v" }
+frc-i-wasm = { path = "products/frc/crates/frc_i_wasm" }
+flora-grpc-bridge = { path = "backend/crates/infrastructure/flora_grpc_bridge" }
+service-auth = { path = "libs/service_auth" }
 
 axum = "0.8.9"
 tower = "0.5.3"
@@ -134,37 +151,63 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.150", features = ["preserve_order"] }
-uuid = { version = "1.23.5", features = ["v5", "v7", "serde"] }
+uuid = { version = "1.23.5", features = ["v4", "v5", "v7", "serde"] }
 hmac = "0.12.1"
 sha2 = "0.10.9"
 base64 = "0.22.1"
 getrandom = "0.3.3"
 blake3 = { version = "1.8", default-features = false, features = ["std", "pure"] }
-sqlx = { version = "0.9.0", default-features = false, features = ["runtime-tokio", "postgres", "migrate", "uuid", "chrono", "derive"] }
+sqlx = { version = "0.9.0", default-features = false, features = ["runtime-tokio", "postgres", "migrate", "uuid", "time", "derive"] }
 anyhow = "1.0.103"
 thiserror = "2.0.18"
 clap = { version = "4.6.1", features = ["derive"] }
-chrono = { version = "0.4.45", default-features = false, features = ["std", "clock", "serde"] }
+time = { version = "0.3.53", features = ["std", "formatting", "parsing", "serde", "macros"] }
 hound = "3.5.1"
 reqwest = { version = "0.13.4", default-features = false, features = ["json"] }
-jsonwebtoken = { version = "10.4.0", default-features = false, features = ["use_pem", "rust_crypto"] }
-argon2 = "0.5.3"
+# Single-node dev ReplayStore adapter; HA provisioning stays infrastructure-owned (P4-2b).
+redis = { version = "0.32.7", default-features = false, features = ["tokio-comp", "connection-manager"] }
+# Upstream HTML allowlist rewriter (P4-3): html5ever-based sanitizer. A hand-written
+# tokenizer cannot credibly pass the mXSS / SVG-MathML namespace corpus.
+ammonia = "4.2.7"
+jsonwebtoken = { version = "12.0.0", default-features = false, features = ["use_pem", "rust_crypto"] }
+# Default features off: `argon2/rand` → `password-hash/rand_core` → `rand_core/getrandom` and
+# `chacha20poly1305/getrandom` would add an ambient OS RNG that no consumer uses (every nonce and
+# salt in the workspace is injected); they also break `wasm32-unknown-unknown`.
+argon2 = { version = "0.5.3", default-features = false, features = ["alloc"] }
 sha1 = "0.10.6"
 data-encoding = "2.9.0"
 tokio-stream = "0.1.18"
-x25519-dalek = "2.0"
-ed25519-dalek = "2.0"
+x25519-dalek = { version = "3.0", features = ["static_secrets"] }
+ed25519-dalek = "3.0"
 hkdf = "0.12"
-chacha20poly1305 = "0.10"
-ml-kem = { version = "0.3.2", features = ["hazmat"] }
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+# Message-media assets are AES-256-GCM (`products/fscp/ts` soT): the ciphertext
+# is a separate opaque asset, the FSCP wire keeps its own AEAD. No ambient RNG:
+# keys and nonces are injected, so neither `getrandom` nor `rand` enters wasm.
+aes-gcm = { version = "0.10.3", default-features = false, features = ["aes", "alloc"] }
+ml-kem = { version = "0.3.2", default-features = false, features = ["alloc"] }
+ml-dsa = { version = "0.1.2", default-features = false, features = ["alloc"] }
+# ES256 DPoP proof verification (P7-1) on the auth edge; server-side only.
+# Minimal feature set: arithmetic + ECDSA sign/verify + SHA-256; no pem/std.
+p256 = { version = "0.13.2", default-features = false, features = ["ecdsa"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
 lettre = { version = "0.11.19", default-features = false, features = ["builder", "hostname", "smtp-transport", "tokio1-rustls-tls"] }
 tonic = { version = "0.13.1", features = ["transport"] }
 tonic-build = "0.13.1"
 prost = "0.13.5"
 subtle = "2.6.1"
+zeroize = { version = "1.9.0", features = ["derive"] }
+unicode-normalization = "0.1.25"
 hex = "0.4.3"
 ipnet = "2.12.0"
+
+# Web platform crates for `flora-client-web` (`next_architecture.md` §8.1); versions are pinned to
+# the set already resolved in `Cargo.lock`.
+wasm-bindgen = "0.2.126"
+js-sys = "0.3.103"
+web-sys = "0.3.103"
+wasm-bindgen-futures = "0.4.76"
+leptos = { version = "0.8.8", default-features = false }
 
 [profile.release]
 lto = "thin"

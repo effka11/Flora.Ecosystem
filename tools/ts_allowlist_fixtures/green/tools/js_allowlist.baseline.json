@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "note": "Hand-written .js/.jsx ratchet (architecture.md §7.5 gate 2). JS is glue only; vendor assets under apps/web/public/ffmpeg are listed separately with a reason.",
+  "roots": [
+    "apps/gov",
+    "apps/web"
+  ],
+  "files": [],
+  "vendor": [
+    {
+      "path": "apps/web/public/ffmpeg/core.js",
+      "reason": "vendor asset: public/ffmpeg (ffmpeg.wasm runtime, not hand-written)"
+    }
+  ]
+}

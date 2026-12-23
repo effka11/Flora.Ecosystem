@@ -1,0 +1,354 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "shell-contract",
+  "description": "Shell control-plane contract (shape-only, P1-6). UpstreamContext, RenderContext, form_token, bridge_ticket, the bridge exchange/token DTOs, the SSE envelope and ClientCacheSnapshot. RenderContext and FormToken are provisional until P4-2a; SseEnvelope is final since P4-4; the origin-bridge DTOs are final since P6-2a. No command/event DTOs live here.",
+  "x-shell-version": 2,
+  "$defs": {
+    "UpstreamContext": {
+      "title": "UpstreamContext",
+      "description": "Read-only identity context the shell signs for the Next.js upstream (documents/security/web-upstream-trust.md 1). Carries no tokens, cookies, refresh or CSRF material; permits GET/HEAD/OPTIONS inside route_scope only.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["aud", "iss", "sub", "session_id", "roles", "route_scope", "mode", "kid", "exp"],
+      "properties": {
+        "aud": {
+          "description": "Audience; fixed for the upstream data plane.",
+          "type": "string",
+          "const": "web-upstream",
+          "enum": ["web-upstream"]
+        },
+        "iss": {
+          "description": "Issuer: the shell deployment that signed the context.",
+          "type": "string",
+          "minLength": 1
+        },
+        "sub": {
+          "description": "Subject: the authenticated user id.",
+          "type": "string",
+          "minLength": 1
+        },
+        "session_id": {
+          "description": "Session binding for the subject.",
+          "type": "string",
+          "minLength": 1
+        },
+        "roles": {
+          "description": "Roles granted to the subject, copied from the session.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "route_scope": {
+          "description": "Route family the context is valid for; anything outside is rejected by the upstream.",
+          "type": "string",
+          "minLength": 1
+        },
+        "mode": {
+          "description": "Fixed to read: mutating methods are rejected by the shell before flora-api.",
+          "type": "string",
+          "const": "read",
+          "enum": ["read"]
+        },
+        "kid": {
+          "description": "Identifier of the active shell key-ring key that signed the context.",
+          "type": "string",
+          "minLength": 1
+        },
+        "exp": {
+          "description": "Expiry, unix seconds; at most 30 s ahead of issuance.",
+          "type": "integer",
+          "format": "int64"
+        }
+      }
+    },
+    "RenderContext": {
+      "title": "RenderContext",
+      "description": "PROVISIONAL (superseded by P4-2a). Form-scoped render plane passed as X-Flora-Render-Context (documents/security/web-upstream-trust.md 1). The outer exp bounds the render call only; form_token carries its own expiry.",
+      "type": "object",
+      "additionalProperties": false,
+      "x-provisional": {
+        "superseded-by": "P4-2a",
+        "reason": "Final RenderContext/form_token semantics land after P0-D10/P0-D11 before P4-2b (documents/plan/implementation-plan.md 4 P1-6, P4-2a; documents/plan/w0b-scaffold-plan.md 1.5)."
+      },
+      "required": ["aud", "route_scope", "request_id", "exp"],
+      "properties": {
+        "aud": {
+          "description": "Audience; fixed for the render plane.",
+          "type": "string",
+          "const": "web-render",
+          "enum": ["web-render"]
+        },
+        "route_scope": {
+          "description": "Route family the render call belongs to; a form_token from another scope is rejected.",
+          "type": "string",
+          "minLength": 1
+        },
+        "request_id": {
+          "description": "Render request correlation id; echoed in the response trace.",
+          "type": "string",
+          "minLength": 1
+        },
+        "form_token": {
+          "description": "Form-scoped single-use token for a no-JS form; absent when the render call is not a form.",
+          "$ref": "#/$defs/FormToken"
+        },
+        "exp": {
+          "description": "Expiry of the render context, unix seconds; at most 60 s ahead of issuance.",
+          "type": "integer",
+          "format": "int64"
+        }
+      }
+    },
+    "FormToken": {
+      "title": "FormToken",
+      "description": "PROVISIONAL (superseded by P4-2a). Form-scoped single-use token for a no-JS form (documents/security/web-upstream-trust.md 1; next-architecture.md 9.2). TTL 30 min default / 60 min Gov long-form; bound to route/form/account/origin.",
+      "type": "object",
+      "additionalProperties": false,
+      "x-provisional": {
+        "superseded-by": "P4-2a",
+        "reason": "Consumed marker, idempotency record and anonymous binding land with ReplayStore in P4-2b; shape is fixed by P4-2a after P0-D10/P0-D11."
+      },
+      "required": ["value", "form_id", "route_scope", "exp", "single_use"],
+      "properties": {
+        "value": {
+          "description": "The standalone signed token (aud=web-form); the shell validates signature, audience, expiry, session and form on POST.",
+          "type": "string",
+          "minLength": 1
+        },
+        "form_id": {
+          "description": "Form the token is bound to.",
+          "type": "string",
+          "minLength": 1
+        },
+        "route_scope": {
+          "description": "Route scope the token is bound to.",
+          "type": "string",
+          "minLength": 1
+        },
+        "exp": {
+          "description": "Expiry of the form token, unix seconds; independent of the RenderContext expiry.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "single_use": {
+          "description": "Fixed to true: the shell consumes the token atomically in its ReplayStore.",
+          "type": "boolean",
+          "const": true,
+          "enum": [true]
+        },
+        "session_id": {
+          "description": "Session binding; anonymous Gov/public forms carry none.",
+          "type": "string",
+          "minLength": 1
+        },
+        "account_id": {
+          "description": "Account binding; anonymous Gov/public forms carry none.",
+          "type": "string",
+          "minLength": 1
+        },
+        "origin": {
+          "description": "Origin the form was rendered for.",
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "BridgeExchangeRequest": {
+      "title": "BridgeExchangeRequest",
+      "description": "Body of POST /api/bridge/exchange: the one-time ticket the shell handed to the messaging origin (documents/security/origin-bridge.md 2). The ticket travels in the POST body and never in a URL.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ticket"],
+      "properties": {
+        "ticket": {
+          "description": "128-bit random ticket, lowercase hex.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
+        }
+      }
+    },
+    "BridgeTicket": {
+      "title": "BridgeTicket",
+      "description": "One-time messaging-origin ticket (documents/security/origin-bridge.md 2). 128-bit random, TTL at most 60 s, bound to user/session/origin, single-use; exchanged for a short-lived bridge token and never placed in a URL.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ticket", "user_id", "session_id", "origin", "exp"],
+      "properties": {
+        "ticket": {
+          "description": "128-bit random ticket, lowercase hex.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
+        },
+        "user_id": {
+          "description": "User the ticket was minted for.",
+          "type": "string",
+          "minLength": 1
+        },
+        "session_id": {
+          "description": "Session the ticket is bound to.",
+          "type": "string",
+          "minLength": 1
+        },
+        "origin": {
+          "description": "Messaging origin allowed to exchange the ticket.",
+          "type": "string",
+          "minLength": 1
+        },
+        "exp": {
+          "description": "Expiry, unix seconds; at most 60 s ahead of issuance.",
+          "type": "integer",
+          "format": "int64"
+        }
+      }
+    },
+    "BridgeToken": {
+      "title": "BridgeToken",
+      "description": "Short-lived messaging-origin token returned by the ticket exchange (documents/security/origin-bridge.md 2). Audience-bound to messaging, session-bound server-side, never a refresh credential.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["aud", "token", "exp"],
+      "properties": {
+        "aud": {
+          "description": "Audience; only the messaging origin scope is representable.",
+          "type": "string",
+          "const": "messaging",
+          "enum": ["messaging"]
+        },
+        "token": {
+          "description": "256-bit opaque token, lowercase hex.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "exp": {
+          "description": "Expiry, unix seconds; at most 300 s ahead of issuance.",
+          "type": "integer",
+          "format": "int64"
+        }
+      }
+    },
+    "BridgeTicketGrant": {
+      "title": "BridgeTicketGrant",
+      "description": "Response of POST /api/bridge/ticket: the shell page receives the ticket and passes it to the messaging origin via postMessage (documents/security/origin-bridge.md 2). Carries no session id and no user id: the session id stays in the HttpOnly cookie.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["ticket", "origin", "exp"],
+      "properties": {
+        "ticket": {
+          "description": "128-bit random ticket, lowercase hex.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{32}$"
+        },
+        "origin": {
+          "description": "Messaging origin allowed to exchange the ticket.",
+          "type": "string",
+          "minLength": 1
+        },
+        "exp": {
+          "description": "Expiry, unix seconds; at most 60 s ahead of issuance.",
+          "type": "integer",
+          "format": "int64"
+        }
+      }
+    },
+    "SseEnvelope": {
+      "title": "SseEnvelope",
+      "description": "SSE frame envelope proxied by the shell (next-architecture.md 9.2). event_id is the Last-Event-ID cursor; resync is signalled as an event, not as a different envelope. Final since P4-4: the shell replay window is 256 events / 256 KB per user and a cursor outside it yields the resync event.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["event_id", "event", "data"],
+      "properties": {
+        "event_id": {
+          "description": "Cursor carried as the SSE id field; u64 so Last-Event-ID round-trips.",
+          "type": "integer",
+          "format": "uint64"
+        },
+        "event": {
+          "description": "Event name carried as the SSE event field.",
+          "type": "string",
+          "minLength": 1
+        },
+        "data": {
+          "description": "Event payload; one JSON object per frame.",
+          "type": "object"
+        },
+        "retry_ms": {
+          "description": "Reconnect hint carried as the SSE retry field.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      }
+    },
+    "ClientCacheSnapshot": {
+      "title": "ClientCacheSnapshot",
+      "description": "Dehydrated client cache embedded in shell HTML (next-architecture.md 8.3, 9.2). Field allowlist only: ids, kinds, display names, counts, timestamps and route metadata. No message bodies, attachments, contact graph, tokens, keys or E2E plaintext may appear, and this closed schema is what enforces that.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["snapshot_version", "route", "generated_at", "ttl_seconds", "entries"],
+      "properties": {
+        "snapshot_version": {
+          "description": "Snapshot contract version; an unknown version is discarded and the client fetches instead.",
+          "type": "integer",
+          "const": 1,
+          "enum": [1]
+        },
+        "route": {
+          "description": "Route the snapshot was rendered for.",
+          "type": "string",
+          "minLength": 1
+        },
+        "generated_at": {
+          "description": "Render time, unix seconds.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "ttl_seconds": {
+          "description": "Freshness window the client applies before refetching.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "entries": {
+          "description": "Snapshot entries for the route.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CacheEntry"
+          }
+        }
+      }
+    },
+    "CacheEntry": {
+      "title": "CacheEntry",
+      "description": "One allowlisted snapshot entry: identity, kind, display metadata and counts. Deliberately cannot carry content, recipients, attachments or key material.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "kind"],
+      "properties": {
+        "id": {
+          "description": "Stable entity id.",
+          "type": "string",
+          "minLength": 1
+        },
+        "kind": {
+          "description": "Entity kind (registry owned by the client contract crate, not closed here).",
+          "type": "string",
+          "minLength": 1
+        },
+        "display_name": {
+          "description": "Display label for the entry.",
+          "type": "string"
+        },
+        "count": {
+          "description": "Badge/count shown next to the entry.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "updated_at": {
+          "description": "Last update, unix seconds.",
+          "type": "integer",
+          "format": "int64"
+        }
+      }
+    }
+  }
+}

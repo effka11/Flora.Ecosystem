@@ -1,0 +1,21 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": ["ES2022", "DOM"],
+    "noEmit": true,
+    "strict": true,
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "forceConsistentCasingInFileNames": true,
+    "noUncheckedIndexedAccess": true,
+    "paths": {
+      "@flora/fscp": ["../../products/fscp/ts/src/index.ts"],
+      "@flora/fscp/*": ["../../products/fscp/ts/src/*"],
+      "@flora/frc-i": ["../../products/frc/ts/src/index.ts"]
+    }
+  },
+  "include": ["src/**/*.ts", "../../products/fscp/ts/src/**/*.ts", "../../products/frc/ts/src/**/*.ts"],
+  "exclude": ["src/**/*.test.ts", "../../products/fscp/ts/src/**/*.test.ts", "../../products/frc/ts/test/**/*.ts"]
+}

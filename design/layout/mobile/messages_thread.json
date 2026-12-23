@@ -1,0 +1,10 @@
+{
+  "surface": "messages_thread",
+  "platform": "mobile",
+  "frame": { "cols": 72, "rows": 156 },
+  "boxes": [
+    { "id": "top_bar", "parent": null, "kind": "content", "anchor": { "left": 0, "top": 0, "right": 0 }, "size": { "h": 17 } },
+    { "id": "empty", "parent": null, "kind": "content", "anchor": { "left": 0, "top": 18, "right": 0 }, "size": { "h": 113 } },
+    { "id": "composer", "parent": null, "kind": "content", "anchor": { "left": 0, "top": 131, "right": 0 }, "size": { "h": 15 } }
+  ]
+}

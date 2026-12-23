@@ -1,0 +1,13 @@
+{
+  "surface": "feed_compose",
+  "platform": "mobile",
+  "frame": { "cols": 72, "rows": 156 },
+  "boxes": [
+    { "id": "top_bar", "parent": null, "kind": "content", "anchor": { "left": 0, "top": 0, "right": 0 }, "size": { "h": 17 } },
+    { "id": "mode_tab", "parent": null, "kind": "content", "anchor": { "left": 0, "top": 18, "right": 0 }, "size": { "h": 7 } },
+    { "id": "author", "parent": null, "kind": "content", "anchor": { "left": 0, "top": 28, "right": 0 }, "size": { "h": 9 } },
+    { "id": "body", "parent": null, "kind": "content", "anchor": { "left": 0, "top": 37, "right": 0 }, "size": { "h": 60 } },
+    { "id": "error", "parent": null, "kind": "content", "anchor": { "left": 0, "top": 122, "right": 0 }, "size": { "h": 10 } },
+    { "id": "toolbar", "parent": null, "kind": "content", "anchor": { "left": 0, "top": 132, "right": 0 }, "size": { "h": 12 } }
+  ]
+}

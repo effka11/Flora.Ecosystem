@@ -1,0 +1,15 @@
+{
+  "surface": "download",
+  "platform": "web",
+  "frame": { "cols": 384, "rows": 189 },
+  "boxes": [
+    { "id": "title", "parent": null, "kind": "content", "anchor": { "left": 48, "right": 48, "top": 3 }, "size": { "h": 9 } },
+    { "id": "intro", "parent": null, "kind": "content", "anchor": { "left": 48, "right": 48, "top": 15 }, "size": { "h": 5 } },
+    { "id": "cta", "parent": null, "kind": "content", "anchor": { "left": 48, "top": 23 }, "size": { "w": 52, "h": 10 } },
+    { "id": "meta", "parent": null, "kind": "content", "anchor": { "left": 48, "right": 48, "top": 39 }, "size": { "h": 5 } },
+    { "id": "versions_heading", "parent": null, "kind": "content", "anchor": { "left": 48, "right": 48, "top": 56 }, "size": { "h": 6 } },
+    { "id": "versions_list", "parent": null, "kind": "container", "anchor": { "left": 48, "right": 48, "top": 68 }, "size": { "h": 121 },
+      "repeat": { "axis": "y", "item": "version", "item_h": 6, "gap": 0, "fill": false } },
+    { "id": "version", "parent": "versions_list", "kind": "content", "anchor": { "left": 0, "right": 0 }, "size": { "h": 6 } }
+  ]
+}

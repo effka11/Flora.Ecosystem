@@ -1,0 +1,36 @@
+[package]
+name = "flora-client-ffi"
+description = "Flora.Client native core ABI for Mobile: event/command FFI, bounded queues, snapshot/resync (functional product Flora.Client)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+# `architecture.md` 8.1: native compositor + bridge DTO only; the core is reached through
+# `flora-client-native` (adjacency forbids a direct `flora-client` edge).
+flora-client-bridge-contracts = { path = "../flora_client_bridge_contracts" }
+flora-client-native = { path = "../flora_client_native" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+zeroize = { workspace = true }
+# The FCS-2 commands parse the UUIDs and pre-key ids of the bridge DTOs before the kernel sees
+# them; `uuid` is the same workspace pin the native facade uses and is only needed by `fcs2`.
+uuid = { workspace = true, optional = true }
+
+[features]
+default = []
+# Reserved: the chat feature lands with W9c2 (ABI additive; no chat surface yet).
+chat = []
+# FCS-2 (`fscp_v2.md`) passthrough (`FCS2-5b`): compiles the native v2 storage seam. The ABI and
+# command surface stay v1 until the v2 commands land; default builds keep the v1 facade.
+fcs2 = ["flora-client-native/fcs2", "dep:uuid"]
+
+[lints.rust]
+unsafe_code = "allow"
+unsafe_op_in_unsafe_fn = "deny"

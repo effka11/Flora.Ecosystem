@@ -1,0 +1,73 @@
+{
+  "vector": "fscp_v2_canonical_json",
+  "spec": "documents/security/fscp_v2.md §8",
+  "provenance": {
+    "harness": "tools/fscp_harness",
+    "status": "independent test-only Python reference",
+    "pqLibraries": {
+      "mlKem": {
+        "package": "kyber-py",
+        "version": "1.2.0",
+        "license": "MIT OR Apache-2.0",
+        "upstream": "https://github.com/GiacomoPope/kyber-py",
+        "commit": "897923667b2fa80afcf910fc8c1825dddf54a97d"
+      },
+      "mlDsa": {
+        "package": "dilithium-py",
+        "version": "1.5.1",
+        "license": "MIT",
+        "upstream": "https://github.com/GiacomoPope/dilithium-py",
+        "commit": "23cb5ee9dd7fa15d9e3c17527e7964c58f3cc549"
+      }
+    },
+    "classicalLibraries": {
+      "cryptography": "48.0.0",
+      "PyNaCl": "1.6.2"
+    },
+    "kat": {
+      "source": "NIST ACVP-Server FIPS 203/204 sample vectors",
+      "files": [
+        "kat/ml_kem_768.json",
+        "kat/ml_dsa_65.json"
+      ]
+    }
+  },
+  "cases": [
+    {
+      "input": {
+        "b": 2,
+        "a": 1
+      },
+      "canonical": "{\"a\":1,\"b\":2}"
+    },
+    {
+      "input": {
+        "z": [
+          3,
+          1
+        ],
+        "a": null
+      },
+      "canonical": "{\"a\":null,\"z\":[3,1]}"
+    },
+    {
+      "input": {
+        "s": "\u0000\n/é😀"
+      },
+      "canonical": "{\"s\":\"\\u0000\\u000a/é😀\"}"
+    },
+    {
+      "input": {
+        "😀": 1,
+        "￿": 2
+      },
+      "canonical": "{\"😀\":1,\"￿\":2}"
+    },
+    {
+      "input": {
+        "n": -1
+      },
+      "canonical": "{\"n\":-1}"
+    }
+  ]
+}

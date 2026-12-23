@@ -10,7 +10,7 @@
         "-ExecutionPolicy",
         "Bypass",
         "-File",
-        "${workspaceFolder}\\scripts\\zed-dev-api-web.ps1"
+        "${workspaceFolder}\\scripts\\zed_dev_api_web.ps1"
       ],
       "options": {
         "cwd": "${workspaceFolder}"
@@ -31,7 +31,7 @@
         "-ExecutionPolicy",
         "Bypass",
         "-File",
-        "${workspaceFolder}\\scripts\\gov-dev-localhost.ps1"
+        "${workspaceFolder}\\scripts\\gov_dev_localhost.ps1"
       ],
       "options": {
         "cwd": "${workspaceFolder}"
@@ -73,7 +73,7 @@
         "-ExecutionPolicy",
         "Bypass",
         "-File",
-        "${workspaceFolder}\\scripts\\stop-dev-localhost.ps1",
+        "${workspaceFolder}\\scripts\\stop_dev_localhost.ps1",
         "-Api"
       ],
       "options": {
@@ -100,7 +100,7 @@
         "-ExecutionPolicy",
         "Bypass",
         "-File",
-        "${workspaceFolder}\\scripts\\run-rust-gateway-localhost.ps1"
+        "${workspaceFolder}\\scripts\\run_rust_gateway_localhost.ps1"
       ],
       "options": {
         "cwd": "${workspaceFolder}"
@@ -137,7 +137,7 @@
         "-ExecutionPolicy",
         "Bypass",
         "-File",
-        "${workspaceFolder}\\scripts\\run-rust-gateway-localhost.ps1"
+        "${workspaceFolder}\\scripts\\run_rust_gateway_localhost.ps1"
       ],
       "options": {
         "cwd": "${workspaceFolder}"
@@ -173,7 +173,7 @@
         "-ExecutionPolicy",
         "Bypass",
         "-File",
-        "${workspaceFolder}\\scripts\\run-rust-gateway-localhost.ps1"
+        "${workspaceFolder}\\scripts\\run_rust_gateway_localhost.ps1"
       ],
       "options": {
         "cwd": "${workspaceFolder}"
@@ -209,7 +209,7 @@
         "-ExecutionPolicy",
         "Bypass",
         "-File",
-        "${workspaceFolder}\\scripts\\run-rust-gateway-localhost.ps1"
+        "${workspaceFolder}\\scripts\\run_rust_gateway_localhost.ps1"
       ],
       "options": {
         "cwd": "${workspaceFolder}"
@@ -267,7 +267,7 @@
         "-ExecutionPolicy",
         "Bypass",
         "-File",
-        "${workspaceFolder}\\scripts\\web-dev-localhost.ps1"
+        "${workspaceFolder}\\scripts\\web_dev_localhost.ps1"
       ],
       "options": {
         "cwd": "${workspaceFolder}"
@@ -295,7 +295,7 @@
       "problemMatcher": []
     },
     {
-      "label": "Flora Android: debug (USB)",
+      "label": "Flora Social Android: debug (USB)",
       "type": "process",
       "command": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
       "args": [
@@ -303,7 +303,7 @@
         "-ExecutionPolicy",
         "Bypass",
         "-File",
-        "${workspaceFolder}\\scripts\\mobile-debug-android.ps1"
+        "${workspaceFolder}\\scripts\\mobile_debug_android.ps1"
       ],
       "options": {
         "cwd": "${workspaceFolder}"
@@ -335,7 +335,7 @@
       }
     },
     {
-      "label": "Flora Android: full native rebuild (dev client)",
+      "label": "Flora Social Android: full native rebuild (dev client)",
       "detail": "Uninstall Flora Dev, expo prebuild --clean, expo run:android. Нужна после нового нативного модуля (flora-theme-crossfade).",
       "type": "process",
       "command": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
@@ -344,7 +344,7 @@
         "-ExecutionPolicy",
         "Bypass",
         "-File",
-        "${workspaceFolder}\\scripts\\mobile-install-debug-android.ps1",
+        "${workspaceFolder}\\scripts\\mobile_install_debug_android.ps1",
         "-ReplaceExisting"
       ],
       "options": {
@@ -396,7 +396,7 @@
         "-ExecutionPolicy",
         "Bypass",
         "-File",
-        "${workspaceFolder}\\scripts\\deploy-flora-social-from-task.ps1"
+        "${workspaceFolder}\\scripts\\deploy_flora_social_from_task.ps1"
       ],
       "options": {
         "cwd": "${workspaceFolder}"
@@ -413,7 +413,7 @@
       "problemMatcher": []
     },
     {
-      "label": "Flora Android: release APK",
+      "label": "Flora Social Android: release APK",
       "type": "process",
       "command": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
       "args": [
@@ -421,7 +421,7 @@
         "-ExecutionPolicy",
         "Bypass",
         "-File",
-        "${workspaceFolder}\\scripts\\mobile-release-android.ps1"
+        "${workspaceFolder}\\scripts\\mobile_release_android.ps1"
       ],
       "options": {
         "cwd": "${workspaceFolder}\\apps\\Mobile"
@@ -438,7 +438,8 @@
       "problemMatcher": []
     },
     {
-      "label": "Flora Android: release APK + publish GitHub",
+      "label": "Flora Social Android: release APK (flora_social_v<version>)",
+      "detail": "Сборка APK и копия apps/mobile/dist/flora_social_v<version>.apk.",
       "type": "process",
       "command": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
       "args": [
@@ -446,7 +447,33 @@
         "-ExecutionPolicy",
         "Bypass",
         "-File",
-        "${workspaceFolder}\\scripts\\mobile-release-android.ps1",
+        "${workspaceFolder}\\scripts\\mobile_release_android.ps1",
+        "-SocialApkName"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "group": {
+        "kind": "build",
+        "isDefault": false
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "showReuseMessage": false
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "Flora Social Android: release APK + publish GitHub",
+      "type": "process",
+      "command": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+      "args": [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "${workspaceFolder}\\scripts\\mobile_release_android.ps1",
         "-PublishGitHub"
       ],
       "options": {
@@ -472,7 +499,7 @@
         "-ExecutionPolicy",
         "Bypass",
         "-File",
-        "${workspaceFolder}\\scripts\\send-apk-auto-update.ps1",
+        "${workspaceFolder}\\scripts\\send_apk_auto_update.ps1",
         "-Production",
         "-Confirm"
       ],
@@ -496,7 +523,7 @@
         "-ExecutionPolicy",
         "Bypass",
         "-File",
-        "${workspaceFolder}\\scripts\\send-apk-auto-update.ps1"
+        "${workspaceFolder}\\scripts\\send_apk_auto_update.ps1"
       ],
       "options": {
         "cwd": "${workspaceFolder}",
@@ -513,7 +540,7 @@
       "problemMatcher": []
     },
     {
-      "label": "Flora Android: install release APK",
+      "label": "Flora Social Android: install release APK",
       "type": "process",
       "command": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
       "args": [
@@ -521,7 +548,7 @@
         "-ExecutionPolicy",
         "Bypass",
         "-File",
-        "${workspaceFolder}\\scripts\\mobile-install-release-android.ps1"
+        "${workspaceFolder}\\scripts\\mobile_install_release_android.ps1"
       ],
       "options": {
         "cwd": "${workspaceFolder}\\apps\\Mobile"
@@ -542,7 +569,7 @@
         "-ExecutionPolicy",
         "Bypass",
         "-File",
-        "${workspaceFolder}\\scripts\\setup-app-update-broadcast.ps1"
+        "${workspaceFolder}\\scripts\\setup_app_update_broadcast.ps1"
       ],
       "options": {
         "cwd": "${workspaceFolder}"

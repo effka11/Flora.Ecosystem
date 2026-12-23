@@ -3,8 +3,8 @@
 > Этот документ объясняет модель лицензирования простыми словами. Он **не заменяет** и **не изменяет**
 > тексты лицензий. Для исходного кода юридически обязывающим является файл [`license`](license)
 > (GNU AGPLv3, только версия 3). Условия предоставления коммерческих лицензий описаны в
-> [`license-commercial.md`](license-commercial.md). Для некодовых материалов применяются
-> [`license-content.md`](license-content.md) и юридический текст Creative Commons
+> [`license_commercial.md`](license_commercial.md). Для некодовых материалов применяются
+> [`license_content.md`](license_content.md) и юридический текст Creative Commons
 > Attribution-ShareAlike 4.0 International. Карта применимости лицензий, обязательные
 > к сохранению уведомления и охраняемые обозначения перечислены в [`notice.md`](notice.md).
 > При расхождении приоритет имеют соответствующие тексты лицензий.
@@ -23,7 +23,7 @@ Flora Ecosystem использует двойное лицензирование
 
 1. **Исходный код (Source Code):** **GNU Affero General Public License v3.0 (AGPLv3, только
    версия 3 — AGPL-3.0-only)** для сообщества или **коммерческая лицензия на код Flora Ecosystem**
-   у правообладателя **Egor Ozerskikh** (см. [`license-commercial.md`](license-commercial.md)).
+   у правообладателя **Egor Ozerskikh** (см. [`license_commercial.md`](license_commercial.md)).
 2. **Некодовые материалы (Non-Code Materials):** **Creative Commons Attribution-ShareAlike 4.0
    International (CC BY-SA 4.0)** или коммерческая лицензия на те же материалы у того же
    правообладателя.
@@ -87,7 +87,7 @@ SPDX-выражение для кода: `AGPL-3.0-only OR LicenseRef-Flora-Ecos
 — вам необходима **коммерческая лицензия на код Flora Ecosystem** у правообладателя
 **Egor Ozerskikh (Егора Озерских)**.
 Порядок получения и границы коммерческой лицензии описаны в
-[`license-commercial.md`](license-commercial.md).
+[`license_commercial.md`](license_commercial.md).
 
 Коммерческая лицензия на код **сама по себе** не даёт права называть продукт Flora, Flora Ecosystem
 или Flora Social.
@@ -138,17 +138,16 @@ SPDX-выражение для кода: `AGPL-3.0-only OR LicenseRef-Flora-Ecos
 идентичность**.
 
 - Названия **«Flora»**, **«Flora Ecosystem»**, **«Flora Social»** (в том числе технические написания
-  `Flora.Ecosystem`, `Flora.Social`); обозначения **«FERA»**, **«FIRA»**, **«FSCP»**, **«FGP»**,
-  **«FPP»**, **«FRC»**, **«FRC-A»**, **«FRC-I»**, **«FRC-V»**; логотипы и фирменное оформление Flora
+  `Flora.Ecosystem`, `Flora.Social`); обозначения **«FERA»**, **«FIRA»**, **«FSCP»**,
+  **«FRC»**, **«FRC-A»**, **«FRC-I»**, **«FRC-V»**; логотипы и фирменное оформление Flora
   являются **обозначениями проекта** и охраняются отдельно от кода и контента.
 - Copyright-разрешение на брендовые графические материалы не даёт права использовать эти материалы
   как товарный знак, знак поддержки, знак аффилированности или обозначение происхождения продукта.
   Такие права возможны только по отдельному письменному разрешению правообладателя
   (Egor Ozerskikh).
 - Архитектурные обозначения **FERA** (Flora Ecosystem Reference Architecture), **FIRA** (Flora
-  Individual Recommendation Algorithm), протоколы **FSCP** (Flora Secure Communication Protocol),
-  **FGP** (Flora Governance Protocol), **FPP** (Flora Personhood Protocol) и медиа-форматы
-  семейства **FRC** (Flora Reproducible Codec: **FRC-I** — фото, **FRC-V** — видео, **FRC-A** — аудио)
+  Individual Recommendation Algorithm), протокол **FSCP** (Flora Secure Communication Protocol)
+  и медиа-форматы семейства **FRC** (Flora Reproducible Codec: **FRC-I** — фото, **FRC-V** — видео, **FRC-A** — аудио)
   открыты для изучения и реализации в рамках соответствующих лицензий, но их имена и брендинг
   защищены.
 - Вы **можете** форкать и модифицировать код, документацию и спецификации в рамках применимых
@@ -181,7 +180,7 @@ SPDX-выражение для кода: `AGPL-3.0-only OR LicenseRef-Flora-Ecos
 Проект, исходный код и некодовые материалы предоставляются «как есть» (**"AS IS"**), без каких-либо
 гарантий, в объёме, допускаемом применимым правом. Полные формулировки для исходного кода — в
 разделах 15–17 файла [`license`](license). Для некодовых материалов применяются условия
-[`license-content.md`](license-content.md) и CC BY-SA 4.0.
+[`license_content.md`](license_content.md) и CC BY-SA 4.0.
 
 ---
 

@@ -1,0 +1,10 @@
+{
+  "surface": "settings",
+  "platform": "mobile",
+  "frame": { "cols": 72, "rows": 156 },
+  "boxes": [
+    { "id": "top_bar", "parent": null, "kind": "content", "anchor": { "left": 0, "top": 0, "right": 0 }, "size": { "h": 17 } },
+    { "id": "search", "parent": null, "kind": "content", "anchor": { "left": 0, "top": 18, "right": 0 }, "size": { "h": 7 } },
+    { "id": "sections", "parent": null, "kind": "content", "anchor": { "left": 0, "top": 25, "right": 0 }, "size": { "h": 124 } }
+  ]
+}

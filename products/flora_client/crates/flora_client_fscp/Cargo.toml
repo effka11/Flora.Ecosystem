@@ -1,0 +1,65 @@
+[package]
+name = "flora-client-fscp"
+description = "Flora.Client FSCP transport: bootstrap/sync orchestration over I/O-free ports and restore/login-sync resilience (functional product Flora.Client)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+# FCS-2 (`fscp_v2.md`) client delivery surface (`FCS2-3b-1`): device identity,
+# pre-key lease, replay/outbox ports and their orchestration. Default builds keep
+# the v1 profile untouched.
+fcs2 = ["fscp-client/fcs2", "dep:fscp-core", "dep:ml-dsa"]
+
+[dependencies]
+# `architecture.md` §8.1: FSCP transport/orchestration. `fscp-client` is the I/O-free kernel;
+# the `flora-client` family owns the core ports and state. Every side effect is pulled through a
+# port — no network, filesystem or ambient clock here.
+fscp-client = { path = "../../../fscp/crates/fscp_client" }
+# The FCS-2 signer DTOs (`SenderSignatureV2`, `SenderSigningPublicKeyV2`) and the
+# frozen §8 bundle domain are kernel-owned; `fscp-client` does not re-export them,
+# so the facade names them from `fscp-core` (allowed by `tools/architecture.toml`).
+fscp-core = { workspace = true, optional = true, features = ["fcs2"] }
+# Sole owner of the strict base64url codec (`base64url::{encode,decode}`) and of
+# `BOOTSTRAP_KEY_EPOCH_ID` (re-export of `fscp-contracts`): the client must not duplicate either.
+fscp-crypto = { path = "../../../fscp/crates/fscp_crypto" }
+flora-client = { path = "../flora_client" }
+flora-client-state = { path = "../flora_client_state" }
+flora-client-fscp-state = { path = "../flora_client_fscp_state" }
+# Generated `FscpEpochCheckRequest`/`FscpEpochCheckResponse` copy (owner `flora-messaging-contracts`):
+# the epoch check is the client half of `client_state_envelope.md` §6 and must not hand-mirror the
+# wire DTO (`architecture.md` §5).
+flora-client-api-contracts = { path = "../flora_client_api_contracts" }
+zeroize = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+# `expires_at` of a stored D2D envelope is an RFC 3339 wire value; the host
+# parses it to Unix seconds before the kernel's TTL check.
+time = { workspace = true }
+# Epoch/device ids are UUIDs at the wire boundary: enrollment parses the backup's
+# `primaryKeyEpochId` and refuses a malformed id before any server call.
+uuid = { workspace = true }
+# ML-DSA-65 device and account signing halves; `zeroize` clears the signing seed
+# on drop. Enabled only by `fcs2`.
+ml-dsa = { workspace = true, optional = true, features = ["zeroize"] }
+
+[dev-dependencies]
+# Benchmark fixtures need the kernel's UUID type (`fscp-client` group/organizer params).
+uuid = { workspace = true }
+# Approve/D2D tests build real hybrid signatures and valid published bundles:
+# the kernel is verify-only, so the test module owns the ML-DSA-65 half and
+# reads the frozen §3.2/§8 domains from `fscp-core`. Test-only.
+ml-dsa = { workspace = true }
+fscp-core = { workspace = true, features = ["fcs2"] }
+
+[[bench]]
+name = "fscp_perf"
+path = "benches/fscp_perf.rs"
+harness = false

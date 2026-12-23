@@ -1,0 +1,17 @@
+{
+  "surface": "community_settings",
+  "platform": "web",
+  "frame": { "cols": 384, "rows": 189 },
+  "boxes": [
+    { "id": "title", "parent": null, "kind": "content", "anchor": { "left": 48, "right": 48, "top": 3 }, "size": { "h": 9 } },
+    { "id": "tabs", "parent": null, "kind": "content", "anchor": { "left": 48, "right": 48, "top": 15 }, "size": { "h": 9 } },
+    { "id": "general_heading", "parent": null, "kind": "content", "anchor": { "left": 48, "right": 48, "top": 27 }, "size": { "h": 8 } },
+    { "id": "general_fields", "parent": null, "kind": "container", "anchor": { "left": 48, "right": 48, "top": 38 }, "size": { "h": 21 } },
+    { "id": "privacy_heading", "parent": null, "kind": "content", "anchor": { "left": 48, "right": 48, "top": 62 }, "size": { "h": 8 } },
+    { "id": "privacy_card", "parent": null, "kind": "container", "anchor": { "left": 48, "right": 48, "top": 73 }, "size": { "h": 24 } },
+    { "id": "danger_heading", "parent": null, "kind": "content", "anchor": { "left": 48, "right": 48, "top": 100 }, "size": { "h": 8 } },
+    { "id": "danger_hint", "parent": null, "kind": "content", "anchor": { "left": 48, "right": 48, "top": 111 }, "size": { "h": 10 } },
+    { "id": "danger_action", "parent": null, "kind": "content", "anchor": { "left": 48, "right": 48, "top": 124 }, "size": { "h": 9 } },
+    { "id": "back", "parent": null, "kind": "content", "anchor": { "left": 48, "right": 48, "top": 153 }, "size": { "h": 7 } }
+  ]
+}

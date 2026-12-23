@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "brand": [
+    { "name": "bg", "hex": "#0a0a0a", "cssVar": "--flora-bg" },
+    { "name": "whiteTemplate", "hex": "#dde2e8", "cssVar": "--flora-white-template" },
+    { "name": "textSecondary", "hex": "#b3b7bc", "cssVar": "--flora-text-secondary" },
+    { "name": "accent", "hex": "#dde2e8", "cssVar": "--flora-accent" },
+    { "name": "accentDark", "hex": "#303132", "cssVar": "--flora-accent-dark" }
+  ],
+  "service": [
+    { "name": "onAccent", "hex": "#0a0a0a", "cssVar": "--flora-on-accent" },
+    { "name": "textOnBubble", "hex": "#d5d9df", "cssVar": "--flora-text-on-bubble" },
+    { "name": "signal", "hex": "#ff9688", "cssVar": "--flora-signal" },
+    { "name": "signalSolid", "hex": "#e8382c", "cssVar": "--flora-signal-solid" },
+    { "name": "gray", "hex": "#979a9e", "cssVar": "--flora-gray" },
+    { "name": "grayHover", "hex": "#b3b7bc", "cssVar": "--flora-gray-hover" }
+  ],
+  "silverLevels": [
+    { "name": "silver100", "percent": 100, "hex": "#dde2e8" },
+    { "name": "silver96", "percent": 96, "hex": "#d5d9df" },
+    { "name": "silver80", "percent": 80, "hex": "#b3b7bc" },
+    { "name": "gray", "percent": null, "hex": "#979a9e" },
+    { "name": "silver40", "percent": 40, "hex": "#5e6063" },
+    { "name": "silver18", "percent": 18, "hex": "#303132" },
+    { "name": "silver8", "percent": 8, "hex": "#1b1b1c" },
+    { "name": "silver6", "percent": 6, "hex": "#171717" },
+    { "name": "silver0", "percent": 0, "hex": "#0a0a0a" }
+  ]
+}

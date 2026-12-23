@@ -1,0 +1,9 @@
+{
+  "id": "uploaded-personal",
+  "title": "Мои загрузки",
+  "trackCount": 0,
+  "kind": "system",
+  "variant": "list",
+  "canDelete": false,
+  "tracks": []
+}

@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "note": "Host-glue / FFI / bridge DTO registry (architecture.md §7.5 gate 3). Empty today: the bridge schema lands in P7-1a. `exempt` records files that match the bridge naming pattern but carry no host-glue surface; each entry needs a reason.",
+  "roots": [
+    "apps/mobile",
+    "apps/_shared"
+  ],
+  "files": [
+    "apps/mobile/lib/fscp/v2_ffi_transport.test.ts",
+    "apps/mobile/lib/fscp/v2_ffi_transport.ts",
+    "apps/mobile/modules/flora_client_ffi/android/src/main/java/expo/modules/floraclientffi/FloraClientFfiFrames.kt",
+    "apps/mobile/modules/flora_client_ffi/android/src/main/java/expo/modules/floraclientffi/FloraClientFfiModule.kt",
+    "apps/mobile/modules/flora_client_ffi/android/src/main/java/expo/modules/floraclientffi/FloraClientFfiNative.kt",
+    "apps/mobile/modules/flora_client_ffi/android/src/main/java/expo/modules/floraclientffi/FloraClientFfiPoller.kt",
+    "apps/mobile/modules/flora_client_ffi/ios/FloraClientFfiFrames.swift",
+    "apps/mobile/modules/flora_client_ffi/ios/FloraClientFfiModule.swift",
+    "apps/mobile/modules/flora_client_ffi/ios/FloraClientFfiPoller.swift",
+    "apps/mobile/modules/flora_client_ffi/src/bridge.test.ts",
+    "apps/mobile/modules/flora_client_ffi/src/bridge.ts",
+    "apps/mobile/modules/flora_secure_push/ios/FloraSecurePushFFI.swift"
+  ],
+  "exempt": [
+    {
+      "path": "apps/mobile/components/chrome/tab_indicator_bridge.tsx",
+      "reason": "UI tab-indicator bridge between React components; no host-glue/FFI DTO surface"
+    }
+  ]
+}

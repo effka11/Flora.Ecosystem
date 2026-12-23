@@ -1,0 +1,8 @@
+{
+  "event_id": 41,
+  "event": "message.created",
+  "data": {
+    "conversation_id": "conv_01HZY9C4T3V8K2Q6M5N7P8R9S0"
+  },
+  "retry_ms": 2500
+}

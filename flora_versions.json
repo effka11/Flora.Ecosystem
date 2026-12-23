@@ -1,0 +1,18 @@
+{
+  "ecosystem": "0.16.0-alpha",
+  "products": {
+    "social": "0.16.0-alpha",
+    "gov": "0.16.0-alpha",
+    "fsa": "0.1.0-alpha",
+    "fscp": "0.5.0-alpha",
+    "frc-i": "0.7.0-alpha",
+    "fira": "0.1.0-alpha"
+  },
+  "libraries": {
+    "flora-trellis": "0.1.0-alpha",
+    "flora-tokens": "0.1.0-alpha",
+    "render-contracts": "0.1.0-alpha",
+    "service-auth": "0.1.0-alpha",
+    "view-id": "0.1.0-alpha"
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "note": "Hand-written .ts/.tsx ratchet for apps/web + apps/gov (architecture.md §7.5 gate 1). The inventory is the current transitional UI, not an approval of new domain TS: every new file needs review and an explicit --update.",
+  "roots": [
+    "apps/gov",
+    "apps/web"
+  ],
+  "generated": [
+    "apps/gov/next-env.d.ts",
+    "apps/web/next-env.d.ts"
+  ],
+  "files": [
+    "apps/gov/app/page.tsx",
+    "apps/web/app/page.tsx",
+    "apps/web/lib/deep/module.test.ts",
+    "apps/web/lib/util.ts"
+  ],
+  "importBoundaryAccepted": {}
+}

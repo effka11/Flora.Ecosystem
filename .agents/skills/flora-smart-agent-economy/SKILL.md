@@ -21,7 +21,7 @@ Delegate even when the parent is already on the gatherer's model. The window bei
 ## Which model gathers
 
 1. The user named a model in this message → that slug, this gather only. Leave the standing file untouched.
-2. Otherwise the first non-empty line of `~/.cursor/skills/flora-smart-agent-economy/gatherer.txt`.
+2. Otherwise the first non-empty line of `~/.agents/skills/flora-smart-agent-economy/gatherer.txt`.
 3. Otherwise `grok-4.7-xhigh`.
 
 The slug must be in this session's subagent model list. A short name (`opus`, `sonnet`, `grok`, `composer`, `flash`, `gemini`, `gpt`, `соннет`, `грок`) matches one slug in that list. Several matches → the slug whose name is closer to the user's words (`grok 4.7` → `grok-4.7-xhigh`, not a 4.6 slug).
@@ -79,4 +79,4 @@ The parent writes the user's answer from the brief. The gatherer's message is no
 
 Delegate: "which modules call the session port, and what do they pass?" — several files, one `explore` brief.
 
-Keep: the brief named `flora-auth/src/lib.rs:40-80` and you are about to change those lines — read that span, then edit.
+Keep: the brief named `flora_auth/src/lib.rs:40-80` and you are about to change those lines — read that span, then edit.

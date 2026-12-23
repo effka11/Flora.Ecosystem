@@ -1,0 +1,24 @@
+# OSX
+.DS_Store
+
+# Xcode
+build/
+DerivedData/
+*.xcuserstate
+xcuserdata/
+*.moved-aside
+*.hmap
+*.ipa
+*.dSYM.zip
+*.dSYM
+
+# CocoaPods
+Pods/
+.podspec.local
+
+# Expo / React Native local env
+.xcode.env.local
+.expo/
+
+# Build products
+*.jsbundle

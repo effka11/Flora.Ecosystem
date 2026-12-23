@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "note": "Hand-written .js/.jsx ratchet (architecture.md §7.5 gate 2). JS is glue only; vendor assets under apps/web/public/ffmpeg are listed separately with a reason.",
+  "roots": [
+    "apps/gov",
+    "apps/web"
+  ],
+  "files": [
+    "apps/gov/public/flora-client/fscp/flora_client_web.js",
+    "apps/web/public/flora-client/flora_client_web.js",
+    "apps/web/public/flora-client/fscp/flora_client_web.js"
+  ],
+  "vendor": [
+    {
+      "path": "apps/web/public/ffmpeg/ffmpeg-core.js",
+      "reason": "vendor asset: public/ffmpeg (ffmpeg.wasm runtime, not hand-written)"
+    },
+    {
+      "path": "apps/web/public/ffmpeg/worker.js",
+      "reason": "vendor asset: public/ffmpeg (ffmpeg.wasm runtime, not hand-written)"
+    }
+  ]
+}

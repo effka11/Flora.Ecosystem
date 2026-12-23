@@ -1,0 +1,45 @@
+{
+  "vector": "fscp_v2_ids",
+  "spec": "documents/security/fscp_v2.md §3.2, §4, §7.6, §8",
+  "provenance": {
+    "harness": "tools/fscp_harness",
+    "status": "independent test-only Python reference",
+    "pqLibraries": {
+      "mlKem": {
+        "package": "kyber-py",
+        "version": "1.2.0",
+        "license": "MIT OR Apache-2.0",
+        "upstream": "https://github.com/GiacomoPope/kyber-py",
+        "commit": "897923667b2fa80afcf910fc8c1825dddf54a97d"
+      },
+      "mlDsa": {
+        "package": "dilithium-py",
+        "version": "1.5.1",
+        "license": "MIT",
+        "upstream": "https://github.com/GiacomoPope/dilithium-py",
+        "commit": "23cb5ee9dd7fa15d9e3c17527e7964c58f3cc549"
+      }
+    },
+    "classicalLibraries": {
+      "cryptography": "48.0.0",
+      "PyNaCl": "1.6.2"
+    },
+    "kat": {
+      "source": "NIST ACVP-Server FIPS 203/204 sample vectors",
+      "files": [
+        "kat/ml_kem_768.json",
+        "kat/ml_dsa_65.json"
+      ]
+    }
+  },
+  "inputs": {
+    "userUuid": "11111111-1111-4111-8111-111111111111",
+    "deviceUuid": "22222222-2222-4222-8222-222222222222",
+    "keyEpochId": "33333333-3333-4333-8333-333333333333",
+    "otherUserUuid": "44444444-4444-4444-8444-444444444444"
+  },
+  "deviceKeyId": "a0daff2d-6da9-5079-b08c-b1ab5f573035",
+  "conversationUuidDm": "707e838b-6f64-535b-9e6a-3cbe54f888d4",
+  "conversationUuidDmReversed": "707e838b-6f64-535b-9e6a-3cbe54f888d4",
+  "sessionIdForTranscriptHex": "9o3lTx1-H7q0OULYxkC1JNdl3Jrzun-0Lavfb18dCmI"
+}

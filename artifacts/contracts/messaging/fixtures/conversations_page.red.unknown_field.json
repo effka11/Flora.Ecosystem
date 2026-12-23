@@ -1,0 +1,37 @@
+{
+  "items": [
+    {
+      "conversationUuid": "11111111-1111-4111-8111-111111111111",
+      "otherUserUuid": "22222222-2222-4222-8222-222222222222",
+      "otherUsername": "bob",
+      "otherDisplayName": "Bob",
+      "otherAvatarUuid": null,
+      "lastMessageEncryptedForMe": "ZmxjcC13aXJl",
+      "lastMessageContent": null,
+      "lastMessageAt": "2026-11-24T10:00:00Z",
+      "lastMessageIsFromMe": false,
+      "lastMessageIsRead": false,
+      "unreadCount": 3,
+      "otherUserIsOnline": true,
+      "otherUserLastSeenAt": "2026-11-24T09:59:00Z"
+    },
+    {
+      "conversationUuid": "33333333-3333-4333-8333-333333333333",
+      "otherUserUuid": "44444444-4444-4444-8444-444444444444",
+      "otherUsername": "carol",
+      "otherDisplayName": "Carol",
+      "otherAvatarUuid": "55555555-5555-4555-8555-555555555555",
+      "lastMessageEncryptedForMe": null,
+      "lastMessageContent": "See you soon",
+      "lastMessageAt": "2026-11-23T18:30:00Z",
+      "lastMessageIsFromMe": true,
+      "lastMessageIsRead": true,
+      "unreadCount": 0,
+      "otherUserIsOnline": false,
+      "otherUserLastSeenAt": null
+    }
+  ],
+  "nextCursor": null,
+  "hasMore": false,
+  "extra": true
+}

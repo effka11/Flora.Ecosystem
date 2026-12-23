@@ -1,0 +1,60 @@
+{
+  "schema": "flora.baseline.profiles.v1",
+  "note": "Profile constants mirror documents/perf/budgets.md §Reference profiles. Thresholds (absolute budgets) live ONLY in documents/perf/budgets.md — do not duplicate numbers here. Update this file when budgets.md profiles change.",
+  "defaults": {
+    "warmup_runs": 5,
+    "measurement_runs": 30
+  },
+  "profiles": {
+    "web-ci": {
+      "hardware": "CI runner 4 vCPU / 16 GB (class fixed in CI)",
+      "network": "cold cache; 4G: 1.6 Mbps down / 750 kbps up / 150 ms RTT",
+      "build": "next build / wasm-opt -O3; production",
+      "browser": "Chromium stable; Lighthouse 12",
+      "cpu_throttling": "none (runner class)",
+      "cold_cache": true,
+      "checks": ["html_bytes", "assets", "latency"],
+      "ci_mapping": "Lighthouse CI + Playwright + wasm size check + contract-parity"
+    },
+    "web-mobile": {
+      "hardware": "same CI runner",
+      "network": "4G",
+      "build": "production",
+      "browser": "Chromium mobile emulation (Pixel 7 class)",
+      "cpu_throttling": "none (emulation)",
+      "cold_cache": true,
+      "checks": ["html_bytes", "assets", "latency"]
+    },
+    "web-mobile-low-end": {
+      "hardware": "real device Pixel 4a/6a class, Android 13",
+      "network": "4G",
+      "build": "production; cold cache",
+      "browser": "device browser",
+      "cpu_throttling": "4x (DevTools)",
+      "cold_cache": true,
+      "checks": ["html_bytes", "assets", "latency"],
+      "note": "vitals rows require the device; run the harness with --vitals from the device runner"
+    },
+    "web-webkit": {
+      "hardware": "WebKit/Safari runner (desktop + iOS simulator/device)",
+      "network": "4G",
+      "build": "production; cold cache",
+      "browser": "WebKit",
+      "cpu_throttling": "none",
+      "cold_cache": true,
+      "checks": ["html_bytes", "assets", "latency"]
+    },
+    "server-ref": {
+      "hardware": "2 vCPU / 4 GB; PostgreSQL 16 local",
+      "network": "loopback",
+      "build": "cargo build --release; SSE 1k connections",
+      "browser": "none",
+      "cpu_throttling": "none",
+      "cold_cache": true,
+      "warmup_runs": 5,
+      "measurement_runs": 1000,
+      "checks": ["latency", "sse_reconnect"],
+      "note": "budgets.md §Measurement protocol requires p95 over 10k requests — pass --runs 10000 on the server-ref runner. 1k SSE concurrency needs the load runner, not this script."
+    }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "note": "Red fixture: one bridge file outside the allowlist and one allowlisted bridge file missing from the tree.",
+  "roots": [
+    "apps/mobile",
+    "apps/_shared"
+  ],
+  "files": [
+    "apps/mobile/lib/hostGlueFfi.ts"
+  ],
+  "exempt": []
+}

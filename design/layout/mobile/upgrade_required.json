@@ -1,0 +1,11 @@
+{
+  "surface": "upgrade_required",
+  "platform": "mobile",
+  "frame": { "cols": 72, "rows": 156 },
+  "boxes": [
+    { "id": "top_bar", "parent": null, "kind": "content", "anchor": { "left": 0, "top": 0, "right": 0 }, "size": { "h": 17 } },
+    { "id": "title", "parent": null, "kind": "content", "anchor": { "left": 5, "top": 57, "right": 5 }, "size": { "h": 6 } },
+    { "id": "text", "parent": null, "kind": "content", "anchor": { "left": 5, "top": 66, "right": 5 }, "size": { "h": 20 } },
+    { "id": "link", "parent": null, "kind": "content", "anchor": { "left": 5, "top": 89, "right": 5 }, "size": { "h": 10 } }
+  ]
+}

@@ -23,20 +23,25 @@ yarn-error.log*
 pnpm-debug.log*
 *.tsbuildinfo
 
-# Next.js (apps/Web)
+# Next.js (apps/web)
 .next/
 out/
 
-# Expo / React Native (apps/Mobile)
+# Expo / React Native (apps/mobile)
 .expo/
 .metro-health-check*
 **/android/
 **/ios/
-# Local Expo native modules must stay in git (not prebuild output).
-!apps/Mobile/modules/*/android/
-!apps/Mobile/modules/*/android/**
-apps/Mobile/modules/*/android/build/
-apps/Mobile/modules/*/android/.gradle/
+# Local Expo native modules and the app native projects are source, not prebuild output.
+!apps/mobile/modules/*/android/
+!apps/mobile/modules/*/android/**
+apps/mobile/modules/*/android/build/
+apps/mobile/modules/*/android/.gradle/
+apps/mobile/modules/*/android/.cxx/
+!apps/mobile/android/
+!apps/mobile/android/**
+!apps/mobile/ios/
+!apps/mobile/ios/**
 .kotlin/
 
 # Environment — never commit secrets; examples are ok
@@ -74,9 +79,11 @@ backend/secrets/*
 artifacts/*
 !artifacts/contract-fixtures/
 !artifacts/contract-fixtures/**
+!artifacts/contracts/
+!artifacts/contracts/**
 .tmp-build-check/
 .tmp-apk-inspect/
-apps/Web/.tmp-feed-compact-scroll/
+apps/web/.tmp-feed-compact-scroll/
 .expo-export-test/
 **/.expo-export-test/
 **/android_gen/
@@ -100,9 +107,10 @@ Thumbs.db
 backend/Target/
 backend/target/
 **/Cargo.toml.orig
-apps/Web/public/frc/*.wasm
-apps/Mobile/modules/flora-frc-i/android/src/main/jniLibs/
-apps/Mobile/modules/flora-frc-i/ios/lib/
+apps/web/public/frc/*.wasm
+apps/web/public/flora_client/
+apps/mobile/modules/flora_frc_i/android/src/main/jniLibs/
+apps/mobile/modules/flora_frc_i/ios/lib/
 
 # Python bytecode (compete/audit probes)
 **/__pycache__/
@@ -118,5 +126,5 @@ polygon-*.log
 
 # Playwright MCP: скриншоты, снимки страниц и console-логи прогонов
 **/.playwright-mcp/
-# Дев-лог проверки темы apps/Web
+# Дев-лог проверки темы apps/web
 theme-dev.log

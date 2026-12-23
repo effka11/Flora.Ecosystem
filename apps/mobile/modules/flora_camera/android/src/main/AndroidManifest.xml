@@ -1,0 +1,28 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <!--
+    android.permission.CAMERA is intentionally absent. ActivityResultContracts.TakePicture
+    sends MediaStore.ACTION_IMAGE_CAPTURE, and an app that does not declare CAMERA needs no
+    runtime grant for that intent, while an app that declares it must hold the grant or the
+    intent fails with SecurityException. If another linked module adds CAMERA to the merged
+    manifest, FloraCameraModule checks the grant before launching and reports
+    permission_denied.
+  -->
+  <application>
+    <provider
+        android:name=".FloraCameraFileProvider"
+        android:authorities="${applicationId}.flora_camera"
+        android:exported="false"
+        android:grantUriPermissions="true">
+      <meta-data
+          android:name="android.support.FILE_PROVIDER_PATHS"
+          android:resource="@xml/flora_camera_file_paths" />
+    </provider>
+  </application>
+
+  <!-- Package-visibility declaration for resolveActivity on API 30+. -->
+  <queries>
+    <intent>
+      <action android:name="android.media.action.IMAGE_CAPTURE" />
+    </intent>
+  </queries>
+</manifest>

@@ -1,4 +1,4 @@
-# cargo-deny (next-architecture.md §2.3): лицензии — совместимость с AGPL-3.0-only,
+# cargo-deny (architecture.md §2.3): лицензии — совместимость с AGPL-3.0-only,
 # запрет дублей версий, аудит advisories. Запуск: cargo deny check (CI: job rust).
 
 [graph]
@@ -7,13 +7,13 @@ all-features = false
 [advisories]
 version = 2
 yanked = "deny"
-# rsa via jsonwebtoken (FCM): no constant-time fix yet (Marvin Attack).
-# Review when jsonwebtoken drops rsa or rsa ships a patch.
-# crypto-bigint via jsonwebtoken→p256/p384→elliptic-curve 0.13: no 0.5.x fix.
-# Review when jsonwebtoken moves to a newer elliptic-curve.
+# `crypto-bigint` 0.5 has no fixed 0.5.x release; it reaches the graph only through
+# flora-auth's own `p256` 0.13.2 (ES256 DPoP proof verification). jsonwebtoken moved
+# to elliptic-curve 0.14, so it no longer contributes. Review when flora-auth
+# upgrades `p256`.
 ignore = [
-    { id = "RUSTSEC-2023-0071", reason = "jsonwebtoken→rsa; no safe upgrade; FCM service-account JWT only" },
-    { id = "RUSTSEC-2026-0387", reason = "jsonwebtoken→p256/p384→elliptic-curve 0.13→crypto-bigint 0.5; jsonwebtoken pins 0.13; APNs ES256 provider token only" },
+    { id = "RUSTSEC-2026-0387", reason = "flora-auth→p256 0.13.2→elliptic-curve 0.13→crypto-bigint 0.5; no fixed 0.5.x; ES256 DPoP provider token only" },
+    { id = "RUSTSEC-2024-0436", reason = "leptos→either_of→paste; compile-time macro only, no runtime path; Leptos committed (ADR-18/23); revisit when either_of drops paste" },
 ]
 
 [licenses]
@@ -35,6 +35,8 @@ allow = [
     "CDLA-Permissive-2.0",
     "Unicode-3.0",
     "Unlicense",
+    # xxhash-rust via leptos→server_fn; BSL-1.0 is OSI/FSF approved and AGPL-compatible.
+    "BSL-1.0",
 ]
 confidence-threshold = 0.9
 

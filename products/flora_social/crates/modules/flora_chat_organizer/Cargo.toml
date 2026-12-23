@@ -1,0 +1,36 @@
+[package]
+name = "flora-chat-organizer"
+description = "Модуль Chat Organizer: opaque FSCP-ORG blob store (папки/архив/mute E2E)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+# FCS-2 organizer v2 (`fscp_v2.md` §13): strict `fscporg2:` validation with the
+# owner device-registry port. The default profile keeps the v1 blob path
+# byte-identical (D15 activation later).
+fcs2 = ["fscp-core/fcs2"]
+
+[dependencies]
+axum = { workspace = true }
+flora-chat-organizer-contracts = { workspace = true }
+flora-shared = { workspace = true }
+flora-users-contracts = { workspace = true }
+fscp-core = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sqlx = { workspace = true, features = ["macros"] }
+time = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+http-body-util = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt"] }
+tower = { workspace = true, features = ["util"] }

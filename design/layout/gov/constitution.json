@@ -1,0 +1,23 @@
+{
+  "surface": "constitution",
+  "platform": "gov",
+  "frame": { "cols": 384, "rows": 189 },
+  "boxes": [
+    { "id": "content", "parent": null, "kind": "container", "anchor": { "left": 0, "right": 0, "top": 0 }, "size": { "h": 189 } },
+    { "id": "title", "parent": "content", "kind": "content", "anchor": { "left": 48, "right": 48, "top": 3 }, "size": { "h": 9 } },
+    { "id": "block1", "parent": "content", "kind": "content", "anchor": { "left": 48, "right": 48, "top": 17 }, "size": { "h": 15 } },
+    { "id": "block2", "parent": "content", "kind": "content", "anchor": { "left": 48, "right": 48, "top": 34 }, "size": { "h": 8 } },
+    { "id": "block3", "parent": "content", "kind": "container", "anchor": { "left": 48, "right": 48, "top": 44 }, "size": { "h": 35 },
+      "repeat": { "axis": "y", "item": "block3_item", "item_h": 5, "gap": 0, "fill": false } },
+    { "id": "block3_item", "parent": "block3", "kind": "content", "anchor": { "left": 0, "right": 0 }, "size": { "h": 5 } },
+    { "id": "block4", "parent": "content", "kind": "content", "anchor": { "left": 48, "right": 48, "top": 81 }, "size": { "h": 8 } },
+    { "id": "block5", "parent": "content", "kind": "content", "anchor": { "left": 48, "right": 48, "top": 91 }, "size": { "h": 5 } },
+    { "id": "block6", "parent": "content", "kind": "container", "anchor": { "left": 48, "right": 48, "top": 98 }, "size": { "h": 40 },
+      "repeat": { "axis": "y", "item": "block6_item", "item_h": 5, "gap": 0, "fill": false } },
+    { "id": "block6_item", "parent": "block6", "kind": "content", "anchor": { "left": 0, "right": 0 }, "size": { "h": 5 } },
+    { "id": "block7", "parent": "content", "kind": "content", "anchor": { "left": 48, "right": 48, "top": 140 }, "size": { "h": 8 } },
+    { "id": "block8", "parent": "content", "kind": "content", "anchor": { "left": 48, "right": 48, "top": 150 }, "size": { "h": 10 } },
+    { "id": "block9", "parent": "content", "kind": "content", "anchor": { "left": 48, "right": 48, "top": 162 }, "size": { "h": 8 } },
+    { "id": "block10", "parent": "content", "kind": "content", "anchor": { "left": 48, "right": 48, "top": 172 }, "size": { "h": 10 } }
+  ]
+}

@@ -1,0 +1,32 @@
+[package]
+name = "fscp-core"
+description = "FSCP server wire validator (structural only; no decrypt). Functional product FSCP."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+fcs2 = ["dep:ml-dsa"]
+
+[dependencies]
+base64 = { workspace = true }
+ed25519-dalek = { workspace = true }
+fscp-contracts = { workspace = true }
+hmac = { workspace = true }
+ml-dsa = { workspace = true, optional = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+time = { workspace = true }
+uuid = { workspace = true }
+
+# `uuid` 1.x refuses `wasm32-unknown-unknown` without a randomness backend (its
+# `v7` feature is enabled workspace-wide). The `js` backend is wasm-only and
+# keeps host builds unchanged.
+[target.'cfg(all(target_arch = "wasm32", any(target_os = "unknown", target_os = "none")))'.dependencies]
+uuid = { workspace = true, features = ["js"] }

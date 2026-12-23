@@ -1,0 +1,23 @@
+{
+  "requestId": 31,
+  "pendingBundle": {
+    "version": 2,
+    "bundleRevision": 1,
+    "deviceKeyId": "0b1c2d3e-4f50-4a6b-8c7d-8e9f0a1b2c3d",
+    "userUuid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+    "deviceUuid": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+    "keyEpochId": "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+    "identityDhPublicKeyBase64Url": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+    "signingEd25519PublicKeyBase64Url": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
+    "signingMlDsa65PublicKeyBase64Url": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8",
+    "signedPreKeyId": "4d5e6f7a-8b9c-4d0e-8f1a-2b3c4d5e6f7a",
+    "signedPreKeyDhPublicKeyBase64Url": "YGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn8",
+    "signedPreKeyMlKemPublicKeyBase64Url": "gIGCg4SFhoeIiYqLjI2Oj5CRkpOUlZaXmJmam5ydnp8",
+    "oneTimePreKeys": [],
+    "previewKey": null,
+    "deviceSignature": {
+      "ed25519Base64Url": "oKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr8",
+      "mlDsa65Base64Url": "wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t8"
+    }
+  }
+}

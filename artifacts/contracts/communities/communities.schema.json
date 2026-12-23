@@ -1,0 +1,132 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "communities-contracts",
+  "description": "Communities wire DTOs emitted by flora-content: the recommendation page (CommunityRecommendationService::get_recommended for GET /api/auth/communities/recommended?take=N) and one community profile (CommunitiesService::by_slug for GET /api/auth/communities/slug/{slug}). Declares $defs only: there is no route definition here. Response objects are closed, every field is required and every nullable field carries an explicit null.",
+  "x-communities-version": 2,
+  "$defs": {
+    "CommunityCardDto": {
+      "title": "CommunityCardDto",
+      "description": "One recommended community card: identity, slug, member counter and avatar uuid.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "communityId",
+        "name",
+        "slug",
+        "memberCount",
+        "avatarUuid"
+      ],
+      "properties": {
+        "communityId": {
+          "description": "Community uuid.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Community display name.",
+          "type": "string"
+        },
+        "slug": {
+          "description": "Community slug; the client resolves community pages from it.",
+          "type": "string"
+        },
+        "memberCount": {
+          "description": "Members of the community.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "avatarUuid": {
+          "description": "Community avatar uuid; null when the community has no avatar.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "CommunityProfileDto": {
+      "title": "CommunityProfileDto",
+      "description": "One community profile: the GET /api/auth/communities/slug/{slug} response body.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "communityId",
+        "name",
+        "slug",
+        "memberCount",
+        "role",
+        "avatarUuid",
+        "isPrivate"
+      ],
+      "properties": {
+        "communityId": {
+          "description": "Community uuid.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Community display name.",
+          "type": "string"
+        },
+        "slug": {
+          "description": "Community slug; the client resolves community pages from it.",
+          "type": "string"
+        },
+        "memberCount": {
+          "description": "Members of the community.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "role": {
+          "description": "Viewer role in the community; null when the viewer is not a member.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "avatarUuid": {
+          "description": "Community avatar uuid; null when the community has no avatar.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "isPrivate": {
+          "description": "Whether the community is private; the owner sees the flag, null for every other viewer.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      }
+    },
+    "RecommendedCommunitiesDto": {
+      "title": "RecommendedCommunitiesDto",
+      "description": "One recommendation page: the GET /api/auth/communities/recommended response body.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "items",
+        "generatedAt",
+        "expiresAt"
+      ],
+      "properties": {
+        "items": {
+          "description": "Recommended community cards in rank order.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/CommunityCardDto"
+          }
+        },
+        "generatedAt": {
+          "description": "ISO 8601 UTC - when the recommendation snapshot was generated.",
+          "type": "string"
+        },
+        "expiresAt": {
+          "description": "ISO 8601 UTC - generatedAt plus the recommendation cache TTL; the client may refresh when now is past it.",
+          "type": "string"
+        }
+      }
+    }
+  }
+}
