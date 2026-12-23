@@ -18,7 +18,7 @@ fcs2 = ["flora-client-fscp/fcs2", "dep:uuid", "dep:zeroize", "dep:serde"]
 
 [dependencies]
 # `architecture.md` 8.1: the native compositor wraps the core and enables the token pairs
-# that web never names. Kernel adapters (`economy`/`personhood`/`frc`) stay feature-gated follow-ups.
+# that web never names. Kernel adapters (`frc`) stay feature-gated follow-ups.
 flora-client = { path = "../flora_client", features = ["native-session"] }
 # The FSCP orchestration the native facade composes (`architecture.md` §8.1, P7-1a). Its
 # ports are platform seams; this crate supplies storage, time, entropy and the owner gate.

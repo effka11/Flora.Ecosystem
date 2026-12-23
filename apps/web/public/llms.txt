@@ -28,6 +28,5 @@ Key facts:
 
 ## Optional
 
-- [FGP — Flora Governance Protocol](https://github.com/effka11/Flora.Ecosystem/blob/main/documents/fgp/FGP.md): capture-resistant governance (consent, sortition, right to fork)
-- [FPP — Flora Personhood Protocol](https://github.com/effka11/Flora.Ecosystem/blob/main/documents/fpp/FPP.md): proof-of-personhood without biometrics or KYC
+
 - [CONTRIBUTING](https://github.com/effka11/Flora.Ecosystem/blob/main/contributing.md): how to contribute (CLA, GPG-signed commits)

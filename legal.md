@@ -138,17 +138,16 @@ SPDX-выражение для кода: `AGPL-3.0-only OR LicenseRef-Flora-Ecos
 идентичность**.
 
 - Названия **«Flora»**, **«Flora Ecosystem»**, **«Flora Social»** (в том числе технические написания
-  `Flora.Ecosystem`, `Flora.Social`); обозначения **«FERA»**, **«FIRA»**, **«FSCP»**, **«FGP»**,
-  **«FPP»**, **«FRC»**, **«FRC-A»**, **«FRC-I»**, **«FRC-V»**; логотипы и фирменное оформление Flora
+  `Flora.Ecosystem`, `Flora.Social`); обозначения **«FERA»**, **«FIRA»**, **«FSCP»**,
+  **«FRC»**, **«FRC-A»**, **«FRC-I»**, **«FRC-V»**; логотипы и фирменное оформление Flora
   являются **обозначениями проекта** и охраняются отдельно от кода и контента.
 - Copyright-разрешение на брендовые графические материалы не даёт права использовать эти материалы
   как товарный знак, знак поддержки, знак аффилированности или обозначение происхождения продукта.
   Такие права возможны только по отдельному письменному разрешению правообладателя
   (Egor Ozerskikh).
 - Архитектурные обозначения **FERA** (Flora Ecosystem Reference Architecture), **FIRA** (Flora
-  Individual Recommendation Algorithm), протоколы **FSCP** (Flora Secure Communication Protocol),
-  **FGP** (Flora Governance Protocol), **FPP** (Flora Personhood Protocol) и медиа-форматы
-  семейства **FRC** (Flora Reproducible Codec: **FRC-I** — фото, **FRC-V** — видео, **FRC-A** — аудио)
+  Individual Recommendation Algorithm), протокол **FSCP** (Flora Secure Communication Protocol)
+  и медиа-форматы семейства **FRC** (Flora Reproducible Codec: **FRC-I** — фото, **FRC-V** — видео, **FRC-A** — аудио)
   открыты для изучения и реализации в рамках соответствующих лицензий, но их имена и брендинг
   защищены.
 - Вы **можете** форкать и модифицировать код, документацию и спецификации в рамках применимых

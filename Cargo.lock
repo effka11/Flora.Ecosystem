@@ -60,9 +60,9 @@ checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 
 [[package]]
 name = "ammonia"
-version = "4.2.5"
+version = "4.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b34ca49e407c06daac53f0c4debe8ff5df9cc2a4e9369d164a5d86ef8c219319"
+checksum = "46e8e86c5554732f3adf61fa85d9e5acd628c3399fce7211147b32a724532156"
 dependencies = [
  "cssparser",
  "html5ever",
@@ -157,18 +157,6 @@ dependencies = [
  "cpufeatures 0.2.17",
  "password-hash",
 ]
-
-[[package]]
-name = "arrayref"
-version = "0.3.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "76a2e8124351fda1ef8aaaa3bbd7ebbcb486bbcd4225aca0aa0d84bb2db8fecb"
-
-[[package]]
-name = "arrayvec"
-version = "0.7.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
 
 [[package]]
 name = "async-lock"
@@ -385,20 +373,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "46502ad458c9a52b69d4d4d32775c788b7a1b85e8bc9d482d92250fc0e3f8efe"
 dependencies = [
  "digest 0.10.7",
-]
-
-[[package]]
-name = "blake3"
-version = "1.8.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0aa83c34e62843d924f905e0f5c866eb1dd6545fc4d719e803d9ba6030371fce"
-dependencies = [
- "arrayref",
- "arrayvec",
- "cc",
- "cfg-if",
- "constant_time_eq",
- "cpufeatures 0.3.0",
 ]
 
 [[package]]
@@ -703,12 +677,6 @@ name = "const_str_slice_concat"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f67855af358fcb20fac58f9d714c94e2b228fe5694c1c9b4ead4a366343eda1b"
-
-[[package]]
-name = "constant_time_eq"
-version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3d52eff69cd5e647efe296129160853a42795992097e8af39800e1060caeea9b"
 
 [[package]]
 name = "convert_case"
@@ -1291,7 +1259,7 @@ checksum = "5baebc0774151f905a1a2cc41989300b1e6fbb29aff0ceffa1064fdd3088d582"
 
 [[package]]
 name = "fira-contracts"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "serde",
  "serde_json",
@@ -1299,7 +1267,7 @@ dependencies = [
 
 [[package]]
 name = "fira-core"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "fira-contracts",
  "flora-shared",
@@ -1325,7 +1293,7 @@ dependencies = [
 
 [[package]]
 name = "flora-api"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "anyhow",
  "axum",
@@ -1355,7 +1323,7 @@ dependencies = [
 
 [[package]]
 name = "flora-auth"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "argon2",
  "axum",
@@ -1385,7 +1353,7 @@ dependencies = [
 
 [[package]]
 name = "flora-auth-contracts"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "serde",
  "serde_json",
@@ -1394,7 +1362,7 @@ dependencies = [
 
 [[package]]
 name = "flora-chat-organizer"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "axum",
  "flora-chat-organizer-contracts",
@@ -1414,7 +1382,7 @@ dependencies = [
 
 [[package]]
 name = "flora-chat-organizer-contracts"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "flora-shared",
  "serde",
@@ -1423,7 +1391,7 @@ dependencies = [
 
 [[package]]
 name = "flora-client"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "flora-client-request",
  "flora-client-state",
@@ -1434,7 +1402,7 @@ dependencies = [
 
 [[package]]
 name = "flora-client-api-contracts"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "regress",
  "serde",
@@ -1443,7 +1411,7 @@ dependencies = [
 
 [[package]]
 name = "flora-client-bridge-contracts"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "regress",
  "serde",
@@ -1452,7 +1420,7 @@ dependencies = [
 
 [[package]]
 name = "flora-client-chat"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "flora-client",
  "flora-client-fscp-state",
@@ -1466,7 +1434,7 @@ dependencies = [
 
 [[package]]
 name = "flora-client-ffi"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "flora-client-bridge-contracts",
  "flora-client-native",
@@ -1479,7 +1447,7 @@ dependencies = [
 
 [[package]]
 name = "flora-client-fscp"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "flora-client",
  "flora-client-api-contracts",
@@ -1499,7 +1467,7 @@ dependencies = [
 
 [[package]]
 name = "flora-client-fscp-state"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "flora-client-state",
  "fscp-client",
@@ -1511,7 +1479,7 @@ dependencies = [
 
 [[package]]
 name = "flora-client-http"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "http",
  "thiserror 2.0.18",
@@ -1519,7 +1487,7 @@ dependencies = [
 
 [[package]]
 name = "flora-client-native"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "flora-client",
  "flora-client-fscp",
@@ -1537,11 +1505,11 @@ dependencies = [
 
 [[package]]
 name = "flora-client-request"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 
 [[package]]
 name = "flora-client-state"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "serde",
  "serde_json",
@@ -1550,7 +1518,7 @@ dependencies = [
 
 [[package]]
 name = "flora-client-web"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "flora-client",
  "flora-client-fscp",
@@ -1572,7 +1540,7 @@ dependencies = [
 
 [[package]]
 name = "flora-codec-tools"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "clap",
  "frc-i",
@@ -1581,7 +1549,7 @@ dependencies = [
 
 [[package]]
 name = "flora-content"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "axum",
  "fira-core",
@@ -1611,14 +1579,14 @@ dependencies = [
 
 [[package]]
 name = "flora-content-contracts"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "uuid",
 ]
 
 [[package]]
 name = "flora-contracts-schema"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "anyhow",
  "fscp-contracts",
@@ -1632,89 +1600,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "flora-economy"
-version = "0.15.0-alpha"
-dependencies = [
- "axum",
- "flora-economy-contracts",
- "flora-economy-crypto",
- "flora-shared",
- "fpp-contracts",
- "http-body-util",
- "serde",
- "serde_json",
- "thiserror 2.0.18",
- "time",
- "tokio",
- "tower",
- "uuid",
-]
-
-[[package]]
-name = "flora-economy-contracts"
-version = "0.15.0-alpha"
-dependencies = [
- "serde",
- "thiserror 2.0.18",
- "uuid",
-]
-
-[[package]]
-name = "flora-economy-crypto"
-version = "0.15.0-alpha"
-dependencies = [
- "ed25519-dalek",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "thiserror 2.0.18",
-]
-
-[[package]]
-name = "flora-economy-wasm"
-version = "0.15.0-alpha"
-dependencies = [
- "flora-economy-crypto",
- "serde_json",
-]
-
-[[package]]
-name = "flora-economy-witness"
-version = "0.15.0-alpha"
-dependencies = [
- "clap",
- "flora-economy-crypto",
- "getrandom 0.3.4",
- "reqwest",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "flora-governance-contracts"
-version = "0.15.0-alpha"
-dependencies = [
- "fpp-contracts",
-]
-
-[[package]]
-name = "flora-governance-crypto"
-version = "0.15.0-alpha"
-dependencies = [
- "base64 0.22.1",
- "blake3",
- "ed25519-dalek",
- "serde_json",
-]
-
-[[package]]
 name = "flora-grpc-bridge"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 
 [[package]]
 name = "flora-messaging"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1747,7 +1638,7 @@ dependencies = [
 
 [[package]]
 name = "flora-messaging-contracts"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "serde",
  "serde_json",
@@ -1757,7 +1648,7 @@ dependencies = [
 
 [[package]]
 name = "flora-migrate"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "anyhow",
  "clap",
@@ -1777,7 +1668,7 @@ dependencies = [
 
 [[package]]
 name = "flora-music"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "axum",
  "fira-core",
@@ -1799,7 +1690,7 @@ dependencies = [
 
 [[package]]
 name = "flora-music-contracts"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "flora-shared",
  "serde",
@@ -1808,7 +1699,7 @@ dependencies = [
 
 [[package]]
 name = "flora-notifications"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1837,7 +1728,7 @@ dependencies = [
 
 [[package]]
 name = "flora-notifications-contracts"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "flora-shared",
  "serde",
@@ -1848,7 +1739,7 @@ dependencies = [
 
 [[package]]
 name = "flora-parity"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "anyhow",
  "argon2",
@@ -1875,7 +1766,7 @@ dependencies = [
 
 [[package]]
 name = "flora-shared"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "data-encoding",
  "ed25519-dalek",
@@ -1889,7 +1780,7 @@ dependencies = [
 
 [[package]]
 name = "flora-shell"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "ammonia",
  "anyhow",
@@ -1923,7 +1814,7 @@ dependencies = [
 
 [[package]]
 name = "flora-social"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1932,7 +1823,6 @@ dependencies = [
  "flora-chat-organizer",
  "flora-chat-organizer-contracts",
  "flora-content",
- "flora-economy",
  "flora-messaging",
  "flora-messaging-contracts",
  "flora-music",
@@ -1957,7 +1847,7 @@ dependencies = [
 
 [[package]]
 name = "flora-tokens"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "flora-trellis",
  "serde",
@@ -1967,11 +1857,11 @@ dependencies = [
 
 [[package]]
 name = "flora-trellis"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 
 [[package]]
 name = "flora-ui"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "flora-tokens",
  "leptos",
@@ -1982,7 +1872,7 @@ dependencies = [
 
 [[package]]
 name = "flora-users"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "axum",
  "fira-core",
@@ -2009,7 +1899,7 @@ dependencies = [
 
 [[package]]
 name = "flora-users-contracts"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "time",
  "uuid",
@@ -2017,7 +1907,7 @@ dependencies = [
 
 [[package]]
 name = "flora-verification"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "axum",
  "flora-shared",
@@ -2040,7 +1930,7 @@ dependencies = [
 
 [[package]]
 name = "flora-verification-contracts"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "time",
  "uuid",
@@ -2079,33 +1969,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "fpp-contracts"
-version = "0.15.0-alpha"
-dependencies = [
- "uuid",
-]
-
-[[package]]
-name = "fpp-core"
-version = "0.15.0-alpha"
-dependencies = [
- "base64 0.22.1",
- "fpp-contracts",
- "fpp-crypto",
- "serde_json",
-]
-
-[[package]]
-name = "fpp-crypto"
-version = "0.15.0-alpha"
-dependencies = [
- "flora-governance-crypto",
- "fpp-contracts",
-]
-
-[[package]]
 name = "frc-a-cli"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "clap",
  "frc-a-core",
@@ -2114,11 +1979,11 @@ dependencies = [
 
 [[package]]
 name = "frc-a-core"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 
 [[package]]
 name = "frc-a-polygon"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "clap",
  "frc-a-core",
@@ -2129,11 +1994,11 @@ dependencies = [
 
 [[package]]
 name = "frc-i"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 
 [[package]]
 name = "frc-i-integration"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "frc-i",
  "image",
@@ -2142,7 +2007,7 @@ dependencies = [
 
 [[package]]
 name = "frc-i-mobile-ffi"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "frc-i",
  "frc-i-integration",
@@ -2152,7 +2017,7 @@ dependencies = [
 
 [[package]]
 name = "frc-i-polygon"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "clap",
  "image",
@@ -2162,25 +2027,25 @@ dependencies = [
 
 [[package]]
 name = "frc-i-wasm"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "frc-i",
 ]
 
 [[package]]
 name = "frc-v"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 
 [[package]]
 name = "frc-v-cli"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "frc-v",
 ]
 
 [[package]]
 name = "frc-v-polygon"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "clap",
  "frc-v",
@@ -2190,7 +2055,7 @@ dependencies = [
 
 [[package]]
 name = "frc-v-wasm"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "frc-v",
 ]
@@ -2203,7 +2068,7 @@ checksum = "42703706b716c37f96a77aea830392ad231f44c9e9a67872fa5548707e11b11c"
 
 [[package]]
 name = "fsa-contracts"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "serde",
  "serde_json",
@@ -2211,14 +2076,14 @@ dependencies = [
 
 [[package]]
 name = "fsa-core"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "fsa-contracts",
 ]
 
 [[package]]
 name = "fscp-client"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "base64 0.22.1",
  "fscp-core",
@@ -2238,7 +2103,7 @@ dependencies = [
 
 [[package]]
 name = "fscp-contracts"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "schemars",
  "serde",
@@ -2247,7 +2112,7 @@ dependencies = [
 
 [[package]]
 name = "fscp-core"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -2262,7 +2127,7 @@ dependencies = [
 
 [[package]]
 name = "fscp-crypto"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -2285,7 +2150,7 @@ dependencies = [
 
 [[package]]
 name = "fscp-mobile-ffi"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "base64 0.22.1",
  "fscp-crypto",
@@ -2491,7 +2356,7 @@ dependencies = [
 
 [[package]]
 name = "gov-web-server"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "anyhow",
  "axum",
@@ -3425,7 +3290,7 @@ dependencies = [
 
 [[package]]
 name = "media-signing-contracts"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "serde",
  "serde_json",
@@ -4334,7 +4199,7 @@ dependencies = [
 
 [[package]]
 name = "render-contracts"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "thiserror 2.0.18",
  "view-id",
@@ -4861,7 +4726,7 @@ dependencies = [
 
 [[package]]
 name = "service-auth"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "data-encoding",
  "ed25519-dalek",
@@ -5052,7 +4917,7 @@ dependencies = [
 
 [[package]]
 name = "social-messaging-server"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "anyhow",
  "axum",
@@ -5069,7 +4934,7 @@ dependencies = [
 
 [[package]]
 name = "social-web-server"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "anyhow",
  "axum",
@@ -5091,7 +4956,7 @@ dependencies = [
 
 [[package]]
 name = "social-web-view"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "flora-tokens",
  "flora-ui",
@@ -5105,7 +4970,7 @@ dependencies = [
 
 [[package]]
 name = "social-web-wasm-entry"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "aes-gcm",
  "flora-client-api-contracts",
@@ -6137,7 +6002,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "view-id"
-version = "0.15.0-alpha"
+version = "0.16.0-alpha"
 dependencies = [
  "thiserror 2.0.18",
 ]

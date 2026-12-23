@@ -11,9 +11,9 @@
 // --strict); 2 bad arguments, IO failure or unavailable Rust binary.
 //
 // Law: documents/design/client_trellis.md §4 (coverage) and §8 (gates).
-// Source of truth: documents/committed_routes.md (counts 22/10/47),
-// design/layout/committed_routes.json (file inventory), design/layout/surfaces.json
-// (surface coverage), design/layout/<platform>/<surface>.json (authored layouts).
+// Source of truth: design/layout/committed_routes.json (file inventory),
+// design/layout/surfaces.json (surface coverage), design/layout/<platform>/<surface>.json
+// (authored layouts).
 
 import { spawnSync } from "node:child_process";
 import {
@@ -32,10 +32,8 @@ import { fileURLToPath } from "node:url";
 
 export const PLATFORMS = Object.freeze(["web", "gov", "mobile"]);
 
-// Frozen count-test from documents/committed_routes.md (§4 Coverage).
+// Frozen inventory counts for design/layout/committed_routes.json.
 export const FROZEN_COUNTS = Object.freeze({
-  tier1: 10,
-  tier2: 12,
   web: 22,
   gov: 10,
   mobile: 47,
@@ -57,21 +55,11 @@ export const JOBS = Object.freeze(["coverage", "validate", "drift", "conformance
 const PLATFORM_SET = new Set(PLATFORMS);
 const NA_KIND_SET = new Set(NA_KINDS);
 
-const COMMITTED_MD = "documents/committed_routes.md";
 const COMMITTED_JSON = "design/layout/committed_routes.json";
 const SURFACES_JSON = "design/layout/surfaces.json";
 const TRELLIS_PACKAGE = "flora-tokens";
 const TRELLIS_BIN = "flora-tokens-trellis";
 const TRELLIS_MANIFEST = "libs/flora_tokens/Cargo.toml";
-
-// Section headings are matched by prefix so a date/count edit in the heading
-// does not silently detach the parser from the table.
-const SECTION_HEADINGS = Object.freeze({
-  tier1: "## Tier 1 — Stage 2B pilot",
-  tier2: "## Tier 2 — committed",
-  gov: "## Gov — отдельное committed-приложение",
-  mobile: "### Инвентаризация",
-});
 
 const USAGE = [
   "usage: node tools/trellis/cli.mjs --job <coverage|validate|drift|conformance> [options]",
@@ -135,136 +123,25 @@ function readJson(root, relative) {
 }
 
 // ---------------------------------------------------------------------------
-// committed_routes.md parsing
-// ---------------------------------------------------------------------------
-
-function splitTableRow(line) {
-  const inner = line.replace(/^\|/, "").replace(/\|$/, "");
-  const cells = inner.split("|").map((cell) => cell.trim());
-  // Separator rows (`| --- | --- |`) carry no data.
-  if (cells.every((cell) => /^:?-{3,}:?$/.test(cell))) return null;
-  return cells;
-}
-
-function stripCodeMarks(cell) {
-  const match = /^`([^`]*)`$/.exec(cell);
-  return match ? match[1] : cell;
-}
-
-/**
- * Rows of the first table under a heading whose trimmed text starts with
- * `headingPrefix`; the header row and separator rows are dropped. Returns
- * `null` when the heading is absent.
- */
-function extractTableRows(markdown, headingPrefix) {
-  const lines = markdown.replace(/\r\n?/g, "\n").split("\n");
-  const start = lines.findIndex((line) => line.trimStart().startsWith(headingPrefix));
-  if (start === -1) return null;
-
-  const headingLevel = (/^#+/.exec(lines[start].trimStart()) ?? [""])[0].length;
-  const rows = [];
-  for (let index = start + 1; index < lines.length; index += 1) {
-    const line = lines[index];
-    const heading = /^(#{1,6})\s/.exec(line.trimStart());
-    if (heading !== null && heading[1].length <= headingLevel) break;
-    const trimmed = line.trim();
-    if (!trimmed.startsWith("|")) continue;
-    const cells = splitTableRow(trimmed);
-    if (cells === null) continue;
-    rows.push(cells);
-  }
-
-  // The first collected row is the table header.
-  if (rows.length > 0) rows.shift();
-  return rows;
-}
-
-/**
- * Parses the four committed sections. Web routes are Tier 1 + Tier 2; Gov is
- * its own route list; Mobile is compared by file path because `_layout`/`+html`
- * entries have no route and legacy redirects repeat routes.
- *
- * @param {string} markdown contents of documents/committed_routes.md
- * @returns {{tier1: string[]|null, tier2: string[]|null, gov: string[]|null, mobile: string[]|null}}
- */
-export function parseCommittedRoutes(markdown) {
-  const sectionValues = (headingPrefix) => {
-    const rows = extractTableRows(markdown, headingPrefix);
-    if (rows === null) return null;
-    return rows
-      .map((cells) => stripCodeMarks(cells[0] ?? ""))
-      .filter((value) => value.length > 0);
-  };
-
-  return {
-    tier1: sectionValues(SECTION_HEADINGS.tier1),
-    tier2: sectionValues(SECTION_HEADINGS.tier2),
-    gov: sectionValues(SECTION_HEADINGS.gov),
-    mobile: sectionValues(SECTION_HEADINGS.mobile),
-  };
-}
-
-// ---------------------------------------------------------------------------
 // committed_routes.json (file inventory) checks
 // ---------------------------------------------------------------------------
 
 /**
- * Count-test against committed_routes.md plus multiset route/path comparison
- * against design/layout/committed_routes.json.
+ * Validates the machine-readable route/file inventory and its frozen counts.
  *
  * @returns {{findings: {code: string, detail: string}[], stats: object}}
  */
-export function checkInventory({ markdown, committedRoutes, expected = FROZEN_COUNTS }) {
+export function checkInventory({ committedRoutes, expected = FROZEN_COUNTS }) {
   const findings = [];
   const push = (code, detail) => findings.push({ code, detail });
   const frozen = { ...FROZEN_COUNTS, ...expected };
-  const parsed = parseCommittedRoutes(markdown);
-
-  for (const section of ["tier1", "tier2", "gov", "mobile"]) {
-    if (parsed[section] === null) {
-      push(
-        "inventory-section",
-        `${COMMITTED_MD} has no section "${SECTION_HEADINGS[section]}"`,
-      );
-    }
-  }
-
-  const markdownCounts = {
-    tier1: parsed.tier1?.length ?? 0,
-    tier2: parsed.tier2?.length ?? 0,
-    web: (parsed.tier1?.length ?? 0) + (parsed.tier2?.length ?? 0),
-    gov: parsed.gov?.length ?? 0,
-    mobile: parsed.mobile?.length ?? 0,
-  };
-  const sectionLabels = {
-    tier1: "Tier 1",
-    tier2: "Tier 2",
-    web: "web (Tier 1 + Tier 2)",
-    gov: "gov",
-    mobile: "mobile",
-  };
-  for (const key of ["tier1", "tier2", "web", "gov", "mobile"]) {
-    if (markdownCounts[key] !== frozen[key]) {
-      push(
-        "inventory-count",
-        `${sectionLabels[key]}: ${COMMITTED_MD} has ${markdownCounts[key]} row(s), expected ${frozen[key]}`,
-      );
-    }
-  }
-
   const entries =
     isPlainObject(committedRoutes) && Array.isArray(committedRoutes.entries)
       ? committedRoutes.entries
       : null;
   if (entries === null) {
     push("inventory-doc", `${COMMITTED_JSON}: "entries" must be an array`);
-    return {
-      findings,
-      stats: {
-        markdown: markdownCounts,
-        json: { web: 0, gov: 0, mobile: 0, total: 0 },
-      },
-    };
+    return { findings, stats: { web: 0, gov: 0, mobile: 0, total: 0 } };
   }
 
   const byPlatform = { web: [], gov: [], mobile: [] };
@@ -308,55 +185,13 @@ export function checkInventory({ markdown, committedRoutes, expected = FROZEN_CO
     }
   }
 
-  const webRoutes = [...(parsed.tier1 ?? []), ...(parsed.tier2 ?? [])];
-  const govRoutes = parsed.gov ?? [];
-  const routeSources = [
-    { platform: "web", markdownRoutes: webRoutes },
-    { platform: "gov", markdownRoutes: govRoutes },
-  ];
-  for (const { platform, markdownRoutes } of routeSources) {
-    const jsonRoutes = byPlatform[platform]
-      .map((entry) => entry.route)
-      .filter((route) => typeof route === "string");
-    for (const route of multisetDifference(markdownRoutes, jsonRoutes)) {
-      push(
-        "inventory-route-missing",
-        `${platform} route ${route}: present in ${COMMITTED_MD}, absent from ${COMMITTED_JSON}`,
-      );
-    }
-    for (const route of multisetDifference(jsonRoutes, markdownRoutes)) {
-      push(
-        "inventory-route-extra",
-        `${platform} route ${route}: present in ${COMMITTED_JSON}, absent from ${COMMITTED_MD}`,
-      );
-    }
-  }
-
-  const mobileMarkdownPaths = parsed.mobile ?? [];
-  const mobileJsonPaths = byPlatform.mobile.map((entry) => entry.path);
-  for (const file of multisetDifference(mobileMarkdownPaths, mobileJsonPaths)) {
-    push(
-      "inventory-path-missing",
-      `mobile path ${file}: present in ${COMMITTED_MD}, absent from ${COMMITTED_JSON}`,
-    );
-  }
-  for (const file of multisetDifference(mobileJsonPaths, mobileMarkdownPaths)) {
-    push(
-      "inventory-path-extra",
-      `mobile path ${file}: present in ${COMMITTED_JSON}, absent from ${COMMITTED_MD}`,
-    );
-  }
-
   return {
     findings,
     stats: {
-      markdown: markdownCounts,
-      json: {
-        web: byPlatform.web.length,
-        gov: byPlatform.gov.length,
-        mobile: byPlatform.mobile.length,
-        total: entries.length,
-      },
+      web: byPlatform.web.length,
+      gov: byPlatform.gov.length,
+      mobile: byPlatform.mobile.length,
+      total: entries.length,
     },
   };
 }
@@ -617,16 +452,15 @@ export function coverageExitCode({ findings, coverage, strict = false }) {
 }
 
 /**
- * Reads documents/committed_routes.md, design/layout/committed_routes.json,
- * design/layout/surfaces.json and the layout directories under `root`, then
- * runs inventory, surface and coverage checks. Throws on IO/parse failure.
+ * Reads design/layout/committed_routes.json, design/layout/surfaces.json and
+ * the layout directories under `root`, then runs inventory, surface and coverage
+ * checks. Throws on IO/parse failure.
  */
 export function evaluateCoverage({ root, expected = FROZEN_COUNTS }) {
-  const markdown = readText(root, COMMITTED_MD);
   const committedRoutes = readJson(root, COMMITTED_JSON);
   const surfacesDoc = readJson(root, SURFACES_JSON);
 
-  const inventory = checkInventory({ markdown, committedRoutes, expected });
+  const inventory = checkInventory({ committedRoutes, expected });
   const surfaces = checkSurfaces({ surfacesDoc, committedRoutes });
   const coverage = checkCoverage({ surfacesDoc, layoutFiles: collectLayoutFiles(root) });
 
@@ -737,7 +571,7 @@ function runCoverageCli({ root, strict }) {
     console.log(`trellis: pending ${row.platform}/${row.surface} (${row.layout})`);
   }
 
-  const inventory = result.inventory.json;
+  const inventory = result.inventory;
   const declared = result.surfaces.surfaces;
   const { counts } = result.coverage;
   const covered = result.coverage.covered.length;
@@ -767,47 +601,7 @@ function runCoverageCli({ root, strict }) {
 // --self-test (tmp fixture trees, never writes into the repository)
 // ---------------------------------------------------------------------------
 
-const FIXTURE_COUNTS = Object.freeze({ tier1: 2, tier2: 1, web: 3, gov: 1, mobile: 2 });
-
-const FIXTURE_MARKDOWN = [
-  "# Committed route list — fixture",
-  "",
-  "Intro paragraph that must not be parsed as table rows.",
-  "",
-  "## Tier 1 — Stage 2B pilot (Web)",
-  "",
-  "| Route | Тип | Зачем в Tier 1 | Гейт |",
-  "| --- | --- | --- | --- |",
-  "| `/login` | auth-форма | form | G1/G2 |",
-  "| `/feed` | список | list | G1 |",
-  "",
-  "## Tier 2 — committed 2026-12-12 (Web)",
-  "",
-  "| Route | Тип | Условие |",
-  "| --- | --- | --- |",
-  "| `/music` | хаб | committed |",
-  "",
-  "## Gov — отдельное committed-приложение (W8)",
-  "",
-  "| Route | Route group | Источник | Shell slice |",
-  "| --- | --- | --- | --- |",
-  "| `/circles` | `(civic)` | `apps/gov/app/(civic)/circles/page.tsx` | mounted |",
-  "",
-  "## Mobile — committed routes (W9a gate)",
-  "",
-  "### Инвентаризация — 47 файлов",
-  "",
-  "| Файл (`apps/mobile/app/…`) | Путь | Группа | Kind | Target | Примечание |",
-  "| --- | --- | --- | --- | --- | --- |",
-  "| `apps/mobile/app/(tabs)/feed/index.tsx` | `/feed` | `(tabs)/feed` | tab | W9c3 | Лента |",
-  "| `apps/mobile/app/_layout.tsx` | — | root | auxiliary | auxiliary | Root stack |",
-  "",
-  "### Сводка по группам",
-  "",
-  "| Группа W9a | Файлов | Состав |",
-  "| --- | --- | --- |",
-  "| **Итого** | **2** | fixture |",
-].join("\n");
+const FIXTURE_COUNTS = Object.freeze({ web: 3, gov: 1, mobile: 2 });
 
 function fixtureCommittedRoutes() {
   return {
@@ -851,7 +645,6 @@ function fixtureSurfacesDoc() {
 
 function fixtureBase() {
   return {
-    markdown: FIXTURE_MARKDOWN,
     committedRoutes: fixtureCommittedRoutes(),
     surfacesDoc: fixtureSurfacesDoc(),
     layouts: ["design/layout/web/feed.json"],
@@ -859,10 +652,6 @@ function fixtureBase() {
 }
 
 function writeFixtureTree(root, fixture) {
-  const markdownPath = path.join(root, COMMITTED_MD);
-  mkdirSync(path.dirname(markdownPath), { recursive: true });
-  writeFileSync(markdownPath, fixture.markdown);
-
   const committedPath = path.join(root, COMMITTED_JSON);
   mkdirSync(path.dirname(committedPath), { recursive: true });
   writeFileSync(committedPath, `${JSON.stringify(fixture.committedRoutes, null, 2)}\n`);
@@ -954,14 +743,14 @@ export function runSelfTest({ log = (line) => console.log(line), logError = (lin
     });
     expectCode("duplicate surface key", duplicateKey, "surface-duplicate");
 
-    const routeMismatch = caseRoot((fixture) => {
-      const entry = fixture.committedRoutes.entries.find(
-        (candidate) => candidate.platform === "web" && candidate.route === "/music",
-      );
-      entry.route = "/music-hub";
+    const countDrift = caseRoot((fixture) => {
+      fixture.committedRoutes.entries.push({
+        platform: "gov",
+        path: "apps/gov/app/(civic)/ghost/page.tsx",
+        route: "/ghost",
+      });
     });
-    expectCode("route mismatch (missing)", routeMismatch, "inventory-route-missing");
-    expectCode("route mismatch (extra)", routeMismatch, "inventory-route-extra");
+    expectCode("inventory count drift", countDrift, "inventory-count");
 
     const undeclaredLayout = caseRoot((fixture) => {
       fixture.layouts.push("design/layout/web/ghost.json");

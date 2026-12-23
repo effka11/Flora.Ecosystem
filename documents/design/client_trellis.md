@@ -1,6 +1,6 @@
 # Client trellis — закон размещения клиентского UI
 
-**Статус:** нормативный (ADR-28, 2026-12-12; уточнён ADR-29). Действует для `apps/web`, `apps/gov` и `apps/mobile`. Дополняет [`flora_grid.md`](flora_grid.md): квант, шаблоны и `s = k/5` остаются там; здесь — **закон рёбер и модель размещения**. FGCE-закон пикселя — [`fgce.md`](../fgce/fgce.md); client trellis строже по краям и не использует FGCE-движок в UI-пути.
+**Статус:** нормативный (ADR-28, 2026-12-12; уточнён ADR-29). Действует для `apps/web`, `apps/gov` и `apps/mobile`. Дополняет [`flora_grid.md`](flora_grid.md): квант, шаблоны и `s = k/5` остаются там; здесь — **закон рёбер и модель размещения**. Реализация — библиотека Trellis (Flora Studio), [`libs/flora_trellis`](../../libs/flora_trellis).
 
 ## 1. Термины
 
@@ -14,7 +14,7 @@
 | Platform | `web`, `gov`, `mobile`; layout-путь — `design/layout/<platform>/<surface>.json` |
 | Frame | Доступная область в fine-клетках: web — 384×189 (128×63 primary), mobile — из живого окна |
 | Surface inventory | `design/layout/surfaces.json`: committed route → layout-файл или `N/A` с причиной |
-| Committed route set | `design/layout/committed_routes.json` — checked-in зеркало **file inventory** `committed_routes.md` (22 web / 10 Gov / 47 mobile); ключ — `platform + path`, не route: у `_layout`/`+html` route отсутствует, у legacy redirects повторяется; `route` — необязательное поле; count-тест против `committed_routes.md`; surface coverage ведёт `surfaces.json` |
+| Committed route set | `design/layout/committed_routes.json` — **file inventory** (22 web / 10 Gov / 47 mobile); ключ — `platform + path`, не route: у `_layout`/`+html` route отсутствует, у legacy redirects повторяется; `route` — необязательное поле; surface coverage ведёт `surfaces.json` |
 
 Файлы-оболочки (`_layout`), redirects, entry и `+html` отдельными surface не являются: они маппятся на родительский surface или помечаются `N/A` в surface inventory.
 
@@ -29,7 +29,7 @@
 3. **Nudge — per-edge и только явный.** `nudge: { left, top, right, bottom }`, каждое поле по умолчанию `0`. Nudge объявляется в layout-файле с `reason` и `owner`, попадает в ledger `design/layout/nudges.json`; ledger — авторитет, копия в layout-файле должна совпадать с ним, расхождение — ошибка. Недекларированный nudge — ошибка валидатора.
 4. **Предел nudge.** `|nudge_edge| ≤ k_min(surface) − 1`, где `k_min` — минимальный шаг среди шаблонов `s`, на которых surface рендерится (web: `k_min` из `design/grid.json`; mobile: `k_min` из mobile-шаблона). Nudge, валидный на большом `s` и невалидный на малом, запрещён.
 5. Запрещены: полуклетки, дробный origin клетки, проценты, `round(N × s)` как координата, `transform: scale` раскладки, шаг, умноженный на DPR.
-6. Стороны бокса включительны: `span = far − near + 1` (как в FGCE §3.2). Пиксельная ширина — `far_edge − near_edge`.
+6. Стороны бокса включительны: `span = far − near + 1`. Пиксельная ширина — `far_edge − near_edge`.
 7. **Hairline** — ровно 1 px: web — 1 CSS px, native — 1 device px; рисуется **внутри** ребра, ребро не двигает; web-бокс использует `box-sizing: border-box`. Фокус-ринг — внутри ребра или оверлеем, без сдвига раскладки.
 8. Текст, иконки и кегль внутри `BoxKind::Content` могут быть контентного размера; фрейм контентного бокса обязан быть сеточным. Оптические сдвиги — только внутри контента.
 9. **Scroll — layout-space.** Ряды списка имеют фиксированную высоту в клетках; scroll offset не является nudge и не меняет ожидаемые рёбра. Conformance измеряется в покое (`scrollTop = 0`) и на snap-позициях; sticky-элементы — `decor`/`overlay` с объявленным kind.
@@ -72,9 +72,9 @@
 - Арифметика целочисленная: `edge = cell × k + nudge`; никакого деления с плавающей точкой.
 - **Система координат conformance — frame-relative.** Origin кадра измеряется и вычитается; origin может быть дробным CSS px при центрировании и **не является ребром**. Ожидаемые рёбра — целые числа относительно origin; допуск для computed geometry — 0 (измерение в CSS px, browser zoom 100%).
 - Web: frame фиксирован шаблоном (384×189 fine при `s = 1`); камера выбирает `s` по [`flora_grid.md`](flora_grid.md).
-- Mobile: frame выводится из живого окна (`count = ceil(span / k)`, лист ≥ окна, как FGCE §3.4); `s` — из mobile-шаблона; conformance — в dp/pt, Android: SM-S931B 360×780, 320-wide, tablet 800-wide; iOS: iPhone 15 393×852, SE 320-wide; font scale 100%/200%.
+- Mobile: frame выводится из живого окна (`count = ceil(span / k)`, лист ≥ окна); `s` — из mobile-шаблона; conformance — в dp/pt, Android: SM-S931B 360×780, 320-wide, tablet 800-wide; iOS: iPhone 15 393×852, SE 320-wide; font scale 100%/200%.
 - Валидатор: рёбра на линиях (или объявленный nudge), `|nudge| ≤ k_min − 1`, отсутствие пересечений вне `decor/overlay`, вложенность в родителя, отсутствие выхода за frame, корректный `repeat`.
-- **Coverage.** `design/layout/committed_routes.json` — machine-readable **file inventory** (22/10/47; checked-in зеркало `committed_routes.md`, count-тест): уникальный ключ — `platform + path`; `route` необязателен (у `_layout`/`+html` отсутствует, у legacy redirects повторяется). `design/layout/surfaces.json` — source of surface coverage: каждая запись inventory смаплена на surface с layout-файлом либо на родительский surface/`N/A` с причиной (shell/redirect/entry/`+html`). `trellis:coverage` падает, если запись inventory не смаплена, `N/A` без причины, surface без layout-файла или в `surfaces.json` есть surface без записи inventory. Файлы создаются в `G-1`; до G-1 coverage-гейт не активен.
+- **Coverage.** `design/layout/committed_routes.json` — machine-readable **file inventory** (22/10/47) с count-тестом: уникальный ключ — `platform + path`; `route` необязателен (у `_layout`/`+html` отсутствует, у legacy redirects повторяется). `design/layout/surfaces.json` — source of surface coverage: каждая запись inventory смаплена на surface с layout-файлом либо на родительский surface/`N/A` с причиной (shell/redirect/entry/`+html`). `trellis:coverage` падает, если запись inventory не смаплена, `N/A` без причины, surface без layout-файла или в `surfaces.json` есть surface без записи inventory. Файлы создаются в `G-1`; до G-1 coverage-гейт не активен.
 
 ## 5. Модули и потребители
 
@@ -97,14 +97,11 @@
 - Резолв — только в CI/генерации; на кадр, скролл и ввод не вызывается.
 - Запрещены: JS-измерения раскладки, `getBoundingClientRect` в цикле раскладки, per-frame bridge, inline styles на web (CSP `style-src-attr 'none'`).
 
-## 7. Отличие от FGCE
 
-FGCE разрешает внутриклеточный `spx` как обычную координату. Client trellis делает `nudge = 0` дефолтом для каждого ребра и требует явного объявления любого сдвига. FGCE-движок (растр/вектор) в клиентский UI не входит; заимствуются только целочисленная арифметика, включительные стороны и формула живой решётки.
-
-## 8. Гейты
+## 7. Гейты
 
 - `trellis:validate` — 0 нарушений для всех layout-файлов; ledger nudges без недекларированных записей; per-edge nudge ≤ `k_min − 1`.
-- `trellis:coverage` — каждая запись `design/layout/committed_routes.json` смаплена на surface с layout-файлом или на родительский surface/`N/A` с причиной; count-тест 22/10/47 против `committed_routes.md`; нет лишних записей.
+- `trellis:coverage` — каждая запись `design/layout/committed_routes.json` смаплена на surface с layout-файлом или на родительский surface/`N/A` с причиной; count-тест 22/10/47 по `committed_routes.json`; нет лишних записей.
 - `trellis:drift` — generated CSS/Kotlin/Swift соответствуют SoT.
 - `trellis:conformance` — прямоугольники совпадают на эталонных `s`/viewport/device; 0 edge mismatches в frame-relative координатах; файлы-оболочки/redirects проверяются через родительский surface или `N/A`.
 - `visual_parity` — отдельный screenshot-gate: скриншоты и состояния по `visual_parity.md`; не заменяет `trellis:conformance` и не измеряет рёбра.

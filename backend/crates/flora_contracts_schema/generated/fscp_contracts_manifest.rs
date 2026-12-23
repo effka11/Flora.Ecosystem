@@ -3,7 +3,7 @@
 
 /**Contract manifest / version envelope of the FSCP contract surface.
 
-This is **not** an FSCP wire message: it is never emitted into or parsed from a `fscp1:` / `fscpg1:` / `fscporg1:` envelope. It is the schema-exported manifest that `flora-contracts-schema` turns into `artifacts/contracts/fscp-contracts.schema.json` plus checked-in Rust codegen (`next_architecture.md` §5), so the wire prefixes and the group bound travel with the schema version they belong to.*/
+This is **not** an FSCP wire message: it is never emitted into or parsed from a `fscp1:` / `fscpg1:` / `fscporg1:` envelope. It is the schema-exported manifest that `flora-contracts-schema` turns into `artifacts/contracts/fscp-contracts.schema.json` plus checked-in Rust codegen (`architecture.md` §5), so the wire prefixes and the group bound travel with the schema version they belong to.*/
 #[derive(::serde::Deserialize, ::serde::Serialize, Clone, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct FscpContractsManifest {

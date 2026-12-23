@@ -4,5 +4,5 @@
 # Rust composition: crates/flora_social + crates/modules/* (members of repo Cargo workspace)
 # Optional future: client/ UI package for Apps shells
 #
-# Composes functional products: FIRA, FSCP, FRC, FEP, FGP, FPP (kernels/runtimes).
+# Composes functional products: FIRA, FSCP, FRC (kernels/runtimes).
 # Reserved app names (no empty dirs): Flora.Browser, Flora.Email, Flora.OS — see architecture.md §1.1

@@ -4,7 +4,7 @@ export type GovBadgeProps = {
   text?: string;
 };
 
-const DEFAULT_BADGE_TEXT = "нет runtime FGP";
+const DEFAULT_BADGE_TEXT = "нет runtime";
 
 export function GovBadge({ text = DEFAULT_BADGE_TEXT }: GovBadgeProps) {
   return (

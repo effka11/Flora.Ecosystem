@@ -244,9 +244,6 @@ pub fn compose_product(cfg: &FloraConfig, pool: Option<PgPool>) -> ProductCompos
     #[cfg(feature = "fcs2")]
     preview_wiring.connect();
 
-    let (economy_routes, economy_workers) = economy_composition(cfg);
-    background.extend(economy_workers);
-
     let router = axum::Router::new()
         .merge(users_routes)
         .merge(flora_verification::router())
@@ -267,8 +264,7 @@ pub fn compose_product(cfg: &FloraConfig, pool: Option<PgPool>) -> ProductCompos
             pool,
             sessions.clone(),
             account_sanction_status,
-        ))
-        .merge(economy_routes);
+        ));
 
     let (internal_router, native_router) =
         match media::MediaState::new(content_media_signing, messaging_media_signing) {
@@ -806,66 +802,6 @@ impl JwtAuthLayerState {
     }
 }
 
-/// Economy (FEP/LIV): роутер + фоновый демерредж-воркер.
-///
-/// Конфиг: `Economy:Enabled`, `Economy:LedgerPath`, `Economy:Witnesses` (массив hex-ключей
-/// Ed25519), `Economy:DemurrageSweepMinutes` (0 = воркер выключен). Косайны витнессов
-/// живут в sidecar-файле `<LedgerPath>.cosigns.jsonl` рядом с журналом.
-fn economy_composition(cfg: &FloraConfig) -> (axum::Router, Vec<BackgroundHandle>) {
-    if cfg.get_bool("Economy:Enabled") != Some(true) {
-        return (flora_economy::router(), Vec::new());
-    }
-    let path = cfg
-        .get_non_empty("Economy:LedgerPath")
-        .unwrap_or("flora-economy.ledger.jsonl");
-    let store = std::sync::Arc::new(flora_economy::infrastructure::JsonlLedgerStore::new(
-        std::path::PathBuf::from(path),
-    ));
-    let cosign_store = std::sync::Arc::new(flora_economy::infrastructure::JsonlCosignStore::new(
-        std::path::PathBuf::from(format!("{path}.cosigns.jsonl")),
-    ));
-    let mut witnesses = Vec::new();
-    for hex in cfg.get_string_array("Economy:Witnesses") {
-        match parse_witness_key(&hex) {
-            Some(key) => witnesses.push(key),
-            None => eprintln!(
-                "flora-economy: Economy:Witnesses содержит не hex-ключ Ed25519 (64 символа), пропущен: {hex}"
-            ),
-        }
-    }
-    let attestor = std::sync::Arc::new(flora_economy::infrastructure::ConservativeAttestor);
-    match flora_economy::compose(store, cosign_store, witnesses, attestor) {
-        Ok(module) => {
-            let mut workers = Vec::new();
-            let minutes = cfg.get_i64("Economy:DemurrageSweepMinutes").unwrap_or(60);
-            if minutes > 0 {
-                workers.push(flora_economy::spawn_demurrage_worker(
-                    module.service.clone(),
-                    std::time::Duration::from_secs(minutes as u64 * 60),
-                ));
-            }
-            (module.router, workers)
-        }
-        Err(e) => {
-            eprintln!("flora-economy: композиция отклонена, модуль офлайн: {e}");
-            (flora_economy::router(), Vec::new())
-        }
-    }
-}
-
-/// Hex → 32-байтовый ключ витнесса; `None` при неверной длине или не-hex символах.
-fn parse_witness_key(hex: &str) -> Option<[u8; 32]> {
-    let hex = hex.trim();
-    if hex.len() != 64 {
-        return None;
-    }
-    let mut out = [0u8; 32];
-    for (i, chunk) in hex.as_bytes().chunks(2).enumerate() {
-        out[i] = u8::from_str_radix(std::str::from_utf8(chunk).ok()?, 16).ok()?;
-    }
-    Some(out)
-}
-
 /// Подключение PgPool из `ConnectionStrings:FloraDatabase` (формат Npgsql).
 pub async fn connect_pool(cfg: &FloraConfig) -> Result<PgPool, String> {
     let raw = cfg
@@ -988,47 +924,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), http::StatusCode::NOT_FOUND);
-    }
-
-    #[tokio::test]
-    async fn economy_disabled_by_default() {
-        let router = product_router(&FloraConfig::default(), None);
-        let response = router
-            .oneshot(
-                http::Request::builder()
-                    .uri("/api/economy/ledger/head")
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), http::StatusCode::NOT_FOUND);
-    }
-
-    #[tokio::test]
-    async fn economy_enabled_serves_ledger_head() {
-        let path =
-            std::env::temp_dir().join(format!("flora-social-economy-{}.jsonl", std::process::id()));
-        let _ = std::fs::remove_file(&path);
-        let cfg = FloraConfig::from_layers(
-            "Development",
-            &[serde_json::json!({
-                "Economy": { "Enabled": true, "LedgerPath": path.to_string_lossy() }
-            })],
-            &[],
-        );
-        let router = product_router(&cfg, None);
-        let response = router
-            .oneshot(
-                http::Request::builder()
-                    .uri("/api/economy/ledger/head")
-                    .body(axum::body::Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), http::StatusCode::OK);
-        let _ = std::fs::remove_file(&path);
     }
 
     #[tokio::test]

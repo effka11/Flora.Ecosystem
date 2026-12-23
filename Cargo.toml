@@ -72,19 +72,7 @@ members = [
     # Functional: FSA
     "products/fsa/crates/fsa_contracts",
     "products/fsa/crates/fsa_core",
-    # Functional: FEP
-    "products/fep/crates/flora_economy",
-    "products/fep/crates/flora_economy_contracts",
-    "products/fep/crates/flora_economy_crypto",
-    "products/fep/crates/flora_economy_wasm",
-    "products/fep/crates/flora_economy_witness",
-    # Functional: FGP
-    "products/fgp/crates/flora_governance_crypto",
-    "products/fgp/crates/flora_governance_contracts",
-    # Functional: FPP
-    "products/fpp/crates/fpp_contracts",
-    "products/fpp/crates/fpp_core",
-    "products/fpp/crates/fpp_crypto",
+
     # Functional: FRC
     "products/frc/crates/frc_i",
     "products/frc/crates/frc_i_integration",
@@ -102,7 +90,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.15.0-alpha" # synced-from-VERSION
+version = "0.16.0-alpha" # synced-from-VERSION
 edition = "2024"
 rust-version = "1.97"
 license = "AGPL-3.0-only"
@@ -140,14 +128,7 @@ fira-contracts = { path = "products/fira/crates/fira_contracts" }
 fira-core = { path = "products/fira/crates/fira_core" }
 fsa-contracts = { path = "products/fsa/crates/fsa_contracts" }
 fsa-core = { path = "products/fsa/crates/fsa_core" }
-flora-economy = { path = "products/fep/crates/flora_economy" }
-flora-economy-contracts = { path = "products/fep/crates/flora_economy_contracts" }
-flora-economy-crypto = { path = "products/fep/crates/flora_economy_crypto" }
-flora-governance-crypto = { path = "products/fgp/crates/flora_governance_crypto" }
-flora-governance-contracts = { path = "products/fgp/crates/flora_governance_contracts" }
-fpp-contracts = { path = "products/fpp/crates/fpp_contracts" }
-fpp-core = { path = "products/fpp/crates/fpp_core" }
-fpp-crypto = { path = "products/fpp/crates/fpp_crypto" }
+
 frc-i = { path = "products/frc/crates/frc_i" }
 frc-i-integration = { path = "products/frc/crates/frc_i_integration" }
 frc-i-mobile-ffi = { path = "products/frc/crates/frc_i_mobile_ffi" }
@@ -187,7 +168,7 @@ reqwest = { version = "0.13.4", default-features = false, features = ["json"] }
 redis = { version = "0.32.7", default-features = false, features = ["tokio-comp", "connection-manager"] }
 # Upstream HTML allowlist rewriter (P4-3): html5ever-based sanitizer. A hand-written
 # tokenizer cannot credibly pass the mXSS / SVG-MathML namespace corpus.
-ammonia = "4.2.5"
+ammonia = "4.2.7"
 jsonwebtoken = { version = "12.0.0", default-features = false, features = ["use_pem", "rust_crypto"] }
 # Default features off: `argon2/rand` → `password-hash/rand_core` → `rand_core/getrandom` and
 # `chacha20poly1305/getrandom` would add an ambient OS RNG that no consumer uses (every nonce and

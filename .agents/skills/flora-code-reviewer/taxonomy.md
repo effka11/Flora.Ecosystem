@@ -32,7 +32,7 @@ This loop judges **code that already exists**. Do not re-score a work plan (that
 | `test_gap` | C | major | non-trivial new logic in the diff with no corresponding test |
 | `gate_red` | C | major | scoped gate failed and the failure is in this diff’s zone |
 | `rollback_missing` | C | major | migration/data change without rollback/verify |
-| `risk_unaddressed` | C | major | auth/crypto/payments/PII/JWT/LIV witness in the diff without evidence of care |
+| `risk_unaddressed` | C | major | auth/crypto/payments/PII/JWT/witness co-signing in the diff without evidence of care |
 | `contradiction` | C | blocker | hunks conflict with each other or with the stated goal |
 | `missing_decision` | G or C | unknown | cannot finish the review without a human choice |
 

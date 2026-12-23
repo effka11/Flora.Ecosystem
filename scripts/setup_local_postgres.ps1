@@ -1,11 +1,11 @@
 #Requires -Version 5.1
 <#
-Поднимает локальный PostgreSQL (Docker) и применяет EF-миграции Flora.
+Поднимает локальный PostgreSQL (Docker) и применяет Rust-миграции Flora.
 
   ./scripts/setup_local_postgres.ps1
   ./scripts/setup_local_postgres.ps1 -Reset   # пересоздать volume с нуля
 
-Требования: Docker Desktop (Linux containers), .NET SDK.
+Требования: Docker Desktop (Linux containers), Rust (rust-toolchain.toml).
 #>
 param([switch] $Reset)
 
@@ -52,15 +52,14 @@ try {
     Wait-PostgresHealthy -ContainerName "flora-local-postgres"
 
     $env:ConnectionStrings__FloraDatabase = $conn
-    Write-Host "Applying migrations..."
-    & (Join-Path $PSScriptRoot "apply_flora_migrations.ps1")
+    Write-Host "Applying migrations (flora-migrate)..."
+    & cargo run -p flora-migrate -- --connection $conn
     if ($LASTEXITCODE -ne 0) { throw "Migrations failed." }
 
     Write-Host ""
     Write-Host "Local PostgreSQL is ready." -ForegroundColor Green
     Write-Host "  Connection: $conn"
-    Write-Host "  API:        ./scripts/zed_dev_api_web.ps1  (gateway :5290, .NET :5284)"
-    Write-Host "  Web:        cd apps/web; npm run dev"
+    Write-Host "  API + Web:  ./scripts/zed_dev_api_web.ps1  (flora-api :5290 → Web :3000)"
     Write-Host "  Stop DB:    docker compose down"
 }
 finally {

@@ -9,7 +9,7 @@
 //! orchestration over native adapters ([`NativeFscpFacade`]), and supplies the platform adapters
 //! the core requires — a wall clock, an OS randomness source for jitter, a fail-closed CSPRNG for
 //! key material — plus a telemetry sink. The host transport seam ([`HostTransport`]) is the one
-//! I/O port the FFI host implements over HTTP. Kernel adapters (`economy`, `personhood`, `frc`)
+//! I/O port the FFI host implements over HTTP. Kernel adapters (`frc`)
 //! are feature-gated modules and are deliberately absent from the base build. The `fcs2` feature
 //! adds the process-local FCS-2 storage seam ([`NativeV2Stores`]) the v2 orchestration pulls its
 //! replay/outbox/device side effects through.

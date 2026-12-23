@@ -1020,7 +1020,6 @@ mod tests {
         assert_eq!(people.status(), StatusCode::OK);
     }
 
-
     #[tokio::test]
     async fn the_community_settings_rollback_flag_unmounts_only_that_route() {
         let app = app_with(RouteFlags {

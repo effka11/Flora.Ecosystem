@@ -2,7 +2,7 @@
 #
 # Plan items: P0-E5 (schema + baseline), P1-7 (P1 registry + generator), P1-8 (validator reads this file).
 #
-# Scope of this file today: schema + registry of CRATES THAT EXIST NOW (73 workspace
+# Scope of this file today: schema + registry of CRATES THAT EXIST NOW (70 workspace
 # packages) + 0 planned thin-binary rows + decision registry + state_kinds +
 # category-level allowed edges + Flora.Client per-crate adjacency.
 # NOT in this file yet:
@@ -59,35 +59,10 @@ owner = "FSA owner"
 dirs = ["products/fsa"]
 
 [[product]]
-id = "FEP"
-kind = "functional"
-owner = "FEP owner"
-dirs = ["products/fep"]
-
-[[product]]
-id = "FGP"
-kind = "functional"
-owner = "FGP owner"
-dirs = ["products/fgp"]
-
-[[product]]
-id = "FPP"
-kind = "functional"
-owner = "FPP owner"
-dirs = ["products/fpp"]
-
-[[product]]
 id = "FRC"
 kind = "functional"
 owner = "FRC owner"
 dirs = ["products/frc/crates"]
-
-[[product]]
-id = "fgce"
-kind = "functional"
-owner = "FGCE owner"
-dirs = ["products/fgce"]
-note = "generated bindings only; no Rust crate in the Cargo workspace"
 
 [[product]]
 id = "Flora.Client"
@@ -110,7 +85,7 @@ dirs = ["apps/gov"]
 note = "current path apps/gov; target apps/gov_web"
 
 # ---------------------------------------------------------------------------
-# Crates — every workspace member that exists today (72) + 0 planned rows
+# Crates — every workspace member that exists today (70) + 0 planned rows
 # ---------------------------------------------------------------------------
 
 [[crate]]
@@ -201,69 +176,6 @@ category = "module-contracts"
 product = "Flora.Social"
 owner = "Social lead"
 platform = "host"
-status = "existing"
-
-[[crate]]
-name = "flora-economy"
-path = "products/fep/crates/flora_economy"
-category = "functional-runtime"
-product = "FEP"
-owner = "FEP owner"
-platform = "portable"
-status = "existing"
-
-[[crate]]
-name = "flora-economy-contracts"
-path = "products/fep/crates/flora_economy_contracts"
-category = "functional-contracts"
-product = "FEP"
-owner = "FEP owner"
-platform = "portable"
-status = "existing"
-
-[[crate]]
-name = "flora-economy-crypto"
-path = "products/fep/crates/flora_economy_crypto"
-category = "functional-kernel"
-product = "FEP"
-owner = "FEP owner"
-platform = "portable"
-status = "existing"
-
-[[crate]]
-name = "flora-economy-wasm"
-path = "products/fep/crates/flora_economy_wasm"
-category = "functional-kernel"
-product = "FEP"
-owner = "FEP owner"
-platform = "wasm"
-status = "existing"
-
-[[crate]]
-name = "flora-economy-witness"
-path = "products/fep/crates/flora_economy_witness"
-category = "functional-kernel"
-product = "FEP"
-owner = "FEP owner"
-platform = "portable"
-status = "existing"
-
-[[crate]]
-name = "flora-governance-contracts"
-path = "products/fgp/crates/flora_governance_contracts"
-category = "functional-contracts"
-product = "FGP"
-owner = "FGP owner"
-platform = "portable"
-status = "existing"
-
-[[crate]]
-name = "flora-governance-crypto"
-path = "products/fgp/crates/flora_governance_crypto"
-category = "functional-kernel"
-product = "FGP"
-owner = "FGP owner"
-platform = "portable"
 status = "existing"
 
 [[crate]]
@@ -408,33 +320,6 @@ category = "module-contracts"
 product = "Flora.Social"
 owner = "Social lead"
 platform = "host"
-status = "existing"
-
-[[crate]]
-name = "fpp-contracts"
-path = "products/fpp/crates/fpp_contracts"
-category = "functional-contracts"
-product = "FPP"
-owner = "FPP owner"
-platform = "portable"
-status = "existing"
-
-[[crate]]
-name = "fpp-core"
-path = "products/fpp/crates/fpp_core"
-category = "functional-kernel"
-product = "FPP"
-owner = "FPP owner"
-platform = "portable"
-status = "existing"
-
-[[crate]]
-name = "fpp-crypto"
-path = "products/fpp/crates/fpp_crypto"
-category = "functional-kernel"
-product = "FPP"
-owner = "FPP owner"
-platform = "portable"
 status = "existing"
 
 [[crate]]
@@ -984,16 +869,12 @@ source = "tools/validate_architecture_rust.ps1#floraClientAdjacency"
   "flora-client-state",
   "flora-client-fscp-state",
   "flora-client-chat",
-  "flora-economy-wasm",
-  "fpp-core",
   "frc-i-wasm",
 ]
 "flora-client-http" = ["flora-client-request", "flora-client-api-contracts"]
 "flora-client-native" = [
   "flora-client",
   "flora-client-fscp",
-  "flora-economy-crypto",
-  "fpp-core",
   "frc-i",
 ]
 "flora-client-ffi" = [

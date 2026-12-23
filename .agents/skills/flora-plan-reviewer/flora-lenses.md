@@ -64,7 +64,7 @@ Risky or non-trivial steps should name a gate; else `flora_gate_missing` / `test
 
 ## 6) Risk surfaces
 
-Auth, crypto, payments, PII, session/JWT, witness co-signing (LIV/FEP): plan should name a risk/review step (or explicit acceptance of residual risk). Missing → `risk_unaddressed`. Prefer escalating when contracts or frozen surfaces are involved.
+Auth, crypto, payments, PII, session/JWT, witness co-signing: plan should name a risk/review step (or explicit acceptance of residual risk). Missing → `risk_unaddressed`. Prefer escalating when contracts or frozen surfaces are involved.
 
 ## 7) Approach / algorithm (see [approach.md](approach.md))
 

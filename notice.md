@@ -32,7 +32,7 @@ later license versions.
 
 ## 2. Non-code materials
 
-Documentation, specifications (FSCP, FIRA, FGP, CODECS and other documents under `documents/`),
+Documentation, specifications (FSCP, FIRA, CODECS and other documents under `documents/`),
 explanatory texts, design materials, UI/UX concepts, illustrations, brand graphics, and media assets
 are licensed under **Creative Commons Attribution-ShareAlike 4.0 International (CC BY-SA 4.0)** or a
 commercial content license for the same materials — see [`license_content.md`](license_content.md).
@@ -67,7 +67,7 @@ by a Flora Ecosystem commercial license. Notable items:
 ## 5. Trademarks and names
 
 "Flora", "Flora Ecosystem", "Flora Social" (including the technical spellings `Flora.Ecosystem`,
-`Flora.Social`); the designations "FERA", "FIRA", "FSCP", "FGP", "FPP", "FRC", "FRC-A", "FRC-I",
+`Flora.Social`); the designations "FERA", "FIRA", "FSCP", "FRC", "FRC-A", "FRC-I",
 "FRC-V"; the project logos and Flora brand identity are designations of this project. They are
 protected separately from the code and content licenses. See [`legal.md`](legal.md) §6.
 

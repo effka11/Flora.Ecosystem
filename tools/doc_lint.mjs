@@ -51,7 +51,6 @@ export const NUMERIC_TTL_DOCS = Object.freeze([
 /** Cross-doc scan set for the `W2c1b` and `apps/_shared` rules. */
 export const CROSS_DOC_DOCS = Object.freeze([
   "architecture.md",
-  "documents/committed_routes.md",
   "documents/security/legacy_state_migration.md",
 ]);
 

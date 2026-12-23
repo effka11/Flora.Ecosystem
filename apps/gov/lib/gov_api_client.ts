@@ -16,7 +16,7 @@ import { clearBrowserSessionCookie, redirectToLogin } from "./login_redirect";
 const GOV_API_BASE_URL = "";
 
 /** Mirrors the `version` field of apps/gov/package.json for the X-Flora-Client header. */
-const GOV_APP_VERSION = "0.1.0-alpha";
+const GOV_APP_VERSION = "0.16.0-alpha";
 
 let apiClientInitialized = false;
 

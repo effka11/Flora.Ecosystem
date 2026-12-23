@@ -10,7 +10,7 @@ Flora.Ecosystem — модульная некоммерческая цифров
 
 - **Хост:** [`flora-api`](backend/crates/flora_api) (axum + sqlx + tokio) — единая точка входа: маршрутизация, middleware, проверка версии клиента, CORS, rate limiting, SSE. Бизнес-логики нет.
 - **App-продукт:** [`products/flora_social`](products/flora_social) — композиция доменных модулей Social (Auth, Users, Content, Messaging, Chat Organizer, Music, Notifications, Verification).
-- **Functional-продукты:** FIRA, FSA, FSCP, FRC, FEP, FGP, FPP, FGCE — headless/embeddable ядра и контракты, не зависящие от Social.
+- **Functional-продукты:** FIRA, FSA, FSCP, FRC — headless/embeddable ядра и контракты, не зависящие от Social.
 - **Клиенты:** Rust web-шеллы [`apps/social_web`](apps/social_web) (Leptos SSR + wasm) и [`apps/gov_web`](apps/gov_web); переходные Next.js-клиенты [`apps/web`](apps/web) и [`apps/gov`](apps/gov); мобильный клиент [`apps/mobile`](apps/mobile) (Expo/React Native + нативный Rust-core через FFI); статический apex [`apps/www`](apps/www).
 - **Данные:** одна PostgreSQL-база, схема `flora_core`; каждый модуль владеет своими таблицами и миграциями.
 
@@ -21,14 +21,14 @@ Flora.Ecosystem — модульная некоммерческая цифров
 | Класс | Продукты | Суть |
 | --- | --- | --- |
 | **App** | Flora.Social | Конечное приложение: композиция модулей, HTTP, фоновые workers. |
-| **Functional** | FIRA, FSA, FSCP, FRC, FEP, FGP, FPP, Flora.Client, FGCE Trellis | Встраиваемая функция (рекомендации, поиск, крипто, кодеки, экономика, governance, personhood, клиентское ядро, 2D-композиция). |
+| **Functional** | FIRA, FSA, FSCP, FRC, Flora.Client | Встраиваемая функция (рекомендации, поиск, крипто, кодеки, клиентское ядро). |
 | **Host** | `backend/crates`, `libs/*`, `apps/_shared/*` | Хост, host-neutral библиотеки, общие shell/UI-подсистемы. |
 
 Правила:
 - Functional-продукты **не зависят** от Social и `apps/*`.
 - Social и другие App зависят от functional kernels/contracts; связь FIRA → FSA — только данные (`AffinitySnapshot`).
 - Взаимодействие модулей Social — через `*-contracts`; прямые импорты внутренних типов чужого модуля запрещены.
-- FGCE — отдельный standalone workspace; его ядро (`fgce`) не имеет зависимостей и `unsafe`.
+
 
 ### 1.2. Заморозки и контракты
 
@@ -42,7 +42,7 @@ Flora.Ecosystem — модульная некоммерческая цифров
 
 ## 2. Workspace и границы
 
-Единый Cargo workspace — корневой [`Cargo.toml`](Cargo.toml) (80 членов). Источник правил зависимостей — [`tools/architecture.toml`](tools/architecture.toml); проверка — [`tools/validate_architecture_rust.ps1`](tools/validate_architecture_rust.ps1).
+Единый Cargo workspace — корневой [`Cargo.toml`](Cargo.toml) (70 членов). Источник правил зависимостей — [`tools/architecture.toml`](tools/architecture.toml); проверка — [`tools/validate_architecture_rust.ps1`](tools/validate_architecture_rust.ps1).
 
 ### 2.1. Структура каталогов
 
@@ -66,8 +66,7 @@ products/
   flora_social/crates/     flora_social + modules/*
   flora_client/crates/     flora-client-* (Rust client core, web/native/ffi, chat, state)
   fscp/crates/ + ts/       FSCP wire/crypto/validator/client + TS-пакет
-  fira/ fsa/ fep/ fgp/ fpp/ frc/   functional-продукты
-  fgce/                    standalone workspace (fgce, fgce-wasm, bindings)
+  fira/ fsa/ frc/          functional-продукты
 packages/                  @flora/client-core, @flora/design
 documents/                 нормативные спеки, test-vectors, known, design, perf, security
 design/                    машиночитаемые токены, сетка, layout-инвентарь
@@ -116,7 +115,7 @@ scripts/                   dev/deploy/ops скрипты
 | `flora-client-native` | `flora-client`, `flora-client-fscp`, functional kernels (адаптеры) |
 | `libs/*` | только внешние + `view_id`/`render_contracts`; `flora_tokens → flora_trellis` |
 | `apps/_shared/*` | `libs/*`, functional kernels/adapters; не `apps/*` |
-| `fgce` | ничего (`[dependencies]` пуст, `unsafe_code = "forbid"`) |
+
 | Любой functional | **не** `flora-social` и не модули Social |
 
 Полная таблица категорий, рёбер, adjacency и запретов — [`tools/architecture.toml`](tools/architecture.toml); CI-гейт — `pwsh ./tools/validate_architecture_rust.ps1`.
@@ -134,6 +133,7 @@ scripts/                   dev/deploy/ops скрипты
 | **apps/www** | Статический apex `flora-s.net` (`/`, `/health`) | [`apps/www/public`](apps/www/public) |
 | **packages/flora_client_core** | TS SDK: REST-транспорт, сессии, контракты, реэкспорт FSCP, сигналы, телеметрия | [`packages/flora_client_core`](packages/flora_client_core) |
 | **packages/flora_design** | TS-токены/ассеты дизайна | [`packages/flora_design`](packages/flora_design) |
+| **libs/flora_trellis** | Trellis (Flora Studio): библиотека клиентской раскладки — box tree, edge validator, resolver, conformance | [`libs/flora_trellis`](libs/flora_trellis), [`documents/design/client_trellis.md`](documents/design/client_trellis.md) |
 | **apps/social_desktop**, **apps/gov_desktop** | Reserved: README-only, кода нет | — |
 
 ---
@@ -270,11 +270,11 @@ Rust-реализация воспроизводит контракт бит-в-
 
 ## 5. Верификация
 
-1. **Golden-вектора:** UUID v5/v7, Argon2, TOTP, JWT, FSCP/FCS-2, FIRA-скореры и постобработка, FSA, FGP/FPP, FEP — [`documents/test-vectors/`](documents/test-vectors); consumer-тесты — [`backend/tests/parity`](backend/tests/parity) и продуктовые крейты.
+1. **Golden-вектора:** UUID v5/v7, Argon2, TOTP, JWT, FSCP/FCS-2, FIRA-скореры и постобработка, FSA — [`documents/test-vectors/`](documents/test-vectors); consumer-тесты — [`backend/tests/parity`](backend/tests/parity) и продуктовые крейты.
 2. **Contract fixtures и схемы:** [`artifacts/contract-fixtures/`](artifacts/contract-fixtures), [`artifacts/contracts/`](artifacts/contracts); валидатор — `cargo run -p flora-contracts-schema --locked -- check`; schema-diff codegen — `-- generate --check`.
 3. **Rust-гейты:** `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`, `cargo deny check`, `pwsh ./tools/validate_architecture_rust.ps1`.
 4. **JS/TS-гейты:** `npm run ci` (doc-lint, path-names, chat-fscp, typecheck, lint, test), отдельные CI-джобы для `apps/web`, `apps/gov`, allowlist-гейтов TS/JS/native-bridge, feature-matrix, fscp-purity, supply-chain.
-5. **Trellis/layout:** `cargo test -p flora-trellis`; `node tools/trellis/cli.mjs --job coverage|validate|drift|conformance`; committed routes — [`documents/committed_routes.md`](documents/committed_routes.md), машиночитаемый инвентарь — [`design/layout/committed_routes.json`](design/layout/committed_routes.json).
+5. **Trellis/layout:** `cargo test -p flora-trellis`; `node tools/trellis/cli.mjs --job coverage|validate|drift|conformance`; инвентарь маршрутов — [`design/layout/committed_routes.json`](design/layout/committed_routes.json).
 6. **Smoke/e2e:** ручной прогон Web/Mobile на staging (логин, лента, отправка E2E-сообщения, push); Android — device evidence в продуктовых docs.
 7. **Производительность:** профили и бюджеты — [`documents/perf/budgets.md`](documents/perf/budgets.md), протокол — [`baseline_protocol.md`](documents/perf/baseline_protocol.md), инструмент — [`tools/baseline`](tools/baseline).
 
@@ -303,7 +303,7 @@ Rust-реализация воспроизводит контракт бит-в-
 | Рекомендации FIRA | [`documents/fira/fira.md`](documents/fira/fira.md) |
 | Поиск FSA | [`documents/fsa/fsa.md`](documents/fsa/fsa.md), [`products/fsa`](products/fsa) |
 | Кодеки FRC | [`documents/codecs/codecs.md`](documents/codecs/codecs.md), [`products/frc`](products/frc) |
-| FGCE Trellis | [`products/fgce/docs/fgce.md`](products/fgce/docs/fgce.md), [`documents/fgce/fgce.md`](documents/fgce/fgce.md) |
+| Trellis (Flora Studio) | [`libs/flora_trellis`](libs/flora_trellis), [`documents/design/client_trellis.md`](documents/design/client_trellis.md) |
 | Дизайн, сетка, layout | [`documents/design/flora_grid.md`](documents/design/flora_grid.md), [`documents/design/client_trellis.md`](documents/design/client_trellis.md) |
 | Правила разработки и агентов | [`agents.md`](agents.md), [`documents/zed.md`](documents/zed.md), [`.agents/skills/`](.agents/skills/) |
 | Открытые проблемы | [`documents/known/security.md`](documents/known/security.md) |

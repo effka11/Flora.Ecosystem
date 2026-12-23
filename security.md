@@ -175,7 +175,6 @@ by-design допущения текущей версии. Полный реес�
 4. User Terminal **вне** агента.
 5. Cloud agents / внешние IDE (Zed — см. [`documents/zed.md`](documents/zed.md)).
 6. Секреты, уже попавшие в чат/логи агента.
-7. Будущий FGP AI-клерк — не давать tools/egress (спека: структурирует, не решает).
 
 Секреты и JWT: только user-run терминал (`scripts/ensure_shared_dev_jwt.ps1` и т.п.), не через Agent.
 

@@ -1,7 +1,8 @@
 ﻿#!/usr/bin/env node
 /**
- * Single source of truth: repo root version.
- * Propagates ecosystem + product versions to package manifests and flora-api manifest.
+ * Single source of truth: repo root `version`.
+ * Versions are owned by modules (`ecosystem` + `products.*`), not by apps:
+ * app manifests below are mirrors rewritten from the module versions.
  *
  * Mapping:
  *   products.social  → apps/web
@@ -11,8 +12,7 @@
  *   products.frc-i   → products/frc
  *   ecosystem        → @flora/client-core, Cargo.toml
  *
- * APK filename, GitHub social/v tag, and the sideload update channel still
- * follow products.social until a dedicated mobile download-channel cutover.
+ * APK filename and the sideload update channel follow products.mobile.
  */
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { join, dirname } from "node:path";

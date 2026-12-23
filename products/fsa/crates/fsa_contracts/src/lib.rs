@@ -218,7 +218,7 @@ pub mod affinity_key {
 #[serde(rename_all = "camelCase")]
 pub struct SearchPreferences {
     /// Уровень индивидуальности α (fsa.md §5). Настройка пользователя сильнее
-    /// глобальных дефолтов (инвариант суверенитета, FGP §1.2 п. 2).
+    /// глобальных дефолтов.
     pub personalization: PersonalizationLevel,
 }
 

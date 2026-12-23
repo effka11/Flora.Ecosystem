@@ -20,7 +20,6 @@ import {
   coverageExitCode,
   evaluateCoverage,
   parseArguments,
-  parseCommittedRoutes,
 } from "./cli.mjs";
 
 const REPO_ROOT = path.resolve(
@@ -30,48 +29,10 @@ const REPO_ROOT = path.resolve(
 );
 
 const MINI_COUNTS = Object.freeze({
-  tier1: 2,
-  tier2: 1,
   web: 3,
   gov: 1,
   mobile: 2,
 });
-
-const MINI_MARKDOWN = [
-  "## Tier 1 — Stage 2B pilot (Web)",
-  "",
-  "| Route | Тип |",
-  "| --- | --- |",
-  "| `/` | redirect/entry |",
-  "| `/feed` | список |",
-  "",
-  "## Tier 2 — committed 2026-12-12 (Web)",
-  "",
-  "| Route | Тип |",
-  "| --- | --- |",
-  "| `/music` | хаб |",
-  "",
-  "## Gov — отдельное committed-приложение (W8)",
-  "",
-  "| Route | Route group |",
-  "| --- | --- |",
-  "| `/overview` | `(civic)` |",
-  "",
-  "## Mobile — committed routes (W9a gate)",
-  "",
-  "### Инвентаризация — 47 файлов",
-  "",
-  "| Файл (`apps/mobile/app/…`) | Путь |",
-  "| --- | --- |",
-  "| `apps/mobile/app/index.tsx` | `/` |",
-  "| `apps/mobile/app/_layout.tsx` | — |",
-  "",
-  "### Сводка по группам",
-  "",
-  "| Группа W9a | Файлов |",
-  "| --- | --- |",
-  "| **Итого** | **2** |",
-].join("\n");
 
 function miniCommittedRoutes() {
   return {
@@ -155,10 +116,6 @@ function codesOf(findings) {
 
 function readRealTree() {
   return {
-    markdown: readFileSync(
-      path.join(REPO_ROOT, "documents/committed_routes.md"),
-      "utf8",
-    ),
     committedRoutes: JSON.parse(
       readFileSync(
         path.join(REPO_ROOT, "design/layout/committed_routes.json"),
@@ -190,57 +147,22 @@ function withTemporaryRoot(build, run) {
 }
 
 // ---------------------------------------------------------------------------
-// parseCommittedRoutes
-// ---------------------------------------------------------------------------
-
-test("parseCommittedRoutes: sections, header/separator skipping, code stripping", () => {
-  const parsed = parseCommittedRoutes(MINI_MARKDOWN);
-  assert.deepEqual(parsed.tier1, ["/", "/feed"]);
-  assert.deepEqual(parsed.tier2, ["/music"]);
-  assert.deepEqual(parsed.gov, ["/overview"]);
-  assert.deepEqual(parsed.mobile, [
-    "apps/mobile/app/index.tsx",
-    "apps/mobile/app/_layout.tsx",
-  ]);
-});
-
-test("parseCommittedRoutes: a missing section parses as null", () => {
-  const markdown = MINI_MARKDOWN.replace(
-    "## Tier 2 — committed 2026-12-12 (Web)",
-    "## Other",
-  );
-  assert.equal(parseCommittedRoutes(markdown).tier2, null);
-});
-
-test("parseCommittedRoutes: real committed_routes.md has the frozen section sizes", () => {
-  const { markdown } = readRealTree();
-  const parsed = parseCommittedRoutes(markdown);
-  assert.equal(parsed.tier1.length, FROZEN_COUNTS.tier1);
-  assert.equal(parsed.tier2.length, FROZEN_COUNTS.tier2);
-  assert.equal(parsed.gov.length, FROZEN_COUNTS.gov);
-  assert.equal(parsed.mobile.length, FROZEN_COUNTS.mobile);
-  assert.ok(parsed.tier1.includes("/"));
-  assert.ok(parsed.mobile.includes("apps/mobile/app/(auth)/_layout.tsx"));
-});
-
-// ---------------------------------------------------------------------------
 // checkInventory
 // ---------------------------------------------------------------------------
 
-test("checkInventory: mini mirror passes the count test and multiset comparison", () => {
+test("checkInventory: mini inventory passes the count test", () => {
   const result = checkInventory({
-    markdown: MINI_MARKDOWN,
     committedRoutes: miniCommittedRoutes(),
     expected: MINI_COUNTS,
   });
   assert.deepEqual(result.findings, []);
 });
 
-test("checkInventory: real mirror matches committed_routes.md (22/10/47)", () => {
-  const { markdown, committedRoutes } = readRealTree();
-  const result = checkInventory({ markdown, committedRoutes });
+test("checkInventory: real inventory matches frozen counts (22/10/47)", () => {
+  const { committedRoutes } = readRealTree();
+  const result = checkInventory({ committedRoutes });
   assert.deepEqual(result.findings, []);
-  assert.deepEqual(result.stats.json, {
+  assert.deepEqual(result.stats, {
     web: 22,
     gov: 10,
     mobile: 47,
@@ -248,76 +170,33 @@ test("checkInventory: real mirror matches committed_routes.md (22/10/47)", () =>
   });
 });
 
-test("checkInventory: missing and extra routes are reported per platform", () => {
-  const committedRoutes = miniCommittedRoutes();
-  committedRoutes.entries[2].route = "/music-hub";
-  const result = checkInventory({
-    markdown: MINI_MARKDOWN,
-    committedRoutes,
-    expected: MINI_COUNTS,
-  });
-  assert.ok(codesOf(result.findings).includes("inventory-route-missing"));
-  assert.ok(codesOf(result.findings).includes("inventory-route-extra"));
-  const details = result.findings.map((finding) => finding.detail).join("\n");
-  assert.match(
-    details,
-    /web route \/music: present in documents\/committed_routes\.md/,
-  );
-  assert.match(
-    details,
-    /web route \/music-hub: present in design\/layout\/committed_routes\.json/,
-  );
-});
-
-test("checkInventory: duplicated md row without a JSON twin is a multiset mismatch", () => {
-  const markdown = MINI_MARKDOWN.replace(
-    "| `/music` | хаб |",
-    "| `/music` | хаб |\n| `/music` | хаб |",
-  );
-  const result = checkInventory({
-    markdown,
-    committedRoutes: miniCommittedRoutes(),
-    expected: { ...MINI_COUNTS, tier2: 2, web: 4 },
-  });
-  // The duplicated markdown row also makes web counts drift (md 4 vs JSON 3).
-  assert.deepEqual(codesOf(result.findings), [
-    "inventory-count",
-    "inventory-route-missing",
-  ]);
-});
-
 test("checkInventory: duplicate platform+path key is an error", () => {
   const committedRoutes = miniCommittedRoutes();
   committedRoutes.entries.push({ ...committedRoutes.entries[1] });
   const result = checkInventory({
-    markdown: MINI_MARKDOWN,
     committedRoutes,
     expected: MINI_COUNTS,
   });
   assert.ok(codesOf(result.findings).includes("inventory-duplicate-key"));
 });
 
-test("checkInventory: count drift in markdown and JSON is an error", () => {
+test("checkInventory: count drift is an error", () => {
   const result = checkInventory({
-    markdown: MINI_MARKDOWN,
     committedRoutes: miniCommittedRoutes(),
     expected: { ...MINI_COUNTS, mobile: 3 },
   });
   const countFindings = result.findings.filter(
     (finding) => finding.code === "inventory-count",
   );
-  assert.equal(countFindings.length, 2);
+  assert.equal(countFindings.length, 1);
 });
 
-test("checkInventory: a missing section and a missing entries array are reported", () => {
+test("checkInventory: missing entries array is reported", () => {
   const result = checkInventory({
-    markdown: "# empty",
     committedRoutes: {},
     expected: MINI_COUNTS,
   });
-  const codes = codesOf(result.findings);
-  assert.equal(codes.filter((code) => code === "inventory-section").length, 4);
-  assert.ok(codes.includes("inventory-doc"));
+  assert.ok(codesOf(result.findings).includes("inventory-doc"));
 });
 
 // ---------------------------------------------------------------------------
@@ -534,13 +413,11 @@ test("coverageExitCode: findings always red; pending only under --strict", () =>
 // ---------------------------------------------------------------------------
 
 test("evaluateCoverage: reads a tree, reports pending and later covered surfaces", () => {
-  const markdown = MINI_MARKDOWN;
   const committedRoutes = miniCommittedRoutes();
   const surfacesDoc = miniSurfacesDoc();
   withTemporaryRoot(
     (root) =>
       writeTree(root, {
-        "documents/committed_routes.md": markdown,
         "design/layout/committed_routes.json": `${JSON.stringify(committedRoutes, null, 2)}\n`,
         "design/layout/surfaces.json": `${JSON.stringify(surfacesDoc, null, 2)}\n`,
         "design/layout/web/feed.json": "{}\n",
@@ -550,7 +427,7 @@ test("evaluateCoverage: reads a tree, reports pending and later covered surfaces
       assert.deepEqual(result.findings, []);
       assert.equal(result.coverage.covered.length, 1);
       assert.equal(result.coverage.pending.length, 3);
-      assert.deepEqual(result.inventory.json, {
+      assert.deepEqual(result.inventory, {
         web: 3,
         gov: 1,
         mobile: 2,
@@ -569,7 +446,6 @@ test("evaluateCoverage: broken mapping and undeclared layout file are errors", (
   withTemporaryRoot(
     (root) =>
       writeTree(root, {
-        "documents/committed_routes.md": MINI_MARKDOWN,
         "design/layout/committed_routes.json": `${JSON.stringify(committedRoutes, null, 2)}\n`,
         "design/layout/surfaces.json": `${JSON.stringify(surfacesDoc, null, 2)}\n`,
         "design/layout/web/ghost.json": "{}\n",

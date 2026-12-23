@@ -1,6 +1,6 @@
 {
   "name": "@flora/client-core",
-  "version": "0.15.0-alpha",
+  "version": "0.16.0-alpha",
   "private": true,
   "license": "AGPL-3.0-only OR LicenseRef-Flora-Ecosystem-Commercial",
   "author": "Egor Ozerskikh <e.ozerskikh@gmail.com>",
@@ -81,16 +81,7 @@
       "import": "./src/crypto/aes_gcm.ts",
       "default": "./src/crypto/aes_gcm.ts"
     },
-    "./economy": {
-      "types": "./src/economy/index.ts",
-      "import": "./src/economy/index.ts",
-      "default": "./src/economy/index.ts"
-    },
-    "./personhood": {
-      "types": "./src/personhood/index.ts",
-      "import": "./src/personhood/index.ts",
-      "default": "./src/personhood/index.ts"
-    },
+
     "./display": {
       "types": "./src/display/index.ts",
       "import": "./src/display/index.ts",

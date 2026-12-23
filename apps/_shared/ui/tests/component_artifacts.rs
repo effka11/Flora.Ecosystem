@@ -1570,25 +1570,3 @@ fn component_a11y_matrix() {
         failures.join("\n")
     );
 }
-
-/// The checked-in matrix document must list exactly the frozen component set in
-/// the same order, so the evidence cannot drift away from the executable matrix.
-#[test]
-fn a11y_matrix_doc_lists_every_component() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../documents/plan/flora_ui_a11y_matrix.md");
-    let raw = fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
-    let names: Vec<&str> = raw
-        .lines()
-        .filter_map(|line| {
-            let rest = line.trim().strip_prefix("| `")?;
-            let (name, _) = rest.split_once('`')?;
-            Some(name)
-        })
-        .collect();
-    assert_eq!(
-        names, EXPECTED_COMPONENTS,
-        "a11y matrix document must list the frozen 33 components in alphabetical order"
-    );
-}

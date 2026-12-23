@@ -25,7 +25,6 @@ fcs2 = [
 [dependencies]
 flora-shared = { workspace = true }
 flora-auth = { workspace = true }
-flora-economy = { workspace = true }
 flora-users = { workspace = true }
 flora-content = { workspace = true }
 flora-messaging = { workspace = true }

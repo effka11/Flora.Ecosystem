@@ -19,7 +19,7 @@
 - **Rust `flora-api`** (`backend/crates/flora_api`) — точка входа (маршрутизация, middleware). Бизнес-логика запрещена.
 - **`flora-shared`** — низкоуровневые утилиты. Бизнес-логика запрещена.
 - **products/flora_social** (App) — Rust-композиция (`crates/flora_social` + `crates/modules/*`); доменные модули (Auth, Users, Content, Messaging, Chat Organizer, Music, Notifications, Verification) — **внутренности Social**.
-- **products/{FIRA,FSA,FSCP,FRC,FGP,FEP,FPP,FGCE}** (Functional) — headless/embeddable; не зависят от Social. **FSA** — поиск (ядро + модули FSA-F/A/M/P/C/N/D); мост FIRA→FSA только данными (`AffinitySnapshot`). **FGCE Trellis** — композиция 2D, standalone workspace [`products/fgce`](products/fgce) (ядро `fgce` + `fgce-wasm`).
+- **products/{FIRA,FSA,FSCP,FRC}** (Functional) — headless/embeddable; не зависят от Social. **FSA** — поиск (ядро + модули FSA-F/A/M/P/C/N/D); мост FIRA→FSA только данными (`AffinitySnapshot`).
 - **products/flora_client** (Functional) — Rust-ядро клиента (`flora-client`, API/SSR DTO, state envelope, FSCP state, chat, web/native/ffi).
 - **Apps** — shells: `apps/social_web` и `apps/gov_web` (Rust Leptos/SSR), переходные Next.js `apps/web` (`social.*`) и `apps/gov` (`gov.*`), `apps/mobile` (Expo/RN + Rust FFI), `apps/www` (apex `flora-s.net`); `apps/social_desktop`/`apps/gov_desktop` — reserved README-only.
 - **Packages** — `@flora/client-core` (транспорт + реэкспорт functional TS; SoT FSCP — `@flora/fscp` / `products/fscp`), `@flora/design`.
@@ -27,7 +27,7 @@
 
 Стек: **Rust**, PostgreSQL (`flora_core`), Next.js 16 / TypeScript (переходные web-клиенты), Expo / React Native + Rust FFI (mobile).
 
-Спеки: `documents/` (FSCP, FIRA, FSA, FGP, FPP, FEP, FGCE, codecs). Поиск (FSA) — `documents/fsa/fsa.md` + 7 модульных (FSA-F/A/M/P/C/N/D). Economy (FEP) — Rust-native в `products/fep`; валюта **LIV** — `documents/fep/liv.md` (канонический формат сумм, витнесс-косайнинг, верификация клиентом).
+Спеки: `documents/` (FSCP, FIRA, FSA, codecs). Поиск (FSA) — `documents/fsa/fsa.md` + 7 модульных (FSA-F/A/M/P/C/N/D).
 
 ## Направления зависимостей
 
