@@ -19,8 +19,8 @@ const GOOGLE_SERVICES_CLASSPATH =
 
 function resolveGoogleServicesSource(projectRoot) {
   const candidates = [
-    path.join(projectRoot, "google_services.json"),
-    path.join(projectRoot, "apps", "mobile", "google_services.json"),
+    path.join(projectRoot, "google-services.json"),
+    path.join(projectRoot, "apps", "mobile", "google-services.json"),
   ];
   for (const candidate of candidates) {
     if (fs.existsSync(candidate)) return candidate;
@@ -36,12 +36,12 @@ function withGoogleServices(config) {
       const source = resolveGoogleServicesSource(projectRoot);
       if (!source) {
         throw new Error(
-          "Missing google_services.json for release Android build. " +
-            "Download from Firebase (package social.flora.mobile) to apps/mobile/google_services.json",
+          "Missing google-services.json for release Android build. " +
+            "Download from Firebase (package social.flora.mobile) to apps/mobile/google-services.json",
         );
       }
 
-      const dest = path.join(platformProjectRoot, "app", "google_services.json");
+      const dest = path.join(platformProjectRoot, "app", "google-services.json");
       fs.mkdirSync(path.dirname(dest), { recursive: true });
       fs.copyFileSync(source, dest);
       return cfg;

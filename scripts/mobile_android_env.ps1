@@ -122,7 +122,7 @@ function Get-AdbDeviceSerial {
     $lines = @($result.Output | Select-Object -Skip 1 | Where-Object { $_.Trim() -ne "" })
     $authorized = @($lines | Where-Object { $_ -match "\tdevice$" })
     if ($authorized.Count -eq 0) {
-        throw "No authorized Android device. Connect USB debugging and run 'Flora Android: debug (USB)'."
+        throw "No authorized Android device. Connect USB debugging and run 'Flora Social Android: debug (USB)'."
     }
     if ($authorized.Count -gt 1) {
         Write-Warning "Multiple devices; using first: $($authorized[0])"

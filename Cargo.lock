@@ -1847,7 +1847,7 @@ dependencies = [
 
 [[package]]
 name = "flora-tokens"
-version = "0.16.0-alpha"
+version = "0.1.0-alpha"
 dependencies = [
  "flora-trellis",
  "serde",
@@ -1857,7 +1857,7 @@ dependencies = [
 
 [[package]]
 name = "flora-trellis"
-version = "0.16.0-alpha"
+version = "0.1.0-alpha"
 
 [[package]]
 name = "flora-ui"
@@ -4199,7 +4199,7 @@ dependencies = [
 
 [[package]]
 name = "render-contracts"
-version = "0.16.0-alpha"
+version = "0.1.0-alpha"
 dependencies = [
  "thiserror 2.0.18",
  "view-id",
@@ -4726,7 +4726,7 @@ dependencies = [
 
 [[package]]
 name = "service-auth"
-version = "0.16.0-alpha"
+version = "0.1.0-alpha"
 dependencies = [
  "data-encoding",
  "ed25519-dalek",
@@ -6002,7 +6002,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "view-id"
-version = "0.16.0-alpha"
+version = "0.1.0-alpha"
 dependencies = [
  "thiserror 2.0.18",
 ]

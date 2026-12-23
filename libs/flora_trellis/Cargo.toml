@@ -1,7 +1,7 @@
 [package]
 name = "flora-trellis"
 description = "Trellis (Flora Studio): client layout library (ADR-28) — box tree types, edge validator, integer cell resolver and conformance comparator for web/Gov/mobile layouts (host-neutral libs; build/CI only)"
-version.workspace = true
+version = "0.1.0-alpha" # synced-from-VERSION
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

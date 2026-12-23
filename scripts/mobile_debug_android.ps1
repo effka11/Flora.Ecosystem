@@ -2,7 +2,7 @@
 <#
   One-shot Android USB debug: PostgreSQL + Rust flora-api :5290 + Flora Dev + Metro.
 
-  VS Code: Flora Android: debug (USB)
+  VS Code: Flora Social Android: debug (USB)
   CLI:     .\scripts\mobile_debug_android.ps1
            .\scripts\mobile_debug_android.ps1 -ReplaceExistingDev
 #>

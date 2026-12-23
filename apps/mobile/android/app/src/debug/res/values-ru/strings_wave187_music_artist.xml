@@ -1,9 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- Wave 187 music artist detail fixture rows. The Expo screen has no locale
-     split, so both catalogs carry the same verbatim Russian text. -->
-<resources>
-    <string name="flora_shell_music_artist_fixture_artist">Аврора</string>
-    <string name="flora_shell_music_artist_fixture_track_night">Ночной город</string>
-    <string name="flora_shell_music_artist_fixture_track_rain">Тихий дождь</string>
-    <string name="flora_shell_music_artist_fixture_track_north">Северный свет</string>
-</resources>

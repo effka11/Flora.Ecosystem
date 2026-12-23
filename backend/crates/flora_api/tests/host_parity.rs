@@ -61,8 +61,9 @@ async fn health_matches_csharp_fixture() {
 
 #[tokio::test]
 async fn version_matches_csharp_fixture() {
-    // Полное совпадение с C#: ecosystem/products из манифеста, api — версия сборки
-    // (синхронизирована с version через sync_version.mjs), commit — explicit null.
+    // Полное совпадение с C#: ecosystem/products из манифеста (корневой `version`
+    // хранит underscore-токены — read_manifest нормализует их в semver),
+    // api — версия сборки, commit — explicit null.
     assert_eq!(get_json("/version").await, load_fixture("api-version.json"));
 }
 

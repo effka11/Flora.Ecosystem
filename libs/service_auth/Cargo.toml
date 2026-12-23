@@ -1,7 +1,7 @@
 [package]
 name = "service-auth"
 description = "Host-neutral shell service identity (aud=flora-api-internal) verification for flora-api internal routes (libs/service_auth)"
-version.workspace = true
+version = "0.1.0-alpha" # synced-from-VERSION
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

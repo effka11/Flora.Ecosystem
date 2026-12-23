@@ -3,7 +3,9 @@ param(
     [switch] $BroadcastUpdate,
     [switch] $PublishChannel,
     # Deprecated alias for -PublishChannel (GitHub Releases no longer used for APK).
-    [switch] $PublishGitHub
+    [switch] $PublishGitHub,
+    # Deprecated no-op: dist/ always gets one flora_social_<version>.apk.
+    [switch] $SocialApkName
 )
 
 $ErrorActionPreference = "Stop"
@@ -98,6 +100,23 @@ function Remove-LockedDirectory([string]$path) {
             Start-Sleep -Seconds 2
         }
     }
+}
+
+function Get-FloraSha256Hex([string]$path) {
+    $stream = [System.IO.File]::OpenRead($path)
+    try {
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        try {
+            $hash = $sha.ComputeHash($stream)
+        }
+        finally {
+            $sha.Dispose()
+        }
+    }
+    finally {
+        $stream.Dispose()
+    }
+    return ([System.BitConverter]::ToString($hash) -replace "-", "").ToLowerInvariant()
 }
 
 function Assert-GoogleServicesInAndroid([string]$androidDir) {
@@ -311,10 +330,11 @@ try {
     Write-Host "sync version -> app manifests ..."
     node ../../scripts/sync_version.mjs
     $apkVersion = Get-FloraMobileVersion $root
-    Write-Host "release version: $apkVersion (version.products.mobile)"
+    Write-Host "release version: $apkVersion (version.products.social)"
 
     Write-Host "render Flora icons (replace Metro grid splash) ..."
     node ../../scripts/render_flora_mobile_assets.mjs
+    if ($LASTEXITCODE -ne 0) { throw "Failed to render Flora mobile assets (exit code $LASTEXITCODE)." }
 
     Write-Host "patch ffmpeg-kit-react-native ..."
     node ../../scripts/patch_ffmpeg_kit.mjs
@@ -355,6 +375,7 @@ try {
     if ($apk) {
         $distDir = Join-Path $mobile "dist"
         New-Item -ItemType Directory -Force -Path $distDir | Out-Null
+        Get-ChildItem -LiteralPath $distDir -Force | Remove-Item -Recurse -Force
         $distApk = Get-FloraAndroidDistApkPath $mobile $root
         Copy-Item -LiteralPath $apk.FullName -Destination $distApk -Force
         Write-Host "APK (build): $($apk.FullName)"
@@ -383,21 +404,12 @@ try {
             }
 
             $apkItem = Get-Item -LiteralPath $distApk
-            $sha256 = (Get-FileHash -LiteralPath $distApk -Algorithm SHA256).Hash.ToLowerInvariant()
+            $sha256 = Get-FloraSha256Hex $distApk
             $canonicalFileName = Get-FloraAndroidApkFileName $root
-            $publishedApk = Join-Path $distDir $canonicalFileName
-            if ($apkItem.FullName -ne $publishedApk) {
-                Copy-Item -LiteralPath $apkItem.FullName -Destination $publishedApk -Force
-                $distApk = $publishedApk
-                $apkItem = Get-Item -LiteralPath $distApk
-            }
             # 0.12 clients only trust flora.social-v…-android[-{sha8}].apk in apkUrl.
-            # Hashed mirror is the sideload pointer (CDN-safe); plain alias covers 0.12 fallback 2.4.
+            # Publish mirrors the single dist APK to canonical + legacy remote names.
             $sha8 = $sha256.Substring(0, 8)
             $legacyHashedFileName = Get-FloraAndroidLegacyApkFileName $root $sha8
-            $legacyPlainFileName = Get-FloraAndroidLegacyApkFileName $root
-            Copy-Item -LiteralPath $distApk -Destination (Join-Path $distDir $legacyHashedFileName) -Force
-            Copy-Item -LiteralPath $distApk -Destination (Join-Path $distDir $legacyPlainFileName) -Force
             $legacyApkUrl = "$FloraApkChannelBase/$legacyHashedFileName"
             $updateManifest = [ordered]@{
                 version      = $apkVersion
@@ -407,17 +419,18 @@ try {
                 sha256       = $sha256
                 sizeBytes    = [int64]$apkItem.Length
             }
-            $updateManifestPath = Join-Path $distDir "flora.social-android-update.json"
+            $updateManifestPath = Join-Path $root (Join-Path "artifacts" (Join-Path "mobile" $FloraApkChannelLatestJson))
+            New-Item -ItemType Directory -Force -Path (Split-Path $updateManifestPath -Parent) | Out-Null
             $json = ($updateManifest | ConvertTo-Json -Depth 4) + "`n"
             $utf8NoBom = New-Object System.Text.UTF8Encoding $false
             [System.IO.File]::WriteAllText($updateManifestPath, $json, $utf8NoBom)
             Write-Host "Update manifest: $updateManifestPath (versionCode=$versionCode, sizeBytes=$($apkItem.Length))"
-            Write-Host "APK canonical: $canonicalFileName"
-            Write-Host "APK 0.12 mirror: $legacyHashedFileName"
+            Write-Host "APK: $distApk"
+            Write-Host "APK channel name: $canonicalFileName / $legacyHashedFileName"
         }
         else {
-            $staleManifest = Join-Path $distDir "flora.social-android-update.json"
-            Remove-Item -LiteralPath $staleManifest -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath (Join-Path $distDir $FloraApkChannelLatestJson) -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath (Join-Path $root (Join-Path "artifacts" (Join-Path "mobile" $FloraApkChannelLatestJson))) -Force -ErrorAction SilentlyContinue
             Write-Host "Play-mode APK: update manifest intentionally not generated."
         }
     }
@@ -439,7 +452,7 @@ if ($PublishChannel) {
     if (-not $distApk -or -not (Test-Path -LiteralPath $distApk)) {
         throw "-PublishChannel requires a built APK at dist/"
     }
-    $updateManifestPath = Join-Path (Join-Path $mobile "dist") "flora.social-android-update.json"
+    $updateManifestPath = Join-Path $root (Join-Path "artifacts" (Join-Path "mobile" $FloraApkChannelLatestJson))
     if (-not (Test-Path -LiteralPath $updateManifestPath)) {
         throw "-PublishChannel requires $updateManifestPath (sideload build generates it)."
     }
@@ -483,8 +496,7 @@ if ($PublishChannel) {
 
     $sshBase = @(New-FloraSshTransportOpts -IdentityKey $identityFile)
     $remoteTarget = "${user}@${server}"
-    $apkItem = Get-Item -LiteralPath $distApk
-    $apkFileName = $apkItem.Name
+    $apkFileName = Get-FloraAndroidApkFileName $root
     $manifestObj = Get-Content -LiteralPath $updateManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
     $publishedAt = [DateTime]::UtcNow.ToString("o")
     $tmpLocal = Join-Path $env:TEMP ("flora-apk-channel-" + [guid]::NewGuid().ToString("n"))
@@ -497,7 +509,6 @@ if ($PublishChannel) {
         & ssh @sshBase $remoteTarget "mkdir -p $FloraApkChannelRemoteDir"
         if ($LASTEXITCODE -ne 0) { throw "ssh mkdir failed (exit $LASTEXITCODE)" }
 
-        $distDir = Join-Path $mobile "dist"
         $canonicalFileName = Get-FloraAndroidApkFileName $root
         $legacyHashedFileName = [string]$manifestObj.apkFileName
         if ($legacyHashedFileName -notmatch '^flora\.social-v.+-android') {
@@ -507,14 +518,13 @@ if ($PublishChannel) {
         $uploadNames = @($canonicalFileName, $legacyHashedFileName, $legacyPlainFileName) |
             Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
             Select-Object -Unique
+        if (-not (Test-Path -LiteralPath $distApk)) {
+            throw "Missing channel APK $distApk"
+        }
         foreach ($name in $uploadNames) {
-            $localApk = Join-Path $distDir $name
-            if (-not (Test-Path -LiteralPath $localApk)) {
-                throw "Missing channel APK alias $localApk"
-            }
             $remoteApk = "${remoteTarget}:${FloraApkChannelRemoteDir}/$name"
             Write-Host "Uploading APK $name ..."
-            & scp @sshBase $localApk $remoteApk
+            & scp @sshBase $distApk $remoteApk
             if ($LASTEXITCODE -ne 0) { throw "scp APK $name failed (exit $LASTEXITCODE)" }
         }
 

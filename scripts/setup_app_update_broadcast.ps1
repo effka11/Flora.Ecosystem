@@ -32,7 +32,7 @@ if (Test-IsLocalBroadcastApiUrl $apiUrl) {
     Write-Host "[OK] API URL: $apiUrl" -ForegroundColor Green
 }
 
-Write-Host "[--] version.products.mobile: $version" -ForegroundColor DarkGray
+Write-Host "[--] version.products.social: $version" -ForegroundColor DarkGray
 $manifest = Get-AppUpdateManifestForBroadcast -Root $root -Version $version -PreferGitHub
 if ($null -eq $manifest) {
     $ok = $false

@@ -295,7 +295,7 @@
       "problemMatcher": []
     },
     {
-      "label": "Flora Android: debug (USB)",
+      "label": "Flora Social Android: debug (USB)",
       "type": "process",
       "command": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
       "args": [
@@ -335,7 +335,7 @@
       }
     },
     {
-      "label": "Flora Android: full native rebuild (dev client)",
+      "label": "Flora Social Android: full native rebuild (dev client)",
       "detail": "Uninstall Flora Dev, expo prebuild --clean, expo run:android. Нужна после нового нативного модуля (flora-theme-crossfade).",
       "type": "process",
       "command": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
@@ -413,7 +413,7 @@
       "problemMatcher": []
     },
     {
-      "label": "Flora Android: release APK",
+      "label": "Flora Social Android: release APK",
       "type": "process",
       "command": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
       "args": [
@@ -438,7 +438,34 @@
       "problemMatcher": []
     },
     {
-      "label": "Flora Android: release APK + publish GitHub",
+      "label": "Flora Social Android: release APK (flora_social_v<version>)",
+      "detail": "Сборка APK и копия apps/mobile/dist/flora_social_v<version>.apk.",
+      "type": "process",
+      "command": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
+      "args": [
+        "-NoProfile",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        "${workspaceFolder}\\scripts\\mobile_release_android.ps1",
+        "-SocialApkName"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "group": {
+        "kind": "build",
+        "isDefault": false
+      },
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "showReuseMessage": false
+      },
+      "problemMatcher": []
+    },
+    {
+      "label": "Flora Social Android: release APK + publish GitHub",
       "type": "process",
       "command": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
       "args": [
@@ -513,7 +540,7 @@
       "problemMatcher": []
     },
     {
-      "label": "Flora Android: install release APK",
+      "label": "Flora Social Android: install release APK",
       "type": "process",
       "command": "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe",
       "args": [

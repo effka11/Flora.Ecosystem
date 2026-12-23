@@ -58,14 +58,14 @@ $manifest = Get-AppUpdateManifestForBroadcast -Root $root -Version $version -Pre
 if ($null -eq $manifest) {
     if ($requireUpdate) {
         throw @"
-No flora.social-android-update.json for version.products.mobile=$version.
+No flora.social-android-update.json for version.products.social=$version.
 Publish the APK channel (flora-v$version.apk), keep matching
-apps/mobile/dist/flora.social-android-update.json for this broadcast, then retry.
+artifacts/mobile/flora.social-android-update.json for this broadcast, then retry.
 "@
     }
 }
 elseif (([string]$manifest.version).Trim() -ne $version) {
-    throw "Update manifest version='$($manifest.version)' does not match version.products.mobile='$version'."
+    throw "Update manifest version='$($manifest.version)' does not match version.products.social='$version'."
 }
 
 $update = $null

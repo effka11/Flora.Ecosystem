@@ -11,11 +11,28 @@ type FloraVersionManifest = {
   products: { social: string };
 };
 
+function normalizeFloraVersion(value: string): string {
+  const trimmed = value.trim();
+  const match = /^(\d+)_(\d+)_(\d+)(?:_([A-Za-z0-9]+))?$/.exec(trimmed);
+  if (!match) return trimmed;
+  const base = `${match[1]}.${match[2]}.${match[3]}`;
+  return match[4] ? `${base}-${match[4]}` : base;
+}
+
 function loadFloraVersions(): FloraVersionManifest {
   try {
     const raw = readFileSync(path.join(repoRoot, "version"), "utf8");
-    const parsed = JSON.parse(raw) as FloraVersionManifest;
-    if (parsed.ecosystem && parsed.products?.social) return parsed;
+    const parsed = JSON.parse(raw) as {
+      ecosystem?: string;
+      products?: { social?: string };
+    };
+    const ecosystem = parsed.ecosystem
+      ? normalizeFloraVersion(parsed.ecosystem)
+      : "";
+    const social = parsed.products?.social
+      ? normalizeFloraVersion(parsed.products.social)
+      : "";
+    if (ecosystem && social) return { ecosystem, products: { social } };
   } catch {
     // fall through
   }

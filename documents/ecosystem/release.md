@@ -2,28 +2,55 @@
 
 Источник версий — [`version`](../../version). Синхронизация — `npm run version:sync` ([`scripts/sync_version.mjs`](../../scripts/sync_version.mjs)).
 
-## Версионируем модули, не apps
+## Формат `version`
 
-Единица версии и релиза — **модуль**: запись в `version` (`ecosystem` и `products.*` — `social`, `gov`, `mobile`, `fscp`, `frc-i`, `fira`). Каталоги `apps/*` — оболочки и отдельной релизной версии не имеют: их `package.json` и `app.json` только зеркалят версию модуля после `npm run version:sync`.
+В корневом `version` ключи и значения пишутся underscore-токенами (`frc_i`, `flora_trellis`, `0_16_0_alpha`):
 
-- Релиз модуля выпускается при любых изменениях в его зоне, даже если git-дифф затронул только клиентскую оболочку (например, только `apps/mobile`).
-- Теги ставятся на модуль: `ecosystem/v<version>`, `social/v<version>`, `gov/v<version>` (+ `mobile/v<version>` при выпуске мобильного канала). Теги вида `apps/...` не создаются.
+```json
+{
+  "ecosystem": "0_16_0_alpha",
+  "products": {
+    "social": "0_16_0_alpha",
+    "gov": "0_16_0_alpha",
+    "fsa": "0_1_0_alpha",
+    "fscp": "0_5_0_alpha",
+    "frc_i": "0_7_0_alpha",
+    "fira": "0_1_0_alpha"
+  },
+  "libraries": {
+    "flora_trellis": "0_1_0_alpha",
+    "flora_tokens": "0_1_0_alpha",
+    "render_contracts": "0_1_0_alpha",
+    "service_auth": "0_1_0_alpha",
+    "view_id": "0_1_0_alpha"
+  }
+}
+```
+
+`npm run version:sync` нормализует токены в канонический semver и hyphen-ключи (`0_16_0_alpha` → `0.16.0-alpha`, `frc_i` → `frc-i`, `flora_trellis` → `flora-trellis`) для `package.json`, `app.json`, `Cargo.toml` и зеркал `flora_versions.json` / `backend/flora_versions.json`. Контракт `/version` (`artifacts/contract-fixtures/api-version.json`) и теги остаются в каноническом semver.
+
+## Версионируем модули и продукты, не apps
+
+Единица версии и релиза — **модуль/продукт/библиотека**: запись в `version` (`ecosystem`, `products.*` — `social`, `gov`, `fsa`, `fira`, `fscp`, `frc_i` и другие продукты, `libraries.*` — host-neutral библиотеки `libs/*`). Каталоги `apps/*` — оболочки и отдельной релизной версии не имеют: их `package.json` и `app.json` только зеркалят версию модуля после `npm run version:sync`.
+
+- **ecosystem** версионируется отдельно как корневой модуль: workspace `Cargo.toml` (`# synced-from-VERSION`), `packages/flora_client_core`, поле `api` в `api-version.json`.
+- **social** — продукт Social (API + web-оболочки `apps/web`, `apps/social_web` + Android-клиент `apps/mobile`); версия задаёт APK-канал.
+- **gov** — модуль Gov (портал `apps/gov`, оболочка `apps/gov_web`).
+- **functional-продукты** — `fsa`, `fira`, `fscp`, `frc_i` (FRC-I / FRI) и другие продукты; их версии живут в `products.*`, а пакеты продуктов (`@flora/fscp`, `@flora/frc-i`) зеркалят их после `npm run version:sync`.
+- **libraries** — host-neutral библиотеки `libs/*` (`flora_trellis`, `flora_tokens`, `render_contracts`, `service_auth`, `view_id` — underscore-ключи `version`) версионируются в `libraries.*` и пишутся в `libs/<dir>/Cargo.toml` (`version = "..." # synced-from-VERSION`) после `npm run version:sync`; на старте все библиотеки — `0_1_0_alpha` (канонический `0.1.0-alpha`).
+- Теги ставятся на модуль/продукт/библиотеку: `ecosystem/v<version>`, `social/v<version>`, `gov/v<version>`, для functional-продуктов — `<product>/v<version>` (например, `fsa/v…`, `fira/v…`, `fscp/v…`, `frc-i/v…`), для библиотек — `<library>/v<version>` (например, `flora-trellis/v0.1.0-alpha`). Теги вида `apps/...` и `mobile/...` не создаются.
 
 ## Коммит-релиз
 
-1. Обновить `version` — версии модулей: `ecosystem`, `products.social`, `products.gov`, при необходимости `products.mobile`, `products.fscp`, `products.frc-i`, `products.fira`.
-   - **ecosystem** — корневой модуль: workspace `Cargo.toml` (`# synced-from-VERSION`), `packages/flora_client_core`, поле `api` в `api-version.json`.
-   - **social** — продукт Social (API + web-оболочки `apps/web`, `apps/social_web`).
-   - **gov** — модуль Gov (портал `apps/gov`, оболочка `apps/gov_web`).
-   - **mobile** — мобильная оболочка `apps/mobile` (`package.json`, `app.json` `expo.version`), версия задаёт APK-канал. Стартовала с `0.12.0-alpha`, чтобы совпасть с уже установленным APK.
-2. `npm run version:sync` — обновит `apps/web`, `apps/gov`, `apps/mobile` (+ `app.json`), `packages/flora_client_core`, `products/fscp` / `products/frc`, `flora_versions.json`, `backend/flora_versions.json`, `Cargo.toml` (`# synced-from-VERSION`).
+1. Обновить `version` — underscore-ключи и значения для модулей/продуктов/библиотек: `ecosystem`, `products.social`, `products.gov`, при необходимости `products.fsa`, `products.fira`, `products.fscp`, `products.frc_i`, `libraries.flora_trellis`, `libraries.flora_tokens`, `libraries.render_contracts`, `libraries.service_auth`, `libraries.view_id` (`0_16_0_alpha`, `0_1_0_alpha`).
+2. `npm run version:sync` — нормализует токены `version` в канонический semver/hyphen-ключи и обновит `apps/web`, `apps/gov`, `apps/mobile` (`apps/web` и `apps/mobile` ← `products.social`, `apps/gov` ← `products.gov`, `apps/mobile/app.json` `expo.version`), `packages/flora_client_core`, `products/fscp` / `products/frc`, `libs/*/Cargo.toml` (`libraries.*`), `flora_versions.json`, `backend/flora_versions.json`, `Cargo.toml` (`# synced-from-VERSION`).
 3. Вручную:
-   - `apps/mobile/app.json` — увеличить `expo.android.versionCode` на 1 (при bump `products.mobile`);
-   - fallback-версии: `apps/web/lib/api_client.ts` (`NEXT_PUBLIC_APP_VERSION`), `apps/web/next.config.ts` (`ecosystem` / `products.social`), `apps/gov/lib/gov_api_client.ts` (`GOV_APP_VERSION`), `apps/mobile/lib/app_links.ts`, `apps/mobile/lib/avatar_upload.ts`, `apps/mobile/lib/community_avatar_upload.ts` (при bump `products.mobile`), `apps/social_web/view/src/content.rs` (`DOWNLOAD_LATEST` и тесты — при bump `products.mobile`);
+   - `apps/mobile/app.json` — увеличить `expo.android.versionCode` на 1 при bump `products.social` (версия Android-клиента и APK равна `products.social`);
+   - fallback-версии: `apps/web/lib/api_client.ts` (`NEXT_PUBLIC_APP_VERSION`), `apps/web/next.config.ts` (`ecosystem` / `products.social`), `apps/gov/lib/gov_api_client.ts` (`GOV_APP_VERSION`), `apps/mobile/lib/app_links.ts`, `apps/mobile/lib/avatar_upload.ts`, `apps/mobile/lib/community_avatar_upload.ts` (при bump `products.social`), `apps/social_web/view/src/content.rs` (`DOWNLOAD_LATEST` и тесты — при публикации нового APK, версия которого следует `products.social`);
    - `artifacts/contract-fixtures/api-version.json` — под новый `/version` (`ecosystem`, `products`, `api`);
    - `Cargo.lock` — обновить через `cargo metadata --offline` после bump `ecosystem`;
-   - lockfiles (`package-lock.json`, `apps/web/package-lock.json`, `apps/gov/package-lock.json`) — версии workspace-пакетов (`@flora/client-core`, fscp/FRC) и корневые версии `flora-web` / `flora-gov` при их bump;
-   - `readme.md` — имя APK `flora-v<version>.apk` (если указано).
+   - lockfiles (`package-lock.json`, `apps/web/package-lock.json`, `apps/gov/package-lock.json`) — версии workspace-пакетов (`@flora/client-core`, fscp/FRC) и корневые/зеркальные версии `flora-web` / `flora-gov` / `@flora/mobile` при их bump;
+   - `readme.md` — имя локального APK `flora_social_<version с _>.apk` (если указано).
 4. Коммит (GPG): `chore(ecosystem): v<version> release`.
 
 Теги:
@@ -32,9 +59,11 @@
 git tag -s ecosystem/v<version> -m "Flora.Ecosystem v<version>"
 git tag -s social/v<version> -m "Flora Social v<version>"
 git tag -s gov/v<version> -m "Flora Gov v<version>"
+# functional-продукт: <product>/v<version>, например:
+git tag -s frc-i/v<version> -m "Flora FRC-I v<version>"
 ```
 
-APK-канал (`flora-v<version>.apk`) следует `products.mobile`. Release REST — Cloudflare `social.*` (`EXPO_PUBLIC_API_URL`). Latest-указатель остаётся `flora.social-android-update.json` (URL зашит в уже установленных клиентах). Тег `social/v…` — продукт Social (API + Web).
+APK-канал (`flora-v<version>.apk`) следует `products.social`. Release REST — Cloudflare `social.*` (`EXPO_PUBLIC_API_URL`). Latest-указатель остаётся `flora.social-android-update.json` (URL зашит в уже установленных клиентах). Тег `social/v…` — продукт Social (API + Web + Android).
 
 ## Перед релизом
 
@@ -57,8 +86,8 @@ npm run ci
 # Flora Gov (Next :3001) → VPS (nginx gov.* уже с social bootstrap)
 .\scripts\deploy_flora_gov.ps1
 
-# Android APK → apps/mobile/dist/flora-v<version>.apk
-# (+ flora.social-android-update.json with versionCode / sha256 / sizeBytes)
+# Android APK → apps/mobile/dist/flora_social_<version с _>.apk (единственный файл; version = products.social)
+# (+ artifacts/mobile/flora.social-android-update.json with versionCode / sha256 / sizeBytes)
 .\scripts\mobile_release_android.ps1
 
 # Publish APK + update.json + releases.json to Flora channel (VPS /var/www/flora-apk)
@@ -66,7 +95,7 @@ npm run ci
 .\scripts\mobile_release_android.ps1 -PublishChannel
 ```
 
-Канал: `https://social.flora-s.net/apk/` (`releases.json` + `flora-v<version>.apk` для `/download`; `flora.social-android-update.json` указывает на зеркало `flora.social-v<version>-android-{sha8}.apk`, чтобы 0.12 catch-up/FCM прошли allowlist). Prefer `-PublishChannel` over manual upload. Повторная заливка той же версии под тем же каноническим именем требует purge CDN (`/apk/` immutable); sha8-зеркало даёт новый CDN-ключ.
+Локально сборка оставляет в `apps/mobile/dist/` только `flora_social_<version с _>.apk` (например, `flora_social_0_16_0_alpha.apk`), а манифест — в `artifacts/mobile/flora.social-android-update.json`. На канал `https://social.flora-s.net/apk/` (`releases.json` + `flora-v<version>.apk` для `/download`; `flora.social-android-update.json` указывает на зеркало `flora.social-v<version>-android-{sha8}.apk`, чтобы 0.12 catch-up/FCM прошли allowlist) `-PublishChannel` заливает тот же файл под совместимыми remote-именами. Prefer `-PublishChannel` over manual upload. Повторная заливка той же версии под тем же каноническим именем требует purge CDN (`/apk/` immutable); sha8-зеркало даёт новый CDN-ключ.
 
 **Signing:** use the same release keystore for every sideload APK; rotating the key breaks PackageInstaller self-updates.
 
@@ -83,16 +112,16 @@ npm run ci
 
 ## Чеклист
 
-- [ ] `version` — модули `ecosystem`, `products.social`, `products.gov` (+ `mobile` / `fscp` / `frc-i` / `fira` при bump)
+- [ ] `version` — underscore-ключи/значения: `ecosystem`, `products.social`, `products.gov`, (+ `fsa` / `fira` / `fscp` / `frc_i` и другие продукты, + `libraries.flora_trellis` и другие библиотеки при bump)
 - [ ] `npm run version:sync`
-- [ ] `apps/mobile/app.json` — `versionCode` +1 (при bump `products.mobile`)
-- [ ] Fallback-версии (Web: `api_client.ts`, `next.config.ts`; Gov: `gov_api_client.ts`; Mobile: `app_links.ts`, `avatar_upload.ts`, `community_avatar_upload.ts`; `/download`: `content.rs` и тесты — при bump `products.mobile`)
+- [ ] `apps/mobile/app.json` — `versionCode` +1 (при bump `products.social`)
+- [ ] Fallback-версии (Web: `api_client.ts`, `next.config.ts`; Gov: `gov_api_client.ts`; Mobile: `app_links.ts`, `avatar_upload.ts`, `community_avatar_upload.ts` — при bump `products.social`; `/download`: `content.rs` и тесты — при публикации нового APK)
 - [ ] `api-version.json`, `Cargo.lock`, lockfiles при bump
 - [ ] `readme.md` — имя APK / ссылка на `/download`
 - [ ] `cargo` fmt / clippy / test (+ `validate-architecture-rust` при необходимости)
 - [ ] `npm run ci`
 - [ ] `git commit -S` — `chore(ecosystem): v<version> release`
-- [ ] Теги `ecosystem/v<version>`, `social/v<version>`, `gov/v<version>` (+ `mobile/v<version>` при bump mobile) (push на remote)
+- [ ] Теги `ecosystem/v<version>`, `social/v<version>`, `gov/v<version>` (+ `<product>/v<version>` при bump продукта) (push на remote)
 - [ ] `scripts/deploy_flora_social.ps1` (API + web)
 - [ ] `scripts/deploy_flora_gov.ps1` (Gov Next :3001)
 - [ ] nginx `/apk/` на VPS (если ещё не пропатчен)

@@ -3,7 +3,6 @@ import java.net.URL
 // @generated end ffmpeg-kit-import-url
 apply plugin: "com.android.application"
 apply plugin: "org.jetbrains.kotlin.android"
-apply plugin: "org.jetbrains.kotlin.plugin.compose"
 apply plugin: "com.facebook.react"
 
 def projectRoot = rootDir.getAbsoluteFile().getParentFile().getAbsolutePath()
@@ -115,8 +114,8 @@ android {
         applicationId 'social.flora.mobile'
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 900013
-        versionName "0.15.0-alpha"
+        versionCode 900014
+        versionName "0.16.0-alpha"
 
         buildConfigField "String", "REACT_NATIVE_RELEASE_LEVEL", "\"${findProperty('reactNativeReleaseLevel') ?: 'stable'}\""
     }
@@ -130,7 +129,6 @@ android {
     }
     buildTypes {
         debug {
-            applicationIdSuffix ".dev"
             signingConfig signingConfigs.debug
         }
         release {
@@ -153,16 +151,6 @@ android {
     }
     androidResources {
         ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:!CVS:!thumbs.db:!picasa.ini:!*~'
-    }
-    buildFeatures {
-        compose true
-    }
-    sourceSets {
-        debug {
-            // Generated Kotlin tokens consumed by the debug Compose shell
-            // (FloraDesignTokens.GRID_FINE_PX is the single fine-cell step).
-            java.srcDir file("../../../../libs/flora_tokens/generated")
-        }
     }
 }
 
@@ -218,20 +206,6 @@ dependencies {
     } else {
         implementation jscFlavor
     }
-
-    // Debug-only native shell (P7-3 M1). Release keeps the Expo entry untouched.
-    // The Compose compiler plugin runs for every variant, so release needs the
-    // runtime on its compile classpath only; no Compose classes are packaged.
-    compileOnly platform("androidx.compose:compose-bom:2024.12.01")
-    compileOnly "androidx.compose.runtime:runtime"
-    debugImplementation platform("androidx.compose:compose-bom:2024.12.01")
-    debugImplementation "androidx.activity:activity-compose:1.9.3"
-    debugImplementation "androidx.compose.ui:ui"
-    debugImplementation "androidx.compose.ui:ui-tooling"
-    debugImplementation "androidx.compose.ui:ui-tooling-preview"
-    debugImplementation "androidx.compose.material3:material3"
-    debugImplementation "androidx.compose.material:material-icons-core"
-    testImplementation "junit:junit:4.13.2"
 }
 
 apply plugin: 'com.google.gms.google-services'

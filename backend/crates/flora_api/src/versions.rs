@@ -18,8 +18,9 @@ pub struct FloraVersionResponse {
 }
 
 impl FloraVersionResponse {
-    /// Сборка ответа. `manifest_path` — найденный `flora_versions.json` (или `version`
-    /// в корне репозитория — файлы синхронизированы `scripts/sync_version.mjs`).
+    /// Сборка ответа. `manifest_path` — найденный `flora_versions.json` (канонический)
+    /// или `version` в корне репозитория: underscore-токены (`0_16_0_alpha`, `frc_i`)
+    /// нормализуются в контрактный semver и hyphen-ключи.
     pub fn build(manifest_path: Option<&Path>, build_commit: Option<&str>) -> Self {
         let (ecosystem, products) = manifest_path
             .and_then(read_manifest)
@@ -49,23 +50,60 @@ impl FloraVersionResponse {
 
 fn read_manifest(path: &Path) -> Option<(String, serde_json::Map<String, serde_json::Value>)> {
     let text = std::fs::read_to_string(path).ok()?;
-    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
-    let ecosystem = value
-        .get("ecosystem")
-        .and_then(|v| v.as_str())
-        .unwrap_or("unknown")
-        .to_string();
+    parse_manifest(&text)
+}
+
+fn parse_manifest(text: &str) -> Option<(String, serde_json::Map<String, serde_json::Value>)> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let ecosystem = normalize_version_token(
+        value
+            .get("ecosystem")
+            .and_then(|v| v.as_str())
+            .unwrap_or("unknown"),
+    );
     let products = value
         .get("products")
         .and_then(|v| v.as_object())
         .map(|map| {
             map.iter()
-                .filter(|(_, v)| v.as_str().is_some_and(|s| !s.trim().is_empty()))
-                .map(|(k, v)| (k.clone(), v.clone()))
+                .filter_map(|(k, v)| {
+                    let raw = v.as_str()?;
+                    if raw.trim().is_empty() {
+                        return None;
+                    }
+                    Some((
+                        k.replace('_', "-"),
+                        serde_json::Value::String(normalize_version_token(raw)),
+                    ))
+                })
                 .collect()
         })
         .unwrap_or_default();
     Some((ecosystem, products))
+}
+
+/// `version` в корне хранит underscore-токены (`0_16_0_alpha`), зеркала —
+/// канонический semver. Нормализуем оба варианта к контракту `/version`.
+fn normalize_version_token(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let mut parts = trimmed.split('_');
+    let (Some(major), Some(minor), Some(patch)) = (parts.next(), parts.next(), parts.next()) else {
+        return trimmed.to_string();
+    };
+    if !is_ascii_digits(major) || !is_ascii_digits(minor) || !is_ascii_digits(patch) {
+        return trimmed.to_string();
+    }
+    let rest: Vec<&str> = parts.collect();
+    let base = format!("{major}.{minor}.{patch}");
+    match rest.as_slice() {
+        [] => base,
+        [pre] if pre.chars().all(|c| c.is_ascii_alphanumeric()) => format!("{base}-{pre}"),
+        _ => trimmed.to_string(),
+    }
+}
+
+fn is_ascii_digits(value: &str) -> bool {
+    !value.is_empty() && value.chars().all(|c| c.is_ascii_digit())
 }
 
 /// Порядок поиска манифеста версий: `FLORA_VERSIONS_PATH` → рядом с бинарём →
@@ -116,5 +154,49 @@ mod tests {
             json.contains("\"commit\":null"),
             "нет explicit null: {json}"
         );
+    }
+
+    #[test]
+    fn underscore_manifest_tokens_normalize_to_contract_semver() {
+        let (ecosystem, products) = parse_manifest(
+            r#"{
+                "ecosystem": "0_16_0_alpha",
+                "products": {
+                    "social": "0_16_0_alpha",
+                    "frc_i": "0_7_0_alpha"
+                }
+            }"#,
+        )
+        .expect("manifest");
+        assert_eq!(ecosystem, "0.16.0-alpha");
+        assert_eq!(
+            products.get("social").and_then(|v| v.as_str()),
+            Some("0.16.0-alpha")
+        );
+        assert_eq!(
+            products.get("frc-i").and_then(|v| v.as_str()),
+            Some("0.7.0-alpha")
+        );
+        assert!(!products.contains_key("frc_i"));
+    }
+
+    #[test]
+    fn canonical_manifest_is_unchanged() {
+        let (ecosystem, products) =
+            parse_manifest(r#"{"ecosystem":"0.16.0-alpha","products":{"frc-i":"0.7.0-alpha"}}"#)
+                .expect("manifest");
+        assert_eq!(ecosystem, "0.16.0-alpha");
+        assert_eq!(
+            products.get("frc-i").and_then(|v| v.as_str()),
+            Some("0.7.0-alpha")
+        );
+    }
+
+    #[test]
+    fn normalize_version_token_handles_stable_and_prerelease() {
+        assert_eq!(normalize_version_token("0_16_0_alpha"), "0.16.0-alpha");
+        assert_eq!(normalize_version_token("0_1_0"), "0.1.0");
+        assert_eq!(normalize_version_token("0.16.0-alpha"), "0.16.0-alpha");
+        assert_eq!(normalize_version_token("0_16_alpha"), "0_16_alpha");
     }
 }

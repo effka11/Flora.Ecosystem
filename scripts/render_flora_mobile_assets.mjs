@@ -28,12 +28,12 @@ const ICON_LIGHT = { plate: LIGHT_PAPER, ink: BRAND_BLACK };
 const TAB_INK = LIGHT_PAPER;
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const mobile = join(root, "apps", "Mobile");
-const webPublic = join(root, "apps", "Web", "public");
+const mobile = join(root, "apps", "mobile");
+const webPublic = join(root, "apps", "web", "public");
 /** Next file-convention favicons. These win the browser tab over public/. */
-const webApp = join(root, "apps", "Web", "app");
+const webApp = join(root, "apps", "web", "app");
 /** Brand mark. Mobile and web only receive rendered copies. */
-const assets = join(root, "packages", "flora-design", "assets");
+const assets = join(root, "packages", "flora_design", "assets");
 const images = join(mobile, "assets", "images");
 const logoSvg = join(assets, "flora-logo-v1.svg");
 

@@ -2,7 +2,7 @@
   "expo": {
     "name": "Flora",
     "slug": "flora-mobile",
-    "version": "0.15.0-alpha",
+    "version": "0.16.0-alpha",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "flora",
@@ -17,8 +17,8 @@
     "android": {
       "package": "social.flora.mobile",
       "softwareKeyboardLayoutMode": "resize",
-      "versionCode": 900013,
-      "googleServicesFile": "./google_services.json",
+      "versionCode": 900014,
+      "googleServicesFile": "./google-services.json",
       "backgroundColor": "#0a0a0a",
       "navigationBar": {
         "backgroundColor": "#0a0a0a"

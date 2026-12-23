@@ -69,7 +69,7 @@ Write-Host "  Building Flora Dev (debug dev-client APK)"
 Write-Host "================================================================"
 Write-Host "Device: $serial"
 Write-Host "Package: $devPackage (production Flora APK is not touched)"
-Write-Host "Metro: VS Code task Flora Android: debug (USB) or .\scripts\mobile_debug_android.ps1"
+Write-Host "Metro: VS Code task Flora Social Android: debug (USB) or .\scripts\mobile_debug_android.ps1"
 Write-Host ""
 
 $env:FLORA_ADB_SERIAL = $serial
@@ -114,4 +114,4 @@ if (-not (Test-FloraDevClientInstalled)) {
     throw "Install finished but Flora Dev not detected on device. Check Gradle output above."
 }
 
-Write-Host "Flora Dev installed. Next: VS Code task Flora Android: debug (USB) or .\scripts\mobile_debug_android.ps1"
+Write-Host "Flora Dev installed. Next: VS Code task Flora Social Android: debug (USB) or .\scripts\mobile_debug_android.ps1"

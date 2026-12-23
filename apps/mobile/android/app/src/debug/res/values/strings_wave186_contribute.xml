@@ -1,7 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<!-- Wave 186 contribute action accessibility labels from
-     apps/mobile/app/(tabs)/contribute.tsx. The Expo screen has no locale split,
-     so both catalogs carry the same verbatim Russian text. -->
-<resources>
-    <string name="flora_shell_contribute_development_action_description">Открыть репозиторий Flora.Ecosystem на GitHub</string>
-</resources>

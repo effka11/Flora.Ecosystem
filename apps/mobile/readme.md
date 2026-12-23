@@ -92,9 +92,9 @@ EAS `production` (Play AAB) / `FLORA_DISABLE_SIDELOAD_UPDATES=1`: без permiss
 .\scripts\send_apk_auto_update.ps1 -Production -Confirm
 ```
 
-Скрипт broadcast подхватывает `apps/mobile/dist/flora.social-android-update.json` (или latest с `/apk/flora.social-android-update.json`) и шлёт поле `update` в API (`apkUrl` на `social.flora-s.net/apk/…`).
+Скрипт broadcast подхватывает `artifacts/mobile/flora.social-android-update.json` (или latest с `/apk/flora.social-android-update.json`) и шлёт поле `update` в API (`apkUrl` на `social.flora-s.net/apk/…`).
 
-Манифест локально: `apps/mobile/dist/flora.social-android-update.json` (`versionCode`, `sha256`, `sizeBytes`, `apkUrl`) — SoT для broadcast/`update{}` в FCM. `apkUrl` — зеркало `flora.social-v…-android-{sha8}.apk` (allowlist 0.12). На канал также кладётся канонический `flora-v{version}.apk` (`releases.json` / `/download`) и plain `flora.social-v…-android.apk` (fallback 2.4 старых клиентов). Pending APK: `flora-update/pending.apk` в app external-files.
+Локально в `apps/mobile/dist/` остаётся только `flora_social_<version с _>.apk` (например, `flora_social_0_16_0_alpha.apk`). Манифест: `artifacts/mobile/flora.social-android-update.json` (`versionCode`, `sha256`, `sizeBytes`, `apkUrl`) — SoT для broadcast/`update{}` в FCM. `apkUrl` — зеркало `flora.social-v…-android-{sha8}.apk` (allowlist 0.12). На канал `-PublishChannel` заливает тот же локальный APK под каноническим `flora-v{version}.apk` (`releases.json` / `/download`), legacy sha8-зеркалом и plain `flora.social-v…-android.apk` (fallback 2.4 старых клиентов). Pending APK: `flora-update/pending.apk` в app external-files.
 
 Fallback 2.4 открывает прямую ссылку на APK версии из текста уведомления (`https://social.flora-s.net/apk/flora-v{version}.apk`), не HTML-страницу. Кнопка «Обновить» для установки предпочитает **channel latest** (если VC ≥ версии из inbox), затем native READY sha256.
 
@@ -149,7 +149,7 @@ Metro dev-client **всегда** ходит на `http://localhost:5290` (`flor
 
 ```bash
 npm install   # из корня monorepo
-# VS Code: Flora Android: debug (USB)  или  ../../scripts/mobile_debug_android.ps1
+# VS Code: Flora Social Android: debug (USB)  или  ../../scripts/mobile_debug_android.ps1
 ```
 
 **Flora Dev** (`social.flora.mobile.dev`) — отдельное приложение, prod APK **Flora** (`social.flora.mobile`) не затрагивается.

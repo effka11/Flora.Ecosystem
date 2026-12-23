@@ -71,12 +71,12 @@ npm install --prefix apps/web
 # Web → http://localhost:3000 → proxy http://127.0.0.1:5290
 ```
 
-**Android (USB):** задача **Flora Android: debug (USB)** в VS Code или **Flora Mobile: Android USB Debug** в Zed —
+**Android (USB):** задача **Flora Social Android: debug (USB)** в VS Code или **Flora Social Android: USB Debug** в Zed —
 PostgreSQL, Rust `flora-api`, установка Flora Dev, Metro. CLI: `./scripts/mobile_debug_android.ps1`.
 
 **Задачи редактора:** в Zed — **Flora Social Web: Debug** ([`.zed/tasks.json`](.zed/tasks.json)) и
-**Flora Mobile: Android USB Debug**; в VS Code — **Flora: API + Web dev localhost** и
-**Flora Android: debug (USB)** ([`.vscode/tasks.json`](.vscode/tasks.json)).
+**Flora Social Android: USB Debug**; в VS Code — **Flora: API + Web dev localhost** и
+**Flora Social Android: debug (USB)** ([`.vscode/tasks.json`](.vscode/tasks.json)).
 
 ## Философия проекта
 

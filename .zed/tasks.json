@@ -1,6 +1,6 @@
 [
   {
-    "label": "Flora Mobile: Android USB Debug",
+    "label": "Flora Social Android: USB Debug",
     "command": "powershell",
     "args": [
       "-NoProfile",
@@ -8,6 +8,22 @@
       "Bypass",
       "-File",
       "$ZED_WORKTREE_ROOT/scripts/mobile_debug_android.ps1"
+    ],
+    "cwd": "$ZED_WORKTREE_ROOT",
+    "use_new_terminal": true,
+    "allow_concurrent_runs": false,
+    "reveal": "always"
+  },
+  {
+    "label": "Flora Social Android: Release APK",
+    "command": "powershell",
+    "args": [
+      "-NoProfile",
+      "-ExecutionPolicy",
+      "Bypass",
+      "-File",
+      "$ZED_WORKTREE_ROOT/scripts/mobile_release_android.ps1",
+      "-SocialApkName"
     ],
     "cwd": "$ZED_WORKTREE_ROOT",
     "use_new_terminal": true,

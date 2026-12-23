@@ -107,9 +107,9 @@ $versionManifestPath = Join-Path $RepoRoot "version"
 if (-not (Test-Path -LiteralPath $versionManifestPath)) {
     throw "Missing version at repo root. Run: npm run version:sync"
 }
-$floraVersions = Get-Content -LiteralPath $versionManifestPath -Raw | ConvertFrom-Json
-$env:NEXT_PUBLIC_APP_VERSION = [string]$floraVersions.products.social
-$env:NEXT_PUBLIC_ECOSYSTEM_VERSION = [string]$floraVersions.ecosystem
+. (Join-Path $RepoRoot "scripts\mobile_flora_version.ps1")
+$env:NEXT_PUBLIC_APP_VERSION = Get-FloraSocialVersion $RepoRoot
+$env:NEXT_PUBLIC_ECOSYSTEM_VERSION = Get-FloraEcosystemVersion $RepoRoot
 Write-Host "NEXT_PUBLIC_APP_VERSION=$($env:NEXT_PUBLIC_APP_VERSION)"
 Write-Host "NEXT_PUBLIC_ECOSYSTEM_VERSION=$($env:NEXT_PUBLIC_ECOSYSTEM_VERSION)"
 

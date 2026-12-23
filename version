@@ -1,11 +1,18 @@
 {
-  "ecosystem": "0.16.0-alpha",
+  "ecosystem": "0_16_0_alpha",
   "products": {
-    "social": "0.16.0-alpha",
-    "gov": "0.16.0-alpha",
-    "mobile": "0.15.0-alpha",
-    "fscp": "0.5.0-alpha",
-    "frc-i": "0.7.0-alpha",
-    "fira": "0.1.0-alpha"
+    "social": "0_16_0_alpha",
+    "gov": "0_16_0_alpha",
+    "fsa": "0_1_0_alpha",
+    "fscp": "0_5_0_alpha",
+    "frc_i": "0_7_0_alpha",
+    "fira": "0_1_0_alpha"
+  },
+  "libraries": {
+    "flora_trellis": "0_1_0_alpha",
+    "flora_tokens": "0_1_0_alpha",
+    "render_contracts": "0_1_0_alpha",
+    "service_auth": "0_1_0_alpha",
+    "view_id": "0_1_0_alpha"
   }
 }
