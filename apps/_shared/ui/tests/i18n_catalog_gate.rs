@@ -2,11 +2,11 @@
 //! Shipped-catalog structural gate (P4-1b, wave 110b).
 //!
 //! The runtime formatter (`flora_ui::i18n`) resolves messages from
-//! `i18n/<locale>/common.json`; a key, placeholder, or plural variable that
-//! exists in one locale but not the others turns into a missing-key or
-//! missing-placeholder error only at request time. This integration test loads
-//! the checked-in files directly (not the `flora-tokens` embedded copies) and
-//! fails `cargo test -p flora-ui` on drift.
+//! `i18n/<locale>/*.json` (`common.json` + `mobile.json`); a key, placeholder,
+//! or plural variable that exists in one locale but not the others turns into a
+//! missing-key or missing-placeholder error only at request time. This
+//! integration test loads the checked-in files directly (not the `flora-tokens`
+//! embedded copies) and fails `cargo test -p flora-ui` on drift.
 //!
 //! Case sets and CLDR plural categories stay locale-specific: `en` uses
 //! `one/other`, `ru` adds `few/many`, `ar` adds `zero/two`, so only placeholder
@@ -15,7 +15,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use flora_tokens::MessagePart;
-use flora_ui::i18n::{Catalog, parse_catalog};
+use flora_ui::i18n::{Catalog, parse_catalog, parse_catalogs};
 
 const EN_COMMON: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -29,9 +29,25 @@ const AR_COMMON: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../../i18n/ar/common.json"
 ));
+const EN_MOBILE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../../i18n/en/mobile.json"
+));
+const RU_MOBILE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../../i18n/ru/mobile.json"
+));
+const AR_MOBILE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../../i18n/ar/mobile.json"
+));
 
-/// The shipped pilot locales and their raw catalog text.
-const SHIPPED: [(&str, &str); 3] = [("en", EN_COMMON), ("ru", RU_COMMON), ("ar", AR_COMMON)];
+/// The shipped pilot locales and their raw catalog files.
+const SHIPPED: [(&str, &[&str]); 3] = [
+    ("en", &[EN_COMMON, EN_MOBILE]),
+    ("ru", &[RU_COMMON, RU_MOBILE]),
+    ("ar", &[AR_COMMON, AR_MOBILE]),
+];
 
 /// Structural facts of one message: placeholder names and plural variables.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -46,8 +62,8 @@ struct Signature {
 fn parse_shipped() -> BTreeMap<&'static str, Catalog> {
     SHIPPED
         .iter()
-        .map(|(locale, json)| {
-            let catalog = parse_catalog(json)
+        .map(|(locale, docs)| {
+            let catalog = parse_catalogs(docs)
                 .unwrap_or_else(|error| panic!("{locale} catalog must parse: {error}"));
             (*locale, catalog)
         })

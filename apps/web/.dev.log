@@ -1,0 +1,50 @@
+
+> flora-web@0.16.0-alpha predev
+> tsx ./scripts/build_frc_i_wasm.ts
+
+
+> flora-web@0.16.0-alpha dev
+> next dev --webpack
+
+▲ Next.js 16.4.6 (webpack)
+- Local:         http://localhost:3000
+- Network:       http://192.168.1.3:3000
+✓ Ready in 549ms
+✓ Running next.config.ts took 185ms
+- Experiments (use with caution):
+  · proxyClientMaxBodySize: "210mb"
+
+ POST /api/auth/presence/heartbeat 503 in 3.0s (next.js: 2.8s, proxy.ts: 100ms, application-code: 45ms)
+ POST /api/auth/presence/heartbeat 503 in 3.0s (next.js: 2.8s, proxy.ts: 100ms, application-code: 48ms)
+ POST /api/auth/presence/heartbeat 503 in 2.0s (next.js: 1962ms, proxy.ts: 17ms, application-code: 49ms)
+ GET /api/auth/signals/stream 503 in 1934ms (next.js: 1872ms, proxy.ts: 12ms, application-code: 50ms)
+ POST /api/auth/presence/heartbeat 503 in 26ms (next.js: 6ms, proxy.ts: 16ms, application-code: 4ms)
+ POST /api/auth/presence/heartbeat 503 in 14ms (next.js: 5ms, proxy.ts: 4ms, application-code: 5ms)
+ POST /api/auth/presence/heartbeat 503 in 29ms (next.js: 9ms, proxy.ts: 7ms, application-code: 13ms)
+○ Compiling /(dashboard)/messages/page ...
+ POST /api/auth/presence/heartbeat 503 in 7.9s (next.js: 7.2s, proxy.ts: 41ms, application-code: 671ms)
+ GET /api/auth/notifications/unread-count 503 in 7.9s (next.js: 7.2s, proxy.ts: 27ms, application-code: 673ms)
+ POST /api/auth/presence/heartbeat 503 in 5.5s (next.js: 4.7s, proxy.ts: 81ms, application-code: 673ms)
+ POST /api/auth/presence/heartbeat 503 in 3.8s (next.js: 3.1s, proxy.ts: 33ms, application-code: 674ms)
+ POST /api/auth/presence/heartbeat 503 in 1937ms (next.js: 1254ms, proxy.ts: 8ms, application-code: 674ms)
+ GET /messages 200 in 8.8s (next.js: 8.1s, proxy.ts: 14ms, application-code: 723ms)
+ GET /messages 200 in 3.3s (next.js: 2.4s, proxy.ts: 153ms, application-code: 724ms)
+ GET /api/auth/presence?uuids=01a2b2b9-86ef-7211-943f-00bbfc097b15 503 in 70ms (next.js: 34ms, proxy.ts: 12ms, application-code: 25ms)
+ POST /api/auth/presence/watch 503 in 72ms (next.js: 44ms, proxy.ts: 13ms, application-code: 15ms)
+ GET /api/auth/me 503 in 45ms (next.js: 16ms, proxy.ts: 8ms, application-code: 21ms)
+ POST /api/auth/refresh 503 in 55ms (next.js: 21ms, proxy.ts: 10ms, application-code: 24ms)
+ GET /api/auth/me 503 in 372ms (next.js: 91ms, proxy.ts: 14ms, application-code: 268ms)
+ GET /api/auth/feed?take=30 503 in 333ms (next.js: 284ms, proxy.ts: 25ms, application-code: 23ms)
+ GET /api/auth/feed?take=30&kind=subscriptions 503 in 564ms (next.js: 44ms, proxy.ts: 275ms, application-code: 245ms)
+ GET /api/auth/notifications?take=100 503 in 565ms (next.js: 51ms, proxy.ts: 275ms, application-code: 238ms)
+ GET /api/messaging/conversations?take=50 503 in 656ms (next.js: 562ms, proxy.ts: 67ms, application-code: 28ms)
+ GET /api/auth/me 503 in 299ms (next.js: 269ms, proxy.ts: 15ms, application-code: 14ms)
+ GET /api/messaging/conversations?take=50 503 in 345ms (next.js: 45ms, proxy.ts: 252ms, application-code: 47ms)
+ GET /api/auth/me 503 in 346ms (next.js: 53ms, proxy.ts: 252ms, application-code: 40ms)
+ GET /api/auth/feed?take=30 503 in 346ms (next.js: 61ms, proxy.ts: 252ms, application-code: 33ms)
+ GET /api/auth/feed?take=30&kind=subscriptions 503 in 347ms (next.js: 68ms, proxy.ts: 253ms, application-code: 26ms)
+ GET /api/auth/notifications?take=100 503 in 348ms (next.js: 76ms, proxy.ts: 253ms, application-code: 19ms)
+ GET /api/auth/me 503 in 91ms (next.js: 26ms, proxy.ts: 56ms, application-code: 9ms)
+ GET /api/auth/me 503 in 39ms (next.js: 14ms, proxy.ts: 13ms, application-code: 12ms)
+ GET /api/auth/me 503 in 37ms (next.js: 11ms, proxy.ts: 19ms, application-code: 6ms)
+ GET /api/auth/me 503 in 13ms (next.js: 3ms, proxy.ts: 5ms, application-code: 4ms)

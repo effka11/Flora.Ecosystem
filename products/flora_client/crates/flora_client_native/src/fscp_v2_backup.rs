@@ -198,23 +198,19 @@ fn parse_put_watermark(key_backup: &Value) -> Result<BackupWatermarkV2, Transpor
 }
 
 impl<T: HostTransport + ?Sized> FscpV2BackupApi for NativeV2BackupApi<'_, T> {
-    fn get_key_backup(
-        &self,
-    ) -> impl Future<Output = Result<Option<FscpV2BackupSnapshotV2>, TransportError>> {
-        async move {
-            let response = self
-                .request(FscpTransportOperation::KeyBackupGet, None)
-                .await?;
-            match response.status {
-                404 => Ok(None),
-                200..=299 => {
-                    let body = response.body.as_deref().unwrap_or("");
-                    let value: Value =
-                        serde_json::from_str(body).map_err(|_| TransportError::Protocol)?;
-                    parse_backup_snapshot(&value).map(Some)
-                }
-                status => Err(TransportError::status(status)),
+    async fn get_key_backup(&self) -> Result<Option<FscpV2BackupSnapshotV2>, TransportError> {
+        let response = self
+            .request(FscpTransportOperation::KeyBackupGet, None)
+            .await?;
+        match response.status {
+            404 => Ok(None),
+            200..=299 => {
+                let body = response.body.as_deref().unwrap_or("");
+                let value: Value =
+                    serde_json::from_str(body).map_err(|_| TransportError::Protocol)?;
+                parse_backup_snapshot(&value).map(Some)
             }
+            status => Err(TransportError::status(status)),
         }
     }
 
@@ -253,24 +249,19 @@ impl<T: HostTransport + ?Sized> FscpV2BackupApi for NativeV2BackupApi<'_, T> {
         }
     }
 
-    fn get_recovery_backup(
-        &self,
-    ) -> impl Future<Output = Result<Option<FscpV2BackupSnapshotV2>, TransportError>> {
-        async { Err(TransportError::Protocol) }
+    async fn get_recovery_backup(&self) -> Result<Option<FscpV2BackupSnapshotV2>, TransportError> {
+        Err(TransportError::Protocol)
     }
 
-    fn put_recovery_backup(
+    async fn put_recovery_backup(
         &self,
         _recovery_backup: &Value,
-    ) -> impl Future<Output = Result<FscpV2BackupWriteOutcomeV2, TransportError>> {
-        async { Err(TransportError::Protocol) }
+    ) -> Result<FscpV2BackupWriteOutcomeV2, TransportError> {
+        Err(TransportError::Protocol)
     }
 
-    fn put_unlock_complete(
-        &self,
-        _request: &Value,
-    ) -> impl Future<Output = Result<Value, TransportError>> {
-        async { Err(TransportError::Protocol) }
+    async fn put_unlock_complete(&self, _request: &Value) -> Result<Value, TransportError> {
+        Err(TransportError::Protocol)
     }
 }
 

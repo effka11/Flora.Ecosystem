@@ -9,7 +9,7 @@
 //! The law is `documents/design/client_trellis.md` §5/§8; the drift gate
 //! compares these artifacts with the checked-in `generated/trellis.*` files.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 use flora_trellis::{BoxKind, BoxNode, CellsRect, RepeatAxis, resolve};
@@ -19,10 +19,49 @@ use crate::{AuthoredLayout, PlatformName, TrellisSources};
 const CSS_HEADER: &str = "/* Generated from design/layout SoT by flora-tokens; do not edit. */";
 const CODE_HEADER: &str = "// Generated from design/layout SoT by flora-tokens; do not edit.";
 
-const KOTLIN_FIELDS: [(&str, &str); 24] = [
+/// Maximum number of box entries emitted per generated Kotlin chunk function.
+///
+/// A JVM method is capped at 64 KiB of bytecode; the full SoT holds far more
+/// boxes than one `<clinit>` method can construct, so `boxes` is assembled
+/// from bounded helper functions.
+pub const TRELLIS_BOX_CHUNK_SIZE: usize = 64;
+
+const KOTLIN_HARD_KEYWORDS: [&str; 28] = [
+    "as",
+    "break",
+    "class",
+    "continue",
+    "do",
+    "else",
+    "false",
+    "for",
+    "fun",
+    "if",
+    "in",
+    "interface",
+    "is",
+    "null",
+    "object",
+    "package",
+    "return",
+    "super",
+    "this",
+    "throw",
+    "true",
+    "try",
+    "typealias",
+    "typeof",
+    "val",
+    "var",
+    "when",
+    "while",
+];
+
+const KOTLIN_FIELDS: [(&str, &str); 25] = [
     ("platform", "String"),
     ("surface", "String"),
     ("id", "String"),
+    ("parent", "String?"),
     ("kind", "String"),
     ("anchorLeft", "Int?"),
     ("anchorTop", "Int?"),
@@ -46,10 +85,11 @@ const KOTLIN_FIELDS: [(&str, &str); 24] = [
     ("cellsBottom", "Int?"),
 ];
 
-const SWIFT_FIELDS: [(&str, &str); 24] = [
+const SWIFT_FIELDS: [(&str, &str); 25] = [
     ("platform", "String"),
     ("surface", "String"),
     ("id", "String"),
+    ("parent", "String?"),
     ("kind", "String"),
     ("anchorLeft", "Int?"),
     ("anchorTop", "Int?"),
@@ -134,20 +174,150 @@ pub fn generate_trellis_kotlin(sources: &TrellisSources) -> String {
     }
     kotlin.push_str("    )\n\n");
     if records.is_empty() {
-        kotlin.push_str("    val boxes: List<Box> = listOf()\n");
+        kotlin.push_str("    val boxes: List<Box> = listOf()\n\n");
     } else {
-        kotlin.push_str("    val boxes: List<Box> = listOf(\n");
-        for record in &records {
+        let chunk_count = records.chunks(TRELLIS_BOX_CHUNK_SIZE).len();
+        kotlin.push_str("    val boxes: List<Box> = buildList {\n");
+        for index in 0..chunk_count {
+            let _ = writeln!(kotlin, "        addAll(boxesChunk{index}())");
+        }
+        kotlin.push_str("    }\n\n");
+    }
+    kotlin.push_str(
+        "    fun box(platform: String, surface: String, id: String): Box? =\n        boxes.firstOrNull { it.platform == platform && it.surface == surface && it.id == id }\n",
+    );
+    if !records.is_empty() {
+        kotlin.push('\n');
+        write_kotlin_accessors(&mut kotlin, &records);
+        kotlin.push('\n');
+        for (index, chunk) in records.chunks(TRELLIS_BOX_CHUNK_SIZE).enumerate() {
+            if index > 0 {
+                kotlin.push('\n');
+            }
             let _ = writeln!(
                 kotlin,
-                "        Box({}),",
-                field_values(record, "null").join(", ")
+                "    private fun boxesChunk{index}(): List<Box> = listOf("
             );
+            for record in chunk {
+                let _ = writeln!(
+                    kotlin,
+                    "        Box({}),",
+                    field_values(record, "null").join(", ")
+                );
+            }
+            kotlin.push_str("    )\n");
         }
-        kotlin.push_str("    )\n");
     }
     kotlin.push_str("}\n");
     kotlin
+}
+
+/// Writes typed per-platform, per-surface box accessors.
+///
+/// Each accessor is a getter so `<clinit>` stays bounded; nested object
+/// members cannot see outer object members unqualified, so lookups go through
+/// `FloraTrellis.box`.
+fn write_kotlin_accessors(kotlin: &mut String, records: &[BoxRecord<'_>]) {
+    let mut platforms: BTreeMap<PlatformName, BTreeMap<String, Vec<&BoxRecord<'_>>>> =
+        BTreeMap::new();
+    for record in records {
+        platforms
+            .entry(record.platform)
+            .or_default()
+            .entry(record.surface.to_owned())
+            .or_default()
+            .push(record);
+    }
+    for (platform, surfaces) in platforms {
+        let _ = writeln!(kotlin, "    object {} {{", platform_type_name(platform));
+        let mut used_surfaces = BTreeSet::new();
+        for (surface, surface_records) in surfaces {
+            let surface_name = unique_kotlin_name(&pascal_case(&surface), &mut used_surfaces);
+            let _ = writeln!(kotlin, "        object {surface_name} {{");
+            let mut used_properties = BTreeSet::new();
+            for record in surface_records {
+                let property =
+                    unique_kotlin_name(&camel_case(&record.node.id), &mut used_properties);
+                let _ = writeln!(
+                    kotlin,
+                    "            val {property}: Box get() = FloraTrellis.box({}, {}, {})!!",
+                    quoted(record.platform.as_str()),
+                    quoted(record.surface),
+                    quoted(&record.node.id),
+                );
+            }
+            kotlin.push_str("        }\n");
+        }
+        kotlin.push_str("    }\n");
+    }
+}
+
+/// Deterministic Kotlin member name: the first free numeric suffix resolves a
+/// collision, and hard keywords are escaped with backticks.
+fn unique_kotlin_name(base: &str, used: &mut BTreeSet<String>) -> String {
+    let mut candidate = base.to_owned();
+    let mut suffix = 2;
+    while !used.insert(candidate.clone()) {
+        candidate = format!("{base}{suffix}");
+        suffix += 1;
+    }
+    if KOTLIN_HARD_KEYWORDS.contains(&candidate.as_str()) {
+        format!("`{candidate}`")
+    } else {
+        candidate
+    }
+}
+
+fn platform_type_name(platform: PlatformName) -> &'static str {
+    match platform {
+        PlatformName::Web => "Web",
+        PlatformName::Gov => "Gov",
+        PlatformName::Mobile => "Mobile",
+    }
+}
+
+fn camel_case(id: &str) -> String {
+    let mut name = String::new();
+    for (index, part) in id.split('_').filter(|part| !part.is_empty()).enumerate() {
+        let mut chars = part.chars();
+        let Some(first) = chars.next() else {
+            continue;
+        };
+        if index == 0 {
+            name.extend(first.to_lowercase());
+        } else {
+            name.extend(first.to_uppercase());
+        }
+        name.push_str(chars.as_str());
+    }
+    ensure_kotlin_identifier(name)
+}
+
+fn pascal_case(id: &str) -> String {
+    let mut name = String::new();
+    for part in id.split('_').filter(|part| !part.is_empty()) {
+        let mut chars = part.chars();
+        let Some(first) = chars.next() else {
+            continue;
+        };
+        name.extend(first.to_uppercase());
+        name.push_str(chars.as_str());
+    }
+    ensure_kotlin_identifier(name)
+}
+
+fn ensure_kotlin_identifier(mut name: String) -> String {
+    if name.is_empty() {
+        name.push('_');
+    }
+    if name
+        .chars()
+        .next()
+        .is_some_and(|first| first.is_ascii_digit())
+    {
+        name.insert(0, '_');
+    }
+    name
 }
 
 /// Renders `generated/trellis.swift` from the placement SoT.
@@ -283,7 +453,7 @@ fn write_css_declarations(css: &mut String, node: &BoxNode, item_h: Option<i32>)
 }
 
 /// Positional field values shared by the Kotlin and Swift record renderers.
-fn field_values(record: &BoxRecord<'_>, null: &str) -> [String; 24] {
+fn field_values(record: &BoxRecord<'_>, null: &str) -> [String; 25] {
     let node = record.node;
     let repeat = node.repeat.as_ref();
     let nudge = node.nudge.as_ref();
@@ -292,6 +462,7 @@ fn field_values(record: &BoxRecord<'_>, null: &str) -> [String; 24] {
         quoted(record.platform.as_str()),
         quoted(record.surface),
         quoted(&node.id),
+        optional_string(node.parent.as_deref(), null),
         quoted(kind_name(node.kind)),
         optional_int(node.anchor.left, null),
         optional_int(node.anchor.top, null),

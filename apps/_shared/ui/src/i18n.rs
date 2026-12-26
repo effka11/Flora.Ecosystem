@@ -138,13 +138,29 @@ pub enum I18nError {
 /// Returns [`I18nError::Catalog`] for invalid JSON or a message outside the
 /// closed MF1 subset.
 pub fn parse_catalog(json: &str) -> Result<Catalog, I18nError> {
-    let raw =
-        flora_tokens::parse_catalog(json).map_err(|error| I18nError::Catalog(error.to_string()))?;
+    parse_catalogs(&[json])
+}
+
+/// Parses and merges several catalog files of one locale.
+///
+/// # Errors
+///
+/// Returns [`I18nError::Catalog`] for invalid JSON, a message outside the
+/// closed MF1 subset, or a key defined in more than one file.
+pub fn parse_catalogs(json_docs: &[&str]) -> Result<Catalog, I18nError> {
     let mut catalog = Catalog::new();
-    for (key, source) in raw {
-        let (parts, _) = flora_tokens::parse_message(&key, &source)
+    for json in json_docs {
+        let raw = flora_tokens::parse_catalog(json)
             .map_err(|error| I18nError::Catalog(error.to_string()))?;
-        catalog.insert(key, parts);
+        for (key, source) in raw {
+            let (parts, _) = flora_tokens::parse_message(&key, &source)
+                .map_err(|error| I18nError::Catalog(error.to_string()))?;
+            if catalog.insert(key.clone(), parts).is_some() {
+                return Err(I18nError::Catalog(format!(
+                    "duplicate i18n key {key:?} across catalog files"
+                )));
+            }
+        }
     }
     Ok(catalog)
 }

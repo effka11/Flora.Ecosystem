@@ -27,7 +27,6 @@ function Patch-ReleaseGradleProperties {
     $content = [System.IO.File]::ReadAllText($Path)
     $content = Set-GradlePropertyLine $content "org.gradle.jvmargs" "-Xmx6144m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8"
     $content = Set-GradlePropertyLine $content "org.gradle.parallel" "false"
-    $content = Set-GradlePropertyLine $content "reactNativeArchitectures" "arm64-v8a,armeabi-v7a"
     $utf8NoBom = New-Object System.Text.UTF8Encoding $false
     [System.IO.File]::WriteAllText($Path, $content, $utf8NoBom)
 }

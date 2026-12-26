@@ -3,8 +3,39 @@
   "platform": "mobile",
   "frame": { "cols": 72, "rows": 156 },
   "boxes": [
-    { "id": "top_bar", "parent": null, "kind": "content", "anchor": { "left": 0, "top": 0, "right": 0 }, "size": { "h": 17 } },
-    { "id": "search", "parent": null, "kind": "content", "anchor": { "left": 0, "top": 18, "right": 0 }, "size": { "h": 7 } },
-    { "id": "empty", "parent": null, "kind": "content", "anchor": { "left": 0, "top": 25, "right": 0 }, "size": { "h": 131 } }
+    { "id": "top_bar", "parent": null, "kind": "container", "anchor": { "left": 0, "top": 0, "right": 0 }, "size": { "h": 17 } },
+    { "id": "menu_button", "parent": "top_bar", "kind": "content", "anchor": { "left": 3, "top": 8 }, "size": { "w": 9, "h": 9 } },
+    { "id": "title", "parent": "top_bar", "kind": "content", "anchor": { "left": 15, "right": 13, "top": 8 }, "size": { "h": 9 } },
+    { "id": "search_button", "parent": "top_bar", "kind": "content", "anchor": { "left": 60, "top": 8 }, "size": { "w": 9, "h": 9 } },
+
+    { "id": "tabs", "parent": null, "kind": "container", "anchor": { "left": 0, "top": 18, "right": 0 }, "size": { "h": 7 } },
+    { "id": "tab_recommended", "parent": "tabs", "kind": "content", "anchor": { "left": 3, "top": 0 }, "size": { "w": 30, "h": 7 } },
+    { "id": "tab_friends", "parent": "tabs", "kind": "content", "anchor": { "left": 34, "top": 0 }, "size": { "w": 20, "h": 7 } },
+
+    { "id": "content", "parent": null, "kind": "container", "anchor": { "left": 0, "top": 26, "right": 0, "bottom": 17 },
+      "repeat": { "axis": "y", "item": "person_row", "item_h": 20, "gap": 0, "fill": false } },
+    { "id": "person_row", "parent": "content", "kind": "container", "anchor": { "left": 0, "right": 0 }, "size": { "h": 20 } },
+    { "id": "person_avatar", "parent": "person_row", "kind": "content", "anchor": { "left": 3, "top": 5 }, "size": { "w": 9, "h": 9 } },
+    { "id": "person_body", "parent": "person_row", "kind": "container", "anchor": { "left": 15, "right": 12, "top": 4 }, "size": { "h": 12 } },
+    { "id": "person_display_name", "parent": "person_body", "kind": "content", "anchor": { "left": 0, "top": 0 }, "size": { "w": 26, "h": 5 } },
+    { "id": "person_username", "parent": "person_body", "kind": "content", "anchor": { "left": 27, "right": 0, "top": 0 }, "size": { "h": 4 } },
+    { "id": "person_followers", "parent": "person_body", "kind": "content", "anchor": { "left": 0, "right": 0, "top": 6 }, "size": { "h": 4 } },
+    { "id": "person_follow_button", "parent": "person_row", "kind": "content", "anchor": { "left": 62, "top": 6 }, "size": { "w": 7, "h": 7 } },
+
+    { "id": "search_overlay", "parent": null, "kind": "overlay", "anchor": { "left": 0, "top": 26, "right": 0, "bottom": 17 } },
+    { "id": "search_list", "parent": "search_overlay", "kind": "container", "anchor": { "left": 0, "right": 0, "top": 0, "bottom": 0 },
+      "repeat": { "axis": "y", "item": "search_person_row", "item_h": 20, "gap": 0, "fill": false } },
+    { "id": "search_person_row", "parent": "search_list", "kind": "container", "anchor": { "left": 0, "right": 0 }, "size": { "h": 20 } },
+    { "id": "s_avatar", "parent": "search_person_row", "kind": "content", "anchor": { "left": 3, "top": 5 }, "size": { "w": 9, "h": 9 } },
+    { "id": "s_name", "parent": "search_person_row", "kind": "content", "anchor": { "left": 15, "right": 12, "top": 4 }, "size": { "h": 5 } },
+    { "id": "s_followers", "parent": "search_person_row", "kind": "content", "anchor": { "left": 15, "right": 12, "top": 10 }, "size": { "h": 4 } },
+    { "id": "s_follow_button", "parent": "search_person_row", "kind": "content", "anchor": { "left": 62, "top": 6 }, "size": { "w": 7, "h": 7 } },
+
+    { "id": "tab_bar", "parent": null, "kind": "container", "anchor": { "left": 0, "top": 139, "right": 0 }, "size": { "h": 17 } },
+    { "id": "tab_feed", "parent": "tab_bar", "kind": "content", "anchor": { "left": 1, "top": 2 }, "size": { "w": 14, "h": 10 } },
+    { "id": "tab_music", "parent": "tab_bar", "kind": "content", "anchor": { "left": 15, "top": 2 }, "size": { "w": 14, "h": 10 } },
+    { "id": "tab_messages", "parent": "tab_bar", "kind": "content", "anchor": { "left": 29, "top": 2 }, "size": { "w": 14, "h": 10 } },
+    { "id": "tab_notifications", "parent": "tab_bar", "kind": "content", "anchor": { "left": 43, "top": 2 }, "size": { "w": 14, "h": 10 } },
+    { "id": "tab_profile", "parent": "tab_bar", "kind": "content", "anchor": { "left": 57, "top": 2 }, "size": { "w": 14, "h": 10 } }
   ]
 }

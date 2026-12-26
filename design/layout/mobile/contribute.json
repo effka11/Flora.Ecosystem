@@ -3,10 +3,26 @@
   "platform": "mobile",
   "frame": { "cols": 72, "rows": 156 },
   "boxes": [
-    { "id": "top_bar", "parent": null, "kind": "content", "anchor": { "left": 0, "top": 0, "right": 0 }, "size": { "h": 17 } },
-    { "id": "tabs", "parent": null, "kind": "content", "anchor": { "left": 0, "top": 18, "right": 0 }, "size": { "h": 7 } },
-    { "id": "lead", "parent": null, "kind": "content", "anchor": { "left": 0, "top": 30, "right": 0 }, "size": { "h": 11 } },
-    { "id": "note", "parent": null, "kind": "content", "anchor": { "left": 0, "top": 47, "right": 0 }, "size": { "h": 11 } },
-    { "id": "action", "parent": null, "kind": "content", "anchor": { "left": 0, "top": 64, "right": 0 }, "size": { "h": 9 } }
+    { "id": "top_bar", "parent": null, "kind": "container", "anchor": { "left": 0, "top": 0, "right": 0 }, "size": { "h": 17 } },
+    { "id": "menu_button", "parent": "top_bar", "kind": "content", "anchor": { "left": 3, "top": 8 }, "size": { "w": 9, "h": 9 } },
+    { "id": "title", "parent": "top_bar", "kind": "content", "anchor": { "left": 15, "right": 3, "top": 8 }, "size": { "h": 9 } },
+
+    { "id": "tabs", "parent": null, "kind": "container", "anchor": { "left": 0, "top": 18, "right": 0 }, "size": { "h": 7 } },
+    { "id": "tab_development", "parent": "tabs", "kind": "content", "anchor": { "left": 3, "top": 0 }, "size": { "w": 26, "h": 7 } },
+    { "id": "tab_donations", "parent": "tabs", "kind": "content", "anchor": { "left": 30, "top": 0 }, "size": { "w": 28, "h": 7 } },
+    { "id": "tab_indicator", "parent": "tabs", "kind": "decor", "anchor": { "left": 4, "top": 6 }, "size": { "w": 24, "h": 1 } },
+
+    { "id": "content", "parent": null, "kind": "container", "anchor": { "left": 0, "top": 26, "right": 0, "bottom": 17 } },
+    { "id": "copy_block", "parent": "content", "kind": "container", "anchor": { "left": 3, "right": 3, "top": 6 }, "size": { "h": 21 } },
+    { "id": "lead_text", "parent": "copy_block", "kind": "content", "anchor": { "left": 0, "right": 0, "top": 0 }, "size": { "h": 9 } },
+    { "id": "note_text", "parent": "copy_block", "kind": "content", "anchor": { "left": 0, "right": 0, "top": 12 }, "size": { "h": 9 } },
+    { "id": "action_button", "parent": "content", "kind": "content", "anchor": { "left": 3, "right": 3, "top": 33 }, "size": { "h": 9 } },
+
+    { "id": "tab_bar", "parent": null, "kind": "container", "anchor": { "left": 0, "top": 139, "right": 0 }, "size": { "h": 17 } },
+    { "id": "tab_feed", "parent": "tab_bar", "kind": "content", "anchor": { "left": 1, "top": 2 }, "size": { "w": 14, "h": 10 } },
+    { "id": "tab_music", "parent": "tab_bar", "kind": "content", "anchor": { "left": 15, "top": 2 }, "size": { "w": 14, "h": 10 } },
+    { "id": "tab_messages", "parent": "tab_bar", "kind": "content", "anchor": { "left": 29, "top": 2 }, "size": { "w": 14, "h": 10 } },
+    { "id": "tab_notifications", "parent": "tab_bar", "kind": "content", "anchor": { "left": 43, "top": 2 }, "size": { "w": 14, "h": 10 } },
+    { "id": "tab_profile", "parent": "tab_bar", "kind": "content", "anchor": { "left": 57, "top": 2 }, "size": { "w": 14, "h": 10 } }
   ]
 }

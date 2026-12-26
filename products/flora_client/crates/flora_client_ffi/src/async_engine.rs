@@ -13,10 +13,13 @@
 //!
 //! ## Transport seam
 //!
-//! The core never touches the network: [`HostTransport`] is a port and this module implements it by
-//! emitting `transport.request` and waiting for the host's `transport.response` command.
-//! Operations are a closed table, so the payload carries no URL and no credential
-//! (`ffi_abi.md` §2.1). A host that never answers is bounded by [`FFI_TRANSPORT_TIMEOUT_MS`].
+//! [`HostTransport`] is a port. Hosts that install the host-call boundary with an HTTP executor
+//! (`ffi_abi.md` §2.5) get the call performed in-core through that authenticated boundary: the
+//! core maps the closed operation table to its relative route, attaches Bearer/DPoP and refreshes
+//! the session single-flight when needed. Hosts without an HTTP executor keep the event seam:
+//! `transport.request` is emitted and the host answers with `transport.response`; operations are
+//! a closed table, so the payload carries no URL and no credential (`ffi_abi.md` §2.1). A host
+//! that never answers is bounded by [`FFI_TRANSPORT_TIMEOUT_MS`].
 //!
 //! ## Delivery
 //!
@@ -39,12 +42,13 @@ use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
 
 use flora_client_bridge_contracts::{
-    BridgeCommandStatus, BridgeFscpBackupSkipReason, BridgeFscpBootstrapStatus,
-    BridgeFscpEpochStatus, BridgeFscpFailureClass, BridgeFscpPendingOperation,
-    BridgeTransportOperation, BridgeTransportOutcome, BridgeTransportRequestDto,
-    BridgeTransportResponseDto, CommandResultDto, CommandResultDtoError, FscpBootstrapEventDto,
-    FscpBootstrapResultDto, FscpCheckEpochRequest, FscpEpochEventDto, FscpMaterialEventDto,
-    FscpResolveRequest, FscpSyncOnLoginRequest,
+    BridgeApiResponseDto, BridgeCommandStatus, BridgeFscpBackupSkipReason,
+    BridgeFscpBootstrapStatus, BridgeFscpEpochStatus, BridgeFscpFailureClass,
+    BridgeFscpPendingOperation, BridgeTransportOperation, BridgeTransportOutcome,
+    BridgeTransportRequestDto, BridgeTransportResponseDto, CommandResultDto, CommandResultDtoError,
+    FscpBootstrapEventDto, FscpBootstrapResultDto, FscpCheckEpochRequest, FscpEpochEventDto,
+    FscpMaterialEventDto, FscpResolveRequest, FscpSyncOnLoginRequest, SessionAuthResultDto,
+    SessionStateDto,
 };
 #[cfg(feature = "fcs2")]
 use flora_client_bridge_contracts::{
@@ -65,7 +69,11 @@ use flora_client_native::{
     HostTransport, NativeE2eApi, NativeFscpFacade, NativeProfileSummary, normalize_owner,
 };
 
-use crate::abi::{FFI_ASYNC_INFLIGHT_LIMIT, FFI_FSCP_ERROR, FFI_TRANSPORT_TIMEOUT_MS, event_kind};
+use crate::abi::{
+    FFI_ASYNC_INFLIGHT_LIMIT, FFI_FSCP_ERROR, FFI_HOST_ERROR, FFI_TRANSPORT_TIMEOUT_MS, event_kind,
+};
+use crate::api_proxy::{self, HostCallError};
+use crate::host_services;
 
 /// One accepted asynchronous command.
 pub(crate) enum AsyncJob {
@@ -80,7 +88,15 @@ pub(crate) enum AsyncJob {
     /// `fscp.clearMaterial`.
     ClearMaterial { owner: String },
     /// `fscp.wipeMaterial`, and the erase a `session.sign_out` payload requests.
-    WipeMaterial { owner: Option<String> },
+    WipeMaterial {
+        owner: Option<String>,
+        /// Clear the host TokenStore as part of the same worker job (`session.sign_out`).
+        clear_tokens: bool,
+    },
+    /// One `session.*` auth command.
+    Session(crate::session::SessionJob),
+    /// One `api.request`/`api.upload`/`api.download` command.
+    Api(crate::api_proxy::ApiJob),
     /// `fscp.v2.materialEnsure` (`feature = "fcs2"`).
     #[cfg(feature = "fcs2")]
     V2MaterialEnsure(FscpV2MaterialEnsureRequest),
@@ -219,6 +235,11 @@ pub(crate) fn cancel(request_id: u64) {
     engine().pending.cancel(request_id);
 }
 
+/// Whether `ffi_cancel` already marked this in-flight request cancelled.
+pub(crate) fn is_cancelled(request_id: u64) -> bool {
+    engine().pending.is_cancelled(request_id)
+}
+
 /// Clear the test-only state: pending waits, cancellation marks and the in-process profile store.
 #[cfg(test)]
 pub(crate) fn reset_for_tests() {
@@ -261,8 +282,8 @@ fn worker(
 
 /// What the worker reports back to the event queue.
 enum Completion {
-    /// A typed result event plus an `ok` completion.
-    Event { kind: u32, payload: String },
+    /// Typed result event(s) plus an `ok` completion, emitted in order.
+    Events { events: Vec<(u32, String)> },
     /// `ok` without a typed result event.
     Done,
     /// The command failed before any typed outcome existed.
@@ -327,6 +348,16 @@ pub(crate) enum JobOutcome {
     /// The public D2D recovery envelope of one v2 send.
     #[cfg(feature = "fcs2")]
     V2D2dEnvelopeBuilt(FscpV2D2dEnvelopeBuiltDto),
+    /// Typed result of one `session.*` command plus the changed session state, if any.
+    Session {
+        result: SessionAuthResultDto,
+        state_changed: Option<SessionStateDto>,
+    },
+    /// Allowlisted API response plus the changed session state (auto-refresh), if any.
+    Api {
+        response: BridgeApiResponseDto,
+        state_changed: Option<SessionStateDto>,
+    },
     /// A local operation with nothing to report beyond the `ok` completion.
     Done,
     Failed(String),
@@ -341,6 +372,13 @@ pub(crate) enum JobOutcome {
 
 #[cfg_attr(not(feature = "fcs2"), allow(unused_variables))]
 fn run_job(request_id: u64, slot: &Mutex<Option<Facade>>, job: AsyncJob) -> JobOutcome {
+    // Session and API proxy commands have their own host-call path and never touch the FSCP
+    // facade slot.
+    let job = match job {
+        AsyncJob::Session(job) => return crate::session::run_session_job(request_id, job),
+        AsyncJob::Api(job) => return crate::api_proxy::run_api_job(request_id, job),
+        other => other,
+    };
     // The FCS-2 commands own their per-owner store and never touch the v1 facade, so they leave
     // before the facade slot is taken.
     #[cfg(feature = "fcs2")]
@@ -493,14 +531,26 @@ fn run_job(request_id: u64, slot: &Mutex<Option<Facade>>, job: AsyncJob) -> JobO
             Ok(()) => JobOutcome::Done,
             Err(error) => JobOutcome::Failed(format!("fscp.clearMaterial: {error}")),
         },
-        AsyncJob::WipeMaterial { owner } => {
+        AsyncJob::WipeMaterial {
+            owner,
+            clear_tokens,
+        } => {
             let cleared = match owner.as_deref() {
                 Some(owner) => block_on(facade.clear_local_material(owner)),
                 None => block_on(facade.clear_all_local_material()).map_err(Into::into),
             };
-            match cleared {
-                Ok(()) => JobOutcome::Done,
-                Err(error) => JobOutcome::Failed(format!("material wipe: {error}")),
+            let tokens = if clear_tokens {
+                crate::host_services::tokens_clear()
+            } else {
+                Ok(())
+            };
+            match (cleared, tokens) {
+                (Ok(()), Ok(())) => JobOutcome::Done,
+                (Err(error), _) => JobOutcome::Failed(format!("material wipe: {error}")),
+                (Ok(()), Err(_)) => JobOutcome::FailedCode {
+                    code: FFI_HOST_ERROR,
+                    detail: "session.signOut: token store clear failed".to_owned(),
+                },
             }
         }
         // Every FCS-2 job was returned before the facade slot was taken; the arm keeps the match
@@ -525,6 +575,9 @@ fn run_job(request_id: u64, slot: &Mutex<Option<Facade>>, job: AsyncJob) -> JobO
         | AsyncJob::V2PrepareD2dTarget(_)
         | AsyncJob::V2SendD2dRecovery(_) => {
             JobOutcome::Failed("an FCS-2 job reached the v1 facade".to_owned())
+        }
+        AsyncJob::Session(_) | AsyncJob::Api(_) => {
+            JobOutcome::Failed("a session job reached the v1 facade".to_owned())
         }
     };
     *slot.lock().unwrap_or_else(PoisonError::into_inner) = Some(facade);
@@ -605,15 +658,59 @@ fn build_completion(request_id: u64, outcome: JobOutcome) -> Completion {
         JobOutcome::V2D2dEnvelopeBuilt(event) => {
             event_completion(event_kind::FSCP_V2_D2D_ENVELOPE_BUILT, &event)
         }
+        JobOutcome::Session {
+            result,
+            state_changed,
+        } => events_completion(
+            state_changed
+                .as_ref()
+                .map(|state| (event_kind::SESSION_STATE, state)),
+            Some((event_kind::SESSION_AUTH, &result)),
+        ),
+        JobOutcome::Api {
+            response,
+            state_changed,
+        } => events_completion(
+            state_changed
+                .as_ref()
+                .map(|state| (event_kind::SESSION_STATE, state)),
+            Some((event_kind::API_RESPONSE, &response)),
+        ),
         JobOutcome::Done => Completion::Done,
         JobOutcome::Failed(error) => Completion::Failed(error),
         JobOutcome::FailedCode { code, detail } => Completion::FailedCode { code, detail },
     }
 }
 
+fn events_completion<A: serde::Serialize, B: serde::Serialize>(
+    first: Option<(u32, &A)>,
+    second: Option<(u32, &B)>,
+) -> Completion {
+    let mut events = Vec::new();
+    if let Some((kind, payload)) = first {
+        match serde_json::to_string(payload) {
+            Ok(payload) => events.push((kind, payload)),
+            Err(error) => {
+                return Completion::Failed(format!("result serialization failed: {error}"));
+            }
+        }
+    }
+    if let Some((kind, payload)) = second {
+        match serde_json::to_string(payload) {
+            Ok(payload) => events.push((kind, payload)),
+            Err(error) => {
+                return Completion::Failed(format!("result serialization failed: {error}"));
+            }
+        }
+    }
+    Completion::Events { events }
+}
+
 fn event_completion<T: serde::Serialize>(kind: u32, payload: &T) -> Completion {
     match serde_json::to_string(payload) {
-        Ok(payload) => Completion::Event { kind, payload },
+        Ok(payload) => Completion::Events {
+            events: vec![(kind, payload)],
+        },
         Err(error) => Completion::Failed(format!("result serialization failed: {error}")),
     }
 }
@@ -740,27 +837,27 @@ fn material_event(
 }
 
 fn finish(request_id: u64, outcome: Completion) {
-    let event = completion_event(&outcome);
+    let events = completion_events(&outcome);
     let completion = result_dto(request_id, &outcome);
     {
         let mut runtime = crate::lock_runtime();
-        runtime.complete_async(request_id, event.clone(), completion.clone());
+        runtime.complete_async(request_id, events.clone(), completion.clone());
     }
-    if let Some((kind, payload)) = event
-        && !emit_blocking(kind, &payload)
-    {
-        return;
+    for (kind, payload) in &events {
+        if !emit_blocking(*kind, payload) {
+            return;
+        }
     }
     if let Ok(payload) = serde_json::to_string(&completion) {
         emit_blocking(event_kind::COMMAND_COMPLETED, &payload);
     }
 }
 
-/// The typed result event of a completion; only [`Completion::Event`] carries one.
-fn completion_event(outcome: &Completion) -> Option<(u32, String)> {
+/// The typed result event(s) of a completion; only [`Completion::Events`] carries any.
+fn completion_events(outcome: &Completion) -> Vec<(u32, String)> {
     match outcome {
-        Completion::Event { kind, payload } => Some((*kind, payload.clone())),
-        _ => None,
+        Completion::Events { events } => events.clone(),
+        _ => Vec::new(),
     }
 }
 
@@ -773,7 +870,7 @@ fn result_dto(request_id: u64, outcome: &Completion) -> CommandResultDto {
         error: CommandResultDtoError::try_from(truncate(detail, 256)).ok(),
     };
     match outcome {
-        Completion::Event { .. } | Completion::Done => CommandResultDto {
+        Completion::Events { .. } | Completion::Done => CommandResultDto {
             request_id,
             status: BridgeCommandStatus::Ok,
             error_code: None,
@@ -803,7 +900,7 @@ fn emit_blocking(kind: u32, payload: &str) -> bool {
     loop {
         let queued = {
             let mut runtime = crate::lock_runtime();
-            runtime.enqueue_event(kind, payload.to_owned())
+            runtime.enqueue_worker_event(kind, payload.to_owned())
         };
         if queued {
             crate::notify_wake();
@@ -891,6 +988,12 @@ impl PendingTransports {
         let request_id = CURRENT_REQUEST
             .with(Cell::get)
             .ok_or(FscpTransportFailure::Protocol)?;
+        if host_services::current().is_some()
+            && let Some(response) =
+                host_transport_via_services(self, request_id, operation, subject, body, proof)?
+        {
+            return Ok(response);
+        }
         let body = body
             .map(serde_json::to_string)
             .transpose()
@@ -949,6 +1052,143 @@ impl PendingTransports {
             state = guard;
         }
     }
+}
+
+/// Exact relative request built for one host-call transport operation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HostTransportRoute {
+    method: String,
+    path_and_query: String,
+    device_proof: Option<String>,
+}
+
+const EPOCH_CHECK_PATH: &str = "/api/fscp/epoch-check";
+const EPOCH_CHECK_FALLBACK_PATH: &str = "/fscp/epoch-check";
+
+fn encode_path_segment(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(byte));
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// Map the closed operation table to its relative route; a supplied proof is honored verbatim.
+fn host_transport_route(
+    operation: FscpTransportOperation,
+    subject: Option<&str>,
+    proof: Option<&HostRequestProof>,
+) -> Result<HostTransportRoute, FscpTransportFailure> {
+    if let Some(proof) = proof {
+        return Ok(HostTransportRoute {
+            method: proof.method.clone(),
+            path_and_query: proof.path_and_query.clone(),
+            device_proof: Some(proof.header_value.clone()),
+        });
+    }
+    let (method, path_and_query) = match operation {
+        FscpTransportOperation::E2eState => ("GET", "/api/messaging/e2e/state".to_owned()),
+        FscpTransportOperation::KeyBackupGet => ("GET", "/api/messaging/e2e/key-backup".to_owned()),
+        // Production CDN answers 405 for PUT on API routes; the server accepts POST for both.
+        FscpTransportOperation::KeyBackupPut => {
+            ("POST", "/api/messaging/e2e/key-backup".to_owned())
+        }
+        FscpTransportOperation::AgreementKeyPut => {
+            ("POST", "/api/auth/me/e2e-public-key".to_owned())
+        }
+        FscpTransportOperation::UserAgreementKey => {
+            let subject = subject
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .ok_or(FscpTransportFailure::Protocol)?;
+            (
+                "GET",
+                format!(
+                    "/api/auth/users/{}/e2e-public-key",
+                    encode_path_segment(subject)
+                ),
+            )
+        }
+        FscpTransportOperation::EpochCheck => ("POST", EPOCH_CHECK_PATH.to_owned()),
+        FscpTransportOperation::EpochsPost => ("POST", "/api/messaging/e2e/epochs".to_owned()),
+    };
+    Ok(HostTransportRoute {
+        method: method.to_owned(),
+        path_and_query,
+        device_proof: None,
+    })
+}
+
+fn host_call_failure(error: HostCallError) -> FscpTransportFailure {
+    match error {
+        HostCallError::Unavailable => FscpTransportFailure::Protocol,
+        HostCallError::Network => FscpTransportFailure::Network,
+        HostCallError::Timeout => FscpTransportFailure::Timeout,
+        HostCallError::Protocol => FscpTransportFailure::Protocol,
+    }
+}
+
+/// Perform one transport operation through the installed host-call boundary.
+///
+/// `Ok(None)` means the host has no HTTP executor, so the caller keeps the event seam.
+fn host_transport_via_services(
+    pending: &PendingTransports,
+    request_id: u64,
+    operation: FscpTransportOperation,
+    subject: Option<&str>,
+    body: Option<&serde_json::Value>,
+    proof: Option<&HostRequestProof>,
+) -> Result<Option<FscpTransportResponse>, FscpTransportFailure> {
+    if pending.is_cancelled(request_id) {
+        return Err(FscpTransportFailure::Timeout);
+    }
+    let route = host_transport_route(operation, subject, proof)?;
+    let body = body
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|_| FscpTransportFailure::Protocol)?;
+    let extra_headers: Vec<(&str, &str)> = route
+        .device_proof
+        .as_deref()
+        .map(|value| vec![("X-Flora-Device-Proof", value)])
+        .unwrap_or_default();
+    let call = |path_and_query: &str, body: Option<String>| {
+        api_proxy::host_http_call(
+            request_id,
+            &route.method,
+            path_and_query,
+            body,
+            &extra_headers,
+        )
+    };
+    let mut response = match call(&route.path_and_query, body.clone()) {
+        Ok(response) => response,
+        Err(HostCallError::Unavailable) => return Ok(None),
+        Err(error) => return Err(host_call_failure(error)),
+    };
+    // The raw flora-api debug origin mounts the epoch check without the shell prefix.
+    if response.status == 404
+        && operation == FscpTransportOperation::EpochCheck
+        && proof.is_none()
+        && route.path_and_query == EPOCH_CHECK_PATH
+    {
+        response = match call(EPOCH_CHECK_FALLBACK_PATH, body) {
+            Ok(response) => response,
+            Err(HostCallError::Unavailable) => return Ok(None),
+            Err(error) => return Err(host_call_failure(error)),
+        };
+    }
+    if pending.is_cancelled(request_id) {
+        return Err(FscpTransportFailure::Timeout);
+    }
+    Ok(Some(FscpTransportResponse {
+        status: response.status,
+        body: response.body,
+    }))
 }
 
 fn map_response(
@@ -1064,7 +1304,7 @@ mod tests {
             },
         );
         assert!(
-            completion_event(&completion).is_none(),
+            completion_events(&completion).is_empty(),
             "a coded failure must not emit a typed result event"
         );
 
@@ -1081,12 +1321,69 @@ mod tests {
     }
 
     #[test]
+    fn the_operation_table_maps_to_relative_routes() {
+        let route =
+            |operation, subject| host_transport_route(operation, subject, None).expect("route");
+        let state = route(FscpTransportOperation::E2eState, None);
+        assert_eq!(state.method, "GET");
+        assert_eq!(state.path_and_query, "/api/messaging/e2e/state");
+        assert!(state.device_proof.is_none());
+
+        let backup_get = route(FscpTransportOperation::KeyBackupGet, None);
+        assert_eq!(backup_get.method, "GET");
+        assert_eq!(backup_get.path_and_query, "/api/messaging/e2e/key-backup");
+
+        let backup_put = route(FscpTransportOperation::KeyBackupPut, None);
+        assert_eq!(backup_put.method, "POST");
+        assert_eq!(backup_put.path_and_query, "/api/messaging/e2e/key-backup");
+
+        let agreement = route(FscpTransportOperation::AgreementKeyPut, None);
+        assert_eq!(agreement.method, "POST");
+        assert_eq!(agreement.path_and_query, "/api/auth/me/e2e-public-key");
+
+        let user = route(FscpTransportOperation::UserAgreementKey, Some("user-1"));
+        assert_eq!(user.method, "GET");
+        assert_eq!(user.path_and_query, "/api/auth/users/user-1/e2e-public-key");
+        assert_eq!(
+            host_transport_route(FscpTransportOperation::UserAgreementKey, None, None).unwrap_err(),
+            FscpTransportFailure::Protocol
+        );
+        let escaped = route(FscpTransportOperation::UserAgreementKey, Some("../me"));
+        assert_eq!(
+            escaped.path_and_query,
+            "/api/auth/users/..%2Fme/e2e-public-key"
+        );
+
+        let epoch = route(FscpTransportOperation::EpochCheck, None);
+        assert_eq!(epoch.method, "POST");
+        assert_eq!(epoch.path_and_query, "/api/fscp/epoch-check");
+
+        let epochs = route(FscpTransportOperation::EpochsPost, None);
+        assert_eq!(epochs.method, "POST");
+        assert_eq!(epochs.path_and_query, "/api/messaging/e2e/epochs");
+    }
+
+    #[test]
+    fn a_supplied_device_proof_is_used_verbatim() {
+        let proof = HostRequestProof {
+            method: "POST".to_owned(),
+            path_and_query: "/api/messaging/e2e/epochs".to_owned(),
+            header_value: r#"{"deviceUuid":"d"}"#.to_owned(),
+        };
+        let route = host_transport_route(FscpTransportOperation::EpochsPost, None, Some(&proof))
+            .expect("route");
+        assert_eq!(route.method, "POST");
+        assert_eq!(route.path_and_query, "/api/messaging/e2e/epochs");
+        assert_eq!(route.device_proof.as_deref(), Some(r#"{"deviceUuid":"d"}"#));
+    }
+
+    #[test]
     fn a_plain_failure_stays_on_the_generic_fscp_error_code() {
         let completion = build_completion(
             8,
             JobOutcome::Failed("fscp.v2.receiveDm: bad envelope".to_owned()),
         );
-        assert!(completion_event(&completion).is_none());
+        assert!(completion_events(&completion).is_empty());
 
         let dto = result_dto(8, &completion);
         assert_eq!(dto.status, BridgeCommandStatus::Rejected);

@@ -59,6 +59,7 @@ export const MANDATORY_BASENAMES = Object.freeze([
   "settings.gradle",
   "settings.gradle.kts",
   "gradle.properties",
+  "CMakeLists.txt",
   "gradle-wrapper.properties",
   "gradlew",
   "gradlew.bat",

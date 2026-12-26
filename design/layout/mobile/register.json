@@ -4,12 +4,20 @@
   "frame": { "cols": 72, "rows": 156 },
   "boxes": [
     { "id": "top_bar", "parent": null, "kind": "content", "anchor": { "left": 0, "top": 0, "right": 0 }, "size": { "h": 17 } },
-    { "id": "logo", "parent": null, "kind": "content", "anchor": { "left": 4, "top": 28, "right": 4 }, "size": { "h": 13 } },
-    { "id": "email_field", "parent": null, "kind": "content", "anchor": { "left": 4, "top": 44, "right": 4 }, "size": { "h": 9 } },
-    { "id": "password_field", "parent": null, "kind": "content", "anchor": { "left": 4, "top": 56, "right": 4 }, "size": { "h": 9 } },
-    { "id": "confirm_password_field", "parent": null, "kind": "content", "anchor": { "left": 4, "top": 68, "right": 4 }, "size": { "h": 9 } },
-    { "id": "submit", "parent": null, "kind": "content", "anchor": { "left": 4, "top": 84, "right": 4 }, "size": { "h": 10 } },
-    { "id": "footer", "parent": null, "kind": "content", "anchor": { "left": 4, "top": 98, "right": 4 }, "size": { "h": 7 } },
-    { "id": "error", "parent": null, "kind": "content", "anchor": { "left": 4, "top": 130, "right": 4 }, "size": { "h": 12 } }
+    { "id": "auth_content", "parent": null, "kind": "container", "anchor": { "left": 0, "top": 17, "right": 0, "bottom": 6 } },
+    { "id": "logo", "parent": "auth_content", "kind": "content", "anchor": { "left": 4, "top": 22, "right": 4 }, "size": { "h": 13 } },
+    { "id": "auth_form", "parent": "auth_content", "kind": "container", "anchor": { "left": 4, "top": 44, "right": 4 }, "size": { "h": 56 } },
+    { "id": "email_field", "parent": "auth_form", "kind": "content", "anchor": { "left": 0, "top": 0, "right": 0 }, "size": { "h": 9 } },
+    { "id": "password_field", "parent": "auth_form", "kind": "content", "anchor": { "left": 0, "top": 12, "right": 0 }, "size": { "h": 9 } },
+    { "id": "confirm_password_field", "parent": "auth_form", "kind": "content", "anchor": { "left": 0, "top": 24, "right": 0 }, "size": { "h": 9 } },
+    { "id": "submit", "parent": "auth_form", "kind": "content", "anchor": { "left": 0, "top": 46, "right": 0 }, "size": { "h": 10 } },
+    { "id": "footer", "parent": "auth_content", "kind": "container", "anchor": { "left": 4, "top": 106, "right": 4 }, "size": { "h": 4 } },
+    { "id": "footer_prompt", "parent": "footer", "kind": "content", "anchor": { "left": 7, "top": 0 }, "size": { "w": 28, "h": 4 } },
+    { "id": "footer_arrow", "parent": "footer", "kind": "content", "anchor": { "left": 40, "top": 0 }, "size": { "w": 3, "h": 4 } },
+    { "id": "footer_action", "parent": "footer", "kind": "content", "anchor": { "left": 46, "top": 0 }, "size": { "w": 8, "h": 4 } },
+    { "id": "busy_overlay", "parent": null, "kind": "overlay", "anchor": { "left": 0, "top": 0, "right": 0, "bottom": 0 } },
+    { "id": "busy_indicator", "parent": "busy_overlay", "kind": "content", "anchor": { "left": 33, "top": 75 }, "size": { "w": 6, "h": 6 } },
+    { "id": "error", "parent": null, "kind": "overlay", "anchor": { "left": 4, "top": 144, "right": 4, "bottom": 3 } },
+    { "id": "error_text", "parent": "error", "kind": "content", "anchor": { "left": 2, "top": 2, "right": 2, "bottom": 2 } }
   ]
 }

@@ -10,9 +10,9 @@
 //!
 //! Supported: `$ref` (local `#/$defs/*`), `type` (string or array), `enum`, `const`, `anyOf`,
 //! `required`, `properties`, `additionalProperties` (boolean or schema), `items`, `minItems`,
-//! `maxItems`, `uniqueItems`, `minimum`, `maximum`, `minLength`, `maxLength`. Non-assertion
-//! keywords (`$schema`, `$defs`, `title`, `description`, `default`, `examples`, `deprecated`,
-//! `format`, `x-*`) are ignored.
+//! `maxItems`, `uniqueItems`, `minimum`, `maximum`, `minLength`, `maxLength`, `pattern`.
+//! Non-assertion keywords (`$schema`, `$defs`, `title`, `description`, `default`, `examples`,
+//! `deprecated`, `format`, `x-*`) are ignored.
 
 use anyhow::{Context, Result, bail};
 use serde_json::Value;
@@ -114,6 +114,18 @@ fn validate(source: &str, root: &Value, schema: &Value, instance: &Value, at: &s
     }
     if let Some(maximum) = object.get("maxLength") {
         require_length(source, at, "maxLength", maximum, instance, Order::AtMost)?;
+    }
+    if let Some(pattern) = object.get("pattern") {
+        let pattern = pattern
+            .as_str()
+            .with_context(|| format!("{source}: pattern at {at} must be a string"))?;
+        if let Some(value) = instance.as_str() {
+            let regex = regress::Regex::with_flags(pattern, "u")
+                .with_context(|| format!("{source}: invalid pattern {pattern} at {at}"))?;
+            if regex.find(value).is_none() {
+                bail!("{source}: instance at {at} violates pattern {pattern}");
+            }
+        }
     }
 
     if let Value::Object(fields) = instance {
@@ -328,6 +340,7 @@ fn is_supported(keyword: &str) -> bool {
                 | "maximum"
                 | "minLength"
                 | "maxLength"
+                | "pattern"
         )
 }
 

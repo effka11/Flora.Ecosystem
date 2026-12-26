@@ -23,3 +23,7 @@ leptos = { workspace = true, optional = true, default-features = false }
 render-contracts = { path = "../../../libs/render_contracts" }
 thiserror = { workspace = true }
 view-id = { path = "../../../libs/view_id" }
+
+[dev-dependencies]
+serde = { workspace = true }
+serde_json = { workspace = true }

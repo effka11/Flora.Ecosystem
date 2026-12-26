@@ -1,4 +1,12 @@
 <resources>
   <string name="app_name">Flora</string>
-  <string name="expo_splash_screen_resize_mode" translatable="false">contain</string>
+  <string name="flora_shell_activity_label">Flora Shell</string>
+  <string name="flora_shell_not_found_title">This screen doesn\'t exist.</string>
+  <string name="flora_shell_not_found_link">Go to home screen!</string>
+  <string name="flora_shell_ffi_handshaking">Connecting to the core...</string>
+  <string name="flora_shell_ffi_ready">Core ready (bridge ABI %1$d)</string>
+  <string name="flora_shell_ffi_unavailable">Core unavailable on this device.</string>
+  <string name="flora_shell_ffi_rejected">Core rejected the handshake (code %1$s).</string>
+  <string name="flora_shell_ffi_timeout">Core handshake timed out.</string>
+  <string name="flora_shell_ffi_error_unknown">unknown</string>
 </resources>

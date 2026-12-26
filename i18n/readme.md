@@ -23,21 +23,25 @@
 
 ## Каталоги
 
-- Путь: `i18n/<locale>/<namespace>.json`; плоские ключи вида `common.save`.
+- Путь: `i18n/<locale>/<file>.json`: `common.json` (web-шелл) и `mobile.json` (строки mobile, namespace `mobile.*`); плоские ключи вида `common.save`, `mobile.chat.empty`.
+- Генератор читает все `i18n/<locale>/*.json`, сортируя файлы; дубль ключа между файлами одной локали — ошибка.
 - Локали: `en`, `ru`, `ar` (parity scaffold P4-1a).
-- Parity (`cargo test -p flora-tokens`): одинаковый набор ключей, одинаковые placeholder-имена, обязательные CLDR-категории для plural — `en {one, other}`, `ru {one, few, many, other}`, `ar {zero, one, two, few, many, other}`.
-- Fallback `ru → en`; missing key — build failure (проверяется parity-тестом).
-- RTL/long strings — G2/M1 gates; scaffold фиксирует только key/plural parity.
+- Parity (`cargo test -p flora-tokens`, `cargo test -p flora-ui`, JUnit `:core:ui:testDebugUnitTest`): по объединённому каталогу одинаковый набор ключей, одинаковые placeholder-имена, обязательные CLDR-категории для plural/selectordinal — `en {one, other}`, `ru {one, few, many, other}`, `ar {zero, one, two, few, many, other}`.
+- `ru` сохраняет точные текущие строки mobile-кода; `en`/`ar` — переводы того же набора ключей.
+- Fallback `ru → en` (рендерится по английским правилам plural); missing key/placeholder, non-numeric plural — ошибка, не пустая строка.
+- RTL/long strings — G2/M1 gates; scaffold фиксирует key/placeholder/plural parity.
 
 ## Codegen
 
-- `libs/flora_tokens/generated/i18n_keys.rs` — typed key constants + `LOCALES`/`ALL_KEYS`; генерируется из каталогов.
+- `libs/flora_tokens/generated/i18n_keys.rs` — typed key constants + `LOCALES`/`ALL_KEYS`; генерируется из объединённых каталогов.
 - `libs/flora_tokens/generated/i18n_keys.kt` — те же константы для Kotlin: object `FloraI18nKeys`, package `social.flora.i18n`.
 - `libs/flora_tokens/generated/i18n_keys.swift` — те же константы для Swift: enum `FloraI18nKeys`; имена зеркалят `i18n_keys.rs`.
-- Ручные правки generated-файлов запрещены: drift-тест сравнивает `i18n_keys.rs`, `i18n_keys.kt`, `i18n_keys.swift` (а также CSS и design Rust) с регенерацией.
+- Rучные правки generated-файлов запрещены: drift-тест сравнивает `i18n_keys.rs`, `i18n_keys.kt`, `i18n_keys.swift` (а также CSS и design Rust) с регенерацией.
 - Регенерация: `cargo run -p flora-tokens --bin flora-tokens-generate`.
-- Native consumer (Gradle/Xcode-подключение, runtime-форматтер на Kotlin/Swift) — отдельная волна P7-4b (W9d).
-- Runtime-форматтер — `flora-ui::i18n` (P4-1b, 2026-11-22): plain text, `{name}`, `plural`, `selectordinal`, `offset`, `#`, fallback `ru -> en`; `#` — структурный `MessagePart::Pound`, а не текст. Каталоги и ключи остаются host-neutral `libs/flora_tokens`.
+- Native consumer: Kotlin-форматтер живёт в `apps/mobile/android/core/ui` (package `social.flora.i18n`: `FloraI18n`, `FloraI18nLoader`, `FloraI18nKeys`); iOS/Swift-рантайм — отдельная волна.
+- Runtime-форматтер — `flora-ui::i18n` (P4-1b, 2026-11-22): plain text, `{name}`, `plural`, `selectordinal`, `offset`, `#`, fallback `ru -> en`; `#` — структурный `MessagePart::Pound`, а не текст; печатает effective-число (`value - offset`). Kotlin-форматтер зеркалит эту семантику, включая CLDR-правила и ошибки.
+- Parity-фикстура `i18n/parity_samples.json` (plain, placeholders, plural 0/1/2/5/21/1.5, selectordinal, offset/`#`, fallback, ошибки) проверяется Rust-тестом `apps/_shared/ui/tests/i18n_parity_fixture.rs` и Kotlin JUnit-тестом `:core:ui`.
+- Каталоги и ключи остаются host-neutral `libs/flora_tokens`.
 - Runtime не исполняет пользовательские format strings: сообщения парсятся из checked-in каталогов; неподдерживаемая конструкция — ошибка сборки/парсинга.
 
 ## Владельцы

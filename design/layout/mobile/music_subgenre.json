@@ -3,8 +3,43 @@
   "platform": "mobile",
   "frame": { "cols": 72, "rows": 156 },
   "boxes": [
-    { "id": "top_bar", "parent": null, "kind": "content", "anchor": { "left": 0, "top": 0, "right": 0 }, "size": { "h": 17 } },
-    { "id": "flow", "parent": null, "kind": "content", "anchor": { "left": 0, "top": 22, "right": 0 }, "size": { "h": 24 } },
-    { "id": "empty", "parent": null, "kind": "content", "anchor": { "left": 0, "top": 48, "right": 0 }, "size": { "h": 108 } }
+    { "id": "top_bar", "parent": null, "kind": "container", "anchor": { "left": 0, "top": 0, "right": 0 }, "size": { "h": 17 } },
+    { "id": "back_button", "parent": "top_bar", "kind": "content", "anchor": { "left": 3, "top": 8 }, "size": { "w": 8, "h": 8 } },
+    { "id": "title_block", "parent": "top_bar", "kind": "container", "anchor": { "left": 14, "right": 3, "top": 8 }, "size": { "h": 9 } },
+    { "id": "title_text", "parent": "title_block", "kind": "content", "anchor": { "left": 0, "right": 0, "top": 0 }, "size": { "h": 5 } },
+    { "id": "subtitle_text", "parent": "title_block", "kind": "content", "anchor": { "left": 0, "right": 0, "top": 5 }, "size": { "h": 4 } },
+
+    { "id": "content", "parent": null, "kind": "container", "anchor": { "left": 0, "top": 18, "right": 0, "bottom": 29 } },
+    { "id": "flow_card", "parent": "content", "kind": "container", "anchor": { "left": 3, "right": 3, "top": 3 }, "size": { "h": 17 } },
+    { "id": "flow_art", "parent": "flow_card", "kind": "content", "anchor": { "left": 3, "top": 3 }, "size": { "w": 11, "h": 11 } },
+    { "id": "flow_meta", "parent": "flow_card", "kind": "content", "anchor": { "left": 16, "right": 12, "top": 3 }, "size": { "h": 11 } },
+    { "id": "flow_play", "parent": "flow_card", "kind": "content", "anchor": { "left": 54, "top": 4 }, "size": { "w": 9, "h": 9 } },
+
+    { "id": "collection_title", "parent": "content", "kind": "content", "anchor": { "left": 3, "right": 3, "top": 23 }, "size": { "h": 6 } },
+    { "id": "tracks_list", "parent": "content", "kind": "container", "anchor": { "left": 0, "right": 0, "top": 31, "bottom": 3 },
+      "repeat": { "axis": "y", "item": "track_row", "item_h": 13, "gap": 0, "fill": false } },
+    { "id": "track_row", "parent": "tracks_list", "kind": "container", "anchor": { "left": 3, "right": 3 }, "size": { "h": 13 } },
+    { "id": "track_cover", "parent": "track_row", "kind": "content", "anchor": { "left": 3, "top": 2 }, "size": { "w": 9, "h": 9 } },
+    { "id": "track_meta", "parent": "track_row", "kind": "content", "anchor": { "left": 13, "right": 13, "top": 2 }, "size": { "h": 9 } },
+    { "id": "track_duration", "parent": "track_row", "kind": "content", "anchor": { "left": 55, "top": 4 }, "size": { "w": 8, "h": 5 } },
+
+    { "id": "mini_player", "parent": null, "kind": "container", "anchor": { "left": 0, "top": 127, "right": 0 }, "size": { "h": 12 } },
+    { "id": "mini_cover", "parent": "mini_player", "kind": "content", "anchor": { "left": 3, "top": 2 }, "size": { "w": 8, "h": 8 } },
+    { "id": "mini_meta", "parent": "mini_player", "kind": "container", "anchor": { "left": 13, "right": 38, "top": 1 }, "size": { "h": 10 } },
+    { "id": "mini_title", "parent": "mini_meta", "kind": "content", "anchor": { "left": 0, "right": 0, "top": 0 }, "size": { "h": 4 } },
+    { "id": "mini_artist", "parent": "mini_meta", "kind": "content", "anchor": { "left": 0, "right": 0, "top": 4 }, "size": { "h": 4 } },
+    { "id": "mini_progress", "parent": "mini_meta", "kind": "content", "anchor": { "left": 0, "right": 0, "top": 9 }, "size": { "h": 1 } },
+    { "id": "mini_time", "parent": "mini_player", "kind": "content", "anchor": { "left": 34, "top": 4 }, "size": { "w": 7, "h": 4 } },
+    { "id": "mini_prev", "parent": "mini_player", "kind": "content", "anchor": { "left": 41, "top": 3 }, "size": { "w": 6, "h": 6 } },
+    { "id": "mini_play", "parent": "mini_player", "kind": "content", "anchor": { "left": 47, "top": 2 }, "size": { "w": 7, "h": 8 } },
+    { "id": "mini_next", "parent": "mini_player", "kind": "content", "anchor": { "left": 55, "top": 3 }, "size": { "w": 6, "h": 6 } },
+    { "id": "mini_close", "parent": "mini_player", "kind": "content", "anchor": { "left": 63, "top": 3 }, "size": { "w": 6, "h": 6 } },
+
+    { "id": "tab_bar", "parent": null, "kind": "container", "anchor": { "left": 0, "top": 139, "right": 0 }, "size": { "h": 17 } },
+    { "id": "tab_feed", "parent": "tab_bar", "kind": "content", "anchor": { "left": 1, "top": 2 }, "size": { "w": 14, "h": 10 } },
+    { "id": "tab_music", "parent": "tab_bar", "kind": "content", "anchor": { "left": 15, "top": 2 }, "size": { "w": 14, "h": 10 } },
+    { "id": "tab_messages", "parent": "tab_bar", "kind": "content", "anchor": { "left": 29, "top": 2 }, "size": { "w": 14, "h": 10 } },
+    { "id": "tab_notifications", "parent": "tab_bar", "kind": "content", "anchor": { "left": 43, "top": 2 }, "size": { "w": 14, "h": 10 } },
+    { "id": "tab_profile", "parent": "tab_bar", "kind": "content", "anchor": { "left": 57, "top": 2 }, "size": { "w": 14, "h": 10 } }
   ]
 }

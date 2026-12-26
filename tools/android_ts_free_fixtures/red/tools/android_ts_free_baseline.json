@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "note": "Red fixture: one covered Gradle line, one stale entry, and unbaselined source/core/Gradle violations.",
+  "entries": [
+    {
+      "kind": "gradle",
+      "path": "apps/mobile/android/settings.gradle",
+      "pattern": "apply plugin: \"expo-root-project\"",
+      "reason": "transitional Expo root plugin",
+      "owner": "Flora Mobile",
+      "phase": "P7"
+    },
+    {
+      "kind": "gradle",
+      "path": "apps/mobile/android/removed.gradle",
+      "pattern": "apply plugin: \"expo-root-project\"",
+      "reason": "stale fixture entry",
+      "owner": "Flora Mobile",
+      "phase": "P7"
+    }
+  ]
+}

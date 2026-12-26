@@ -1,6 +1,6 @@
-# Flora Mobile (Expo)
+# Flora Mobile (Android native + iOS Expo)
 
-Клиент Flora Social для Android (dev-client) и iOS.
+Клиент Flora Social. Android — нативный Kotlin/Compose проект в [`android/`](android/) (Gradle, без Node/Expo/React Native). iOS — Expo/React Native (`app/`, `ios/`).
 
 ## Push / secure message preview
 
@@ -17,7 +17,7 @@ Release APK ходит на **`https://social.flora-s.net`** (оранжевый
 1. [Firebase Console](https://console.firebase.google.com) → Android-приложение с package **`social.flora.mobile`**.
 2. `google-services.json` → `apps/mobile/google-services.json`.
 3. Service account на Flora.API → `Flora.API/secrets/` + `appsettings.Local.json` (см. `appsettings.Local.example.json`).
-4. Сборка: `..\..\scripts\mobile_release_android.ps1`
+4. Сборка: `cd apps/mobile/android && .\gradlew.bat :app:assembleRelease` (AAB: `:app:bundleRelease`)
 
 Новые DM используют per-installation `NotificationPreviewEnvelope`: Android получает
 data-only FCM и расшифровывает до показа, iOS получает generic APNs alert с
@@ -145,19 +145,44 @@ Flora__AdminBroadcastToken=<длинный случайный секрет>
 
 ## Локальная разработка
 
-Metro dev-client **всегда** ходит на `http://localhost:5290` (`flora-api`). JS-бандл приходит с Metro (`:8081`). USB: `adb reverse tcp:5290 tcp:5290`.
+Android-клиент — нативный Kotlin/Compose в `apps/mobile/android`: Gradle-сборка не требует Node, Expo или Metro. Debug-вариант (`social.flora.mobile.dev`) ходит на `http://localhost:5290` (`BuildConfig.FLORA_API_ORIGIN`); для USB-доступа к `flora-api` нужен `adb reverse tcp:5290 tcp:5290`.
 
 ```bash
-npm install   # из корня monorepo
-# VS Code: Flora Social Android: debug (USB)  или  ../../scripts/mobile_debug_android.ps1
+cd apps/mobile/android
+./gradlew.bat :app:assembleDebug            # offline: --offline --no-daemon
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+adb shell am start -n social.flora.mobile.dev/social.flora.mobile.shell.FloraShellActivity
 ```
+
+PowerShell-скрипты (нативный Gradle/adb, без Node/Expo/Metro):
+
+```powershell
+.\scripts\mobile_install_debug_android.ps1            # :app:assembleDebug + adb reverse :5290 + adb install -r (social.flora.mobile.dev)
+.\scripts\mobile_install_debug_android.ps1 -ReplaceExisting   # то же с переустановкой и очисткой данных Flora Dev
+.\scripts\mobile_debug_android.ps1                    # DB + flora-api :5290 + install/launch Flora Dev
+```
+
+Android-тесты и линт: `./gradlew.bat :app:testDebugUnitTest :app:lintDebug :core:design:testDebugUnitTest :core:ui:testDebugUnitTest :core:ffi:testDebugUnitTest :core:platform:testDebugUnitTest`.
 
 **Flora Dev** (`social.flora.mobile.dev`) — отдельное приложение, prod APK **Flora** (`social.flora.mobile`) не затрагивается.
 
-Переустановка dev-client: `../../scripts/mobile_install_debug_android.ps1 -ReplaceExisting`
-
-`.env` → `EXPO_PUBLIC_API_URL` используется **только** при release-сборке APK/AAB.
+iOS-трек по-прежнему использует Expo (`npm install` из корня monorepo, `cd apps/mobile && npx expo prebuild -p ios && npx expo run:ios`).
 
 ## Production APK
 
-См. [`scripts/mobile_release_android.ps1`](../../scripts/mobile_release_android.ps1). Требуется `apps/mobile/.env` с `EXPO_PUBLIC_API_URL`.
+Сборка release APK/AAB — нативным Gradle без prebuild:
+
+```bash
+cd apps/mobile/android
+./gradlew.bat :app:assembleRelease :app:bundleRelease
+```
+
+Скрипты (нативный Gradle, без Expo prebuild/Node):
+
+```powershell
+.\scripts\mobile_release_android.ps1                    # :app:assembleRelease :app:bundleRelease + проверка APK (нет RN/Hermes/Expo/JS, есть .so и FloraShellActivity)
+.\scripts\mobile_release_android.ps1 -PublishChannel   # то же + публикация в канал social.flora-s.net/apk
+.\scripts\mobile_install_release_android.ps1            # adb install -r release APK на устройство
+```
+
+Артефакты: `app/build/outputs/apk/release/app-release.apk` и `app/build/outputs/bundle/release/app-release.aab`. Release подписывается текущей схемой из `app/build.gradle` и ходит на `https://social.flora-s.net`. `versionName` синхронизируется скриптом из корневого `version` (`products.social`), `versionCode` задаётся в `defaultConfig` `app/build.gradle`; `app.json` для Android больше не источник.

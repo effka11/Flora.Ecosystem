@@ -27,6 +27,8 @@ use crate::generated::auth_contract::{
 use crate::generated::bff_policy::BffPolicy;
 use crate::generated::bridge_abi_version::BridgeAbiVersion;
 use crate::generated::bridge_contracts::{
+    BridgeApiDownloadRequestDto, BridgeApiRequestDto, BridgeApiResponseDto,
+    BridgeApiResponseHeadersDto, BridgeApiTransferMetadataDto, BridgeApiUploadRequestDto,
     BridgeHandshake, BridgeTransportRequestDto, BridgeTransportResponseDto, CommandResultDto,
     DropCountersDto, FscpBootstrapEventDto, FscpBootstrapResultDto, FscpCheckEpochRequest,
     FscpEpochEventDto, FscpMaterialEventDto, FscpMaterialRequest, FscpResolveRequest,
@@ -43,8 +45,12 @@ use crate::generated::bridge_contracts::{
     FscpV2SignDeviceApprovalRequest, FscpV2SignDeviceProofRequest,
     FscpV2d2dAppliedDto as FscpV2D2dAppliedDto,
     FscpV2d2dEnvelopeBuiltDto as FscpV2D2dEnvelopeBuiltDto,
-    FscpV2d2dTargetPreparedDto as FscpV2D2dTargetPreparedDto, SessionSignOutRequest,
-    SessionStateDto, StateSnapshotDto, StateSnapshotRequest,
+    FscpV2d2dTargetPreparedDto as FscpV2D2dTargetPreparedDto, SessionAuthResultDto,
+    SessionAuthStatus, SessionCompleteProfileRequest, SessionPasswordResetCompleteRequest,
+    SessionPasswordResetStartRequest, SessionPasswordResetVerifyRequest,
+    SessionRegisterCancelRequest, SessionRegisterRequest, SessionRegisterVerifyRequest,
+    SessionSignInRequest, SessionSignOutRequest, SessionStateDto, SessionTwoFactorCodeRequest,
+    SessionTwoFactorPasswordRequest, StateSnapshotDto, StateSnapshotRequest,
 };
 use crate::generated::communities::{
     CommunityCardDto, CommunityProfileDto, RecommendedCommunitiesDto,
@@ -62,7 +68,7 @@ use crate::generated::shell_contract::{
     BridgeExchangeRequest, BridgeTicket, BridgeTicketGrant, BridgeToken, ClientCacheSnapshot,
     FormToken, RenderContext, SseEnvelope, UpstreamContext,
 };
-use crate::{instance, typescript};
+use crate::{instance, kotlin, typescript};
 
 /// Contract artifacts, relative to the repository root.
 pub const CONTRACTS_DIR: &str = "artifacts/contracts";
@@ -216,6 +222,139 @@ pub const SESSION_SIGN_OUT_REQUEST_GREEN: &str =
 /// `SessionSignOutRequest` without `wipeLocalMaterial`; must be rejected.
 pub const SESSION_SIGN_OUT_REQUEST_MISSING_WIPE_FLAG: &str =
     "artifacts/contracts/bridge/fixtures/session_sign_out_request.red.missing_wipe_flag.json";
+/// Valid `BridgeApiRequestDto` (GET with a relative path and null body).
+pub const BRIDGE_API_REQUEST_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/bridge_api_request.green.json";
+/// `BridgeApiRequestDto` with an undeclared method; must be rejected.
+pub const BRIDGE_API_REQUEST_UNKNOWN_METHOD: &str =
+    "artifacts/contracts/bridge/fixtures/bridge_api_request.red.unknown_method.json";
+/// `BridgeApiRequestDto` with an absolute origin in `pathAndQuery`; must be rejected.
+pub const BRIDGE_API_REQUEST_ORIGIN_PATH: &str =
+    "artifacts/contracts/bridge/fixtures/bridge_api_request.red.origin_path.json";
+/// `BridgeApiRequestDto` with an undeclared origin field; must be rejected.
+pub const BRIDGE_API_REQUEST_UNKNOWN_FIELD: &str =
+    "artifacts/contracts/bridge/fixtures/bridge_api_request.red.unknown_field.json";
+/// Valid `BridgeApiResponseDto` (allowlisted headers and JSON body).
+pub const BRIDGE_API_RESPONSE_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/bridge_api_response.green.json";
+/// `BridgeApiResponseDto` with a status outside 100..=599; must be rejected.
+pub const BRIDGE_API_RESPONSE_STATUS_OUT_OF_RANGE: &str =
+    "artifacts/contracts/bridge/fixtures/bridge_api_response.red.status_out_of_range.json";
+/// `BridgeApiResponseDto` carrying a credential-bearing header; must be rejected.
+pub const BRIDGE_API_RESPONSE_UNKNOWN_FIELD: &str =
+    "artifacts/contracts/bridge/fixtures/bridge_api_response.red.unknown_field.json";
+/// Valid `BridgeApiResponseHeadersDto`.
+pub const BRIDGE_API_RESPONSE_HEADERS_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/bridge_api_response_headers.green.json";
+/// `BridgeApiResponseHeadersDto` carrying a `Set-Cookie`-shaped header; must be rejected.
+pub const BRIDGE_API_RESPONSE_HEADERS_CREDENTIAL_HEADER: &str =
+    "artifacts/contracts/bridge/fixtures/bridge_api_response_headers.red.credential_header.json";
+/// Valid `BridgeApiTransferMetadataDto`.
+pub const BRIDGE_API_TRANSFER_METADATA_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/bridge_api_transfer_metadata.green.json";
+/// `BridgeApiTransferMetadataDto` with a negative content length; must be rejected.
+pub const BRIDGE_API_TRANSFER_METADATA_NEGATIVE_CONTENT_LENGTH: &str = "artifacts/contracts/bridge/fixtures/bridge_api_transfer_metadata.red.negative_content_length.json";
+/// Valid `BridgeApiUploadRequestDto` (sandbox handle and non-secret metadata).
+pub const BRIDGE_API_UPLOAD_REQUEST_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/bridge_api_upload_request.green.json";
+/// `BridgeApiUploadRequestDto` without its sandbox file handle; must be rejected.
+pub const BRIDGE_API_UPLOAD_REQUEST_MISSING_HANDLE: &str =
+    "artifacts/contracts/bridge/fixtures/bridge_api_upload_request.red.missing_handle.json";
+/// `BridgeApiUploadRequestDto` carrying a file body over the bridge; must be rejected.
+pub const BRIDGE_API_UPLOAD_REQUEST_UNKNOWN_FIELD: &str =
+    "artifacts/contracts/bridge/fixtures/bridge_api_upload_request.red.unknown_field.json";
+/// Valid `BridgeApiDownloadRequestDto` (sandbox handle and non-secret metadata).
+pub const BRIDGE_API_DOWNLOAD_REQUEST_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/bridge_api_download_request.green.json";
+/// `BridgeApiDownloadRequestDto` with a protocol-relative origin path; must be rejected.
+pub const BRIDGE_API_DOWNLOAD_REQUEST_ORIGIN_PATH: &str =
+    "artifacts/contracts/bridge/fixtures/bridge_api_download_request.red.origin_path.json";
+/// `BridgeApiDownloadRequestDto` without metadata; must be rejected.
+pub const BRIDGE_API_DOWNLOAD_REQUEST_MISSING_METADATA: &str =
+    "artifacts/contracts/bridge/fixtures/bridge_api_download_request.red.missing_metadata.json";
+/// Valid `SessionSignInRequest` (identifier and user-entered password).
+pub const SESSION_SIGN_IN_REQUEST_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/session_sign_in_request.green.json";
+/// `SessionSignInRequest` missing its password; must be rejected.
+pub const SESSION_SIGN_IN_REQUEST_MISSING_PASSWORD: &str =
+    "artifacts/contracts/bridge/fixtures/session_sign_in_request.red.missing_password.json";
+/// `SessionSignInRequest` carrying an undeclared token field; must be rejected.
+pub const SESSION_SIGN_IN_REQUEST_UNKNOWN_FIELD: &str =
+    "artifacts/contracts/bridge/fixtures/session_sign_in_request.red.unknown_field.json";
+/// Valid `SessionTwoFactorPasswordRequest`.
+pub const SESSION_TWO_FACTOR_PASSWORD_REQUEST_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/session_two_factor_password_request.green.json";
+/// `SessionTwoFactorPasswordRequest` with a blank password; must be rejected.
+pub const SESSION_TWO_FACTOR_PASSWORD_REQUEST_BLANK_PASSWORD: &str = "artifacts/contracts/bridge/fixtures/session_two_factor_password_request.red.blank_password.json";
+/// Valid `SessionTwoFactorCodeRequest`.
+pub const SESSION_TWO_FACTOR_CODE_REQUEST_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/session_two_factor_code_request.green.json";
+/// `SessionTwoFactorCodeRequest` with a blank code; must be rejected.
+pub const SESSION_TWO_FACTOR_CODE_REQUEST_BLANK_CODE: &str =
+    "artifacts/contracts/bridge/fixtures/session_two_factor_code_request.red.blank_code.json";
+/// Valid `SessionRegisterRequest`.
+pub const SESSION_REGISTER_REQUEST_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/session_register_request.green.json";
+/// `SessionRegisterRequest` missing its email; must be rejected.
+pub const SESSION_REGISTER_REQUEST_MISSING_EMAIL: &str =
+    "artifacts/contracts/bridge/fixtures/session_register_request.red.missing_email.json";
+/// Valid `SessionRegisterVerifyRequest`.
+pub const SESSION_REGISTER_VERIFY_REQUEST_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/session_register_verify_request.green.json";
+/// `SessionRegisterVerifyRequest` missing its code; must be rejected.
+pub const SESSION_REGISTER_VERIFY_REQUEST_MISSING_CODE: &str =
+    "artifacts/contracts/bridge/fixtures/session_register_verify_request.red.missing_code.json";
+/// Valid `SessionRegisterCancelRequest`.
+pub const SESSION_REGISTER_CANCEL_REQUEST_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/session_register_cancel_request.green.json";
+/// `SessionRegisterCancelRequest` with a blank email; must be rejected.
+pub const SESSION_REGISTER_CANCEL_REQUEST_BLANK_EMAIL: &str =
+    "artifacts/contracts/bridge/fixtures/session_register_cancel_request.red.blank_email.json";
+/// Valid `SessionPasswordResetStartRequest`.
+pub const SESSION_PASSWORD_RESET_START_REQUEST_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/session_password_reset_start_request.green.json";
+/// `SessionPasswordResetStartRequest` with a blank email; must be rejected.
+pub const SESSION_PASSWORD_RESET_START_REQUEST_BLANK_EMAIL: &str =
+    "artifacts/contracts/bridge/fixtures/session_password_reset_start_request.red.blank_email.json";
+/// Valid `SessionPasswordResetVerifyRequest`.
+pub const SESSION_PASSWORD_RESET_VERIFY_REQUEST_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/session_password_reset_verify_request.green.json";
+/// `SessionPasswordResetVerifyRequest` missing its code; must be rejected.
+pub const SESSION_PASSWORD_RESET_VERIFY_REQUEST_MISSING_CODE: &str = "artifacts/contracts/bridge/fixtures/session_password_reset_verify_request.red.missing_code.json";
+/// Valid `SessionPasswordResetCompleteRequest`.
+pub const SESSION_PASSWORD_RESET_COMPLETE_REQUEST_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/session_password_reset_complete_request.green.json";
+/// `SessionPasswordResetCompleteRequest` with a blank new password; must be rejected.
+pub const SESSION_PASSWORD_RESET_COMPLETE_REQUEST_BLANK_PASSWORD: &str = "artifacts/contracts/bridge/fixtures/session_password_reset_complete_request.red.blank_password.json";
+/// Valid `SessionCompleteProfileRequest`.
+pub const SESSION_COMPLETE_PROFILE_REQUEST_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/session_complete_profile_request.green.json";
+/// `SessionCompleteProfileRequest` missing its username; must be rejected.
+pub const SESSION_COMPLETE_PROFILE_REQUEST_MISSING_USERNAME: &str = "artifacts/contracts/bridge/fixtures/session_complete_profile_request.red.missing_username.json";
+/// Valid authenticated `SessionAuthResultDto` (no error code).
+pub const SESSION_AUTH_RESULT_AUTHENTICATED_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/session_auth_result.authenticated.green.json";
+/// Valid rejected `SessionAuthResultDto` (closed error code).
+pub const SESSION_AUTH_RESULT_REJECTED_GREEN: &str =
+    "artifacts/contracts/bridge/fixtures/session_auth_result.rejected.green.json";
+/// `SessionAuthResultDto` with an undeclared status; must be rejected.
+pub const SESSION_AUTH_RESULT_UNKNOWN_STATUS: &str =
+    "artifacts/contracts/bridge/fixtures/session_auth_result.red.unknown_status.json";
+/// `SessionAuthResultDto` with an undeclared error code; must be rejected.
+pub const SESSION_AUTH_RESULT_UNKNOWN_ERROR_CODE: &str =
+    "artifacts/contracts/bridge/fixtures/session_auth_result.red.unknown_error_code.json";
+/// `SessionAuthResultDto` rejected without an error code; violates the closed invariant.
+pub const SESSION_AUTH_RESULT_REJECTED_WITHOUT_CODE: &str =
+    "artifacts/contracts/bridge/fixtures/session_auth_result.red.rejected_without_code.json";
+/// `SessionAuthResultDto` accepted with an error code; violates the closed invariant.
+pub const SESSION_AUTH_RESULT_AUTHENTICATED_WITH_CODE: &str =
+    "artifacts/contracts/bridge/fixtures/session_auth_result.red.authenticated_with_code.json";
+/// `SessionAuthResultDto` carrying an undeclared token field; must be rejected.
+pub const SESSION_AUTH_RESULT_UNKNOWN_FIELD: &str =
+    "artifacts/contracts/bridge/fixtures/session_auth_result.red.unknown_field.json";
+/// `SessionAuthResultDto` with a negative request id; must be rejected.
+pub const SESSION_AUTH_RESULT_NEGATIVE_REQUEST_ID: &str =
+    "artifacts/contracts/bridge/fixtures/session_auth_result.red.negative_request_id.json";
 /// Valid `FscpV2MaterialEnsureRequest`.
 pub const FSCP_V2_MATERIAL_ENSURE_REQUEST_GREEN: &str =
     "artifacts/contracts/bridge/fixtures/fscp_v2_material_ensure_request.green.json";
@@ -961,6 +1100,8 @@ const TS_GENERATED_COMMUNITIES: &str =
     "packages/flora_client_core/src/contracts/generated/communities.ts";
 const TS_GENERATED_MUSIC: &str = "packages/flora_client_core/src/contracts/generated/music.ts";
 const TS_GENERATED_INDEX: &str = "packages/flora_client_core/src/contracts/generated/index.ts";
+/// Checked-in `kotlinx.serialization` DTOs for the bridge schema (`social.flora.ffi.contracts`).
+pub const BRIDGE_KOTLIN: &str = "apps/mobile/android/core/ffi/src/generated/kotlin/social/flora/ffi/contracts/BridgeContracts.kt";
 
 /// The `$defs` the shell contract must publish (`implementation_plan.md` §4 P1-6).
 const SHELL_DEFS: [&str; 10] = [
@@ -1128,8 +1269,51 @@ const JS_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 /// the `fscp.v2.d2dTargetPrepared`/`fscp.v2.d2dEnvelopeBuilt` events); version 12 the
 /// password-bound bootstrap, key-backup restore and passphrase rotation surface
 /// (`fscp.v2.bootstrapEpochWithPassword`, `fscp.v2.restoreKeyBackup`,
-/// `fscp.v2.rotateKeyBackupPassphrase` and `fscp.v2.backupOutcome`).
-const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 52] = [
+/// `fscp.v2.rotateKeyBackupPassphrase` and `fscp.v2.backupOutcome`); version 15 the token-free
+/// session/auth and authenticated API proxy surface (`ffi_abi.md` §2.4).
+const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 69] = [
+    (
+        "BridgeApiDownloadRequestDto",
+        &[
+            "fileHandle",
+            "metadata",
+            "method",
+            "pathAndQuery",
+            "requestId",
+        ],
+    ),
+    (
+        "BridgeApiRequestDto",
+        &["body", "method", "pathAndQuery", "requestId"],
+    ),
+    (
+        "BridgeApiResponseDto",
+        &["body", "headers", "requestId", "status"],
+    ),
+    (
+        "BridgeApiResponseHeadersDto",
+        &[
+            "cacheControl",
+            "contentType",
+            "etag",
+            "requestId",
+            "retryAfter",
+        ],
+    ),
+    (
+        "BridgeApiTransferMetadataDto",
+        &["contentLength", "contentType", "fileName"],
+    ),
+    (
+        "BridgeApiUploadRequestDto",
+        &[
+            "fileHandle",
+            "metadata",
+            "method",
+            "pathAndQuery",
+            "requestId",
+        ],
+    ),
     ("BridgeHandshake", &["bridge_abi_version", "ui_build_id"]),
     (
         "BridgeTransportRequestDto",
@@ -1518,6 +1702,24 @@ const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 52] = [
         &["method", "ownerUserUuid", "pathAndQuery"],
     ),
     (
+        "SessionAuthResultDto",
+        &["errorCode", "requestId", "status"],
+    ),
+    (
+        "SessionCompleteProfileRequest",
+        &["displayName", "username"],
+    ),
+    (
+        "SessionPasswordResetCompleteRequest",
+        &["email", "newPassword"],
+    ),
+    ("SessionPasswordResetStartRequest", &["email"]),
+    ("SessionPasswordResetVerifyRequest", &["code", "email"]),
+    ("SessionRegisterCancelRequest", &["email"]),
+    ("SessionRegisterRequest", &["email", "password"]),
+    ("SessionRegisterVerifyRequest", &["code", "email"]),
+    ("SessionSignInRequest", &["identifier", "password"]),
+    (
         "SessionSignOutRequest",
         &["ownerUserUuid", "wipeLocalMaterial"],
     ),
@@ -1531,6 +1733,8 @@ const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 52] = [
             "twoFactorEnabled",
         ],
     ),
+    ("SessionTwoFactorCodeRequest", &["code"]),
+    ("SessionTwoFactorPasswordRequest", &["password"]),
     (
         "StateSnapshotDto",
         &["dropCounters", "generation", "requestId", "sessionState"],
@@ -1538,7 +1742,7 @@ const BRIDGE_OBJECT_FIELDS: [(&str, &[&str]); 52] = [
     ("StateSnapshotRequest", &["kinds"]),
 ];
 /// The bridge command/event `$defs` enums and their closed vocabularies, in declaration order.
-const BRIDGE_ENUMS: [(&str, &[&str]); 22] = [
+const BRIDGE_ENUMS: [(&str, &[&str]); 25] = [
     ("BridgeCommandStatus", &["ok", "rejected", "cancelled"]),
     (
         "BridgeFscpBackupSkipReason",
@@ -1579,6 +1783,10 @@ const BRIDGE_ENUMS: [(&str, &[&str]); 22] = [
     (
         "BridgeFscpPendingOperation",
         &["publish", "sync_device_uuid"],
+    ),
+    (
+        "BridgeHttpMethod",
+        &["GET", "POST", "PUT", "PATCH", "DELETE"],
     ),
     (
         "BridgeSessionStatus",
@@ -1667,9 +1875,39 @@ const BRIDGE_ENUMS: [(&str, &[&str]); 22] = [
         "FscpV2StoredDeviceStatus",
         &["pending", "active", "revoked"],
     ),
+    (
+        "SessionAuthErrorCode",
+        &[
+            "invalidCredentials",
+            "invalidCode",
+            "expiredCode",
+            "accountBlocked",
+            "upgradeRequired",
+            "rateLimited",
+            "conflict",
+            "malformed",
+            "unavailable",
+            "unknown",
+        ],
+    ),
+    (
+        "SessionAuthStatus",
+        &[
+            "authenticated",
+            "twoFactorRequired",
+            "verificationPending",
+            "completed",
+            "rejected",
+        ],
+    ),
 ];
 /// Bridge counter fields: non-negative `uint64` inside the JS safe-integer range.
-const BRIDGE_COUNTERS: [(&str, &str); 33] = [
+const BRIDGE_COUNTERS: [(&str, &str); 39] = [
+    ("BridgeApiDownloadRequestDto", "requestId"),
+    ("BridgeApiRequestDto", "requestId"),
+    ("BridgeApiResponseDto", "requestId"),
+    ("BridgeApiTransferMetadataDto", "contentLength"),
+    ("BridgeApiUploadRequestDto", "requestId"),
     ("BridgeTransportRequestDto", "transportId"),
     ("BridgeTransportResponseDto", "transportId"),
     ("CommandResultDto", "requestId"),
@@ -1700,6 +1938,7 @@ const BRIDGE_COUNTERS: [(&str, &str); 33] = [
     ("FscpV2SendRetryDto", "requestId"),
     ("FscpV2SentDto", "requestId"),
     ("FscpV2SessionDto", "requestId"),
+    ("SessionAuthResultDto", "requestId"),
     ("SessionStateDto", "expiresAtMs"),
     ("StateSnapshotDto", "generation"),
     ("StateSnapshotDto", "requestId"),
@@ -2333,12 +2572,13 @@ fn defs_of<'a>(source: &str, schema: &'a Value) -> Result<&'a serde_json::Map<St
 /// surfaces, version 7 the device-approval signing surface, version 9 the D2D recovery
 /// envelope apply surface, version 11 the active-device D2D target/recovery source
 /// surface and version 12 the password-bound bootstrap, key-backup restore and passphrase
-/// rotation surface, version 13 the per-request device proof signing surface and version 14 the
-/// per-request device proof fields of the host transport request, without touching an earlier
-/// kind, field or layout.
+/// rotation surface, version 13 the per-request device proof signing surface, version 14 the
+/// per-request device proof fields of the host transport request and version 15 the token-free
+/// session/auth and authenticated API proxy surface, without touching an earlier kind, field or
+/// layout.
 fn assert_bridge_contract(schema: &Value) -> Result<()> {
-    if schema.get("x-bridge-version").and_then(Value::as_u64) != Some(14) {
-        bail!("{BRIDGE_SCHEMA}: x-bridge-version must be 14");
+    if schema.get("x-bridge-version").and_then(Value::as_u64) != Some(15) {
+        bail!("{BRIDGE_SCHEMA}: x-bridge-version must be 15");
     }
     let defs = defs_of(BRIDGE_SCHEMA, schema)?;
     let mut inventory = BRIDGE_OBJECT_FIELDS
@@ -2459,6 +2699,7 @@ fn assert_bridge_contract(schema: &Value) -> Result<()> {
     assert_bridge_d2d_recovery(defs)?;
     assert_bridge_d2d_source(defs)?;
     assert_bridge_backup_surface(defs)?;
+    assert_bridge_session_and_api_surface(defs)?;
     Ok(())
 }
 
@@ -3031,6 +3272,97 @@ fn assert_bridge_backup_surface(defs: &serde_json::Map<String, Value>) -> Result
     Ok(())
 }
 
+/// The v15 session/auth and API proxy surface: `session.*` requests carry only user input and
+/// token-free results name closed status/error vocabularies; the API proxy accepts a closed HTTP
+/// method set, an origin-less relative path, nullable JSON text and allowlisted response headers
+/// only; transfers carry a host-owned sandbox handle and non-secret metadata without any body
+/// (`ffi_abi.md` §2.4).
+fn assert_bridge_session_and_api_surface(defs: &serde_json::Map<String, Value>) -> Result<()> {
+    let expected_path_pattern = Some("^/([^/\\s]|$)[^\\s]*$");
+    for name in [
+        "BridgeApiRequestDto",
+        "BridgeApiUploadRequestDto",
+        "BridgeApiDownloadRequestDto",
+    ] {
+        let method = property_of(BRIDGE_SCHEMA, defs, name, "method")?;
+        if method.get("$ref").and_then(Value::as_str) != Some("#/$defs/BridgeHttpMethod") {
+            bail!("{BRIDGE_SCHEMA}: $defs.{name}.method must reference BridgeHttpMethod");
+        }
+        let path = property_of(BRIDGE_SCHEMA, defs, name, "pathAndQuery")?;
+        if path.get("pattern").and_then(Value::as_str) != expected_path_pattern {
+            bail!(
+                "{BRIDGE_SCHEMA}: $defs.{name}.pathAndQuery must declare the origin-less relative path pattern"
+            );
+        }
+    }
+    for (name, field) in [
+        ("BridgeApiRequestDto", "body"),
+        ("BridgeApiResponseDto", "body"),
+    ] {
+        let property = property_of(BRIDGE_SCHEMA, defs, name, field)?;
+        if !declares_nullable_string(property) {
+            bail!("{BRIDGE_SCHEMA}: $defs.{name}.{field} must be nullable JSON text");
+        }
+    }
+    let status = property_of(BRIDGE_SCHEMA, defs, "BridgeApiResponseDto", "status")?;
+    if status.get("minimum").and_then(Value::as_u64) != Some(100)
+        || status.get("maximum").and_then(Value::as_u64) != Some(599)
+        || declares_null(status)
+    {
+        bail!(
+            "{BRIDGE_SCHEMA}: $defs.BridgeApiResponseDto.status must be a required 100..=599 integer"
+        );
+    }
+    let headers = property_of(BRIDGE_SCHEMA, defs, "BridgeApiResponseDto", "headers")?;
+    if headers.get("$ref").and_then(Value::as_str) != Some("#/$defs/BridgeApiResponseHeadersDto") {
+        bail!(
+            "{BRIDGE_SCHEMA}: $defs.BridgeApiResponseDto.headers must reference BridgeApiResponseHeadersDto"
+        );
+    }
+    let header_fields = BRIDGE_OBJECT_FIELDS
+        .iter()
+        .find(|(name, _)| *name == "BridgeApiResponseHeadersDto")
+        .map(|(_, fields)| *fields)
+        .context("BridgeApiResponseHeadersDto is not in the bridge field inventory")?;
+    for field in header_fields {
+        let property = property_of(BRIDGE_SCHEMA, defs, "BridgeApiResponseHeadersDto", field)?;
+        if !declares_nullable_string(property) {
+            bail!(
+                "{BRIDGE_SCHEMA}: $defs.BridgeApiResponseHeadersDto.{field} must be an explicit nullable string"
+            );
+        }
+    }
+    for name in ["BridgeApiUploadRequestDto", "BridgeApiDownloadRequestDto"] {
+        let handle = property_of(BRIDGE_SCHEMA, defs, name, "fileHandle")?;
+        if handle.get("type").and_then(Value::as_str) != Some("string")
+            || handle.get("minLength").and_then(Value::as_u64) != Some(1)
+        {
+            bail!("{BRIDGE_SCHEMA}: $defs.{name}.fileHandle must be a non-empty opaque string");
+        }
+        let metadata = property_of(BRIDGE_SCHEMA, defs, name, "metadata")?;
+        if metadata.get("$ref").and_then(Value::as_str)
+            != Some("#/$defs/BridgeApiTransferMetadataDto")
+        {
+            bail!(
+                "{BRIDGE_SCHEMA}: $defs.{name}.metadata must reference BridgeApiTransferMetadataDto"
+            );
+        }
+    }
+    let status = property_of(BRIDGE_SCHEMA, defs, "SessionAuthResultDto", "status")?;
+    if status.get("$ref").and_then(Value::as_str) != Some("#/$defs/SessionAuthStatus") {
+        bail!(
+            "{BRIDGE_SCHEMA}: $defs.SessionAuthResultDto.status must reference SessionAuthStatus"
+        );
+    }
+    let error_code = property_of(BRIDGE_SCHEMA, defs, "SessionAuthResultDto", "errorCode")?;
+    if !declares_null(error_code) || !refers_to(error_code, "SessionAuthErrorCode") {
+        bail!(
+            "{BRIDGE_SCHEMA}: $defs.SessionAuthResultDto.errorCode must allow SessionAuthErrorCode or null"
+        );
+    }
+    Ok(())
+}
+
 /// Whether a nullable property's `anyOf` names `definition`.
 fn refers_to(property: &Value, definition: &str) -> bool {
     property
@@ -3108,7 +3440,12 @@ fn assert_bridge_async_surface(defs: &serde_json::Map<String, Value>) -> Result<
     for (name, fields) in BRIDGE_OBJECT_FIELDS {
         for field in fields {
             let lower = field.to_ascii_lowercase();
-            if lower.contains("token") || lower.contains("privatekey") || lower.contains("secret") {
+            if lower.contains("token")
+                || lower.contains("privatekey")
+                || lower.contains("secret")
+                || lower.contains("authorization")
+                || lower.contains("cookie")
+            {
                 bail!(
                     "{BRIDGE_SCHEMA}: $defs.{name}.{field} looks like a credential; the bridge carries no tokens, keys or secrets (ffi_abi.md §6)"
                 );
@@ -4122,6 +4459,60 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
         ("FscpMaterialRequest", FSCP_MATERIAL_REQUEST_GREEN),
         ("FscpMaterialEventDto", FSCP_MATERIAL_EVENT_GREEN),
         ("SessionSignOutRequest", SESSION_SIGN_OUT_REQUEST_GREEN),
+        ("BridgeApiRequestDto", BRIDGE_API_REQUEST_GREEN),
+        ("BridgeApiResponseDto", BRIDGE_API_RESPONSE_GREEN),
+        (
+            "BridgeApiResponseHeadersDto",
+            BRIDGE_API_RESPONSE_HEADERS_GREEN,
+        ),
+        (
+            "BridgeApiTransferMetadataDto",
+            BRIDGE_API_TRANSFER_METADATA_GREEN,
+        ),
+        ("BridgeApiUploadRequestDto", BRIDGE_API_UPLOAD_REQUEST_GREEN),
+        (
+            "BridgeApiDownloadRequestDto",
+            BRIDGE_API_DOWNLOAD_REQUEST_GREEN,
+        ),
+        ("SessionSignInRequest", SESSION_SIGN_IN_REQUEST_GREEN),
+        (
+            "SessionTwoFactorPasswordRequest",
+            SESSION_TWO_FACTOR_PASSWORD_REQUEST_GREEN,
+        ),
+        (
+            "SessionTwoFactorCodeRequest",
+            SESSION_TWO_FACTOR_CODE_REQUEST_GREEN,
+        ),
+        ("SessionRegisterRequest", SESSION_REGISTER_REQUEST_GREEN),
+        (
+            "SessionRegisterVerifyRequest",
+            SESSION_REGISTER_VERIFY_REQUEST_GREEN,
+        ),
+        (
+            "SessionRegisterCancelRequest",
+            SESSION_REGISTER_CANCEL_REQUEST_GREEN,
+        ),
+        (
+            "SessionPasswordResetStartRequest",
+            SESSION_PASSWORD_RESET_START_REQUEST_GREEN,
+        ),
+        (
+            "SessionPasswordResetVerifyRequest",
+            SESSION_PASSWORD_RESET_VERIFY_REQUEST_GREEN,
+        ),
+        (
+            "SessionPasswordResetCompleteRequest",
+            SESSION_PASSWORD_RESET_COMPLETE_REQUEST_GREEN,
+        ),
+        (
+            "SessionCompleteProfileRequest",
+            SESSION_COMPLETE_PROFILE_REQUEST_GREEN,
+        ),
+        (
+            "SessionAuthResultDto",
+            SESSION_AUTH_RESULT_AUTHENTICATED_GREEN,
+        ),
+        ("SessionAuthResultDto", SESSION_AUTH_RESULT_REJECTED_GREEN),
         (
             "FscpV2MaterialEnsureRequest",
             FSCP_V2_MATERIAL_ENSURE_REQUEST_GREEN,
@@ -4151,9 +4542,8 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
             "FscpV2SafetyNumberRequest",
             FSCP_V2_SAFETY_NUMBER_REQUEST_GREEN,
         ),
-        // `FscpV2SafetyNumberDto` is checked by `accept_fixture` only: `instance.rs` is
-        // fail-closed and does not implement `pattern`, while the generated newtype enforces
-        // length and pattern as one contract.
+        // `FscpV2SafetyNumberDto` is checked by `accept_fixture` only; the generated newtype
+        // enforces length and pattern as one contract.
         ("FscpV2SendRetryRequest", FSCP_V2_SEND_RETRY_REQUEST_GREEN),
         ("FscpV2SendRetryDto", FSCP_V2_SEND_RETRY_GREEN),
         (
@@ -4246,6 +4636,52 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
     accept_fixture::<FscpMaterialRequest>(FSCP_MATERIAL_REQUEST_GREEN)?;
     accept_fixture::<FscpMaterialEventDto>(FSCP_MATERIAL_EVENT_GREEN)?;
     accept_fixture::<SessionSignOutRequest>(SESSION_SIGN_OUT_REQUEST_GREEN)?;
+    accept_fixture::<BridgeApiRequestDto>(BRIDGE_API_REQUEST_GREEN)?;
+    accept_fixture::<BridgeApiResponseDto>(BRIDGE_API_RESPONSE_GREEN)?;
+    accept_fixture::<BridgeApiResponseHeadersDto>(BRIDGE_API_RESPONSE_HEADERS_GREEN)?;
+    accept_fixture::<BridgeApiTransferMetadataDto>(BRIDGE_API_TRANSFER_METADATA_GREEN)?;
+    accept_fixture::<BridgeApiUploadRequestDto>(BRIDGE_API_UPLOAD_REQUEST_GREEN)?;
+    accept_fixture::<BridgeApiDownloadRequestDto>(BRIDGE_API_DOWNLOAD_REQUEST_GREEN)?;
+    accept_fixture::<SessionSignInRequest>(SESSION_SIGN_IN_REQUEST_GREEN)?;
+    accept_fixture::<SessionTwoFactorPasswordRequest>(SESSION_TWO_FACTOR_PASSWORD_REQUEST_GREEN)?;
+    accept_fixture::<SessionTwoFactorCodeRequest>(SESSION_TWO_FACTOR_CODE_REQUEST_GREEN)?;
+    accept_fixture::<SessionRegisterRequest>(SESSION_REGISTER_REQUEST_GREEN)?;
+    accept_fixture::<SessionRegisterVerifyRequest>(SESSION_REGISTER_VERIFY_REQUEST_GREEN)?;
+    accept_fixture::<SessionRegisterCancelRequest>(SESSION_REGISTER_CANCEL_REQUEST_GREEN)?;
+    accept_fixture::<SessionPasswordResetStartRequest>(SESSION_PASSWORD_RESET_START_REQUEST_GREEN)?;
+    accept_fixture::<SessionPasswordResetVerifyRequest>(
+        SESSION_PASSWORD_RESET_VERIFY_REQUEST_GREEN,
+    )?;
+    accept_fixture::<SessionPasswordResetCompleteRequest>(
+        SESSION_PASSWORD_RESET_COMPLETE_REQUEST_GREEN,
+    )?;
+    accept_fixture::<SessionCompleteProfileRequest>(SESSION_COMPLETE_PROFILE_REQUEST_GREEN)?;
+    accept_fixture::<SessionAuthResultDto>(SESSION_AUTH_RESULT_AUTHENTICATED_GREEN)?;
+    accept_fixture::<SessionAuthResultDto>(SESSION_AUTH_RESULT_REJECTED_GREEN)?;
+    for fixture in [
+        SESSION_AUTH_RESULT_AUTHENTICATED_GREEN,
+        SESSION_AUTH_RESULT_REJECTED_GREEN,
+    ] {
+        let outcome = serde_json::from_value::<SessionAuthResultDto>(read_json(fixture)?)
+            .with_context(|| format!("{fixture}: green auth result must decode"))?;
+        if !session_auth_result_consistent(&outcome) {
+            bail!("{fixture}: green auth result violates the status/errorCode invariant");
+        }
+    }
+    for fixture in [
+        SESSION_AUTH_RESULT_REJECTED_WITHOUT_CODE,
+        SESSION_AUTH_RESULT_AUTHENTICATED_WITH_CODE,
+    ] {
+        let outcome = serde_json::from_value::<SessionAuthResultDto>(read_json(fixture)?)
+            .with_context(|| {
+                format!("{fixture}: invariant red fixture must still decode as an auth result")
+            })?;
+        if session_auth_result_consistent(&outcome) {
+            bail!(
+                "{fixture}: the auth result violates the status/errorCode invariant but was consistent"
+            );
+        }
+    }
     accept_fixture::<FscpV2MaterialEnsureRequest>(FSCP_V2_MATERIAL_ENSURE_REQUEST_GREEN)?;
     accept_fixture::<FscpV2MaterialStateDto>(FSCP_V2_MATERIAL_STATE_GREEN)?;
     accept_fixture::<FscpV2HandshakeDto>(FSCP_V2_HANDSHAKE_GREEN)?;
@@ -4513,6 +4949,136 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
             "SessionSignOutRequest",
             SESSION_SIGN_OUT_REQUEST_MISSING_WIPE_FLAG,
             "the sign-out wipe switch is explicit",
+        ),
+        (
+            "BridgeApiRequestDto",
+            BRIDGE_API_REQUEST_UNKNOWN_METHOD,
+            "the API proxy method vocabulary is closed",
+        ),
+        (
+            "BridgeApiRequestDto",
+            BRIDGE_API_REQUEST_ORIGIN_PATH,
+            "pathAndQuery is an origin-less relative path",
+        ),
+        (
+            "BridgeApiRequestDto",
+            BRIDGE_API_REQUEST_UNKNOWN_FIELD,
+            "the API request is closed and carries no origin",
+        ),
+        (
+            "BridgeApiResponseDto",
+            BRIDGE_API_RESPONSE_STATUS_OUT_OF_RANGE,
+            "an API status stays within 100..=599",
+        ),
+        (
+            "BridgeApiResponseDto",
+            BRIDGE_API_RESPONSE_UNKNOWN_FIELD,
+            "the API response is closed and carries no cookie header",
+        ),
+        (
+            "BridgeApiResponseHeadersDto",
+            BRIDGE_API_RESPONSE_HEADERS_CREDENTIAL_HEADER,
+            "credential-bearing response headers are not representable",
+        ),
+        (
+            "BridgeApiTransferMetadataDto",
+            BRIDGE_API_TRANSFER_METADATA_NEGATIVE_CONTENT_LENGTH,
+            "transfer content lengths are non-negative",
+        ),
+        (
+            "BridgeApiUploadRequestDto",
+            BRIDGE_API_UPLOAD_REQUEST_MISSING_HANDLE,
+            "an upload names its sandbox file handle",
+        ),
+        (
+            "BridgeApiUploadRequestDto",
+            BRIDGE_API_UPLOAD_REQUEST_UNKNOWN_FIELD,
+            "the upload request is closed and carries no body",
+        ),
+        (
+            "BridgeApiDownloadRequestDto",
+            BRIDGE_API_DOWNLOAD_REQUEST_ORIGIN_PATH,
+            "pathAndQuery is an origin-less relative path",
+        ),
+        (
+            "BridgeApiDownloadRequestDto",
+            BRIDGE_API_DOWNLOAD_REQUEST_MISSING_METADATA,
+            "a download transfer carries its metadata object",
+        ),
+        (
+            "SessionSignInRequest",
+            SESSION_SIGN_IN_REQUEST_MISSING_PASSWORD,
+            "sign-in always carries the user password input",
+        ),
+        (
+            "SessionSignInRequest",
+            SESSION_SIGN_IN_REQUEST_UNKNOWN_FIELD,
+            "the sign-in request is closed and carries no token",
+        ),
+        (
+            "SessionTwoFactorPasswordRequest",
+            SESSION_TWO_FACTOR_PASSWORD_REQUEST_BLANK_PASSWORD,
+            "the two-factor password variant requires a non-empty password",
+        ),
+        (
+            "SessionTwoFactorCodeRequest",
+            SESSION_TWO_FACTOR_CODE_REQUEST_BLANK_CODE,
+            "the two-factor code variant requires a non-empty code",
+        ),
+        (
+            "SessionRegisterRequest",
+            SESSION_REGISTER_REQUEST_MISSING_EMAIL,
+            "registration always names its email",
+        ),
+        (
+            "SessionRegisterVerifyRequest",
+            SESSION_REGISTER_VERIFY_REQUEST_MISSING_CODE,
+            "registration verification always carries the code",
+        ),
+        (
+            "SessionRegisterCancelRequest",
+            SESSION_REGISTER_CANCEL_REQUEST_BLANK_EMAIL,
+            "registration cancellation names a non-empty email",
+        ),
+        (
+            "SessionPasswordResetStartRequest",
+            SESSION_PASSWORD_RESET_START_REQUEST_BLANK_EMAIL,
+            "password reset start names a non-empty email",
+        ),
+        (
+            "SessionPasswordResetVerifyRequest",
+            SESSION_PASSWORD_RESET_VERIFY_REQUEST_MISSING_CODE,
+            "password reset verification always carries the code",
+        ),
+        (
+            "SessionPasswordResetCompleteRequest",
+            SESSION_PASSWORD_RESET_COMPLETE_REQUEST_BLANK_PASSWORD,
+            "password reset completion requires a non-empty new password",
+        ),
+        (
+            "SessionCompleteProfileRequest",
+            SESSION_COMPLETE_PROFILE_REQUEST_MISSING_USERNAME,
+            "profile completion always names the username",
+        ),
+        (
+            "SessionAuthResultDto",
+            SESSION_AUTH_RESULT_UNKNOWN_STATUS,
+            "the session auth status vocabulary is closed",
+        ),
+        (
+            "SessionAuthResultDto",
+            SESSION_AUTH_RESULT_UNKNOWN_ERROR_CODE,
+            "the session auth error vocabulary is closed",
+        ),
+        (
+            "SessionAuthResultDto",
+            SESSION_AUTH_RESULT_UNKNOWN_FIELD,
+            "the session auth result is closed and carries no token",
+        ),
+        (
+            "SessionAuthResultDto",
+            SESSION_AUTH_RESULT_NEGATIVE_REQUEST_ID,
+            "request ids are non-negative",
         ),
         (
             "FscpV2MaterialEnsureRequest",
@@ -4881,6 +5447,107 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
         SESSION_SIGN_OUT_REQUEST_MISSING_WIPE_FLAG,
         "the sign-out wipe switch is explicit",
     )?;
+    reject_fixture::<BridgeApiRequestDto>(
+        BRIDGE_API_REQUEST_UNKNOWN_METHOD,
+        "the API proxy method vocabulary is closed",
+    )?;
+    reject_fixture::<BridgeApiRequestDto>(
+        BRIDGE_API_REQUEST_ORIGIN_PATH,
+        "pathAndQuery is an origin-less relative path",
+    )?;
+    reject_fixture::<BridgeApiRequestDto>(
+        BRIDGE_API_REQUEST_UNKNOWN_FIELD,
+        "the API request is closed and carries no origin",
+    )?;
+
+    reject_fixture::<BridgeApiResponseDto>(
+        BRIDGE_API_RESPONSE_UNKNOWN_FIELD,
+        "the API response is closed and carries no cookie header",
+    )?;
+    reject_fixture::<BridgeApiResponseHeadersDto>(
+        BRIDGE_API_RESPONSE_HEADERS_CREDENTIAL_HEADER,
+        "credential-bearing response headers are not representable",
+    )?;
+    reject_fixture::<BridgeApiTransferMetadataDto>(
+        BRIDGE_API_TRANSFER_METADATA_NEGATIVE_CONTENT_LENGTH,
+        "transfer content lengths are non-negative",
+    )?;
+    reject_fixture::<BridgeApiUploadRequestDto>(
+        BRIDGE_API_UPLOAD_REQUEST_MISSING_HANDLE,
+        "an upload names its sandbox file handle",
+    )?;
+    reject_fixture::<BridgeApiUploadRequestDto>(
+        BRIDGE_API_UPLOAD_REQUEST_UNKNOWN_FIELD,
+        "the upload request is closed and carries no body",
+    )?;
+    reject_fixture::<BridgeApiDownloadRequestDto>(
+        BRIDGE_API_DOWNLOAD_REQUEST_ORIGIN_PATH,
+        "pathAndQuery is an origin-less relative path",
+    )?;
+    reject_fixture::<BridgeApiDownloadRequestDto>(
+        BRIDGE_API_DOWNLOAD_REQUEST_MISSING_METADATA,
+        "a download transfer carries its metadata object",
+    )?;
+    reject_fixture::<SessionSignInRequest>(
+        SESSION_SIGN_IN_REQUEST_MISSING_PASSWORD,
+        "sign-in always carries the user password input",
+    )?;
+    reject_fixture::<SessionSignInRequest>(
+        SESSION_SIGN_IN_REQUEST_UNKNOWN_FIELD,
+        "the sign-in request is closed and carries no token",
+    )?;
+    reject_fixture::<SessionTwoFactorPasswordRequest>(
+        SESSION_TWO_FACTOR_PASSWORD_REQUEST_BLANK_PASSWORD,
+        "the two-factor password variant requires a non-empty password",
+    )?;
+    reject_fixture::<SessionTwoFactorCodeRequest>(
+        SESSION_TWO_FACTOR_CODE_REQUEST_BLANK_CODE,
+        "the two-factor code variant requires a non-empty code",
+    )?;
+    reject_fixture::<SessionRegisterRequest>(
+        SESSION_REGISTER_REQUEST_MISSING_EMAIL,
+        "registration always names its email",
+    )?;
+    reject_fixture::<SessionRegisterVerifyRequest>(
+        SESSION_REGISTER_VERIFY_REQUEST_MISSING_CODE,
+        "registration verification always carries the code",
+    )?;
+    reject_fixture::<SessionRegisterCancelRequest>(
+        SESSION_REGISTER_CANCEL_REQUEST_BLANK_EMAIL,
+        "registration cancellation names a non-empty email",
+    )?;
+    reject_fixture::<SessionPasswordResetStartRequest>(
+        SESSION_PASSWORD_RESET_START_REQUEST_BLANK_EMAIL,
+        "password reset start names a non-empty email",
+    )?;
+    reject_fixture::<SessionPasswordResetVerifyRequest>(
+        SESSION_PASSWORD_RESET_VERIFY_REQUEST_MISSING_CODE,
+        "password reset verification always carries the code",
+    )?;
+    reject_fixture::<SessionPasswordResetCompleteRequest>(
+        SESSION_PASSWORD_RESET_COMPLETE_REQUEST_BLANK_PASSWORD,
+        "password reset completion requires a non-empty new password",
+    )?;
+    reject_fixture::<SessionCompleteProfileRequest>(
+        SESSION_COMPLETE_PROFILE_REQUEST_MISSING_USERNAME,
+        "profile completion always names the username",
+    )?;
+    reject_fixture::<SessionAuthResultDto>(
+        SESSION_AUTH_RESULT_UNKNOWN_STATUS,
+        "the session auth status vocabulary is closed",
+    )?;
+    reject_fixture::<SessionAuthResultDto>(
+        SESSION_AUTH_RESULT_UNKNOWN_ERROR_CODE,
+        "the session auth error vocabulary is closed",
+    )?;
+    reject_fixture::<SessionAuthResultDto>(
+        SESSION_AUTH_RESULT_UNKNOWN_FIELD,
+        "the session auth result is closed and carries no token",
+    )?;
+    reject_fixture::<SessionAuthResultDto>(
+        SESSION_AUTH_RESULT_NEGATIVE_REQUEST_ID,
+        "request ids are non-negative",
+    )?;
     reject_fixture::<FscpV2MaterialEnsureRequest>(
         FSCP_V2_MATERIAL_ENSURE_REQUEST_UNKNOWN_FIELD,
         "a material request carries no key material and no undeclared field",
@@ -5064,9 +5731,9 @@ fn check_bridge_contract_fixtures(schema: &Value) -> Result<()> {
         FSCP_V2_PREPARE_D2D_TARGET_REQUEST_UNKNOWN_STATUS,
         "the stored device status vocabulary is closed",
     )?;
-    // `fscp_v2_d2d_target_prepared.*` is checked by `accept_fixture`/`reject_fixture` only:
-    // `instance.rs` is fail-closed and does not implement `pattern`, while the generated newtypes
-    // enforce non-empty ids and the 64-character lowercase hex fingerprint as one contract.
+    // `fscp_v2_d2d_target_prepared.*` is checked by `accept_fixture`/`reject_fixture` only;
+    // the generated newtypes enforce non-empty ids and the 64-character lowercase hex
+    // fingerprint as one contract.
     reject_fixture::<FscpV2D2dTargetPreparedDto>(
         FSCP_V2_D2D_TARGET_PREPARED_UNKNOWN_FIELD,
         "the prepared target event is closed and carries no ratchet state",
@@ -5834,6 +6501,15 @@ fn backup_outcome_consistent(outcome: &FscpV2BackupOutcomeDto) -> bool {
     }
 }
 
+/// The closed session auth result invariant (`ffi_abi.md` §2.4, bridge v15): a `rejected`
+/// result carries a closed error code; every accepted status carries null.
+fn session_auth_result_consistent(outcome: &SessionAuthResultDto) -> bool {
+    match outcome.status {
+        SessionAuthStatus::Rejected => outcome.error_code.is_some(),
+        _ => outcome.error_code.is_none(),
+    }
+}
+
 /// The closed D2D approver pair invariant: `approverBundle` and `approverStatus` are present
 /// together or null together (`ffi_abi.md` §2.4, bridge v11).
 fn d2d_approver_fields_consistent(
@@ -6065,6 +6741,10 @@ pub fn render_outputs() -> Result<Vec<GeneratedFile>> {
         GeneratedFile {
             path: TS_GENERATED_INDEX,
             contents: typescript_index(),
+        },
+        GeneratedFile {
+            path: BRIDGE_KOTLIN,
+            contents: kotlin::render_module(BRIDGE_SCHEMA, &bridge_contract_schema)?,
         },
     ])
 }

@@ -571,8 +571,8 @@ fn real_repository_loads_the_feed_layout() {
     let sources = load_trellis(&repo_root).expect("real trellis SoT loads");
     assert_eq!(
         sources.layouts.len(),
-        53,
-        "twenty-one web layouts, nine Gov layouts and twenty-three mobile layouts"
+        60,
+        "twenty-one web layouts, nine Gov layouts and thirty mobile layouts"
     );
     for (index, surface) in [
         (0, "communities"),
@@ -650,7 +650,14 @@ fn real_repository_loads_the_feed_layout() {
         (49, "profile_username"),
         (50, "register"),
         (51, "settings"),
-        (52, "upgrade_required"),
+        (52, "settings_account"),
+        (53, "settings_customization"),
+        (54, "settings_feed"),
+        (55, "settings_notifications"),
+        (56, "settings_privacy"),
+        (57, "settings_security"),
+        (58, "settings_updates"),
+        (59, "upgrade_required"),
     ] {
         assert_eq!(sources.layouts[index].platform, PlatformName::Mobile);
         assert_eq!(sources.layouts[index].layout.surface, surface);
@@ -661,7 +668,7 @@ fn real_repository_loads_the_feed_layout() {
         assert_eq!(sources.layouts[index].layout.boxes[0].id, "top_bar");
     }
     assert_eq!(sources.committed_routes.entries.len(), 79);
-    assert_eq!(sources.surfaces.surfaces.len(), 53);
+    assert_eq!(sources.surfaces.surfaces.len(), 60);
     assert_eq!(sources.k_min.web, 3);
     assert_eq!(sources.k_min.gov, 3);
     assert_eq!(sources.k_min.mobile, 5);

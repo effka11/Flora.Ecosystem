@@ -1,0 +1,11 @@
+{
+  "requestId": 503,
+  "method": "GET",
+  "pathAndQuery": "//cdn.flora.test/avatar.jpg",
+  "fileHandle": "sandbox:download:2c4b8e1d",
+  "metadata": {
+    "contentLength": null,
+    "contentType": "image/jpeg",
+    "fileName": "avatar.jpg"
+  }
+}

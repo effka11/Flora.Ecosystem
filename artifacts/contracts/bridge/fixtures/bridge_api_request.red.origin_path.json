@@ -1,0 +1,6 @@
+{
+  "requestId": 501,
+  "method": "GET",
+  "pathAndQuery": "https://api.flora.test/api/auth/me",
+  "body": null
+}

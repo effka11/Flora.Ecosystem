@@ -1,0 +1,139 @@
+package social.flora.platform.apk
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ApkUpdateLogicTest {
+    private fun validData(): MutableMap<String, String> = mutableMapOf(
+        "version" to " 1.2.3 ",
+        "versionCode" to "1203",
+        "apkUrl" to " ${ApkFixtures.APK_URL} ",
+        "sha256" to " ${ApkFixtures.SHA.uppercase()} ",
+        "sizeBytes" to "5000",
+        "notificationUuid" to " notif-1 ",
+        "text" to " text ",
+    )
+
+    @Test
+    fun `parses string data map with trimming and lowercase sha`() {
+        val manifest = ApkUpdateLogic.parseManifestFromData(validData())
+        assertNotNull(manifest)
+        manifest!!
+        assertEquals("1.2.3", manifest.version)
+        assertEquals(1203, manifest.versionCode)
+        assertEquals(ApkFixtures.APK_URL, manifest.apkUrl)
+        assertEquals(ApkFixtures.SHA, manifest.sha256)
+        assertEquals(5000L, manifest.sizeBytes)
+        assertEquals("notif-1", manifest.notificationUuid)
+        assertEquals("text", manifest.text)
+    }
+
+    @Test
+    fun `rejects string data missing required fields or bad sha length`() {
+        assertNull(ApkUpdateLogic.parseManifestFromData(validData().apply { remove("version") }))
+        assertNull(ApkUpdateLogic.parseManifestFromData(validData().apply { remove("versionCode") }))
+        assertNull(ApkUpdateLogic.parseManifestFromData(validData().apply { put("versionCode", "0") }))
+        assertNull(ApkUpdateLogic.parseManifestFromData(validData().apply { remove("apkUrl") }))
+        assertNull(ApkUpdateLogic.parseManifestFromData(validData().apply { put("sha256", "abc") }))
+        assertNull(ApkUpdateLogic.parseManifestFromData(validData().apply { put("sha256", "z".repeat(64)) }))
+        val noSize = ApkUpdateLogic.parseManifestFromData(validData().apply {
+            put("sizeBytes", "-1")
+            remove("notificationUuid")
+            remove("text")
+        })
+        assertNotNull(noSize)
+        assertNull(noSize!!.sizeBytes)
+        assertNull(noSize.notificationUuid)
+        assertNull(noSize.text)
+    }
+
+    @Test
+    fun `parses js map with number or string numeric fields`() {
+        val numberMap: Map<String, Any?> = mapOf(
+            "version" to "1.2.3",
+            "versionCode" to 1203,
+            "apkUrl" to ApkFixtures.APK_URL,
+            "sha256" to ApkFixtures.SHA.uppercase(),
+            "sizeBytes" to 5000,
+            "notificationUuid" to "n-1",
+            "text" to "hi",
+        )
+        val fromNumbers = ApkUpdateLogic.parseManifestFromJs(numberMap)
+        assertNotNull(fromNumbers)
+        assertEquals(1203, fromNumbers!!.versionCode)
+        assertEquals(5000L, fromNumbers.sizeBytes)
+        assertEquals(ApkFixtures.SHA, fromNumbers.sha256)
+
+        val stringMap = numberMap + mapOf("versionCode" to "1204", "sizeBytes" to "7000")
+        val fromStrings = ApkUpdateLogic.parseManifestFromJs(stringMap)
+        assertEquals(1204, fromStrings!!.versionCode)
+        assertEquals(7000L, fromStrings.sizeBytes)
+    }
+
+    @Test
+    fun `rejects js map with bad fields or non positive values`() {
+        val base: Map<String, Any?> = mapOf(
+            "version" to "1.2.3",
+            "versionCode" to 1203,
+            "apkUrl" to ApkFixtures.APK_URL,
+            "sha256" to ApkFixtures.SHA,
+        )
+        assertNull(ApkUpdateLogic.parseManifestFromJs(base + ("version" to "")))
+        assertNull(ApkUpdateLogic.parseManifestFromJs(base + ("versionCode" to 0)))
+        assertNull(ApkUpdateLogic.parseManifestFromJs(base + ("versionCode" to "abc")))
+        assertNull(ApkUpdateLogic.parseManifestFromJs(base + ("apkUrl" to "")))
+        assertNull(ApkUpdateLogic.parseManifestFromJs(base + ("sha256" to "short")))
+        assertNull(ApkUpdateLogic.parseManifestFromJs(base + ("sha256" to "z".repeat(64))))
+        val zeroSize = ApkUpdateLogic.parseManifestFromJs(base + ("sizeBytes" to 0))
+        assertNotNull(zeroSize)
+        assertNull(zeroSize!!.sizeBytes)
+        val noNonStringMeta = ApkUpdateLogic.parseManifestFromJs(
+            base + mapOf("notificationUuid" to 42, "text" to mapOf("x" to 1)),
+        )
+        assertNotNull(noNonStringMeta)
+        assertNull(noNonStringMeta!!.notificationUuid)
+        assertNull(noNonStringMeta.text)
+    }
+
+    @Test
+    fun `incomplete download compares against positive channel size only`() {
+        val manifest = ApkFixtures.manifest(sizeBytes = 1000L)
+        assertTrue(ApkUpdateLogic.isIncompleteDownload(999L, manifest))
+        assertFalse(ApkUpdateLogic.isIncompleteDownload(1000L, manifest))
+        assertFalse(ApkUpdateLogic.isIncompleteDownload(1001L, manifest))
+        assertFalse(ApkUpdateLogic.isIncompleteDownload(0L, ApkFixtures.manifest(sizeBytes = null)))
+        assertFalse(ApkUpdateLogic.isIncompleteDownload(0L, ApkFixtures.manifest(sizeBytes = 0L)))
+        assertFalse(ApkUpdateLogic.isIncompleteDownload(-5L, ApkFixtures.manifest(sizeBytes = -10L)))
+    }
+
+    @Test
+    fun `recognizes permission denied installer failures`() {
+        assertTrue(ApkUpdateLogic.isPermissionDeniedInstallError("Permission Denied"))
+        assertTrue(ApkUpdateLogic.isPermissionDeniedInstallError("status: permission denied"))
+        assertTrue(ApkUpdateLogic.isPermissionDeniedInstallError("INSTALL_FAILED_INTERNAL_ERROR"))
+        assertTrue(ApkUpdateLogic.isPermissionDeniedInstallError("install_failed_internal_error: foo"))
+        assertFalse(ApkUpdateLogic.isPermissionDeniedInstallError("INSTALL_FAILED_VERSION_DOWNGRADE"))
+        assertFalse(ApkUpdateLogic.isPermissionDeniedInstallError(""))
+    }
+
+    @Test
+    fun `version comparison selects only strictly newer builds`() {
+        assertTrue(ApkUpdateLogic.isNewerVersion(1204, 1203))
+        assertFalse(ApkUpdateLogic.isNewerVersion(1203, 1203))
+        assertFalse(ApkUpdateLogic.isNewerVersion(1202, 1203))
+    }
+
+    @Test
+    fun `download fraction is clamped and null when total unknown`() {
+        assertEquals(0.5f, ApkUpdateLogic.downloadFraction(50L, 100L)!!, 0.0001f)
+        assertEquals(0f, ApkUpdateLogic.downloadFraction(-1L, 100L) ?: 0f, 0.0001f)
+        assertEquals(1f, ApkUpdateLogic.downloadFraction(150L, 100L)!!, 0.0001f)
+        assertNull(ApkUpdateLogic.downloadFraction(10L, 0L))
+        assertNull(ApkUpdateLogic.downloadFraction(10L, -1L))
+        assertNull(ApkUpdateLogic.downloadFraction(-5L, 100L))
+    }
+}

@@ -224,8 +224,8 @@ test("checkSurfaces: valid mini inventory and full real inventory are clean", ()
   assert.deepEqual(realResult.stats.surfaces, {
     web: 21,
     gov: 9,
-    mobile: 23,
-    total: 53,
+    mobile: 30,
+    total: 60,
   });
   assert.equal(realResult.stats.mapping, 79);
   assert.equal(realResult.stats.na, 13);

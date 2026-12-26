@@ -450,7 +450,7 @@ export async function collectAllNames(opts) {
   const rootDir = path.resolve(opts.rootDir);
   const npmLockPaths = opts.npmLockPaths ?? [
     path.join(rootDir, 'package-lock.json'),
-    path.join(rootDir, 'apps', 'Web', 'package-lock.json'),
+    path.join(rootDir, 'apps', 'web', 'package-lock.json'),
   ];
   const cargoLockPath =
     opts.cargoLockPath === null

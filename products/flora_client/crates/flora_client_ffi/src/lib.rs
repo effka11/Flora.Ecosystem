@@ -24,6 +24,11 @@
 //! - `transport.request`/`transport.response` — the host transport seam: the core names one
 //!   operation from a closed table (no URL, no credential), the host performs the HTTP call and
 //!   answers with `ffi_command(TRANSPORT_RESPONSE, …)`.
+//! - `session.*`/`api.*` commands run on the same worker and answer with the typed
+//!   `session.auth`/`api.response` event before their completion. The host installs the
+//!   host-call boundary (`http_execute`, `http_transfer`, `dpop_sign`, token store callbacks)
+//!   with [`flora_ffi_set_host_services`]; tokens, passwords and server verification tokens
+//!   never cross the bridge (`ffi_abi.md` §2.5).
 //!
 //! ## Boundaries
 //!
@@ -36,21 +41,28 @@
 //! [`documents/security/ffi_abi.md`]: ../../../../documents/security/ffi_abi.md
 
 mod abi;
+mod api_proxy;
 mod async_engine;
 #[cfg(feature = "fcs2")]
 mod fscp_v2_jobs;
+mod host_services;
 mod runtime;
+mod session;
+#[cfg(test)]
+mod session_api_tests;
 #[cfg(feature = "fcs2")]
 mod state_store;
 
 pub use abi::{
     FFI_ABI_VERSION, FFI_ASYNC_INFLIGHT_LIMIT, FFI_BACKPRESSURE, FFI_BUFFER_TOO_SMALL,
     FFI_CRITICAL_QUEUE_LIMIT, FFI_ENVELOPE_SIZE, FFI_ENVELOPE_VERSION, FFI_FSCP_ERROR,
-    FFI_FSCP_IDENTITY_REBIND, FFI_INVALID_ARGUMENT, FFI_MAX_PAYLOAD, FFI_MAX_SUBSCRIPTIONS,
-    FFI_NOT_HANDSHAKED, FFI_OK, FFI_PANIC, FFI_PAYLOAD_TOO_LARGE, FFI_SUBSCRIPTION_LIMIT,
-    FFI_TRANSPORT_TIMEOUT_MS, FFI_UNKNOWN_REQUEST, FFI_UNSUPPORTED_ABI_VERSION,
-    FFI_UNSUPPORTED_KIND, FfiEnvelope, all_events_mask, command_kind, event_kind, event_mask,
+    FFI_FSCP_IDENTITY_REBIND, FFI_HOST_ERROR, FFI_INVALID_ARGUMENT, FFI_MAX_PAYLOAD,
+    FFI_MAX_SUBSCRIPTIONS, FFI_NOT_HANDSHAKED, FFI_OK, FFI_PANIC, FFI_PAYLOAD_TOO_LARGE,
+    FFI_SUBSCRIPTION_LIMIT, FFI_TRANSPORT_TIMEOUT_MS, FFI_UNKNOWN_REQUEST,
+    FFI_UNSUPPORTED_ABI_VERSION, FFI_UNSUPPORTED_KIND, FfiEnvelope, all_events_mask, command_kind,
+    event_kind, event_mask,
 };
+pub use host_services::{FloraFfiHostServices, flora_ffi_set_host_services};
 
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -252,7 +264,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
-    fn scoped(body: impl FnOnce()) {
+    pub(super) fn scoped(body: impl FnOnce()) {
         static TEST_LOCK: Mutex<()> = Mutex::new(());
         let _guard = TEST_LOCK
             .lock()
@@ -261,11 +273,11 @@ mod tests {
         body();
     }
 
-    fn command(kind: u32, request_id: u64, payload: &[u8]) -> i32 {
+    pub(super) fn command(kind: u32, request_id: u64, payload: &[u8]) -> i32 {
         unsafe { flora_ffi_command(kind, request_id, payload.as_ptr(), payload.len()) }
     }
 
-    fn handshake(request_id: u64) -> i32 {
+    pub(super) fn handshake(request_id: u64) -> i32 {
         command(
             command_kind::BRIDGE_HANDSHAKE,
             request_id,
@@ -273,7 +285,7 @@ mod tests {
         )
     }
 
-    fn poll_frames() -> Vec<(u32, u64, serde_json::Value)> {
+    pub(super) fn poll_frames() -> Vec<(u32, u64, serde_json::Value)> {
         // One frame can carry a whole `fscp2:` wire, so the buffer covers the payload limit plus
         // the envelope of the batch.
         let mut buffer = vec![0_u8; FFI_MAX_PAYLOAD + 64 * 1024];
@@ -328,6 +340,7 @@ mod tests {
                 ]
             );
             assert_eq!(frames[0].2["ui_build_id"], "ui-test+build.1");
+            assert_eq!(frames[0].2["bridge_abi_version"], 1);
             assert_eq!(frames[1].2["status"], "anonymous");
             assert_eq!(frames[2].2["status"], "ok");
             assert_eq!(frames[2].2["requestId"], 1);
@@ -335,21 +348,55 @@ mod tests {
     }
 
     #[test]
-    fn an_incompatible_abi_is_refused_not_downgraded() {
+    fn a_current_abi_handshake_is_accepted_too() {
         scoped(|| {
             let status = command(
                 command_kind::BRIDGE_HANDSHAKE,
                 1,
-                br#"{"bridge_abi_version":2,"ui_build_id":"ui-stale"}"#,
+                br#"{"bridge_abi_version":2,"ui_build_id":"ui-test+build.2"}"#,
             );
             assert_eq!(status, FFI_OK);
             let frames = poll_frames();
-            assert_eq!(frames.len(), 1);
-            assert_eq!(frames[0].0, event_kind::COMMAND_COMPLETED);
-            assert_eq!(frames[0].2["status"], "rejected");
-            assert_eq!(frames[0].2["errorCode"], FFI_UNSUPPORTED_ABI_VERSION);
+            let kinds = frames.iter().map(|(kind, _, _)| *kind).collect::<Vec<_>>();
             assert_eq!(
-                command(command_kind::BRIDGE_PING, 2, b""),
+                kinds,
+                vec![
+                    event_kind::BRIDGE_READY,
+                    event_kind::SESSION_STATE,
+                    event_kind::COMMAND_COMPLETED
+                ]
+            );
+            assert_eq!(frames[0].2["bridge_abi_version"], 2);
+            assert_eq!(frames[0].2["ui_build_id"], "ui-test+build.2");
+            assert_eq!(frames[2].2["status"], "ok");
+        });
+    }
+
+    #[test]
+    fn an_incompatible_abi_is_refused_not_downgraded() {
+        scoped(|| {
+            for (request_id, payload, expected_code) in [
+                (
+                    1,
+                    &br#"{"bridge_abi_version":3,"ui_build_id":"ui-newer"}"#[..],
+                    FFI_UNSUPPORTED_ABI_VERSION,
+                ),
+                (
+                    2,
+                    &br#"{"bridge_abi_version":0,"ui_build_id":"ui-stale"}"#[..],
+                    FFI_INVALID_ARGUMENT,
+                ),
+            ] {
+                let status = command(command_kind::BRIDGE_HANDSHAKE, request_id, payload);
+                assert_eq!(status, FFI_OK);
+                let frames = poll_frames();
+                assert_eq!(frames.len(), 1);
+                assert_eq!(frames[0].0, event_kind::COMMAND_COMPLETED);
+                assert_eq!(frames[0].2["status"], "rejected");
+                assert_eq!(frames[0].2["errorCode"], expected_code);
+            }
+            assert_eq!(
+                command(command_kind::BRIDGE_PING, 3, b""),
                 FFI_NOT_HANDSHAKED
             );
         });
@@ -457,10 +504,30 @@ mod tests {
             );
             assert_ne!(previous, 0, "event kind 21 is a defined subscription bit");
             assert_eq!(flora_ffi_unsubscribe(previous), FFI_OK);
+            let session_auth = flora_ffi_subscribe(
+                event_mask(event_kind::SESSION_AUTH),
+                Some(noop),
+                std::ptr::null_mut(),
+            );
+            assert_ne!(
+                session_auth, 0,
+                "event kind 25 is a defined subscription bit"
+            );
+            assert_eq!(flora_ffi_unsubscribe(session_auth), FFI_OK);
+            let api_response = flora_ffi_subscribe(
+                event_mask(event_kind::API_RESPONSE),
+                Some(noop),
+                std::ptr::null_mut(),
+            );
+            assert_ne!(
+                api_response, 0,
+                "event kind 26 is a defined subscription bit"
+            );
+            assert_eq!(flora_ffi_unsubscribe(api_response), FFI_OK);
             assert_eq!(
-                flora_ffi_subscribe(1 << 24, Some(noop), std::ptr::null_mut()),
+                flora_ffi_subscribe(1 << event_kind::COUNT, Some(noop), std::ptr::null_mut()),
                 0,
-                "event kind 25 is undefined"
+                "event kind 27 is undefined"
             );
         });
     }
@@ -746,7 +813,10 @@ mod tests {
     const SYNC_PAYLOAD: &[u8] = br#"{"ownerUserUuid":"4d0f1e2a-3b4c-4d5e-9f60-718293a4b5c6","accountPassword":null,"autoPublishOnMismatch":true,"preferBackupOverLocal":true,"forceRestoreFromBackupOnLogin":false,"skipKeyBackupUpload":false,"authoritativeOverwrite":false}"#;
     const EPOCH_PAYLOAD: &[u8] = br#"{"lastEpoch":3,"lastSequence":7}"#;
 
-    fn frames_of(frames: &[(u32, u64, serde_json::Value)], kind: u32) -> Vec<&serde_json::Value> {
+    pub(super) fn frames_of(
+        frames: &[(u32, u64, serde_json::Value)],
+        kind: u32,
+    ) -> Vec<&serde_json::Value> {
         frames
             .iter()
             .filter(|(frame_kind, _, _)| *frame_kind == kind)
@@ -754,7 +824,7 @@ mod tests {
             .collect()
     }
 
-    fn completion_for(
+    pub(super) fn completion_for(
         frames: &[(u32, u64, serde_json::Value)],
         request_id: u64,
     ) -> Option<&serde_json::Value> {
@@ -1140,7 +1210,7 @@ mod tests {
     }
 
     /// Poll until `request_id` completed; the frames collected on the way are returned.
-    fn wait_for_completion(request_id: u64) -> Vec<(u32, u64, serde_json::Value)> {
+    pub(super) fn wait_for_completion(request_id: u64) -> Vec<(u32, u64, serde_json::Value)> {
         let mut frames = Vec::new();
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
@@ -2392,7 +2462,7 @@ mod tests {
                     "the preview reuses the receive bridge DTO"
                 );
 
-                // The command table gained kinds 24–28; 19 stays in it and 29 is outside.
+                // The command table gained kinds 24–28; 19 stays in it and 44 is outside.
                 let retry = serde_json::json!({
                     "ownerUserUuid": sent.facts_a.user_uuid,
                     "messageUuid": MESSAGE_UUID,
@@ -2405,7 +2475,7 @@ mod tests {
                 );
                 let frames = wait_for_completion(607);
                 assert_eq!(frames_of(&frames, event_kind::FSCP_V2_SEND_RETRY).len(), 1);
-                assert_eq!(command(29, 608, b"{}"), FFI_UNSUPPORTED_KIND);
+                assert_eq!(command(44, 608, b"{}"), FFI_UNSUPPORTED_KIND);
             });
         }
 
@@ -2891,9 +2961,9 @@ mod tests {
             scoped(|| {
                 assert_eq!(handshake(1), FFI_OK);
                 assert_eq!(
-                    command(29, 71, b"{}"),
+                    command(44, 71, b"{}"),
                     FFI_UNSUPPORTED_KIND,
-                    "the command table ends at fscp.v2.rotateKeyBackupPassphrase"
+                    "the command table ends at api.download (43)"
                 );
                 assert_eq!(FFI_MAX_PAYLOAD, 256 * 1024);
                 let oversized = vec![b'x'; FFI_MAX_PAYLOAD + 1];

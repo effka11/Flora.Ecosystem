@@ -14,8 +14,9 @@
 //
 // The app exposes Compose test tags as resource ids (`testTagsAsResourceId`);
 // non-template box ids of the authored layout must appear in the dump as
-// resource ids. A `repeat.item` template is rendered once per row under the
-// same resource id, so rows are emitted as `<item>[0]` … `<item>[n-1]`.
+// resource ids. A `repeat.item` template and each of its declared descendants
+// are rendered once per row under the same resource id, so rows are emitted as
+// `<item>[0]` … `<item>[n-1]`.
 // Geometry is measured from the app content root tagged `shell_root` (falling
 // back to the window root when that tag is not exposed).
 //
@@ -261,7 +262,11 @@ export function cellOf(edge, k) {
   return edge % k === 0 ? edge / k : null;
 }
 
-/** Ids of repeat rows: `<item>[0]` … `<item>[count-1]`. */
+/**
+ * Concatenated `id`s of repeat rows: `<item>[0]` … `<item>[count-1]`.
+ * The template itself and each declared descendant of the template repeat
+ * with the same row suffix; row order follows the UI hierarchy.
+ */
 export function assignRepeatIds(item, count) {
   const ids = [];
   for (let index = 0; index < count; index += 1) {
@@ -271,24 +276,51 @@ export function assignRepeatIds(item, count) {
 }
 
 /**
- * Rendered boxes of the authored layout: every non-template box once, plus one
- * entry per row of a repeating container. The template itself is not a box the
- * resolver expects.
+ * Rendered boxes of the authored layout: every non-template box once, every
+ * row of a repeating container, and every descendant of a repeat template
+ * once per row of that template. A template descendant is read from the dump
+ * nodes that carry its authored id (`notif_icon` per row) and numbered by row
+ * order, matching the resolver's `<id>[row]` output.
  */
 function measurementPlan(boxes) {
-  const templates = new Set();
+  const byId = new Map();
+  for (const box of boxes) byId.set(box.id, box);
+  const templates = new Map();
   for (const box of boxes) {
     if (isPlainObject(box.repeat) && typeof box.repeat.item === "string") {
-      templates.add(box.repeat.item);
+      templates.set(box.repeat.item, box.id);
     }
   }
+  const templateAncestor = (box) => {
+    let current = box;
+    const seen = new Set();
+    while (true) {
+      const parentId = current.parent;
+      if (typeof parentId !== "string" || seen.has(parentId)) return null;
+      seen.add(parentId);
+      if (templates.has(parentId)) return parentId;
+      const parent = byId.get(parentId);
+      if (parent === undefined) return null;
+      current = parent;
+    }
+  };
   const plan = [];
   for (const box of boxes) {
     if (templates.has(box.id)) continue;
-    plan.push({
-      id: box.id,
-      repeat: isPlainObject(box.repeat) ? box.repeat.item : null,
-    });
+    if (isPlainObject(box.repeat) && typeof box.repeat.item === "string") {
+      plan.push({
+        kind: "repeat_owner",
+        id: box.id,
+        template: box.repeat.item,
+      });
+      continue;
+    }
+    const template = templateAncestor(box);
+    if (template !== null) {
+      plan.push({ kind: "repeat_child", id: box.id, template });
+      continue;
+    }
+    plan.push({ kind: "box", id: box.id, template: null });
   }
   return plan;
 }
@@ -371,22 +403,31 @@ export function buildMeasurements({
     }
   }
   const plan = measurementPlan(layout.boxes);
-  const rowsByTemplate = new Map();
-  for (const entry of plan) {
-    if (entry.repeat === null || rowsByTemplate.has(entry.repeat)) continue;
-    rowsByTemplate.set(
-      entry.repeat,
-      nodes.filter(
-        (node) => node.resourceId === entry.repeat && node.bounds !== null,
-      ),
+  const nodesFor = (resourceId) =>
+    nodes.filter(
+      (node) => node.resourceId === resourceId && node.bounds !== null,
     );
+  const rowsByOwner = new Map();
+  for (const entry of plan) {
+    if (entry.kind !== "repeat_owner") continue;
+    rowsByOwner.set(entry.id, nodesFor(entry.template));
+  }
+  const childRows = new Map();
+  for (const entry of plan) {
+    if (entry.kind !== "repeat_child") continue;
+    childRows.set(entry.id, nodesFor(entry.id));
   }
   const missing = [];
   for (const entry of plan) {
-    if (entry.repeat === null) {
+    if (entry.kind === "box") {
       if (!byResourceId.has(entry.id)) missing.push(entry.id);
-    } else if (rowsByTemplate.get(entry.repeat).length === 0) {
-      missing.push(entry.repeat);
+    } else if (entry.kind === "repeat_owner") {
+      if (!byResourceId.has(entry.id)) missing.push(entry.id);
+      if (rowsByOwner.get(entry.id).length === 0) {
+        missing.push(entry.template);
+      }
+    } else if (childRows.get(entry.id).length === 0) {
+      missing.push(entry.id);
     }
   }
   if (missing.length > 0) {
@@ -422,16 +463,22 @@ export function buildMeasurements({
   };
 
   const boxes = [];
-  for (const entry of plan) {
-    boxes.push(measureNode(entry.id, byResourceId.get(entry.id)));
-    if (entry.repeat === null) continue;
-    const rows = rowsByTemplate.get(entry.repeat);
-    for (const [index, id] of assignRepeatIds(
-      entry.repeat,
-      rows.length,
-    ).entries()) {
+  const pushRows = (baseId, rows) => {
+    for (const [index, id] of assignRepeatIds(baseId, rows.length).entries()) {
       boxes.push(measureNode(id, rows[index]));
     }
+  };
+  for (const entry of plan) {
+    if (entry.kind === "box") {
+      boxes.push(measureNode(entry.id, byResourceId.get(entry.id)));
+      continue;
+    }
+    if (entry.kind === "repeat_owner") {
+      boxes.push(measureNode(entry.id, byResourceId.get(entry.id)));
+      pushRows(entry.template, rowsByOwner.get(entry.id));
+      continue;
+    }
+    pushRows(entry.id, childRows.get(entry.id));
   }
 
   return measurementDocument({ surface, k, boxes });

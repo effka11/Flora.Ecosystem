@@ -3,7 +3,7 @@
 # scripts/setup_github_protection.ps1 (required_status_checks.contexts). Не переименовывать
 # без синхронизации: architecture, architecture-docs, doc-lint, ts, ts-allowlist, js-allowlist,
 # native-bridge-allowlist, ts-import-boundary, web, rust, contract-schema, shell-contract,
-# contract-parity, feature-matrix, fscp-purity, supply-chain.
+# contract-parity, feature-matrix, fscp-purity, supply-chain, android, android-ts-free.
 name: CI
 
 on:
@@ -506,3 +506,105 @@ jobs:
         run: node tools/trellis/cli.mjs --job coverage --self-test
       - name: CLI unit tests
         run: node --test tools/trellis/cli.test.mjs
+
+  # Native Android skeleton (P0-3 / D1/D2/D6): Rust FFI cdylib cross-build for the three
+  # ABIs, then Gradle unit tests, lint, debug/release Kotlin compile and debug APK.
+  # Node is still required at P0 only to resolve the transitional Expo/RN Gradle plugins
+  # from node_modules; P7 removes that path and the Expo/RN baseline entries.
+  android:
+    name: android
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v3
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.1.12297006" "cmake;3.22.1" "platform-tools"
+      - name: Export Android SDK paths
+        run: |
+          echo "ANDROID_HOME=${ANDROID_SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=${ANDROID_SDK_ROOT}/ndk/27.1.12297006" >> "$GITHUB_ENV"
+      - name: Install pinned Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Add Android Rust targets
+        run: rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked
+      - name: Cross-build flora-client-ffi Android libraries
+        shell: pwsh
+        run: ./apps/mobile/scripts/build_flora_client_ffi_android.ps1
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('apps/mobile/android/**/*.gradle', 'apps/mobile/android/gradle/libs.versions.toml', 'apps/mobile/android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+      - name: Make gradlew executable
+        working-directory: apps/mobile/android
+        run: chmod +x ./gradlew
+      - name: Gradle tests, lint, compile and assemble
+        working-directory: apps/mobile/android
+        run: >-
+          ./gradlew
+          :core:design:testDebugUnitTest
+          :core:ui:testDebugUnitTest
+          :core:ffi:testDebugUnitTest
+          :core:platform:testDebugUnitTest
+          :app:testDebugUnitTest
+          :app:lintDebug
+          :app:compileDebugKotlin
+          :app:compileReleaseKotlin
+          :app:assembleDebug
+          :app:assembleRelease
+          --no-daemon
+      - name: Dependency graph for the TS-free gate
+        working-directory: apps/mobile/android
+        run: |
+          ./gradlew :app:dependencies --configuration debugRuntimeClasspath --no-daemon --console=plain \
+            > app/build/deps-debugRuntimeClasspath.txt
+          ./gradlew :app:dependencies --configuration releaseRuntimeClasspath --no-daemon --console=plain \
+            > app/build/deps-releaseRuntimeClasspath.txt
+      - name: TS-free gate on dependency graph and debug/release APKs
+        run: >-
+          node tools/check_android_ts_free.mjs --root . --strict
+          --deps apps/mobile/android/app/build/deps-debugRuntimeClasspath.txt,apps/mobile/android/app/build/deps-releaseRuntimeClasspath.txt
+          --apk apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk
+          --apk apps/mobile/android/app/build/outputs/apk/release/app-release.apk
+          --assets apps/mobile/android/app/build/intermediates/assets/debug/mergeDebugAssets
+
+  # TS-free Android zone (P0-3 / §3.7): sources + core modules + transitional baseline,
+  # D2 host-glue report and the native-bridge allowlist.
+  android-ts-free:
+    name: android-ts-free
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+      - name: TS-free Android gate
+        run: node tools/check_android_ts_free.mjs --root . --strict
+      - name: TS-free scanner self-test and unit tests
+        run: |
+          node tools/check_android_ts_free.mjs --self-test
+          node --test tools/check_android_ts_free.test.mjs
+      - name: Host glue report (D2)
+        run: node tools/android_host_glue_report.mjs --root .
+      - name: Host glue self-test and unit tests
+        run: |
+          node tools/android_host_glue_report.mjs --self-test
+          node --test tools/android_host_glue_report.test.mjs
+      - name: Native bridge allowlist
+        run: node tools/ts_allowlist.mjs --job native-bridge-allowlist

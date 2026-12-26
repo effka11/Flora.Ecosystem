@@ -42,6 +42,26 @@ pub fn parse_catalog(json: &str) -> Result<Catalog, I18nError> {
     Ok(catalog)
 }
 
+/// Decodes and merges several catalog files of one locale.
+///
+/// # Errors
+///
+/// Returns [`I18nError::Json`] when a file is not a flat JSON object and
+/// [`I18nError::Parity`] when different files define the same key.
+pub fn parse_catalogs(json_docs: &[&str]) -> Result<Catalog, I18nError> {
+    let mut merged = Catalog::new();
+    for json in json_docs {
+        for (key, source) in parse_catalog(json)? {
+            if merged.insert(key.clone(), source).is_some() {
+                return Err(I18nError::Parity(format!(
+                    "duplicate i18n key {key:?} across catalog files"
+                )));
+            }
+        }
+    }
+    Ok(merged)
+}
+
 /// Parsed message facts used by the parity gate.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MessageFacts {

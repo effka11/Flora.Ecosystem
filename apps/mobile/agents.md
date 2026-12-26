@@ -1,6 +1,6 @@
 # Expo HAS CHANGED
 
-> **Target note (ADR-22, rev 21):** Mobile UI — **native** (Kotlin/Compose на Android + Swift/SwiftUI на iOS) + Rust core `flora-client-ffi`; WebView/Tauri UI не используются; Kotlin/Swift UI-экраны — target, не residual. Этот файл описывает текущий Expo/RN до `W9d`; новые UI-фичи сверх committed route list в Expo не добавлять — target-экран идёт в `apps/mobile/android`/`ios`. После `W9d` правила Expo заменяются правилами native Mobile.
+> **Target note (ADR-22, rev 21):** Mobile UI — **native** (Kotlin/Compose на Android + Swift/SwiftUI на iOS) + Rust core `flora-client-ffi`; WebView/Tauri UI не используются; Kotlin/Swift UI-экраны — target, не residual. Android уже переведён на нативный проект `apps/mobile/android` (Gradle, без Node/Expo/RN; P7 cutover); Expo/RN исходники (`app/`, `components/`, `modules/`) остаются для iOS-трека. Ниже в файле — правила legacy Expo/RN для iOS до `W9d`; новые UI-фичи сверх committed route list в Expo/RN не добавлять — target-экран идёт в `apps/mobile/android`/`ios`.
 
 ## Native Mobile target rules (ADR-22)
 

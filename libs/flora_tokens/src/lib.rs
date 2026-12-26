@@ -32,6 +32,12 @@ pub const I18N_EN_COMMON: &str = include_str!("../../../i18n/en/common.json");
 pub const I18N_RU_COMMON: &str = include_str!("../../../i18n/ru/common.json");
 /// `i18n/ar/common.json` as embedded text.
 pub const I18N_AR_COMMON: &str = include_str!("../../../i18n/ar/common.json");
+/// `i18n/en/mobile.json` as embedded text.
+pub const I18N_EN_MOBILE: &str = include_str!("../../../i18n/en/mobile.json");
+/// `i18n/ru/mobile.json` as embedded text.
+pub const I18N_RU_MOBILE: &str = include_str!("../../../i18n/ru/mobile.json");
+/// `i18n/ar/mobile.json` as embedded text.
+pub const I18N_AR_MOBILE: &str = include_str!("../../../i18n/ar/mobile.json");
 
 include!("../generated/design_tokens.rs");
 include!("../generated/i18n_keys.rs");

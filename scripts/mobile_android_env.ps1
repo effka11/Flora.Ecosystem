@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 <#
-  Shared Android SDK/JDK + adb helpers for Flora Mobile scripts.
+  Shared Android SDK/JDK + adb helpers for Flora Mobile native Android scripts.
   Dot-source: . (Join-Path $PSScriptRoot "mobile_android_env.ps1")
 #>
 Set-StrictMode -Version Latest
@@ -114,6 +114,64 @@ function Ensure-AdbReady {
     Invoke-Adb start-server | Out-Null
 }
 
+function Resolve-AdbSerial {
+    param([string] $Preferred = "")
+
+    $result = Invoke-Adb devices
+    if ($result.ExitCode -ne 0) {
+        throw "adb devices failed with exit code $($result.ExitCode)."
+    }
+    $lines = @($result.Output | Select-Object -Skip 1 | Where-Object { $_.Trim() -ne "" })
+    $authorized = @(
+        $lines | Where-Object { $_ -match "\tdevice$" } | ForEach-Object { ($_ -split "`t")[0] }
+    )
+    $unauthorized = @($lines | Where-Object { $_ -match "\tunauthorized$" })
+
+    $candidate = $Preferred
+    if ([string]::IsNullOrWhiteSpace($candidate)) { $candidate = $env:FLORA_ADB_SERIAL }
+    if ([string]::IsNullOrWhiteSpace($candidate)) { $candidate = $env:ANDROID_SERIAL }
+    if (-not [string]::IsNullOrWhiteSpace($candidate)) {
+        $candidate = $candidate.Trim()
+        if ($authorized -notcontains $candidate) {
+            $available = if ($authorized.Count -gt 0) { $authorized -join ", " } else { "(none)" }
+            throw "Android device '$candidate' is not connected/authorized. adb devices: $available"
+        }
+        return $candidate
+    }
+
+    if ($authorized.Count -eq 0 -and $unauthorized.Count -gt 0) {
+        throw @"
+Phone is connected but NOT authorized for USB debugging.
+
+On the phone:
+1. Unlock the screen
+2. Look for "Allow USB debugging?" / RSA fingerprint dialog
+3. Tap Allow (optionally "Always allow from this computer")
+
+If no dialog appears:
+- Developer options -> Revoke USB debugging authorizations
+- Unplug USB, plug back in
+- Or run: adb kill-server
+  then: adb devices
+
+Expected: adb devices  ->  <serial>    device
+"@
+    }
+    if ($authorized.Count -eq 0) {
+        throw @"
+Phone not visible in adb.
+1. USB cable with data (not charge-only)
+2. Developer options -> USB debugging ON
+3. Accept RSA prompt on phone
+4. Check: adb devices  ->  <serial>    device
+"@
+    }
+    if ($authorized.Count -gt 1) {
+        Write-Warning "Multiple devices; using first: $($authorized[0])"
+    }
+    return $authorized[0]
+}
+
 function Get-AdbDeviceSerial {
     $result = Invoke-Adb devices
     if ($result.ExitCode -ne 0) {
@@ -159,34 +217,26 @@ function Test-FloraDevClientInstalled {
     $result = Invoke-Adb shell dumpsys package $packageId
     if ($result.ExitCode -ne 0) { return $false }
     $dump = $result.Output -join "`n"
-    return ($dump -match "expo\.modules\.devlauncher|expo\.modules\.devmenu")
-}
-
-function Ensure-MobileEnvFile([string]$mobileDir) {
-    $envFile = Join-Path $mobileDir ".env"
-    $envExample = Join-Path $mobileDir ".env.example"
-    if (-not (Test-Path $envFile) -and (Test-Path $envExample)) {
-        Copy-Item $envExample $envFile
-        Write-Host "Created apps/mobile/.env from .env.example"
-    }
-    if (-not (Test-Path $envFile)) {
-        throw "Missing apps/mobile/.env (copy from .env.example and set EXPO_PUBLIC_API_URL)."
-    }
+    return ($dump -match "social\.flora\.mobile\.shell\.FloraShellActivity")
 }
 
 function Ensure-FfmpegAndroid([string]$repoRoot, [string]$mobileDir) {
-    Push-Location $repoRoot
-    try {
-        Write-Host "patch ffmpeg-kit-react-native ..."
-        node (Join-Path $repoRoot "scripts\patch_ffmpeg_kit.mjs")
-        if ($LASTEXITCODE -ne 0) { throw "patch_ffmpeg_kit.mjs failed" }
-        Write-Host "ensure ffmpeg-kit AAR ..."
-        node (Join-Path $repoRoot "scripts\ensure_ffmpeg_android_aar.mjs")
-        if ($LASTEXITCODE -ne 0) { throw "ensure_ffmpeg_android_aar.mjs failed" }
+    $aarName = "ffmpeg-kit-full-gpl.aar"
+    $minBytes = 5000000
+    $target = Join-Path $mobileDir "android\libs\$aarName"
+    $vendor = Join-Path $mobileDir "vendor\$aarName"
+
+    if ((Test-Path -LiteralPath $target) -and ((Get-Item -LiteralPath $target).Length -ge $minBytes)) {
+        Write-Host "ffmpeg-kit AAR present: $target"
+        return
     }
-    finally {
-        Pop-Location
+    if ((Test-Path -LiteralPath $vendor) -and ((Get-Item -LiteralPath $vendor).Length -ge $minBytes)) {
+        New-Item -ItemType Directory -Force -Path (Split-Path $target -Parent) | Out-Null
+        Copy-Item -LiteralPath $vendor -Destination $target -Force
+        Write-Host "ffmpeg-kit AAR copied from vendor: $target"
+        return
     }
+    throw "Missing $target. Place $aarName in apps/mobile/android/libs/ (or apps/mobile/vendor/)."
 }
 
 function Test-FrcIAndroidNativePresent([string]$repoRoot) {
@@ -385,21 +435,15 @@ function Exit-FloraAndroidWorkspaceLock {
 function Assert-FloraAndroidReleaseProject([string]$AndroidDir) {
     $gradle = Join-Path $AndroidDir "app\build.gradle"
     if (-not (Test-Path -LiteralPath $gradle)) {
-        throw "Missing $gradle. Re-run the release so android_gen is synced into android/."
+        throw "Missing $gradle. apps/mobile/android must be the native Kotlin/Compose Gradle project."
     }
 
     $content = Get-Content -LiteralPath $gradle -Raw
-    if ($content -match "social\.flora\.mobile\.dev") {
-        throw @"
-apps/mobile/android is a Flora Dev project (social.flora.mobile.dev).
-A dev prebuild replaced the release project during the build. Re-run the release APK task.
-"@
+    if ($content -notmatch 'applicationId\s+[''"]social\.flora\.mobile[''"]') {
+        throw "apps/mobile/android/app/build.gradle is not the Flora release project (expected applicationId social.flora.mobile)."
     }
-    if ($content -notmatch "social\.flora\.mobile") {
-        throw "apps/mobile/android is not the Flora release project (expected social.flora.mobile)."
-    }
-    if (-not (Test-Path -LiteralPath (Join-Path $AndroidDir ".flora-build-mode"))) {
-        throw "apps/mobile/android has no .flora-build-mode marker; it was not produced by the release prebuild. Re-run the release APK task."
+    if ($content -notmatch "com\.google\.gms\.google-services") {
+        throw "android/app/build.gradle missing google-services plugin - FCM push will not work."
     }
 }
 
@@ -408,7 +452,7 @@ function Stop-AndroidGradleDaemons {
     $androidDir = Join-Path $MobileDir "android"
     $gradlew = Join-Path $androidDir "gradlew.bat"
     if (-not (Test-Path $gradlew)) { return }
-    Write-Host "Stopping Gradle daemons (unlock android/) ..."
+    Write-Host "Stopping Gradle daemons (unlock android/build) ..."
     Push-Location $androidDir
     try {
         & .\gradlew.bat --stop 2>$null | Out-Null
@@ -417,148 +461,4 @@ function Stop-AndroidGradleDaemons {
         Pop-Location
     }
     Start-Sleep -Seconds 2
-}
-
-function Remove-LockedDirectory {
-    param([string]$Path)
-    if (-not (Test-Path $Path)) { return }
-    for ($i = 0; $i -lt 8; $i++) {
-        try {
-            Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction Stop
-            return
-        }
-        catch {
-            if ($i -ge 7) {
-                throw @"
-Cannot remove locked folder: $Path
-Close Android Studio, Gradle builds, and file explorers on apps/mobile/android, then retry.
-$($_.Exception.Message)
-"@
-            }
-            Write-Host "Retry remove $Path ($($i + 1)/8) ..."
-            Start-Sleep -Seconds 2
-        }
-    }
-}
-
-function Sync-AndroidFromStaging {
-    param(
-        [string]$SourceAndroidDir,
-        [string]$TargetAndroidDir
-    )
-    New-Item -ItemType Directory -Path $TargetAndroidDir -Force | Out-Null
-    Write-Host "Sync $SourceAndroidDir -> $TargetAndroidDir ..."
-    & robocopy $SourceAndroidDir $TargetAndroidDir /MIR /E /NFL /NDL /NJH /NJS /nc /ns /np | Out-Null
-    $robocopyExit = $LASTEXITCODE
-    if ($robocopyExit -ge 8) {
-        throw "robocopy android sync failed with exit code $robocopyExit"
-    }
-}
-
-function Assert-FloraAndroidDevPackage([string]$AndroidDir) {
-    $gradle = Join-Path $AndroidDir "app\build.gradle"
-    if (-not (Test-Path $gradle)) {
-        throw "Missing $gradle after prebuild."
-    }
-    $content = Get-Content $gradle -Raw
-    if ($content -notmatch "social\.flora\.mobile\.dev") {
-        throw "android/ is not Flora Dev (expected applicationId social.flora.mobile.dev). Set APP_VARIANT=development."
-    }
-}
-
-function Invoke-ExpoAndroidPrebuildClean {
-    param([string]$MobileDir)
-    $androidDir = Join-Path $MobileDir "android"
-    $stage = Join-Path $MobileDir (".prebuild-stage-dev-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
-    $skipNames = @(
-        "android", "android_gen", "node_modules", ".expo", "dist",
-        ".prebuild-stage", ".prebuild-stage-dev", ".git", ".kotlin"
-    )
-
-    Stop-AndroidGradleDaemons $MobileDir
-
-    Remove-LockedDirectory $stage
-    New-Item -ItemType Directory -Path $stage -Force | Out-Null
-
-    Get-ChildItem $MobileDir -Force |
-        Where-Object {
-            $skipNames -notcontains $_.Name -and
-            $_.Name -notlike ".prebuild-stage*" -and
-            $_.Name -notlike ".prebuild-stage-dev*"
-        } |
-        ForEach-Object {
-            Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $stage $_.Name) -Recurse -Force
-        }
-
-    $nmLink = Join-Path $stage "node_modules"
-    if (-not (Test-Path $nmLink)) {
-        cmd /c mklink /J "$nmLink" (Join-Path $MobileDir "node_modules") | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "Failed to junction node_modules into prebuild stage." }
-    }
-
-    Write-Host "expo prebuild in staging folder (avoids locked apps/mobile/android) ..."
-    Push-Location $stage
-    try {
-        npx expo prebuild --platform android --no-install
-        if ($LASTEXITCODE -ne 0) {
-            throw "expo prebuild failed with exit code $LASTEXITCODE"
-        }
-    }
-    finally {
-        Pop-Location
-    }
-
-    $generatedAndroid = Join-Path $stage "android"
-    if (-not (Test-Path $generatedAndroid)) {
-        throw "expo prebuild did not create android/ in staging folder."
-    }
-
-    Stop-AndroidGradleDaemons $MobileDir
-    Sync-AndroidFromStaging $generatedAndroid $androidDir
-    Assert-FloraAndroidDevPackage $androidDir
-
-    # /MIR wipe'ит android/libs; Gradle иначе лезет на GitHub за ffmpeg AAR.
-    $repoRoot = Split-Path (Split-Path $MobileDir -Parent) -Parent
-    Ensure-FfmpegAndroid $repoRoot $MobileDir
-
-    try {
-        Remove-LockedDirectory $stage
-    }
-    catch {
-        Write-Host "warning: could not remove staging folder (safe to ignore): $($_.Exception.Message)"
-    }
-}
-
-# The dev prebuild replaces apps/mobile/android with a generated project. Snapshot the
-# working tree first (tracked native-shell sources, tests and uncommitted changes) and
-# restore it after the install so the prebuild stays non-destructive.
-function Backup-FloraAndroidProject {
-    param([string]$MobileDir)
-    $androidDir = Join-Path $MobileDir "android"
-    if (-not (Test-Path -LiteralPath $androidDir)) { return $null }
-    $backup = Join-Path $MobileDir (".prebuild-stage-backup-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
-    New-Item -ItemType Directory -Path $backup -Force | Out-Null
-    Write-Host "Backup android/ (working tree, incl. uncommitted files) ..."
-    & robocopy $androidDir $backup /E /XD build .gradle .kotlin .cxx .idea /NFL /NDL /NJH /NJS /nc /ns /np /R:3 /W:1 | Out-Null
-    if ($LASTEXITCODE -ge 8) {
-        Remove-Item -LiteralPath $backup -Recurse -Force -ErrorAction SilentlyContinue
-        throw "robocopy android backup failed with exit code $LASTEXITCODE"
-    }
-    return $backup
-}
-
-function Restore-FloraAndroidProject {
-    param(
-        [string]$MobileDir,
-        [string]$BackupDir
-    )
-    if (-not $BackupDir -or -not (Test-Path -LiteralPath $BackupDir)) { return }
-    $androidDir = Join-Path $MobileDir "android"
-    Stop-AndroidGradleDaemons $MobileDir
-    Write-Host "Restore android/ from backup (undo dev prebuild) ..."
-    & robocopy $BackupDir $androidDir /MIR /E /XD build .gradle .kotlin .cxx .idea /NFL /NDL /NJH /NJS /nc /ns /np /R:10 /W:2 | Out-Null
-    if ($LASTEXITCODE -ge 8) {
-        throw "robocopy android restore failed with exit code $LASTEXITCODE; backup kept at $BackupDir"
-    }
-    Remove-Item -LiteralPath $BackupDir -Recurse -Force -ErrorAction SilentlyContinue
 }

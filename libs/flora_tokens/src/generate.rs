@@ -4,10 +4,10 @@
 use std::path::{Path, PathBuf};
 
 use flora_tokens::{
-    ColorsDoc, GridDoc, generate_design_kotlin, generate_design_rust, generate_design_swift,
-    generate_i18n_kotlin, generate_i18n_rust, generate_i18n_swift, generate_tokens_css,
-    generate_trellis_css, generate_trellis_kotlin, generate_trellis_swift, load_trellis,
-    parse_catalog, validate_catalogs,
+    Catalog, ColorsDoc, GridDoc, generate_design_kotlin, generate_design_rust,
+    generate_design_swift, generate_i18n_kotlin, generate_i18n_rust, generate_i18n_swift,
+    generate_tokens_css, generate_trellis_css, generate_trellis_kotlin, generate_trellis_swift,
+    load_trellis, parse_catalogs, validate_catalogs,
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -19,9 +19,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let grid = GridDoc::parse(&read(repo_root.join("design/grid.json"))?)?;
     let colors = ColorsDoc::parse(&read(repo_root.join("design/colors.json"))?)?;
-    let en = parse_catalog(&read(repo_root.join("i18n/en/common.json"))?)?;
-    let ru = parse_catalog(&read(repo_root.join("i18n/ru/common.json"))?)?;
-    let ar = parse_catalog(&read(repo_root.join("i18n/ar/common.json"))?)?;
+    let i18n_root = repo_root.join("i18n");
+    let en = load_locale(&i18n_root, "en")?;
+    let ru = load_locale(&i18n_root, "ru")?;
+    let ar = load_locale(&i18n_root, "ar")?;
     let catalogs = [("en", &en), ("ru", &ru), ("ar", &ar)];
     validate_catalogs(&catalogs)?;
     let trellis = load_trellis(repo_root)?;
@@ -78,4 +79,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 fn read(path: PathBuf) -> Result<String, Box<dyn std::error::Error>> {
     std::fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()).into())
+}
+
+/// Loads and merges every JSON catalog file of one locale in sorted order.
+fn load_locale(i18n_root: &Path, locale: &str) -> Result<Catalog, Box<dyn std::error::Error>> {
+    let dir = i18n_root.join(locale);
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(&dir)? {
+        let path = entry?.path();
+        if path.extension().and_then(|ext| ext.to_str()) == Some("json") {
+            files.push(path);
+        }
+    }
+    files.sort();
+    if files.is_empty() {
+        return Err(format!("{}: no catalog files", dir.display()).into());
+    }
+    let documents = files
+        .iter()
+        .map(|path| read(path.clone()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let refs: Vec<&str> = documents.iter().map(String::as_str).collect();
+    Ok(parse_catalogs(&refs)?)
 }

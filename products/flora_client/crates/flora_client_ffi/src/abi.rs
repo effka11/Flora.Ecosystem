@@ -67,6 +67,10 @@ pub const FFI_FSCP_ERROR: i32 = -11;
 /// identity differs from the one anchored for the same sender epoch. Reserved for that command
 /// only: the wire is never decrypted, nothing is written and no typed result event is emitted.
 pub const FFI_FSCP_IDENTITY_REBIND: i32 = -12;
+/// The host-call boundary failed before an outcome existed: host services or the required
+/// callback are not installed, the host refused the call, or its answer was outside the JSON
+/// contract (`ffi_abi.md` §2.5).
+pub const FFI_HOST_ERROR: i32 = -13;
 
 /// Numeric event kinds; bit `kind - 1` is the subscription mask bit.
 pub mod event_kind {
@@ -136,8 +140,14 @@ pub mod event_kind {
     /// `fscp.v2.deviceProof`: the signing device, timestamp, nonce and both signature halves of
     /// `fscp.v2.signDeviceProof`; payload is the bridge `FscpV2DeviceProofDto`.
     pub const FSCP_V2_DEVICE_PROOF: u32 = 24;
+    /// `session.auth`: token-free result of a `session.*` command; payload is the bridge
+    /// `SessionAuthResultDto`, emitted immediately before `command.completed`.
+    pub const SESSION_AUTH: u32 = 25;
+    /// `api.response`: allowlisted HTTP answer of `api.request`/`api.upload`/`api.download`;
+    /// payload is the bridge `BridgeApiResponseDto`.
+    pub const API_RESPONSE: u32 = 26;
     /// Number of defined event kinds.
-    pub const COUNT: u32 = 24;
+    pub const COUNT: u32 = 26;
 }
 
 /// Numeric command kinds.
@@ -226,6 +236,40 @@ pub mod command_kind {
     /// `fscp.v2.signDeviceProof`: payload is the bridge `FscpV2SignDeviceProofRequest`;
     /// asynchronous, answers with the `fscp.v2.deviceProof` event (`feature = "fcs2"`).
     pub const FSCP_V2_SIGN_DEVICE_PROOF: u32 = 29;
+    /// `session.sign_in`: payload is the bridge `SessionSignInRequest`; asynchronous, answers
+    /// with `session.auth` (`authenticated`/`twoFactorRequired`/`rejected`).
+    pub const SESSION_SIGN_IN: u32 = 30;
+    /// `session.two_factor_password`: payload is the bridge `SessionTwoFactorPasswordRequest`.
+    pub const SESSION_TWO_FACTOR_PASSWORD: u32 = 31;
+    /// `session.two_factor_code`: payload is the bridge `SessionTwoFactorCodeRequest`.
+    pub const SESSION_TWO_FACTOR_CODE: u32 = 32;
+    /// `session.register`: payload is the bridge `SessionRegisterRequest`.
+    pub const SESSION_REGISTER: u32 = 33;
+    /// `session.register_verify`: payload is the bridge `SessionRegisterVerifyRequest`.
+    pub const SESSION_REGISTER_VERIFY: u32 = 34;
+    /// `session.register_cancel`: payload is the bridge `SessionRegisterCancelRequest`.
+    pub const SESSION_REGISTER_CANCEL: u32 = 35;
+    /// `session.password_reset_start`: payload is the bridge
+    /// `SessionPasswordResetStartRequest`.
+    pub const SESSION_PASSWORD_RESET_START: u32 = 36;
+    /// `session.password_reset_verify`: payload is the bridge
+    /// `SessionPasswordResetVerifyRequest`.
+    pub const SESSION_PASSWORD_RESET_VERIFY: u32 = 37;
+    /// `session.password_reset_complete`: payload is the bridge
+    /// `SessionPasswordResetCompleteRequest`.
+    pub const SESSION_PASSWORD_RESET_COMPLETE: u32 = 38;
+    /// `session.complete_profile`: payload is the bridge `SessionCompleteProfileRequest`.
+    pub const SESSION_COMPLETE_PROFILE: u32 = 39;
+    /// `session.refresh`: no payload; single-flight refresh of the stored pair.
+    pub const SESSION_REFRESH: u32 = 40;
+    /// `api.request`: payload is the bridge `BridgeApiRequestDto`; answers with `api.response`.
+    pub const API_REQUEST: u32 = 41;
+    /// `api.upload`: payload is the bridge `BridgeApiUploadRequestDto`; answers with
+    /// `api.response` (body null).
+    pub const API_UPLOAD: u32 = 42;
+    /// `api.download`: payload is the bridge `BridgeApiDownloadRequestDto`; answers with
+    /// `api.response` (body null).
+    pub const API_DOWNLOAD: u32 = 43;
 }
 
 /// One event frame header: a fixed `#[repr(C)]` prefix followed by `payload_len` UTF-8 JSON
@@ -354,9 +398,11 @@ mod tests {
         assert_eq!(event_mask(22), 1 << 21);
         assert_eq!(event_mask(23), 1 << 22);
         assert_eq!(event_mask(24), 1 << 23);
-        assert_eq!(all_events_mask(), 0xffffff);
+        assert_eq!(event_mask(event_kind::SESSION_AUTH), 1 << 24);
+        assert_eq!(event_mask(event_kind::API_RESPONSE), 1 << 25);
+        assert_eq!(all_events_mask(), 0x3ffffff);
         assert_eq!(event_mask(0), 0);
-        assert_eq!(event_mask(25), 0);
+        assert_eq!(event_mask(27), 0);
         assert_eq!(event_mask(event_kind::COUNT + 1), 0);
     }
 
@@ -365,8 +411,8 @@ mod tests {
         assert_eq!(FFI_MAX_PAYLOAD, 256 * 1024);
         assert_eq!(
             event_kind::COUNT,
-            24,
-            "the FCS-2 result events, the bootstrap outcome, the backup outcome and the device proof were appended"
+            26,
+            "the session/auth and API proxy result events were appended after the FCS-2 surface"
         );
         assert_eq!(command_kind::FSCP_V2_RECEIVE_DM, 16);
         assert_eq!(command_kind::FSCP_V2_DEVICE_BUNDLES, 17);
@@ -382,6 +428,20 @@ mod tests {
         assert_eq!(command_kind::FSCP_V2_RESTORE_KEY_BACKUP, 27);
         assert_eq!(command_kind::FSCP_V2_ROTATE_KEY_BACKUP_PASSPHRASE, 28);
         assert_eq!(command_kind::FSCP_V2_SIGN_DEVICE_PROOF, 29);
+        assert_eq!(command_kind::SESSION_SIGN_IN, 30);
+        assert_eq!(command_kind::SESSION_TWO_FACTOR_PASSWORD, 31);
+        assert_eq!(command_kind::SESSION_TWO_FACTOR_CODE, 32);
+        assert_eq!(command_kind::SESSION_REGISTER, 33);
+        assert_eq!(command_kind::SESSION_REGISTER_VERIFY, 34);
+        assert_eq!(command_kind::SESSION_REGISTER_CANCEL, 35);
+        assert_eq!(command_kind::SESSION_PASSWORD_RESET_START, 36);
+        assert_eq!(command_kind::SESSION_PASSWORD_RESET_VERIFY, 37);
+        assert_eq!(command_kind::SESSION_PASSWORD_RESET_COMPLETE, 38);
+        assert_eq!(command_kind::SESSION_COMPLETE_PROFILE, 39);
+        assert_eq!(command_kind::SESSION_REFRESH, 40);
+        assert_eq!(command_kind::API_REQUEST, 41);
+        assert_eq!(command_kind::API_UPLOAD, 42);
+        assert_eq!(command_kind::API_DOWNLOAD, 43);
         let header = include_str!("../include/flora_client_ffi.h");
         assert!(
             header.contains("FLORA_FFI_MAX_PAYLOAD (256u * 1024u)"),
@@ -553,6 +613,73 @@ mod tests {
         assert!(header.contains("flora_ffi_state_host"), "{header}");
         assert!(header.contains("flora_ffi_set_state_host"), "{header}");
         assert!(header.contains("flora_ffi_set_state_dir"), "{header}");
+        assert!(header.contains("FLORA_FFI_HOST_ERROR = -13"), "{header}");
+        assert!(
+            header.contains("FLORA_FFI_EVENT_SESSION_AUTH = 25"),
+            "{header}"
+        );
+        assert!(
+            header.contains("FLORA_FFI_EVENT_API_RESPONSE = 26"),
+            "{header}"
+        );
+        assert!(
+            header.contains("FLORA_FFI_COMMAND_SESSION_SIGN_IN = 30"),
+            "{header}"
+        );
+        assert!(
+            header.contains("FLORA_FFI_COMMAND_SESSION_TWO_FACTOR_PASSWORD = 31"),
+            "{header}"
+        );
+        assert!(
+            header.contains("FLORA_FFI_COMMAND_SESSION_TWO_FACTOR_CODE = 32"),
+            "{header}"
+        );
+        assert!(
+            header.contains("FLORA_FFI_COMMAND_SESSION_REGISTER = 33"),
+            "{header}"
+        );
+        assert!(
+            header.contains("FLORA_FFI_COMMAND_SESSION_REGISTER_VERIFY = 34"),
+            "{header}"
+        );
+        assert!(
+            header.contains("FLORA_FFI_COMMAND_SESSION_REGISTER_CANCEL = 35"),
+            "{header}"
+        );
+        assert!(
+            header.contains("FLORA_FFI_COMMAND_SESSION_PASSWORD_RESET_START = 36"),
+            "{header}"
+        );
+        assert!(
+            header.contains("FLORA_FFI_COMMAND_SESSION_PASSWORD_RESET_VERIFY = 37"),
+            "{header}"
+        );
+        assert!(
+            header.contains("FLORA_FFI_COMMAND_SESSION_PASSWORD_RESET_COMPLETE = 38"),
+            "{header}"
+        );
+        assert!(
+            header.contains("FLORA_FFI_COMMAND_SESSION_COMPLETE_PROFILE = 39"),
+            "{header}"
+        );
+        assert!(
+            header.contains("FLORA_FFI_COMMAND_SESSION_REFRESH = 40"),
+            "{header}"
+        );
+        assert!(
+            header.contains("FLORA_FFI_COMMAND_API_REQUEST = 41"),
+            "{header}"
+        );
+        assert!(
+            header.contains("FLORA_FFI_COMMAND_API_UPLOAD = 42"),
+            "{header}"
+        );
+        assert!(
+            header.contains("FLORA_FFI_COMMAND_API_DOWNLOAD = 43"),
+            "{header}"
+        );
+        assert!(header.contains("flora_ffi_host_services"), "{header}");
+        assert!(header.contains("flora_ffi_set_host_services"), "{header}");
     }
 }
 

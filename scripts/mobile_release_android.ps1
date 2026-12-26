@@ -1,4 +1,4 @@
-# Production Android release (AAB/APK) via Gradle after expo prebuild.
+# Production Android release (APK + AAB) via native Gradle in apps/mobile/android.
 param(
     [switch] $BroadcastUpdate,
     [switch] $PublishChannel,
@@ -38,17 +38,11 @@ $jdk = @(
 if (-not $jdk) { throw "Android Studio JBR (JDK 21) not found." }
 
 $mobile = Join-Path $root "apps\mobile"
-$envFile = Join-Path $mobile ".env"
-if (-not (Test-Path $envFile)) {
-    throw "Missing apps/mobile/.env with EXPO_PUBLIC_API_URL (see .env.production.example)."
+$androidDir = Join-Path $mobile "android"
+$gradlew = Join-Path $androidDir "gradlew.bat"
+if (-not (Test-Path -LiteralPath $gradlew)) {
+    throw "Missing $gradlew. apps/mobile/android must be the native Kotlin/Compose Gradle project."
 }
-
-# Sideload REST through Cloudflare (social.*). Do not bake a grey origin.* URL:
-# that host is reachable from networks where CF is blocked.
-$env:EXPO_PUBLIC_API_URL = "https://social.flora-s.net"
-$env:EXPO_PUBLIC_GOV_URL = "https://gov.flora-s.net"
-Remove-Item Env:EXPO_PUBLIC_ORIGIN_URL -ErrorAction SilentlyContinue
-Write-Host "EXPO_PUBLIC_API_URL=$($env:EXPO_PUBLIC_API_URL) (Cloudflare Social CDN)"
 
 $env:ANDROID_HOME = $sdk
 $env:ANDROID_SDK_ROOT = $sdk
@@ -57,8 +51,7 @@ $env:Path = "$jdk\bin;" + $env:Path
 
 $buildPlayAab = $env:FLORA_ANDROID_BUILD_AAB -eq "1"
 if ($buildPlayAab) {
-    # A bundle is a Play artifact: exclude PackageInstaller code and permissions
-    # before Expo autolinking/prebuild, exactly like the EAS production profile.
+    # Play artifact: no sideload update manifest / channel publish.
     $env:FLORA_DISABLE_SIDELOAD_UPDATES = "1"
 }
 $nativeBuildMode = if ($env:FLORA_DISABLE_SIDELOAD_UPDATES -eq "1") { "play" } else { "sideload" }
@@ -66,6 +59,7 @@ if ($PublishChannel -and $nativeBuildMode -eq "play") {
     throw "-PublishChannel requires a sideload APK build. Unset FLORA_ANDROID_BUILD_AAB / FLORA_DISABLE_SIDELOAD_UPDATES."
 }
 Write-Host "Android native mode: $nativeBuildMode"
+Write-Host "Release API origin: https://social.flora-s.net (BuildConfig.FLORA_API_ORIGIN in app/build.gradle)"
 
 . (Join-Path $PSScriptRoot "mobile_flora_version.ps1")
 . (Join-Path $PSScriptRoot "patch_release_gradle_props.ps1")
@@ -76,7 +70,7 @@ Ensure-FscpSecurePushAndroidNative $root
 function Stop-AndroidGradleDaemons([string]$androidDir) {
     $gradlew = Join-Path $androidDir "gradlew.bat"
     if (-not (Test-Path $gradlew)) { return }
-    Write-Host "stopping Gradle daemons (unlock android/ for prebuild) ..."
+    Write-Host "stopping Gradle daemons ..."
     Push-Location $androidDir
     try {
         & .\gradlew.bat --stop 2>$null | Out-Null
@@ -85,21 +79,6 @@ function Stop-AndroidGradleDaemons([string]$androidDir) {
         Pop-Location
     }
     Start-Sleep -Seconds 2
-}
-
-function Remove-LockedDirectory([string]$path) {
-    if (-not (Test-Path $path)) { return }
-    for ($i = 0; $i -lt 8; $i++) {
-        try {
-            Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction Stop
-            return
-        }
-        catch {
-            if ($i -ge 7) { throw "Cannot remove locked folder: $path`nClose Android Studio / file explorers and retry.`n$($_.Exception.Message)" }
-            Write-Host "retry remove $path ($($i + 1)/8) ..."
-            Start-Sleep -Seconds 2
-        }
-    }
 }
 
 function Get-FloraSha256Hex([string]$path) {
@@ -132,19 +111,10 @@ function Assert-GoogleServicesInAndroid([string]$androidDir) {
     Write-Host "google-services.json + Gradle plugin: OK"
 }
 
-function Assert-FloraNativeSplash([string]$mobileDir, [string]$androidDir) {
+function Assert-FloraNativeSplash([string]$androidDir) {
     $splash = Join-Path $androidDir "app\src\main\res\drawable-xxhdpi\splashscreen_logo.png"
-    if (-not (Test-Path $splash)) {
-        throw "prebuild did not generate splashscreen_logo.png"
-    }
-    $source = Join-Path $mobileDir "assets\images\splash-icon.png"
-    if (-not (Test-Path $source)) {
-        throw "Missing source splash asset: $source"
-    }
-    $sourceTime = (Get-Item $source).LastWriteTimeUtc
-    $nativeTime = (Get-Item $splash).LastWriteTimeUtc
-    if ($nativeTime -lt $sourceTime.AddSeconds(-5)) {
-        throw "Native splash is stale (older than assets/images/splash-icon.png). prebuild likely failed; aborting."
+    if (-not (Test-Path -LiteralPath $splash)) {
+        throw "Missing native splash: $splash"
     }
     $bytes = [System.IO.File]::ReadAllBytes($splash)
     if ($bytes.Length -lt 4096) {
@@ -153,153 +123,127 @@ function Assert-FloraNativeSplash([string]$mobileDir, [string]$androidDir) {
     Write-Host "native splash OK: $splash"
 }
 
-function Test-AndroidGenFresh([string]$mobileDir, [string]$buildMode) {
-    $splash = Join-Path $mobileDir "android_gen\app\src\main\res\drawable-xxhdpi\splashscreen_logo.png"
-    $source = Join-Path $mobileDir "assets\images\splash-icon.png"
-    $notifNative = Join-Path $mobileDir "android_gen\app\src\main\res\drawable-xxhdpi\notification_icon.png"
-    $notifSource = Join-Path $mobileDir "assets\images\notification-icon.png"
-    if (-not ((Test-Path $splash) -and (Test-Path $source))) { return $false }
-    if (-not ((Test-Path $notifNative) -and (Test-Path $notifSource))) { return $false }
-    $modeMarker = Join-Path $mobileDir "android_gen\.flora-build-mode"
-    if (-not (Test-Path -LiteralPath $modeMarker)) { return $false }
-    if ((Get-Content -LiteralPath $modeMarker -Raw).Trim() -ne $buildMode) { return $false }
-    $sourceTime = (Get-Item $source).LastWriteTimeUtc
-    $nativeTime = (Get-Item $splash).LastWriteTimeUtc
-    if ($nativeTime -lt $sourceTime.AddSeconds(-5)) { return $false }
-    $notifSourceTime = (Get-Item $notifSource).LastWriteTimeUtc
-    $notifNativeTime = (Get-Item $notifNative).LastWriteTimeUtc
-    if ($notifNativeTime -lt $notifSourceTime.AddSeconds(-5)) { return $false }
-
-    # Invalidate when Expo version / versionCode changed (otherwise stale APK labels).
-    $appJsonPath = Join-Path $mobileDir "app.json"
-    $gradlePath = Join-Path $mobileDir "android_gen\app\build.gradle"
-    if ((Test-Path $appJsonPath) -and (Test-Path $gradlePath)) {
-        $appJson = Get-Content -LiteralPath $appJsonPath -Raw | ConvertFrom-Json
-        $wantName = [string]$appJson.expo.version
-        $wantCode = [string]$appJson.expo.android.versionCode
-        $gradle = Get-Content -LiteralPath $gradlePath -Raw
-        if ($gradle -notmatch [regex]::Escape("versionName `"$wantName`"")) { return $false }
-        if ($gradle -notmatch "(?m)^\s*versionCode\s+$wantCode\b") { return $false }
+# Root `version` (products.social) is the version SoT; app/build.gradle holds versionCode/versionName.
+# Patch versionName when it drifts and return the numeric versionCode for the update manifest.
+function Sync-FloraAndroidGradleVersion([string]$androidDir, [string]$expectedVersion) {
+    $gradlePath = Join-Path $androidDir "app\build.gradle"
+    if (-not (Test-Path -LiteralPath $gradlePath)) {
+        throw "Missing $gradlePath"
+    }
+    $content = [System.IO.File]::ReadAllText($gradlePath)
+    $nameMatch = [regex]::Match($content, '(?m)^[ \t]*versionName[ \t]+"([^"]*)"[ \t]*\r?$')
+    if (-not $nameMatch.Success) {
+        throw "app/build.gradle has no versionName `"...`" line in defaultConfig"
+    }
+    $currentName = $nameMatch.Groups[1].Value
+    if ($currentName -ne $expectedVersion) {
+        Write-Host "sync versionName in app/build.gradle: $currentName -> $expectedVersion (version.products.social)"
+        $replacement = '$1"' + $expectedVersion + '"'
+        $content = [regex]::Replace($content, '(?m)^([ \t]*versionName[ \t]+)"[^"]*"', $replacement)
+        $utf8NoBom = New-Object System.Text.UTF8Encoding $false
+        [System.IO.File]::WriteAllText($gradlePath, $content, $utf8NoBom)
+    }
+    else {
+        Write-Host "app/build.gradle versionName matches version.products.social: $currentName"
     }
 
-    return Test-AndroidGenProductionPackage $mobileDir
+    $codeMatch = [regex]::Match($content, '(?m)^[ \t]*versionCode[ \t]+(\d+)[ \t]*\r?$')
+    if (-not $codeMatch.Success) {
+        throw "app/build.gradle has no numeric versionCode line in defaultConfig"
+    }
+    $versionCode = [int]$codeMatch.Groups[1].Value
+    if ($versionCode -lt 1) {
+        throw "apps/mobile/android/app/build.gradle versionCode must be a positive integer"
+    }
+    Write-Host "app/build.gradle versionCode: $versionCode"
+    return $versionCode
 }
 
-function Test-AndroidGenProductionPackage([string]$mobileDir) {
-    $gradle = Join-Path $mobileDir "android_gen\app\build.gradle"
-    if (-not (Test-Path $gradle)) { return $false }
-    $content = Get-Content $gradle -Raw
-    if ($content -match "social\.flora\.mobile\.dev") { return $false }
-    if ($content -notmatch "social\.flora\.mobile") { return $false }
-    if ($content -notmatch "com\.google\.gms\.google-services") { return $false }
-
-    $googleServices = Join-Path $mobileDir "android_gen\app\google-services.json"
-    if (-not (Test-Path $googleServices)) { return $false }
-
-    $devKotlin = Join-Path $mobileDir "android_gen\app\src\main\java\social\flora\mobile\dev"
-    if (Test-Path $devKotlin) { return $false }
-
-    return $true
-}
-
-function Invoke-ExpoAndroidPrebuild([string]$mobileDir, [string]$buildMode) {
-    $androidOut = Join-Path $mobileDir "android_gen"
-    if (Test-AndroidGenFresh $mobileDir $buildMode) {
-        Write-Host "android_gen already has Flora splash/icons and mode=$buildMode; skipping expo prebuild."
-        return $androidOut
-    }
-
-    $stage = Join-Path $mobileDir (".prebuild-stage-" + [guid]::NewGuid().ToString("N").Substring(0, 8))
-    $skipNames = @(
-        "android", "android_gen", "node_modules", ".expo", "dist",
-        ".prebuild-stage", ".git", ".kotlin"
-    )
-
-    Remove-LockedDirectory $stage
-    New-Item -ItemType Directory -Path $stage -Force | Out-Null
-
-    Get-ChildItem $mobileDir -Force |
-        Where-Object {
-            $skipNames -notcontains $_.Name -and $_.Name -notlike ".prebuild-stage*"
-        } |
-        ForEach-Object {
-            Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $stage $_.Name) -Recurse -Force
-        }
-
-    $nmLink = Join-Path $stage "node_modules"
-    if (-not (Test-Path $nmLink)) {
-        cmd /c mklink /J "$nmLink" (Join-Path $mobileDir "node_modules") | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "Failed to junction node_modules into prebuild stage." }
-    }
-
-    Write-Host "configure updater autolinking for mode=$buildMode ..."
-    & node (Join-Path $root "scripts\configure_mobile_play_autolinking.mjs") $stage
-    if ($LASTEXITCODE -ne 0) { throw "Failed to configure mobile autolinking." }
-
-    Write-Host "expo prebuild in staging folder (avoids locked android/) ..."
-    Push-Location $stage
+# Native release APK must not carry Expo/React Native/Hermes/JS; it must carry our .so + launcher.
+function Assert-FloraNativeReleaseApk([string]$apkPath) {
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $entries = @()
+    $zip = [System.IO.Compression.ZipFile]::OpenRead($apkPath)
     try {
-        npx expo prebuild --platform android --no-install
-        if ($LASTEXITCODE -ne 0) { throw "expo prebuild failed with exit code $LASTEXITCODE" }
+        $entries = @($zip.Entries | ForEach-Object { $_.FullName -replace '\\', '/' })
     }
     finally {
-        Pop-Location
+        $zip.Dispose()
     }
 
-    $generatedAndroid = Join-Path $stage "android"
-    if (-not (Test-Path $generatedAndroid)) {
-        throw "expo prebuild did not create android/ in staging folder."
+    $forbidden = @($entries | Where-Object {
+        $_ -match '(?i)(^|/)libhermes' -or
+        $_ -match '(?i)(^|/)libreact' -or
+        $_ -match '(?i)(^|/)libexpo' -or
+        $_ -match '(?i)(^|/)assets/index\.android\.bundle$' -or
+        $_ -match '(?i)\.jsbundle$' -or
+        $_ -match '(?i)\.js$'
+    })
+    if ($forbidden.Count -gt 0) {
+        throw "Release APK contains Expo/React Native/JS artifacts: $($forbidden -join ', ')"
     }
 
-    Remove-LockedDirectory $androidOut
-    Move-Item -LiteralPath $generatedAndroid -Destination $androidOut
-    [System.IO.File]::WriteAllText(
-        (Join-Path $androidOut ".flora-build-mode"),
-        "$buildMode`n",
-        [System.Text.Encoding]::ASCII
+    $requiredLibs = @(
+        "lib/arm64-v8a/libflora_client_ffi.so",
+        "lib/arm64-v8a/libflora_ffi_jni.so",
+        "lib/arm64-v8a/libflora_fscp_jni.so",
+        "lib/arm64-v8a/libfrc_i_mobile_ffi.so",
+        "lib/arm64-v8a/libfscp_mobile_ffi.so"
     )
-
-    $splashCheck = Join-Path $androidOut "app\src\main\res\drawable-xxhdpi\splashscreen_logo.png"
-    if (-not (Test-Path $splashCheck)) {
-        throw "prebuild did not generate splashscreen_logo.png at $splashCheck"
+    $missingLibs = @($requiredLibs | Where-Object { $entries -notcontains $_ })
+    if ($missingLibs.Count -gt 0) {
+        throw "Release APK is missing native libraries: $($missingLibs -join ', ')"
     }
 
+    $launcherFound = $false
+    $zip = [System.IO.Compression.ZipFile]::OpenRead($apkPath)
     try {
-        Remove-LockedDirectory $stage
+        $dexEntries = @($zip.Entries | Where-Object { ($_.FullName -replace '\\', '/') -match '(?i)^classes\d*\.dex$' })
+        if ($dexEntries.Count -eq 0) {
+            throw "Release APK contains no classes.dex"
+        }
+        foreach ($entry in $dexEntries) {
+            $stream = $entry.Open()
+            try {
+                $reader = New-Object System.IO.StreamReader($stream, [System.Text.Encoding]::ASCII)
+                try {
+                    $text = $reader.ReadToEnd()
+                }
+                finally {
+                    $reader.Dispose()
+                }
+            }
+            finally {
+                $stream.Dispose()
+            }
+            if ($text.Contains("FloraShellActivity")) {
+                $launcherFound = $true
+                break
+            }
+        }
     }
-    catch {
-        Write-Host "warning: could not remove .prebuild-stage (safe to ignore): $($_.Exception.Message)"
+    finally {
+        $zip.Dispose()
+    }
+    if (-not $launcherFound) {
+        throw "Release APK has no FloraShellActivity launcher class in classes.dex"
     }
 
-    return $androidOut
-}
+    $soCount = @($entries | Where-Object { $_ -match '(?i)^lib/.+\.so$' }).Count
+    Write-Host "Release APK native check OK: no Expo/RN/Hermes/JS, $soCount .so entries, FloraShellActivity present"
 
-function Sync-AndroidProjectFromGen([string]$mobileDir) {
-    $androidGen = Join-Path $mobileDir "android_gen"
-    $androidDir = Join-Path $mobileDir "android"
-    if (-not (Test-Path $androidGen)) {
-        throw "Missing android_gen. Run expo prebuild first."
+    $tsFree = Join-Path $root "tools\check_android_ts_free.mjs"
+    if ((Get-Command node -ErrorAction SilentlyContinue) -and (Test-Path -LiteralPath $tsFree)) {
+        Write-Host "optional gate: node tools/check_android_ts_free.mjs --apk ..."
+        & node $tsFree --root $root --apk $apkPath
+        if ($LASTEXITCODE -ne 0) {
+            throw "tools/check_android_ts_free.mjs rejected the release APK (exit $LASTEXITCODE)."
+        }
     }
-    Write-Host "sync android_gen -> android (mirror; removes stale Flora Dev sources) ..."
-  # /MIR deletes files in android/ that are not in android_gen (e.g. social.flora.mobile.dev from USB debug prebuild).
-    & robocopy $androidGen $androidDir /MIR /E /NFL /NDL /NJH /NJS /nc /ns /np | Out-Null
-    if ($LASTEXITCODE -gt 7) {
-        throw "robocopy android_gen -> android failed with exit code $LASTEXITCODE"
-    }
-
-    $devKotlin = Join-Path $androidDir "app\src\main\java\social\flora\mobile\dev"
-    if (Test-Path $devKotlin) {
-        throw "android/ still contains social.flora.mobile.dev after sync. Delete apps/mobile/android_gen and re-run release."
-    }
-
-    return $androidDir
 }
 
 function Invoke-GradleRelease([string]$androidDir) {
-    $targets = @("assembleRelease")
-    if ($env:FLORA_ANDROID_BUILD_AAB -eq "1") {
-        $targets += "bundleRelease"
-    }
+    $targets = @(":app:assembleRelease", ":app:bundleRelease")
 
     $maxAttempts = 3
     for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
@@ -314,7 +258,7 @@ function Invoke-GradleRelease([string]$androidDir) {
         }
 
         if ($attempt -lt $maxAttempts) {
-            Write-Host "Gradle failed; retrying in 8s (often Windows locks APK during packageRelease) ..."
+            Write-Host "Gradle failed; retrying in 8s (often Windows locks APK/AAB during packaging) ..."
             Stop-AndroidGradleDaemons $androidDir
             Start-Sleep -Seconds 8
         }
@@ -327,52 +271,39 @@ Push-Location $mobile
 try {
     Remove-Item Env:APP_VARIANT -ErrorAction SilentlyContinue
 
-    Write-Host "sync version -> app manifests ..."
-    node ../../scripts/sync_version.mjs
     $apkVersion = Get-FloraMobileVersion $root
     Write-Host "release version: $apkVersion (version.products.social)"
+    $versionCode = Sync-FloraAndroidGradleVersion $androidDir $apkVersion
 
-    Write-Host "render Flora icons (replace Metro grid splash) ..."
-    node ../../scripts/render_flora_mobile_assets.mjs
-    if ($LASTEXITCODE -ne 0) { throw "Failed to render Flora mobile assets (exit code $LASTEXITCODE)." }
-
-    Write-Host "patch ffmpeg-kit-react-native ..."
-    node ../../scripts/patch_ffmpeg_kit.mjs
-
-    Write-Host "ensure ffmpeg-kit AAR ..."
-    node ../../scripts/ensure_ffmpeg_android_aar.mjs
-
-    $legacyAndroid = Join-Path $mobile "android"
-    # Serialized with the dev scripts: both rewrite apps/mobile/android.
+    # Serialized with the dev scripts: both build apps/mobile/android.
     Enter-FloraAndroidWorkspaceLock $mobile
-    Stop-AndroidGradleDaemons $legacyAndroid
+    try {
+        Assert-FloraNativeSplash $androidDir
+        Assert-GoogleServicesInAndroid $androidDir
 
-    $androidGenDir = Invoke-ExpoAndroidPrebuild $mobile $nativeBuildMode
-    $androidDir = Sync-AndroidProjectFromGen $mobile
-    Assert-FloraNativeSplash $mobile $androidDir
-    Assert-GoogleServicesInAndroid $androidDir
+        $localProps = Join-Path $androidDir "local.properties"
+        $gradleSdk = ($sdk -replace '\\', '/').Trim()
+        [System.IO.File]::WriteAllText($localProps, "sdk.dir=$gradleSdk`n", [System.Text.Encoding]::ASCII)
 
-    Write-Host "ensure ffmpeg-kit AAR (after android sync) ..."
-    node ../../scripts/ensure_ffmpeg_android_aar.mjs
+        Invoke-ReleaseGradlePropertiesPatch -AndroidDir $androidDir
 
-    $localProps = Join-Path $androidDir "local.properties"
-    $gradleSdk = ($sdk -replace '\\', '/').Trim()
-    [System.IO.File]::WriteAllText($localProps, "sdk.dir=$gradleSdk`n", [System.Text.Encoding]::ASCII)
-
-    Invoke-ReleaseGradlePropertiesPatch -AndroidDir $androidDir
-    $androidGenDir = Join-Path $mobile "android_gen"
-    if (Test-Path (Join-Path $androidGenDir "gradle.properties")) {
-        Invoke-ReleaseGradlePropertiesPatch -AndroidDir $androidGenDir
+        Assert-FloraAndroidReleaseProject $androidDir
+        Invoke-GradleRelease $androidDir
+    }
+    finally {
+        Exit-FloraAndroidWorkspaceLock
     }
 
-    Assert-FloraAndroidReleaseProject $androidDir
-    Invoke-GradleRelease $androidDir
-
-    $apk = Get-ChildItem -Recurse -Filter "app-release.apk" (Join-Path $androidDir "app\build\outputs\apk\release") -ErrorAction SilentlyContinue |
-        Select-Object -First 1
+    $apkPath = Join-Path $androidDir "app\build\outputs\apk\release\app-release.apk"
+    $aabPath = Join-Path $androidDir "app\build\outputs\bundle\release\app-release.aab"
+    $apk = if (Test-Path -LiteralPath $apkPath) { Get-Item -LiteralPath $apkPath } else { $null }
+    $aab = if (Test-Path -LiteralPath $aabPath) { Get-Item -LiteralPath $aabPath } else { $null }
     $distApk = $null
     $updateManifestPath = $null
+
     if ($apk) {
+        Assert-FloraNativeReleaseApk $apk.FullName
+
         $distDir = Join-Path $mobile "dist"
         New-Item -ItemType Directory -Force -Path $distDir | Out-Null
         Get-ChildItem -LiteralPath $distDir -Force | Remove-Item -Recurse -Force
@@ -381,28 +312,7 @@ try {
         Write-Host "APK (build): $($apk.FullName)"
         Write-Host "APK (copy for install): $distApk"
 
-        Add-Type -AssemblyName System.IO.Compression.FileSystem
-        $zip = [System.IO.Compression.ZipFile]::OpenRead($apk.FullName)
-        try {
-            # Force array: a single ZipArchiveEntry has no .Count under Set-StrictMode.
-            $bundled = @($zip.Entries | Where-Object { $_.FullName -match 'index\.android\.bundle|\.hbc$|_expo/static/js' })
-            if ($bundled.Count -eq 0) {
-                throw "Release APK has no embedded JS bundle; it would require Metro. Rebuild failed validation."
-            }
-            Write-Host "Embedded JS bundle: OK ($($bundled.Count) file(s))"
-        }
-        finally {
-            $zip.Dispose()
-        }
-
         if ($nativeBuildMode -eq "sideload") {
-            $appJsonPath = Join-Path $mobile "app.json"
-            $appJson = Get-Content -LiteralPath $appJsonPath -Raw | ConvertFrom-Json
-            $versionCode = [int]$appJson.expo.android.versionCode
-            if ($versionCode -lt 1) {
-                throw "apps/mobile/app.json expo.android.versionCode must be a positive integer"
-            }
-
             $apkItem = Get-Item -LiteralPath $distApk
             $sha256 = Get-FloraSha256Hex $distApk
             $canonicalFileName = Get-FloraAndroidApkFileName $root
@@ -434,18 +344,15 @@ try {
             Write-Host "Play-mode APK: update manifest intentionally not generated."
         }
     }
-    $aab = Get-ChildItem -Recurse -Filter "app-release.aab" (Join-Path $androidDir "app\build\outputs\bundle\release") -ErrorAction SilentlyContinue |
-        Select-Object -First 1
     if ($aab) {
         Write-Host "AAB: $($aab.FullName)"
     }
     if (-not $apk -and -not $aab) {
-        Write-Host "Release outputs under android_gen\app\build\outputs\"
+        throw "Release build produced neither app-release.apk nor app-release.aab under $androidDir\app\build\outputs\."
     }
 }
 finally {
     Pop-Location
-    Exit-FloraAndroidWorkspaceLock
 }
 
 if ($PublishChannel) {

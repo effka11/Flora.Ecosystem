@@ -1,0 +1,5 @@
+debugRuntimeClasspath - Runtime classpath of "/debug".
++--- com.facebook.react:react-android:0.85.3
+|    \--- com.facebook.react:hermes-android:0.85.3
++--- io.github.react-native-community:jsc-android:2026004.0.1
+\--- expo.modules.asset:expo.modules.asset:56.0.17

@@ -42,7 +42,8 @@ typedef enum flora_ffi_status {
     FLORA_FFI_BACKPRESSURE = -9,
     FLORA_FFI_UNSUPPORTED_ABI_VERSION = -10,
     FLORA_FFI_FSCP_ERROR = -11,
-    FLORA_FFI_FSCP_IDENTITY_REBIND = -12
+    FLORA_FFI_FSCP_IDENTITY_REBIND = -12,
+    FLORA_FFI_HOST_ERROR = -13
 } flora_ffi_status;
 
 typedef enum flora_ffi_event_kind {
@@ -69,7 +70,9 @@ typedef enum flora_ffi_event_kind {
     FLORA_FFI_EVENT_FSCP_V2_D2D_TARGET_PREPARED = 21,
     FLORA_FFI_EVENT_FSCP_V2_D2D_ENVELOPE_BUILT = 22,
     FLORA_FFI_EVENT_FSCP_V2_BACKUP_OUTCOME = 23,
-    FLORA_FFI_EVENT_FSCP_V2_DEVICE_PROOF = 24
+    FLORA_FFI_EVENT_FSCP_V2_DEVICE_PROOF = 24,
+    FLORA_FFI_EVENT_SESSION_AUTH = 25,
+    FLORA_FFI_EVENT_API_RESPONSE = 26
 } flora_ffi_event_kind;
 
 typedef enum flora_ffi_command_kind {
@@ -101,7 +104,21 @@ typedef enum flora_ffi_command_kind {
     FLORA_FFI_COMMAND_FSCP_V2_BOOTSTRAP_EPOCH_WITH_PASSWORD = 26,
     FLORA_FFI_COMMAND_FSCP_V2_RESTORE_KEY_BACKUP = 27,
     FLORA_FFI_COMMAND_FSCP_V2_ROTATE_KEY_BACKUP_PASSPHRASE = 28,
-    FLORA_FFI_COMMAND_FSCP_V2_SIGN_DEVICE_PROOF = 29
+    FLORA_FFI_COMMAND_FSCP_V2_SIGN_DEVICE_PROOF = 29,
+    FLORA_FFI_COMMAND_SESSION_SIGN_IN = 30,
+    FLORA_FFI_COMMAND_SESSION_TWO_FACTOR_PASSWORD = 31,
+    FLORA_FFI_COMMAND_SESSION_TWO_FACTOR_CODE = 32,
+    FLORA_FFI_COMMAND_SESSION_REGISTER = 33,
+    FLORA_FFI_COMMAND_SESSION_REGISTER_VERIFY = 34,
+    FLORA_FFI_COMMAND_SESSION_REGISTER_CANCEL = 35,
+    FLORA_FFI_COMMAND_SESSION_PASSWORD_RESET_START = 36,
+    FLORA_FFI_COMMAND_SESSION_PASSWORD_RESET_VERIFY = 37,
+    FLORA_FFI_COMMAND_SESSION_PASSWORD_RESET_COMPLETE = 38,
+    FLORA_FFI_COMMAND_SESSION_COMPLETE_PROFILE = 39,
+    FLORA_FFI_COMMAND_SESSION_REFRESH = 40,
+    FLORA_FFI_COMMAND_API_REQUEST = 41,
+    FLORA_FFI_COMMAND_API_UPLOAD = 42,
+    FLORA_FFI_COMMAND_API_DOWNLOAD = 43
 } flora_ffi_command_kind;
 
 /* Fixed prefix of every event frame; payload follows at offset 24. */
@@ -156,6 +173,43 @@ typedef struct flora_ffi_state_host {
 int32_t flora_ffi_set_state_host(const flora_ffi_state_host *host);
 
 int32_t flora_ffi_set_state_dir(const uint8_t *path, size_t len);
+
+/* Host-call boundary (ffi_abi.md 2.5): HTTP executor, streaming transfer, DPoP signer and the
+ * OS TokenStore. Requests/responses are UTF-8 JSON with camelCase fields; the callbacks are
+ * the trusted core<->host seam, never a bridge event. Output buffers are host-allocated and
+ * released with free_bytes. A missing callback fails closed at the point of use. */
+typedef int32_t (*flora_ffi_http_execute_callback)(const uint8_t *request_json,
+                                                   size_t request_len,
+                                                   uint8_t **response_json,
+                                                   size_t *response_len);
+
+typedef int32_t (*flora_ffi_http_transfer_callback)(const uint8_t *request_json,
+                                                    size_t request_len,
+                                                    uint8_t **response_json,
+                                                    size_t *response_len);
+
+typedef int32_t (*flora_ffi_dpop_sign_callback)(const uint8_t *request_json,
+                                                size_t request_len,
+                                                uint8_t **proof,
+                                                size_t *proof_len);
+
+typedef int32_t (*flora_ffi_token_load_callback)(uint8_t **bytes, size_t *len);
+
+typedef int32_t (*flora_ffi_token_store_callback)(const uint8_t *bytes, size_t len);
+
+typedef int32_t (*flora_ffi_token_clear_callback)(void);
+
+typedef struct flora_ffi_host_services {
+    flora_ffi_http_execute_callback http_execute;
+    flora_ffi_http_transfer_callback http_transfer;
+    flora_ffi_dpop_sign_callback dpop_sign;
+    flora_ffi_token_load_callback token_load;
+    flora_ffi_token_store_callback token_store;
+    flora_ffi_token_clear_callback token_clear;
+    flora_ffi_free_bytes_callback free_bytes;
+} flora_ffi_host_services;
+
+int32_t flora_ffi_set_host_services(const flora_ffi_host_services *services);
 
 #ifdef __cplusplus
 } /* extern "C" */

@@ -8,7 +8,7 @@ Bridge schema between the Mobile UI host and `flora-client-ffi` (`ADR-22`,
 | File | Provenance | Notes |
 | --- | --- | --- |
 | `bridge_abi_version.schema.json` | hand-authored (JSON Schema 2020-12) | ABI **envelope only** (W0b) |
-| `bridge.schema.json` | hand-authored | command/event DTOs, `$defs` only (P7-1a; version 2 adds the async surface, version 3 the material lifecycle, version 4 the FCS-2 directed sessions) |
+| `bridge.schema.json` | hand-authored | command/event DTOs, `$defs` only (P7-1a; version 2 adds the async surface, version 3 the material lifecycle, version 4 the FCS-2 directed sessions, version 15 the token-free session/auth and authenticated API proxy surface) |
 | `fixtures/bridge_abi_version.green.json` | hand-authored | valid envelope |
 | `fixtures/bridge_abi_version.red.json` | hand-authored | invalid envelope |
 | `fixtures/bridge_handshake.*.json` | hand-authored | green handshake; red: blank build id, zero version, unknown field |
@@ -28,6 +28,18 @@ Bridge schema between the Mobile UI host and `flora-client-ffi` (`ADR-22`,
 | `fixtures/fscp_material_request.*.json` | hand-authored | green owner query; red: blank owner |
 | `fixtures/fscp_material_event.*.json` | hand-authored | green token-free status; red: negative request id |
 | `fixtures/session_sign_out_request.*.json` | hand-authored | green sign-out wipe; red: missing wipe flag |
+| `fixtures/session_sign_in_request.*.json` | hand-authored | green identifier + password; red: missing password, token-shaped field |
+| `fixtures/session_two_factor_*_request.*.json` | hand-authored | green password/code variants; red: blank input |
+| `fixtures/session_register*_request.*.json` | hand-authored | green register/verify/cancel; red: missing email/code, blank email |
+| `fixtures/session_password_reset_*_request.*.json` | hand-authored | green start/verify/complete; red: blank email/password, missing code |
+| `fixtures/session_complete_profile_request.*.json` | hand-authored | green display name + username; red: missing username |
+| `fixtures/session_auth_result.*.json` | hand-authored | green authenticated/rejected; red: unknown status/error code, unknown field, negative id, invariant breaks |
+| `fixtures/bridge_api_request.*.json` | hand-authored | green GET with null body; red: unknown method, origin path, origin field |
+| `fixtures/bridge_api_response.*.json` | hand-authored | green status + allowlisted headers; red: status out of 100..=599, cookie-shaped field |
+| `fixtures/bridge_api_response_headers.*.json` | hand-authored | green allowlisted headers; red: credential header |
+| `fixtures/bridge_api_transfer_metadata.*.json` | hand-authored | green non-secret metadata; red: negative content length |
+| `fixtures/bridge_api_upload_request.*.json` | hand-authored | green sandbox handle + metadata; red: missing handle, file body field |
+| `fixtures/bridge_api_download_request.*.json` | hand-authored | green sandbox handle + metadata; red: origin path, missing metadata |
 | `fixtures/fscp_v2_material_ensure_request.*.json` | hand-authored | green material request (FCS-2); red: undeclared key-shaped field |
 | `fixtures/fscp_v2_material_state.*.json` | hand-authored | green token-free material state; red: negative request id |
 | `fixtures/fscp_v2_handshake.*.json` | hand-authored | green PQXDH handshake DTO; red: missing ML-KEM ciphertext |
@@ -113,7 +125,32 @@ Bridge schema between the Mobile UI host and `flora-client-ffi` (`ADR-22`,
   when not core-signed). The native core signs the per-request proof itself for `postEpochs` and
   `keyBackup.get`/`keyBackup.put` and passes the exact uppercase method, exact path+query and
   header value to the host transport; the host sends them verbatim and attaches
-  `X-Flora-Device-Proof`. No new kind numbers; `BRIDGE_SCHEMA_VERSION = 14`.
+  `X-Flora-Device-Proof`. No new kind numbers; on the v14 slice `BRIDGE_SCHEMA_VERSION = 14`.
+- **Version 15 (session/auth and API proxy contract, additive, bridge ABI 2):**
+  `BRIDGE_SCHEMA_VERSION = 15` and `BRIDGE_ABI_VERSION = 2` (the C FFI envelope ABI stays 1);
+  the host accepts bridge ABI N and N-1 at handshake and refuses anything else. The token-free
+  session surface is `SessionSignInRequest`, `SessionTwoFactorPasswordRequest`/
+  `SessionTwoFactorCodeRequest`, `SessionRegisterRequest`/`SessionRegisterVerifyRequest`/
+  `SessionRegisterCancelRequest`, `SessionPasswordResetStartRequest`/`Verify`/`Complete`,
+  `SessionCompleteProfileRequest` and `SessionAuthResultDto` with closed `SessionAuthStatus` and
+  `SessionAuthErrorCode` (rejected carries a code, accepted carries null). Passwords/codes are
+  user input only and server tokens stay in the core. The authenticated API proxy is
+  `BridgeApiRequestDto`/`BridgeApiResponseDto` (closed `BridgeHttpMethod`, origin-less relative
+  `pathAndQuery`, nullable JSON-text body, status 100..=599, allowlisted
+  `BridgeApiResponseHeadersDto`) plus `BridgeApiUploadRequestDto`/`BridgeApiDownloadRequestDto`
+  with a host-owned opaque `fileHandle` and `BridgeApiTransferMetadataDto`; file bytes and bodies
+  larger than `FFI_MAX_PAYLOAD` never cross the bridge. The schema validator rejects
+  credential-looking field names (`token`, `secret`, `privateKey`, `authorization`, `cookie`).
+  Command/event kind numbers and the runtime wiring are fixed in
+  `documents/security/ffi_abi.md` (§1.1, §2.3, §2.5): commands 30–43
+  (`session.sign_in`, `session.two_factor_password`, `session.two_factor_code`,
+  `session.register`, `session.register_verify`, `session.register_cancel`,
+  `session.password_reset_start`/`verify`/`complete`, `session.complete_profile`,
+  `session.refresh`, `api.request`, `api.upload`, `api.download`), events 25
+  `session.auth` (`SessionAuthResultDto`) and 26 `api.response`
+  (`BridgeApiResponseDto`), and the host-call boundary
+  `flora_ffi_set_host_services` (HTTP execute/transfer, DPoP signer, TokenStore)
+  with `FFI_HOST_ERROR = -13`; `FFI_ABI_VERSION` stays 1.
 
 ## Codegen
 

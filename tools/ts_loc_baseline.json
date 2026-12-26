@@ -497,7 +497,7 @@
     "apps/web/lib/voice_send_prepare.ts": 68,
     "apps/web/lib/voice_transcode.ts": 125,
     "apps/web/middleware.ts": 66,
-    "apps/web/next.config.ts": 127,
+    "apps/web/next.config.ts": 143,
     "apps/web/public/flora-client/flora_client_web.d.ts": 87,
     "apps/web/public/flora-client/flora_client_web_bg.wasm.d.ts": 18,
     "apps/web/scripts/build_flora_client_wasm.ts": 82,

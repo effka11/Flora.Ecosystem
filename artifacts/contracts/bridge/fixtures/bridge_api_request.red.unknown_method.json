@@ -1,0 +1,6 @@
+{
+  "requestId": 501,
+  "method": "HEAD",
+  "pathAndQuery": "/api/auth/me",
+  "body": null
+}

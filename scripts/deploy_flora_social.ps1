@@ -1,4 +1,8 @@
 # Flora Social — full VPS publish (Rust flora-api + Next web).
+# 0.16.0 ships the Social web front-door on the Rust/Leptos shell
+# (apps/social_web, see documents/ecosystem/release.md); this script still
+# publishes the transitional Next.js front-door and is rollback-only for
+# social >= 0.16.0 unless -LegacyNextWeb is passed explicitly.
 # Usage:
 #   .\scripts\deploy_flora_social.ps1
 #   .\scripts\deploy_flora_social.ps1 -SkipBuild
@@ -24,10 +28,31 @@ param(
     [string] $ApiBinaryPath = "",
     [switch] $SkipBuild,
     [switch] $SkipApi,
-    [switch] $SkipWeb
+    [switch] $SkipWeb,
+    [switch] $LegacyNextWeb
 )
 
 $ErrorActionPreference = "Stop"
+
+function Test-SocialLeptosRequired {
+    param([string] $Version)
+    if ([string]::IsNullOrWhiteSpace($Version)) { return $false }
+    $parts = ($Version -split "-")[0].Split(".")
+    if ($parts.Count -lt 2) { return $false }
+    $major = 0
+    $minor = 0
+    if (-not [int]::TryParse($parts[0], [ref]$major)) { return $false }
+    if (-not [int]::TryParse($parts[1], [ref]$minor)) { return $false }
+    return ($major -gt 0) -or ($minor -ge 16)
+}
+
+$floraVersionsPath = Join-Path (Split-Path $PSScriptRoot -Parent) "flora_versions.json"
+if (-not $SkipWeb -and -not $LegacyNextWeb -and (Test-Path -LiteralPath $floraVersionsPath)) {
+    $socialVersion = [string] (Get-Content -LiteralPath $floraVersionsPath -Raw | ConvertFrom-Json).products.social
+    if (Test-SocialLeptosRequired $socialVersion) {
+        throw "social $socialVersion requires the Leptos web shell (apps/social_web), not Next.js. See documents/ecosystem/release.md ('0.16.0 - Social web на Leptos'). Pass -LegacyNextWeb only for an explicit rollback."
+    }
+}
 
 function Resolve-FloraSshKeyPath {
     param([string] $RawPath)

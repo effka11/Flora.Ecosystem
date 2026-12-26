@@ -454,9 +454,12 @@ mod tests {
     use std::future::Future;
 
     use fscp_crypto::v2::SecureRandom;
-    use serde_json::Value;
+    use serde_json::{Value, json};
 
     use super::*;
+    use crate::fscp_v2_backup::{
+        NativeV2BackupRefusal, NativeV2BackupRestoreOutcome, restore_key_backup_v2_native,
+    };
 
     const OWNER: &str = "abababab-abab-4bab-8bab-abababababab";
     const DEVICE: &str = "abababab-abab-4bab-8bab-abababababac";
@@ -467,6 +470,9 @@ mod tests {
     const ONE_TIME_PRE_KEY_1: &str = "abababab-abab-4bab-8bab-abababababb1";
     const ONE_TIME_PRE_KEY_2: &str = "abababab-abab-4bab-8bab-abababababb2";
     const BACKUP_KEY: &str = "abababab-abab-4bab-8bab-abababababb3";
+    const SECOND_DEVICE: &str = "abababab-abab-4bab-8bab-abababababb4";
+    const SECOND_SIGNED_PRE_KEY: &str = "abababab-abab-4bab-8bab-abababababb5";
+    const SECOND_ONE_TIME_PRE_KEY: &str = "abababab-abab-4bab-8bab-abababababb6";
 
     type Call = (FscpTransportOperation, Option<String>, Option<Value>);
 
@@ -531,6 +537,57 @@ mod tests {
 
     fn accepted(status: u16) -> Result<FscpTransportResponse, FscpTransportFailure> {
         Ok(FscpTransportResponse { status, body: None })
+    }
+
+    /// The sealed first-epoch record the real bootstrap posted, plus its own `backupRevision`.
+    fn captured_key_backup(transport: &ScriptedTransport) -> (Value, u64) {
+        let calls = transport.calls.borrow();
+        let body = calls
+            .first()
+            .and_then(|call| call.2.clone())
+            .expect("the bootstrap posted its body");
+        let record = body["keyBackup"].clone();
+        let revision = record["backupRevision"]
+            .as_u64()
+            .expect("the sealed record carries backupRevision");
+        (record, revision)
+    }
+
+    /// The `GET .../key-backup` answer a server returns right after that write: the stored
+    /// record unchanged, next to the watermark naming the same epoch and revision.
+    fn stored_backup_snapshot(record: &Value, revision: u64) -> ScriptedTransport {
+        let primary_key_epoch_id = record["primaryKeyEpochId"]
+            .as_str()
+            .expect("the sealed record names its primary epoch");
+        ScriptedTransport::new(vec![Ok(FscpTransportResponse {
+            status: 200,
+            body: Some(
+                json!({
+                    "keyBackup": record,
+                    "watermark": {
+                        "primaryKeyEpochId": primary_key_epoch_id,
+                        "lastBackupRevision": revision,
+                        "lastRecoveryRevision": 0,
+                    },
+                })
+                .to_string(),
+            ),
+        })])
+    }
+
+    /// Give a fresh store of the same owner its own device material in the bootstrap epoch and
+    /// return the account identity it started with (public halves only).
+    fn ensure_second_device(store: &NativeV2Stores) -> ([u8; 32], Vec<u8>) {
+        store
+            .ensure_device_material(&FscpV2DeviceMaterialSpecV2 {
+                user_uuid: uuid(OWNER),
+                device_uuid: uuid(SECOND_DEVICE),
+                key_epoch_id: uuid(EPOCH),
+                signed_pre_key_id: uuid(SECOND_SIGNED_PRE_KEY),
+                one_time_pre_key_ids: vec![uuid(SECOND_ONE_TIME_PRE_KEY)],
+            })
+            .expect("a fresh device generates its material")
+            .account_identity_public()
     }
 
     #[test]
@@ -789,6 +846,163 @@ mod tests {
             "{error:?}"
         );
         assert!(transport.calls.borrow().is_empty());
+    }
+
+    #[test]
+    fn a_password_backed_first_backup_restores_onto_a_fresh_device_of_the_same_epoch() {
+        // D72: the account password is the backup passphrase, used as exact UTF-8. The edges
+        // and inner runs of spaces plus non-ASCII bytes are part of it, and a trim changes it.
+        const ACCOUNT_PASSWORD: &str = "  Пароль аккаунта 密码 с пробелами  ";
+
+        let mut origin = NativeV2Stores::new(OWNER).expect("store");
+        let bootstrap = ScriptedTransport::new(vec![accepted(204)]);
+        let request = bootstrap_request().with_account_password(Some(ACCOUNT_PASSWORD.to_owned()));
+        let outcome = block_on(bootstrap_epoch_v2_native(&mut origin, &bootstrap, &request))
+            .expect("the password-backed first bootstrap succeeds");
+        assert_eq!(
+            outcome,
+            NativeV2BootstrapOutcome::Bootstrapped {
+                new_key_epoch_id: request.new_key_epoch_id,
+            }
+        );
+        let (record, revision) = captured_key_backup(&bootstrap);
+        let origin_identity = origin
+            .device_material()
+            .expect("the store is readable")
+            .expect("the genesis device material is stored")
+            .account_identity_public();
+
+        let mut device = NativeV2Stores::new(OWNER).expect("store");
+        let own_identity = ensure_second_device(&device);
+        assert_ne!(
+            own_identity, origin_identity,
+            "a fresh device starts with its own account identity"
+        );
+
+        let restore = stored_backup_snapshot(&record, revision);
+        let outcome = block_on(restore_key_backup_v2_native(
+            &mut device,
+            &restore,
+            ACCOUNT_PASSWORD,
+            uuid(EPOCH),
+        ))
+        .expect("the restore reports an outcome");
+        assert_eq!(
+            outcome,
+            NativeV2BackupRestoreOutcome::Restored { epochs_applied: 1 }
+        );
+        let calls = restore.calls.borrow();
+        assert_eq!(calls.len(), 1, "the restore only reads the stored record");
+        assert_eq!(calls[0].0, FscpTransportOperation::KeyBackupGet);
+        assert_eq!(calls[0].1, None);
+        assert_eq!(calls[0].2, None);
+        drop(calls);
+
+        let restored = device
+            .device_material()
+            .expect("the store is readable")
+            .expect("the device keeps its own material");
+        assert_eq!(restored.device_uuid(), uuid(SECOND_DEVICE));
+        assert_eq!(restored.key_epoch_id(), uuid(EPOCH));
+        assert_eq!(
+            restored.account_identity_public(),
+            origin_identity,
+            "the recovered account identity is now the active one"
+        );
+        let (applied_epochs, devices) = device
+            .stored_bootstrap_state_for_test()
+            .expect("the store is readable");
+        assert_eq!(applied_epochs, vec![uuid(EPOCH)]);
+        assert!(
+            devices.is_empty(),
+            "a restore applies epochs, not another device record"
+        );
+        let bundles = device.device_bundles().expect("the device still signs");
+        assert_eq!(bundles.active["userUuid"], OWNER);
+        assert_eq!(bundles.active["keyEpochId"], EPOCH);
+        assert_eq!(bundles.active["deviceUuid"], SECOND_DEVICE);
+
+        let trimmed = stored_backup_snapshot(&record, revision);
+        let outcome = block_on(restore_key_backup_v2_native(
+            &mut device,
+            &trimmed,
+            ACCOUNT_PASSWORD.trim(),
+            uuid(EPOCH),
+        ))
+        .expect("the restore reports an outcome");
+        assert_eq!(
+            outcome,
+            NativeV2BackupRestoreOutcome::Rejected(NativeV2BackupRefusal::Unreadable),
+            "the passphrase is the exact password bytes, not its trimmed form"
+        );
+        let (applied_epochs, _) = device
+            .stored_bootstrap_state_for_test()
+            .expect("the store is readable");
+        assert_eq!(
+            applied_epochs,
+            vec![uuid(EPOCH)],
+            "an unreadable record changes no applied epoch"
+        );
+        assert_eq!(
+            device
+                .device_material()
+                .expect("the store is readable")
+                .expect("material is retained")
+                .account_identity_public(),
+            origin_identity,
+            "an unreadable record leaves the active identity untouched"
+        );
+    }
+
+    #[test]
+    fn a_random_passphrase_first_backup_is_unreadable_with_the_account_password() {
+        const ACCOUNT_PASSWORD: &str = "Пароль аккаунта 密码";
+
+        // D40 legacy record: no account password was supplied, so the bootstrap sealed a
+        // client-only random passphrase that the account password cannot reproduce.
+        let mut origin = NativeV2Stores::new(OWNER).expect("store");
+        let bootstrap = ScriptedTransport::new(vec![accepted(204)]);
+        let request = bootstrap_request();
+        let outcome = block_on(bootstrap_epoch_v2_native(&mut origin, &bootstrap, &request))
+            .expect("the passphrase-backed first bootstrap succeeds");
+        assert_eq!(
+            outcome,
+            NativeV2BootstrapOutcome::Bootstrapped {
+                new_key_epoch_id: request.new_key_epoch_id,
+            }
+        );
+        let (record, revision) = captured_key_backup(&bootstrap);
+
+        let mut device = NativeV2Stores::new(OWNER).expect("store");
+        let own_identity = ensure_second_device(&device);
+        let restore = stored_backup_snapshot(&record, revision);
+        let outcome = block_on(restore_key_backup_v2_native(
+            &mut device,
+            &restore,
+            ACCOUNT_PASSWORD,
+            uuid(EPOCH),
+        ))
+        .expect("the restore reports an outcome");
+        assert_eq!(
+            outcome,
+            NativeV2BackupRestoreOutcome::Rejected(NativeV2BackupRefusal::Unreadable)
+        );
+        let (applied_epochs, _) = device
+            .stored_bootstrap_state_for_test()
+            .expect("the store is readable");
+        assert!(
+            applied_epochs.is_empty(),
+            "an unreadable record applies no epoch"
+        );
+        assert_eq!(
+            device
+                .device_material()
+                .expect("the store is readable")
+                .expect("material is retained")
+                .account_identity_public(),
+            own_identity,
+            "an unreadable record leaves the fresh identity untouched"
+        );
     }
 
     #[test]

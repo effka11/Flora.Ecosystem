@@ -5,8 +5,8 @@ use std::path::Path;
 
 use flora_tokens::{
     AuthoredLayout, CommittedRoutesDoc, NudgesDoc, PlatformMinimum, PlatformName, SurfacesDoc,
-    TrellisSources, generate_trellis_css, generate_trellis_kotlin, generate_trellis_swift,
-    grid_step_fine, load_trellis,
+    TRELLIS_BOX_CHUNK_SIZE, TrellisSources, generate_trellis_css, generate_trellis_kotlin,
+    generate_trellis_swift, grid_step_fine, load_trellis,
 };
 use flora_trellis::{
     Anchor, BoxKind, BoxNode, BoxSpan, Frame, Nudge, Platform, Repeat, RepeatAxis, SurfaceLayout,
@@ -152,6 +152,47 @@ fn tiny_layout(surface: &str, platform: Platform) -> SurfaceLayout {
     }
 }
 
+fn cell(id: &str, left: i32) -> BoxNode {
+    node(id, Some("root"), BoxKind::Content)
+        .anchor(Anchor {
+            left: Some(left),
+            top: Some(0),
+            right: None,
+            bottom: None,
+        })
+        .span(BoxSpan {
+            width: Some(1),
+            height: Some(1),
+        })
+        .build()
+}
+
+/// One root plus `child_count` disjoint single-cell children, large enough to
+/// exceed one Kotlin chunk function.
+fn wide_layout(surface: &str, child_count: usize) -> SurfaceLayout {
+    let cols = i32::try_from(child_count + 4).expect("child count fits in i32");
+    let mut boxes = vec![
+        node("root", None, BoxKind::Container)
+            .anchor(Anchor {
+                left: Some(0),
+                top: Some(0),
+                right: Some(0),
+                bottom: Some(0),
+            })
+            .build(),
+    ];
+    for index in 0..child_count {
+        let left = i32::try_from(index + 1).expect("child index fits in i32");
+        boxes.push(cell(&format!("cell_{index}"), left));
+    }
+    SurfaceLayout {
+        surface: surface.to_owned(),
+        platform: Platform::Web,
+        frame: Frame { cols, rows: 2 },
+        boxes,
+    }
+}
+
 fn authored(platform: PlatformName, layout: SurfaceLayout) -> AuthoredLayout {
     AuthoredLayout {
         path: format!(
@@ -251,6 +292,7 @@ object FloraTrellis {
         val platform: String,
         val surface: String,
         val id: String,
+        val parent: String?,
         val kind: String,
         val anchorLeft: Int?,
         val anchorTop: Int?,
@@ -275,6 +317,9 @@ object FloraTrellis {
     )
 
     val boxes: List<Box> = listOf()
+
+    fun box(platform: String, surface: String, id: String): Box? =
+        boxes.firstOrNull { it.platform == platform && it.surface == surface && it.id == id }
 }
 ";
 
@@ -285,6 +330,7 @@ public struct FloraTrellisBox: Equatable {
     public let platform: String
     public let surface: String
     public let id: String
+    public let parent: String?
     public let kind: String
     public let anchorLeft: Int?
     public let anchorTop: Int?
@@ -311,6 +357,7 @@ public struct FloraTrellisBox: Equatable {
         platform: String,
         surface: String,
         id: String,
+        parent: String?,
         kind: String,
         anchorLeft: Int?,
         anchorTop: Int?,
@@ -336,6 +383,7 @@ public struct FloraTrellisBox: Equatable {
         self.platform = platform
         self.surface = surface
         self.id = id
+        self.parent = parent
         self.kind = kind
         self.anchorLeft = anchorLeft
         self.anchorTop = anchorTop
@@ -378,25 +426,47 @@ fn kotlin_and_swift_emit_declared_fields_positionally() {
     assert!(kotlin.contains("object FloraTrellis {"), "{kotlin}");
     assert!(
         kotlin.contains(
-            "        Box(\"web\", \"feed\", \"header\", \"container\", 0, 0, 0, null, null, 12, 1, null, null, null, null, null, 0, 0, 0, 0, 0, 0, 383, 11),"
+            "    val boxes: List<Box> = buildList {\n        addAll(boxesChunk0())\n    }\n"
         ),
         "{kotlin}"
     );
     assert!(
         kotlin.contains(
-            "        Box(\"web\", \"feed\", \"list\", \"container\", 1, 13, 1, 1, null, null, 1, \"y\", \"post\", 30, 1, true, 0, 0, 0, 0, 1, 13, 382, 187),"
+            "    fun box(platform: String, surface: String, id: String): Box? =\n        boxes.firstOrNull { it.platform == platform && it.surface == surface && it.id == id }\n"
         ),
         "{kotlin}"
     );
     assert!(
         kotlin.contains(
-            "        Box(\"web\", \"feed\", \"post\", \"container\", 0, null, 0, null, null, 30, 0, null, null, null, null, null, 0, 0, 1, 0, null, null, null, null),"
+            "        object Feed {\n            val header: Box get() = FloraTrellis.box(\"web\", \"feed\", \"header\")!!\n            val list: Box get() = FloraTrellis.box(\"web\", \"feed\", \"list\")!!\n            val post: Box get() = FloraTrellis.box(\"web\", \"feed\", \"post\")!!\n            val postText: Box get() = FloraTrellis.box(\"web\", \"feed\", \"post_text\")!!\n        }\n"
+        ),
+        "{kotlin}"
+    );
+    assert!(
+        kotlin.contains("    private fun boxesChunk0(): List<Box> = listOf(\n"),
+        "{kotlin}"
+    );
+    assert!(
+        kotlin.contains(
+            "        Box(\"web\", \"feed\", \"header\", null, \"container\", 0, 0, 0, null, null, 12, 1, null, null, null, null, null, 0, 0, 0, 0, 0, 0, 383, 11),"
         ),
         "{kotlin}"
     );
     assert!(
         kotlin.contains(
-            "        Box(\"web\", \"feed\", \"post_text\", \"content\", 1, 3, 1, 1, null, null, 0, null, null, null, null, null, 0, 0, 0, 0, null, null, null, null),"
+            "        Box(\"web\", \"feed\", \"list\", null, \"container\", 1, 13, 1, 1, null, null, 1, \"y\", \"post\", 30, 1, true, 0, 0, 0, 0, 1, 13, 382, 187),"
+        ),
+        "{kotlin}"
+    );
+    assert!(
+        kotlin.contains(
+            "        Box(\"web\", \"feed\", \"post\", \"list\", \"container\", 0, null, 0, null, null, 30, 0, null, null, null, null, null, 0, 0, 1, 0, null, null, null, null),"
+        ),
+        "{kotlin}"
+    );
+    assert!(
+        kotlin.contains(
+            "        Box(\"web\", \"feed\", \"post_text\", \"post\", \"content\", 1, 3, 1, 1, null, null, 0, null, null, null, null, null, 0, 0, 0, 0, null, null, null, null),"
         ),
         "{kotlin}"
     );
@@ -406,25 +476,88 @@ fn kotlin_and_swift_emit_declared_fields_positionally() {
         swift.contains("public struct FloraTrellisBox: Equatable {"),
         "{swift}"
     );
+    assert!(swift.contains("    public let parent: String?"), "{swift}");
     assert!(
         swift.contains(
-            "        FloraTrellisBox(platform: \"web\", surface: \"feed\", id: \"header\", kind: \"container\", anchorLeft: 0, anchorTop: 0, anchorRight: 0, anchorBottom: nil, sizeWidth: nil, sizeHeight: 12, gap: 1, repeatAxis: nil, repeatItem: nil, repeatItemH: nil, repeatGap: nil, repeatFill: nil, nudgeLeft: 0, nudgeTop: 0, nudgeRight: 0, nudgeBottom: 0, cellsLeft: 0, cellsTop: 0, cellsRight: 383, cellsBottom: 11),"
+            "        FloraTrellisBox(platform: \"web\", surface: \"feed\", id: \"header\", parent: nil, kind: \"container\", anchorLeft: 0, anchorTop: 0, anchorRight: 0, anchorBottom: nil, sizeWidth: nil, sizeHeight: 12, gap: 1, repeatAxis: nil, repeatItem: nil, repeatItemH: nil, repeatGap: nil, repeatFill: nil, nudgeLeft: 0, nudgeTop: 0, nudgeRight: 0, nudgeBottom: 0, cellsLeft: 0, cellsTop: 0, cellsRight: 383, cellsBottom: 11),"
         ),
         "{swift}"
     );
     assert!(
         swift.contains(
-            "        FloraTrellisBox(platform: \"web\", surface: \"feed\", id: \"post\", kind: \"container\", anchorLeft: 0, anchorTop: nil, anchorRight: 0, anchorBottom: nil, sizeWidth: nil, sizeHeight: 30, gap: 0, repeatAxis: nil, repeatItem: nil, repeatItemH: nil, repeatGap: nil, repeatFill: nil, nudgeLeft: 0, nudgeTop: 0, nudgeRight: 1, nudgeBottom: 0, cellsLeft: nil, cellsTop: nil, cellsRight: nil, cellsBottom: nil),"
+            "        FloraTrellisBox(platform: \"web\", surface: \"feed\", id: \"post\", parent: \"list\", kind: \"container\", anchorLeft: 0, anchorTop: nil, anchorRight: 0, anchorBottom: nil, sizeWidth: nil, sizeHeight: 30, gap: 0, repeatAxis: nil, repeatItem: nil, repeatItemH: nil, repeatGap: nil, repeatFill: nil, nudgeLeft: 0, nudgeTop: 0, nudgeRight: 1, nudgeBottom: 0, cellsLeft: nil, cellsTop: nil, cellsRight: nil, cellsBottom: nil),"
         ),
         "{swift}"
     );
     assert!(
         swift.contains(
-            "        FloraTrellisBox(platform: \"web\", surface: \"feed\", id: \"list\", kind: \"container\", anchorLeft: 1, anchorTop: 13, anchorRight: 1, anchorBottom: 1, sizeWidth: nil, sizeHeight: nil, gap: 1, repeatAxis: \"y\", repeatItem: \"post\", repeatItemH: 30, repeatGap: 1, repeatFill: true, nudgeLeft: 0, nudgeTop: 0, nudgeRight: 0, nudgeBottom: 0, cellsLeft: 1, cellsTop: 13, cellsRight: 382, cellsBottom: 187),"
+            "        FloraTrellisBox(platform: \"web\", surface: \"feed\", id: \"list\", parent: nil, kind: \"container\", anchorLeft: 1, anchorTop: 13, anchorRight: 1, anchorBottom: 1, sizeWidth: nil, sizeHeight: nil, gap: 1, repeatAxis: \"y\", repeatItem: \"post\", repeatItemH: 30, repeatGap: 1, repeatFill: true, nudgeLeft: 0, nudgeTop: 0, nudgeRight: 0, nudgeBottom: 0, cellsLeft: 1, cellsTop: 13, cellsRight: 382, cellsBottom: 187),"
         ),
+        "{swift}"
+    );
+    assert!(
+        swift.contains("        FloraTrellisBox(platform: \"web\", surface: \"feed\", id: \"post_text\", parent: \"post\","),
         "{swift}"
     );
     assert!(swift.contains("public enum FloraTrellis {"), "{swift}");
+}
+
+#[test]
+fn kotlin_splits_large_box_lists_into_bounded_chunks() {
+    let child_count = TRELLIS_BOX_CHUNK_SIZE * 2 + 1;
+    let sources = sources_with(vec![authored(
+        PlatformName::Web,
+        wide_layout("wide", child_count),
+    )]);
+    let kotlin = generate_trellis_kotlin(&sources);
+    let sections: Vec<&str> = kotlin.split("private fun boxesChunk").skip(1).collect();
+    assert_eq!(sections.len(), 3, "{kotlin}");
+    let mut total = 0;
+    for (index, section) in sections.iter().enumerate() {
+        let entries = section
+            .lines()
+            .filter(|line| line.trim_start().starts_with("Box(\""))
+            .count();
+        assert!(
+            entries <= TRELLIS_BOX_CHUNK_SIZE,
+            "chunk {index} has {entries} boxes"
+        );
+        assert!(entries > 0, "chunk {index} is empty");
+        total += entries;
+    }
+    assert_eq!(total, child_count + 1);
+    assert!(
+        kotlin.contains("        addAll(boxesChunk2())\n"),
+        "{kotlin}"
+    );
+    assert!(!kotlin.contains("boxesChunk3"), "{kotlin}");
+}
+
+#[test]
+fn kotlin_accessors_escape_keywords_and_deduplicate_names() {
+    let mut layout = tiny_layout("feed", Platform::Web);
+    layout.frame = Frame { cols: 10, rows: 2 };
+    layout.boxes = vec![
+        node("root", None, BoxKind::Container)
+            .anchor(Anchor {
+                left: Some(0),
+                top: Some(0),
+                right: Some(0),
+                bottom: Some(0),
+            })
+            .build(),
+        cell("class", 0),
+        cell("post_text", 1),
+        cell("postText", 2),
+    ];
+    let sources = sources_with(vec![authored(PlatformName::Web, layout)]);
+    let kotlin = generate_trellis_kotlin(&sources);
+    assert!(
+        kotlin.contains(
+            "        object Feed {\n            val root: Box get() = FloraTrellis.box(\"web\", \"feed\", \"root\")!!\n            val `class`: Box get() = FloraTrellis.box(\"web\", \"feed\", \"class\")!!\n            val postText: Box get() = FloraTrellis.box(\"web\", \"feed\", \"post_text\")!!\n            val postText2: Box get() = FloraTrellis.box(\"web\", \"feed\", \"postText\")!!\n        }\n"
+        ),
+        "{kotlin}"
+    );
 }
 
 #[test]

@@ -1,38 +1,44 @@
-# Install standalone production APK (replaces dev-client that needs Metro).
+# Install standalone production APK built by native Gradle (no Metro required).
 param(
-    [string] $ApkPath = ""
+    [string] $ApkPath = "",
+    [string] $Serial = ""
 )
 
 $ErrorActionPreference = "Stop"
 $root = Split-Path $PSScriptRoot -Parent
 $mobile = Join-Path $root "apps\mobile"
+$defaultApk = Join-Path $mobile "android\app\build\outputs\apk\release\app-release.apk"
 
-. (Join-Path $PSScriptRoot "mobile_flora_version.ps1")
-
-$defaultApk = Get-FloraAndroidDistApkPath $mobile $root
+. (Join-Path $PSScriptRoot "mobile_android_env.ps1")
 
 if ([string]::IsNullOrWhiteSpace($ApkPath)) {
     $ApkPath = $defaultApk
 }
 if (-not (Test-Path -LiteralPath $ApkPath)) {
-    throw "APK not found: $ApkPath`nRun first: cd apps\mobile && npm run build:android:release"
+    throw "APK not found: $ApkPath`nBuild first: cd apps\mobile\android && .\gradlew.bat :app:assembleRelease`nOr: .\scripts\mobile_release_android.ps1"
 }
 
 if (-not (Get-Command adb -ErrorAction SilentlyContinue)) {
     throw "adb not found. Add Android SDK platform-tools to PATH."
 }
 
-$devices = adb devices | Select-String "device$"
-if (-not $devices) {
-    throw "No Android device in adb devices. Enable USB debugging and approve the PC."
+Ensure-AdbReady
+$deviceSerial = Resolve-AdbSerial -Preferred $Serial
+
+Write-Host "Removing existing release app (if any) ..."
+$uninstall = Invoke-Adb -ArgumentList @("-s", $deviceSerial, "uninstall", "social.flora.mobile")
+if ($uninstall.ExitCode -ne 0) {
+    Write-Host "No existing social.flora.mobile to remove."
 }
 
-Write-Host "Removing dev-client build (if any) ..."
-adb uninstall social.flora.mobile 2>$null | Out-Null
-
-Write-Host "Installing standalone release APK ..."
-adb install -r $ApkPath
-if ($LASTEXITCODE -ne 0) { throw "adb install failed with exit code $LASTEXITCODE" }
+Write-Host "Installing standalone release APK on $deviceSerial ..."
+$install = Invoke-Adb -ArgumentList @("-s", $deviceSerial, "install", "-r", $ApkPath)
+foreach ($line in $install.Output) {
+    if (-not [string]::IsNullOrWhiteSpace($line)) { Write-Host $line }
+}
+if ($install.ExitCode -ne 0) {
+    throw "adb install failed with exit code $($install.ExitCode)."
+}
 
 Write-Host "Done. Open Flora on the phone (no Metro / PC required)."
-Write-Host "Launch: adb shell am start -n social.flora.mobile/.MainActivity"
+Write-Host "Launch: adb -s $deviceSerial shell am start -n social.flora.mobile/social.flora.mobile.shell.FloraShellActivity"

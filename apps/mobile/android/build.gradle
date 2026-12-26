@@ -1,9 +1,7 @@
-import java.net.URL
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
 def ffmpegKitAar = file("${rootDir}/libs/ffmpeg-kit-full-gpl.aar")
-def ffmpegKitAarUrl = 'https://github.com/NooruddinLakhani/ffmpeg-kit-full-gpl/releases/download/v1.0.0/ffmpeg-kit-full-gpl.aar'
 def ffmpegKitLocalCandidates = [
     file("${rootDir}/../android_gen/libs/ffmpeg-kit-full-gpl.aar"),
     file("${rootDir}/../vendor/ffmpeg-kit-full-gpl.aar"),
@@ -18,11 +16,9 @@ if (!ffmpegKitAar.exists()) {
         Files.copy(local.toPath(), ffmpegKitAar.toPath(), StandardCopyOption.REPLACE_EXISTING)
         println "[ffmpeg-kit] AAR ready at ${ffmpegKitAar}"
     } else {
-        println "[ffmpeg-kit] Downloading AAR from ${ffmpegKitAarUrl}..."
-        new URL(ffmpegKitAarUrl).withInputStream { i ->
-            ffmpegKitAar.withOutputStream { it << i }
-        }
-        println "[ffmpeg-kit] AAR ready at ${ffmpegKitAar}"
+        throw new GradleException(
+            "[ffmpeg-kit] Missing ${ffmpegKitAar}. Place ffmpeg-kit-full-gpl.aar in apps/mobile/android/libs/."
+        )
     }
 }
 
@@ -34,23 +30,28 @@ buildscript {
     mavenCentral()
   }
   dependencies {
-        classpath 'com.google.gms:google-services:4.4.4'
-    classpath('com.android.tools.build:gradle')
-    classpath('com.facebook.react:react-native-gradle-plugin')
-    classpath('org.jetbrains.kotlin:kotlin-gradle-plugin')
+    classpath 'com.google.gms:google-services:4.4.4'
+    classpath 'com.android.tools.build:gradle:8.12.0'
+    classpath 'org.jetbrains.kotlin:kotlin-gradle-plugin:2.1.20'
+    classpath 'org.jetbrains.kotlin:compose-compiler-gradle-plugin:2.1.20'
+    classpath 'org.jetbrains.kotlin:kotlin-serialization:2.1.20'
   }
 }
 
 allprojects {
   repositories {
-        flatDir {
-            dirs "$rootDir/libs"
-        }
+    flatDir {
+      dirs "$rootDir/libs"
+    }
     google()
     mavenCentral()
-    maven { url 'https://www.jitpack.io' }
   }
 }
 
-apply plugin: "expo-root-project"
-apply plugin: "com.facebook.react.rootproject"
+ext {
+  compileSdkVersion = 36
+  buildToolsVersion = "36.0.0"
+  minSdkVersion = 24
+  targetSdkVersion = 36
+  ndkVersion = "27.1.12297006"
+}

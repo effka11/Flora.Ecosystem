@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android Auto Backup (< Android 12). Session tokens, the native state store and
+  secure-push private keys live in noBackupFilesDir and are sealed with
+  AndroidKeyStore keys, so the OS never backs them up and they cannot be restored
+  on another device. The secure-push/update SharedPreferences and the host
+  sandbox/update staging files are listed explicitly below.
+-->
+<full-backup-content>
+    <exclude domain="sharedpref" path="flora_secure_push_v1.xml" />
+    <exclude domain="sharedpref" path="flora_secure_push_token_v1.xml" />
+    <exclude domain="sharedpref" path="flora_secure_push_dedupe.xml" />
+    <exclude domain="sharedpref" path="flora_push_sync_state_v1.xml" />
+    <exclude domain="sharedpref" path="flora_apk_update.xml" />
+    <exclude domain="sharedpref" path="flora_apk_update_sync.xml" />
+    <exclude domain="file" path="flora_sandbox" />
+    <exclude domain="external" path="flora-update" />
+</full-backup-content>

@@ -71,7 +71,9 @@ $requiredContexts = @(
     "contract-parity",
     "feature-matrix",
     "fscp-purity",
-    "supply-chain"
+    "supply-chain",
+    "android",
+    "android-ts-free"
 )
 
 $protection = @{

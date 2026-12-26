@@ -14,11 +14,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use flora_client_bridge_contracts::{
-    BridgeCommandStatus, BridgeHandshake, BridgeSessionStatus, BridgeTransportOutcome,
-    BridgeTransportResponseDto, CommandResultDto, CommandResultDtoError, DropCountersDto,
-    FscpCheckEpochRequest, FscpMaterialRequest, FscpResolveRequest, FscpSyncOnLoginRequest,
-    SessionSignOutRequest, SessionStateDto, SessionStateDtoChallengeError, StateSnapshotDto,
-    StateSnapshotRequest,
+    BridgeCommandStatus, BridgeHandshake, BridgeTransportOutcome, BridgeTransportResponseDto,
+    CommandResultDto, CommandResultDtoError, DropCountersDto, FscpCheckEpochRequest,
+    FscpMaterialRequest, FscpResolveRequest, FscpSyncOnLoginRequest, SessionSignOutRequest,
+    StateSnapshotDto, StateSnapshotRequest,
 };
 #[cfg(feature = "fcs2")]
 use flora_client_bridge_contracts::{
@@ -31,14 +30,15 @@ use flora_client_bridge_contracts::{
     FscpV2SignDeviceApprovalRequest, FscpV2SignDeviceProofRequest,
 };
 #[cfg(feature = "fcs2")]
+#[cfg(feature = "fcs2")]
 use flora_client_native::{FSCP_V2_MAX_ONE_TIME_PREKEYS, NativeV2Stores, normalize_owner};
-use flora_client_native::{NativeClock, SessionController, SessionState};
 
 use crate::abi::{
     FFI_ASYNC_INFLIGHT_LIMIT, FFI_BACKPRESSURE, FFI_COMPLETED_LIMIT, FFI_CRITICAL_QUEUE_LIMIT,
-    FFI_ENVELOPE_VERSION, FFI_INVALID_ARGUMENT, FFI_MAX_PAYLOAD, FFI_MAX_SUBSCRIPTIONS,
-    FFI_NOT_HANDSHAKED, FFI_OK, FFI_PANIC, FFI_PAYLOAD_TOO_LARGE, FFI_UNKNOWN_REQUEST,
-    FFI_UNSUPPORTED_ABI_VERSION, FFI_UNSUPPORTED_KIND, FfiEnvelope, command_kind, event_kind,
+    FFI_ENVELOPE_VERSION, FFI_HOST_ERROR, FFI_INVALID_ARGUMENT, FFI_MAX_PAYLOAD,
+    FFI_MAX_SUBSCRIPTIONS, FFI_NOT_HANDSHAKED, FFI_OK, FFI_PANIC, FFI_PAYLOAD_TOO_LARGE,
+    FFI_UNKNOWN_REQUEST, FFI_UNSUPPORTED_ABI_VERSION, FFI_UNSUPPORTED_KIND, FfiEnvelope,
+    command_kind, event_kind,
 };
 use crate::async_engine::{self, AsyncJob};
 
@@ -60,12 +60,10 @@ enum Completed {
     Result(CommandResultDto),
     /// A snapshot request; the duplicate is served with a fresh snapshot.
     Snapshot,
-    /// An async command: its typed result event and its completion, replayed in that order.
+    /// An async command: its typed result event(s) and its completion, replayed in that order.
     Async {
-        /// Result event kind (`fscp.bootstrap` / `fscp.epoch` / `fscp.v2.*`).
-        event_kind: u32,
-        /// Serialized result event payload.
-        event_payload: String,
+        /// Result events (`fscp.*` / `session.state`+`session.auth` / `api.response`).
+        events: Vec<(u32, String)>,
         /// `command.completed` payload.
         completion: CommandResultDto,
     },
@@ -83,7 +81,6 @@ pub(crate) struct Subscription {
 pub(crate) struct Runtime {
     generation: u64,
     handshaked: bool,
-    session: SessionController<NativeClock>,
     queue: VecDeque<QueuedEvent>,
     critical_coalesced: u64,
     droppable_dropped: u64,
@@ -107,7 +104,6 @@ impl Runtime {
         Self {
             generation: 0,
             handshaked: false,
-            session: SessionController::new(NativeClock),
             queue: VecDeque::new(),
             critical_coalesced: 0,
             droppable_dropped: 0,
@@ -251,18 +247,20 @@ impl Runtime {
                         FFI_BACKPRESSURE
                     }
                 }
-                Completed::Async {
-                    event_kind,
-                    event_payload,
-                    completion,
-                } => {
-                    let event_queued = self.enqueue(event_kind, event_payload);
+                Completed::Async { events, completion } => {
+                    let mut queued = true;
+                    for (event_kind, event_payload) in events {
+                        if !self.enqueue_worker_event(event_kind, event_payload) {
+                            queued = false;
+                            break;
+                        }
+                    }
                     let payload = match serde_json::to_string(&completion) {
                         Ok(payload) => payload,
                         Err(_) => return FFI_PANIC,
                     };
                     let completion_queued = self.enqueue(event_kind::COMMAND_COMPLETED, payload);
-                    if event_queued && completion_queued {
+                    if queued && completion_queued {
                         FFI_OK
                     } else {
                         FFI_BACKPRESSURE
@@ -306,9 +304,13 @@ impl Runtime {
             command_kind::FSCP_CLEAR_MATERIAL => {
                 self.submit_async(request_id, payload, parse_clear_material)
             }
-            command_kind::FSCP_WIPE_MATERIAL => {
-                self.submit_job(request_id, AsyncJob::WipeMaterial { owner: None })
-            }
+            command_kind::FSCP_WIPE_MATERIAL => self.submit_job(
+                request_id,
+                AsyncJob::WipeMaterial {
+                    owner: None,
+                    clear_tokens: false,
+                },
+            ),
             #[cfg(feature = "fcs2")]
             command_kind::FSCP_V2_MATERIAL_ENSURE => {
                 self.submit_async(request_id, payload, parse_v2_material_ensure)
@@ -381,6 +383,40 @@ impl Runtime {
             command_kind::FSCP_V2_SIGN_DEVICE_PROOF => {
                 self.submit_async(request_id, payload, parse_v2_sign_device_proof)
             }
+            command_kind::SESSION_SIGN_IN => {
+                self.submit_async(request_id, payload, parse_session_sign_in)
+            }
+            command_kind::SESSION_TWO_FACTOR_PASSWORD => {
+                self.submit_async(request_id, payload, parse_session_two_factor_password)
+            }
+            command_kind::SESSION_TWO_FACTOR_CODE => {
+                self.submit_async(request_id, payload, parse_session_two_factor_code)
+            }
+            command_kind::SESSION_REGISTER => {
+                self.submit_async(request_id, payload, parse_session_register)
+            }
+            command_kind::SESSION_REGISTER_VERIFY => {
+                self.submit_async(request_id, payload, parse_session_register_verify)
+            }
+            command_kind::SESSION_REGISTER_CANCEL => {
+                self.submit_async(request_id, payload, parse_session_register_cancel)
+            }
+            command_kind::SESSION_PASSWORD_RESET_START => {
+                self.submit_async(request_id, payload, parse_session_password_reset_start)
+            }
+            command_kind::SESSION_PASSWORD_RESET_VERIFY => {
+                self.submit_async(request_id, payload, parse_session_password_reset_verify)
+            }
+            command_kind::SESSION_PASSWORD_RESET_COMPLETE => {
+                self.submit_async(request_id, payload, parse_session_password_reset_complete)
+            }
+            command_kind::SESSION_COMPLETE_PROFILE => {
+                self.submit_async(request_id, payload, parse_session_complete_profile)
+            }
+            command_kind::SESSION_REFRESH => self.submit_session_refresh(request_id, payload),
+            command_kind::API_REQUEST => self.submit_api_request(request_id, payload),
+            command_kind::API_UPLOAD => self.submit_api_upload(request_id, payload),
+            command_kind::API_DOWNLOAD => self.submit_api_download(request_id, payload),
             command_kind::TRANSPORT_RESPONSE => self.transport_response(request_id, payload),
             #[cfg(test)]
             crate::abi::test_command_kind::PANIC => panic!("ffi test panic"),
@@ -393,8 +429,8 @@ impl Runtime {
         }
     }
 
-    /// `session.sign_out`: cancel in-flight work, clear the session and, when the optional payload
-    /// asks for it, erase local material on the worker before the completion.
+    /// `session.sign_out`: cancel in-flight work, clear the session and tokens and, when the
+    /// optional payload asks for it, erase local material on the worker before the completion.
     fn sign_out(&mut self, request_id: u64, text: &str) -> i32 {
         if self.async_in_flight.contains(&request_id) {
             return FFI_OK;
@@ -431,7 +467,13 @@ impl Runtime {
         // backpressure instead of a half-done sign-out. The worker is serial, so the wipe runs
         // after every job queued before it.
         if let Some(owner) = wipe {
-            let status = self.submit_job(request_id, AsyncJob::WipeMaterial { owner });
+            let status = self.submit_job(
+                request_id,
+                AsyncJob::WipeMaterial {
+                    owner,
+                    clear_tokens: true,
+                },
+            );
             if status != FFI_OK {
                 return status;
             }
@@ -454,16 +496,95 @@ impl Runtime {
             self.async_in_flight.remove(&in_flight);
             async_engine::cancel(in_flight);
         }
-        self.session.sign_out();
+        crate::session::sign_out_local();
         self.generation = self.generation.saturating_add(1);
+        let token_clear = if has_wipe {
+            Ok(())
+        } else {
+            crate::host_services::tokens_clear()
+        };
         if !self.emit_session_state() {
             return FFI_BACKPRESSURE;
         }
         if has_wipe {
             FFI_OK
         } else {
-            self.complete(request_id, BridgeCommandStatus::Ok, None, None)
+            match token_clear {
+                Ok(()) => self.complete(request_id, BridgeCommandStatus::Ok, None, None),
+                Err(_) => self.complete(
+                    request_id,
+                    BridgeCommandStatus::Rejected,
+                    Some(FFI_HOST_ERROR),
+                    Some("session.signOut: token store clear failed".to_owned()),
+                ),
+            }
         }
+    }
+
+    /// `session.refresh`: no payload; the job coalesces with another refresh that finished since
+    /// command submission.
+    fn submit_session_refresh(&mut self, request_id: u64, payload: &[u8]) -> i32 {
+        if payload.iter().any(|byte| !byte.is_ascii_whitespace()) {
+            return self.complete(
+                request_id,
+                BridgeCommandStatus::Rejected,
+                Some(FFI_INVALID_ARGUMENT),
+                Some("session.refresh: payload must be empty".to_owned()),
+            );
+        }
+        self.submit_job(
+            request_id,
+            AsyncJob::Session(crate::session::SessionJob::Refresh {
+                observed_refresh_epoch: crate::session::refresh_epoch(),
+            }),
+        )
+    }
+
+    fn submit_api_request(&mut self, request_id: u64, payload: &[u8]) -> i32 {
+        match serde_json::from_slice::<flora_client_bridge_contracts::BridgeApiRequestDto>(payload)
+        {
+            Ok(request) if request.request_id == request_id => self.submit_job(
+                request_id,
+                AsyncJob::Api(crate::api_proxy::ApiJob::Request(request)),
+            ),
+            Ok(_) => self.reject_api_payload(request_id, "api.request: requestId mismatch"),
+            Err(_) => self.reject_api_payload(request_id, "api.request: payload mismatch"),
+        }
+    }
+
+    fn submit_api_upload(&mut self, request_id: u64, payload: &[u8]) -> i32 {
+        match serde_json::from_slice::<flora_client_bridge_contracts::BridgeApiUploadRequestDto>(
+            payload,
+        ) {
+            Ok(request) if request.request_id == request_id => self.submit_job(
+                request_id,
+                AsyncJob::Api(crate::api_proxy::ApiJob::Upload(request)),
+            ),
+            Ok(_) => self.reject_api_payload(request_id, "api.upload: requestId mismatch"),
+            Err(_) => self.reject_api_payload(request_id, "api.upload: payload mismatch"),
+        }
+    }
+
+    fn submit_api_download(&mut self, request_id: u64, payload: &[u8]) -> i32 {
+        match serde_json::from_slice::<flora_client_bridge_contracts::BridgeApiDownloadRequestDto>(
+            payload,
+        ) {
+            Ok(request) if request.request_id == request_id => self.submit_job(
+                request_id,
+                AsyncJob::Api(crate::api_proxy::ApiJob::Download(request)),
+            ),
+            Ok(_) => self.reject_api_payload(request_id, "api.download: requestId mismatch"),
+            Err(_) => self.reject_api_payload(request_id, "api.download: payload mismatch"),
+        }
+    }
+
+    fn reject_api_payload(&mut self, request_id: u64, detail: &str) -> i32 {
+        self.complete(
+            request_id,
+            BridgeCommandStatus::Rejected,
+            Some(FFI_INVALID_ARGUMENT),
+            Some(detail.to_owned()),
+        )
     }
 
     /// Validate an async payload, record it in flight and hand it to the worker.
@@ -540,26 +661,30 @@ impl Runtime {
     pub(crate) fn complete_async(
         &mut self,
         request_id: u64,
-        event: Option<(u32, String)>,
+        events: Vec<(u32, String)>,
         completion: CommandResultDto,
     ) {
         self.async_in_flight.remove(&request_id);
-        match event {
-            Some((event_kind, event_payload)) => self.record(
-                request_id,
-                Completed::Async {
-                    event_kind,
-                    event_payload,
-                    completion,
-                },
-            ),
-            None => self.record(request_id, Completed::Result(completion)),
+        if events.is_empty() {
+            self.record(request_id, Completed::Result(completion));
+        } else {
+            self.record(request_id, Completed::Async { events, completion });
         }
     }
 
-    /// Queue one critical event; `false` when the bounded queue is full.
-    pub(crate) fn enqueue_event(&mut self, kind: u32, payload: String) -> bool {
-        self.enqueue(kind, payload)
+    /// Queue one critical event from the worker; a session state change bumps the generation.
+    pub(crate) fn enqueue_worker_event(&mut self, kind: u32, payload: String) -> bool {
+        if kind == event_kind::SESSION_STATE {
+            let next_generation = self.generation.saturating_add(1);
+            if self.enqueue_at(kind, payload, next_generation) {
+                self.generation = next_generation;
+                true
+            } else {
+                false
+            }
+        } else {
+            self.enqueue(kind, payload)
+        }
     }
 
     /// `ffi_cancel`: a completed id is a no-op, an in-flight async command gets a cancelled
@@ -587,19 +712,21 @@ impl Runtime {
                 );
             }
         };
-        if handshake.bridge_abi_version.get() != flora_client_bridge_contracts::BRIDGE_ABI_VERSION {
+        let published = flora_client_bridge_contracts::BRIDGE_ABI_VERSION;
+        let previous = published.saturating_sub(1);
+        let requested = handshake.bridge_abi_version.get();
+        if requested != published && requested != previous {
             return self.complete(
                 request_id,
                 BridgeCommandStatus::Rejected,
                 Some(FFI_UNSUPPORTED_ABI_VERSION),
                 Some(format!(
-                    "bridge ABI {} is not supported (this core: {})",
-                    handshake.bridge_abi_version.get(),
-                    flora_client_bridge_contracts::BRIDGE_ABI_VERSION
+                    "bridge ABI {requested} is not supported (this core: {published} and {previous})"
                 )),
             );
         }
         self.handshaked = true;
+        let _restored = crate::session::restore_session();
         let echo = match serde_json::to_string(&handshake) {
             Ok(echo) => echo,
             Err(_) => return FFI_PANIC,
@@ -683,7 +810,7 @@ impl Runtime {
     }
 
     fn emit_session_state(&mut self) -> bool {
-        let payload = match serde_json::to_string(&self.session_state_dto()) {
+        let payload = match serde_json::to_string(&crate::session::state_dto()) {
             Ok(payload) => payload,
             Err(_) => return false,
         };
@@ -694,7 +821,7 @@ impl Runtime {
         let snapshot = StateSnapshotDto {
             request_id,
             generation: self.generation,
-            session_state: Some(self.session_state_dto()),
+            session_state: Some(crate::session::state_dto()),
             drop_counters: self.drop_counters(),
         };
         let payload = match serde_json::to_string(&snapshot) {
@@ -726,6 +853,10 @@ impl Runtime {
     /// bounded queue is full.
     fn enqueue(&mut self, kind: u32, payload: String) -> bool {
         let generation = self.generation;
+        self.enqueue_at(kind, payload, generation)
+    }
+
+    fn enqueue_at(&mut self, kind: u32, payload: String, generation: u64) -> bool {
         match kind {
             event_kind::SESSION_STATE | event_kind::STATE_SNAPSHOT | event_kind::BRIDGE_READY => {
                 if let Some(position) = self.queue.iter().position(|event| event.kind == kind) {
@@ -804,41 +935,6 @@ impl Runtime {
         Ok(frames)
     }
 
-    fn session_state_dto(&self) -> SessionStateDto {
-        match self.session.state() {
-            SessionState::Authenticated(meta) => SessionStateDto {
-                status: BridgeSessionStatus::Authenticated,
-                expires_at_ms: Some(meta.expires_at_ms),
-                requires_profile_completion: Some(meta.requires_profile_completion),
-                two_factor_enabled: Some(meta.two_factor_enabled),
-                challenge_error: None,
-            },
-            SessionState::TwoFactorPending { error } => SessionStateDto {
-                status: BridgeSessionStatus::TwoFactorPending,
-                expires_at_ms: None,
-                requires_profile_completion: None,
-                two_factor_enabled: None,
-                challenge_error: error
-                    .as_deref()
-                    .and_then(|text| SessionStateDtoChallengeError::try_from(text.to_owned()).ok()),
-            },
-            SessionState::Anonymous => SessionStateDto {
-                status: BridgeSessionStatus::Anonymous,
-                expires_at_ms: None,
-                requires_profile_completion: None,
-                two_factor_enabled: None,
-                challenge_error: None,
-            },
-            _ => SessionStateDto {
-                status: BridgeSessionStatus::Anonymous,
-                expires_at_ms: None,
-                requires_profile_completion: None,
-                two_factor_enabled: None,
-                challenge_error: None,
-            },
-        }
-    }
-
     fn drop_counters(&self) -> DropCountersDto {
         DropCountersDto {
             critical_coalesced: self.critical_coalesced,
@@ -853,6 +949,8 @@ impl Runtime {
             async_engine::cancel(in_flight);
         }
         async_engine::reset_for_tests();
+        crate::host_services::reset_for_tests();
+        crate::session::reset_for_tests();
         *self = Self::new();
     }
 
@@ -978,6 +1076,74 @@ fn parse_resolve(payload: &[u8]) -> Option<AsyncJob> {
     serde_json::from_slice::<FscpResolveRequest>(payload)
         .ok()
         .map(AsyncJob::Resolve)
+}
+
+fn parse_session_sign_in(payload: &[u8]) -> Option<AsyncJob> {
+    serde_json::from_slice::<flora_client_bridge_contracts::SessionSignInRequest>(payload)
+        .ok()
+        .map(|request| AsyncJob::Session(crate::session::SessionJob::SignIn(request)))
+}
+
+fn parse_session_two_factor_password(payload: &[u8]) -> Option<AsyncJob> {
+    serde_json::from_slice::<flora_client_bridge_contracts::SessionTwoFactorPasswordRequest>(
+        payload,
+    )
+    .ok()
+    .map(|request| AsyncJob::Session(crate::session::SessionJob::TwoFactorPassword(request)))
+}
+
+fn parse_session_two_factor_code(payload: &[u8]) -> Option<AsyncJob> {
+    serde_json::from_slice::<flora_client_bridge_contracts::SessionTwoFactorCodeRequest>(payload)
+        .ok()
+        .map(|request| AsyncJob::Session(crate::session::SessionJob::TwoFactorCode(request)))
+}
+
+fn parse_session_register(payload: &[u8]) -> Option<AsyncJob> {
+    serde_json::from_slice::<flora_client_bridge_contracts::SessionRegisterRequest>(payload)
+        .ok()
+        .map(|request| AsyncJob::Session(crate::session::SessionJob::Register(request)))
+}
+
+fn parse_session_register_verify(payload: &[u8]) -> Option<AsyncJob> {
+    serde_json::from_slice::<flora_client_bridge_contracts::SessionRegisterVerifyRequest>(payload)
+        .ok()
+        .map(|request| AsyncJob::Session(crate::session::SessionJob::RegisterVerify(request)))
+}
+
+fn parse_session_register_cancel(payload: &[u8]) -> Option<AsyncJob> {
+    serde_json::from_slice::<flora_client_bridge_contracts::SessionRegisterCancelRequest>(payload)
+        .ok()
+        .map(|request| AsyncJob::Session(crate::session::SessionJob::RegisterCancel(request)))
+}
+
+fn parse_session_password_reset_start(payload: &[u8]) -> Option<AsyncJob> {
+    serde_json::from_slice::<flora_client_bridge_contracts::SessionPasswordResetStartRequest>(
+        payload,
+    )
+    .ok()
+    .map(|request| AsyncJob::Session(crate::session::SessionJob::PasswordResetStart(request)))
+}
+
+fn parse_session_password_reset_verify(payload: &[u8]) -> Option<AsyncJob> {
+    serde_json::from_slice::<flora_client_bridge_contracts::SessionPasswordResetVerifyRequest>(
+        payload,
+    )
+    .ok()
+    .map(|request| AsyncJob::Session(crate::session::SessionJob::PasswordResetVerify(request)))
+}
+
+fn parse_session_password_reset_complete(payload: &[u8]) -> Option<AsyncJob> {
+    serde_json::from_slice::<flora_client_bridge_contracts::SessionPasswordResetCompleteRequest>(
+        payload,
+    )
+    .ok()
+    .map(|request| AsyncJob::Session(crate::session::SessionJob::PasswordResetComplete(request)))
+}
+
+fn parse_session_complete_profile(payload: &[u8]) -> Option<AsyncJob> {
+    serde_json::from_slice::<flora_client_bridge_contracts::SessionCompleteProfileRequest>(payload)
+        .ok()
+        .map(|request| AsyncJob::Session(crate::session::SessionJob::CompleteProfile(request)))
 }
 
 fn parse_sync_on_login(payload: &[u8]) -> Option<AsyncJob> {

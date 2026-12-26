@@ -85,6 +85,10 @@ Agent Panel → **+** → Install from Registry (`zed: acp registry`):
 
 Профили и skills Zed на внешний агент не действуют. MCP из user settings могут пробрасываться.
 
+## Сабагенты без застревания
+
+Обязательное правило — `agents.md` → «Сабагенты и длительные задачи (Zed) — без застревания»: у каждого terminal-вызова есть `timeout_ms` и неинтерактивный режим, device-сценарии идут короткими bounded-командами или скриптом, лимит 2 неудачных попытки на шаг, при отмене `spawn_agent` (`User canceled`) — один ретрай узким брифом и локальное выполнение.
+
 ## Проверка после правок
 
 `cargo test -p <crate>` и clippy затронутого крейта; для TS — `npm run typecheck`. `apps/web` и `apps/gov` вне корневых npm workspaces: у них свой `package-lock.json`, поэтому typecheck/lint/test запускаются из их каталогов. В `apps/web` lint зелёный (0 errors) с 149 warnings: 122 — новые React Compiler rules из `eslint-config-next` 16.4, понижены до `warn` до миграции hooks; 27 — старые. Полный прогон — tasks выше.

@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 <#
-  One-shot Android USB debug: PostgreSQL + Rust flora-api :5290 + Flora Dev + Metro.
+  One-shot Android USB debug: PostgreSQL + Rust flora-api :5290 + Flora Dev (native Gradle debug APK).
 
   VS Code: Flora Social Android: debug (USB)
   CLI:     .\scripts\mobile_debug_android.ps1
@@ -144,12 +144,10 @@ Write-Host @"
 
 ================================================================
   Flora Android debug (USB)
-  DB + Rust flora-api :5290 + Flora Dev + Metro
+  DB + Rust flora-api :5290 + Flora Dev (native Gradle debug)
 ================================================================
 
 "@
-
-& (Join-Path $PSScriptRoot "stop_dev_localhost.ps1") -Mobile
 
 Start-FloraDb
 
@@ -160,10 +158,11 @@ if (-not $SkipApi) {
     Ensure-RustApi
 }
 
-$metroScript = Join-Path $PSScriptRoot "mobile_debug_usb.ps1"
+$debugScript = Join-Path $PSScriptRoot "mobile_debug_usb.ps1"
 if ($ReplaceExistingDev) {
-    & $metroScript -ReplaceExistingDev
+    & $debugScript -ReplaceExistingDev
 } else {
-    & $metroScript
+    & $debugScript
 }
-exit $LASTEXITCODE
+if ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }
+exit 0

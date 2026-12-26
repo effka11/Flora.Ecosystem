@@ -1,0 +1,10 @@
+{
+  "requestId": 502,
+  "method": "POST",
+  "pathAndQuery": "/api/auth/profile/avatar",
+  "metadata": {
+    "contentLength": 2048,
+    "contentType": "image/jpeg",
+    "fileName": "photo.jpg"
+  }
+}

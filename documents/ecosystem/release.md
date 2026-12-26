@@ -40,6 +40,16 @@
 - **libraries** — host-neutral библиотеки `libs/*` (`flora_trellis`, `flora_tokens`, `render_contracts`, `service_auth`, `view_id` — underscore-ключи `version`) версионируются в `libraries.*` и пишутся в `libs/<dir>/Cargo.toml` (`version = "..." # synced-from-VERSION`) после `npm run version:sync`; на старте все библиотеки — `0_1_0_alpha` (канонический `0.1.0-alpha`).
 - Теги ставятся на модуль/продукт/библиотеку: `ecosystem/v<version>`, `social/v<version>`, `gov/v<version>`, для functional-продуктов — `<product>/v<version>` (например, `fsa/v…`, `fira/v…`, `fscp/v…`, `frc-i/v…`), для библиотек — `<library>/v<version>` (например, `flora-trellis/v0.1.0-alpha`). Теги вида `apps/...` и `mobile/...` не создаются.
 
+## 0.16.0 — Social web на Leptos (обязательное условие релиза)
+
+`0.16.0` выходит с **Leptos-фронтом**: `social.*` / `origin.*` отдаёт Rust-шелл `apps/social_web` (`social-web-server` + `social-messaging-server` + wasm route-group `social`/`messaging`), а не Next.js `apps/web`. Next.js остаётся только rollback-путём. Релиз `0.16.0` не считается выпущенным, пока все пункты ниже не закрыты:
+
+- [ ] Собраны релизные бинарники: `cargo build --release -p social-web-server -p social-messaging-server`.
+- [ ] Собраны wasm-ассеты: `node tools/wasm_assets.mjs --profile release --features hydrate --route-group social --out artifacts/p6-1/social-assets` и `node tools/wasm_assets.mjs --profile release --features chat --route-group messaging --out artifacts/p6-2/chat-assets`; на VPS заданы `SHELL_WASM_ASSETS_DIR` / `MESSAGING_WASM_ASSETS_DIR`.
+- [ ] `social-web-server` и `social-messaging-server` работают на VPS под systemd с env из [`apps/_shared/server/readme.md`](../../apps/_shared/server/readme.md) и [`apps/social_web/messaging_server/readme.md`](../../apps/social_web/messaging_server/readme.md); nginx `social.*` / `origin.*` → shell, messaging origin — отдельный upstream; TLS — на nginx.
+- [ ] Прод-smoke Leptos-фронта: `/login`, `/feed`, `/rules`, `/profile/{username}`, `/messages` (hydrate + chat wasm), cookie/CSRF/CSP.
+- [ ] Rollback проверен: `SHELL_ROUTE_*=0` / nginx → Next.js `:3000` возвращает прежний фронт.
+
 ## Коммит-релиз
 
 1. Обновить `version` — underscore-ключи и значения для модулей/продуктов/библиотек: `ecosystem`, `products.social`, `products.gov`, при необходимости `products.fsa`, `products.fira`, `products.fscp`, `products.frc_i`, `libraries.flora_trellis`, `libraries.flora_tokens`, `libraries.render_contracts`, `libraries.service_auth`, `libraries.view_id` (`0_16_0_alpha`, `0_1_0_alpha`).
@@ -81,6 +91,9 @@ npm run ci
 
 ```powershell
 # Flora Social (API + web) → VPS
+# ВНИМАНИЕ 0.16.0: web-часть — Leptos shell (apps/social_web), см. гейт
+# «0.16.0 — Social web на Leptos» выше. deploy_flora_social.ps1 сейчас катит Next.js (:3000)
+# и для релиза 0.16.0 недостаточен.
 .\scripts\deploy_flora_social.ps1
 
 # Flora Gov (Next :3001) → VPS (nginx gov.* уже с social bootstrap)
@@ -123,6 +136,7 @@ npm run ci
 - [ ] `git commit -S` — `chore(ecosystem): v<version> release`
 - [ ] Теги `ecosystem/v<version>`, `social/v<version>`, `gov/v<version>` (+ `<product>/v<version>` при bump продукта) (push на remote)
 - [ ] `scripts/deploy_flora_social.ps1` (API + web)
+- [ ] **0.16.0:** Social web отдаётся Leptos-шеллом (`apps/social_web`), не Next.js — все пункты гейта «0.16.0 — Social web на Leptos» закрыты (бинарники + wasm `social`/`messaging` + systemd/nginx + прод-smoke + rollback)
 - [ ] `scripts/deploy_flora_gov.ps1` (Gov Next :3001)
 - [ ] nginx `/apk/` на VPS (если ещё не пропатчен)
 - [ ] `scripts/mobile_release_android.ps1 -PublishChannel`

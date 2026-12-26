@@ -484,6 +484,96 @@ test("buildMeasurements rejects a repeat template with no rendered rows", () => 
   );
 });
 
+const REPEAT_CHILD_LAYOUT = {
+  path: "design/layout/mobile/notifications.json",
+  frame: { cols: 72, rows: 156 },
+  boxes: [
+    { id: "top_bar" },
+    {
+      id: "list",
+      repeat: { item: "row", axis: "y", item_h: 24, gap: 0 },
+    },
+    { id: "row", parent: "list" },
+    { id: "row_icon", parent: "row" },
+    { id: "row_body", parent: "row" },
+    { id: "row_text", parent: "row_body" },
+  ],
+};
+
+const REPEAT_CHILD_HIERARCHY = `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>
+<hierarchy rotation="0">
+  <node index="0" resource-id="shell_root" bounds="[0,0][1080,2340]">
+    <node index="0" resource-id="top_bar" bounds="[0,0][1080,255]" />
+    <node index="1" resource-id="list" bounds="[0,390][1080,2085]" />
+    <node index="2" resource-id="row" bounds="[0,0][1080,360]">
+      <node index="0" resource-id="row_icon" bounds="[45,105][180,240]" />
+      <node index="1" resource-id="row_body" bounds="[225,75][1005,495]">
+        <node index="0" resource-id="row_text" bounds="[225,75][1005,195]" />
+      </node>
+    </node>
+    <node index="3" resource-id="row" bounds="[0,360][1080,720]">
+      <node index="0" resource-id="row_icon" bounds="[45,465][180,600]" />
+      <node index="1" resource-id="row_body" bounds="[225,435][1005,855]">
+        <node index="0" resource-id="row_text" bounds="[225,435][1005,555]" />
+      </node>
+    </node>
+  </node>
+</hierarchy>`;
+
+test("buildMeasurements numbers descendants of a repeat template per row", () => {
+  const document = buildMeasurements({
+    surface: "notifications",
+    k: K,
+    layout: REPEAT_CHILD_LAYOUT,
+    sizePx: SIZE_PX,
+    densityDpi: DPI,
+    xml: REPEAT_CHILD_HIERARCHY,
+  });
+  assert.deepEqual(
+    document.boxes.map((box) => box.id),
+    [
+      "top_bar",
+      "list",
+      "row[0]",
+      "row[1]",
+      "row_icon[0]",
+      "row_icon[1]",
+      "row_body[0]",
+      "row_body[1]",
+      "row_text[0]",
+      "row_text[1]",
+    ],
+  );
+  assert.deepEqual(
+    document.boxes.find((box) => box.id === "row_text[1]"),
+    {
+      id: "row_text[1]",
+      left: 75,
+      top: 145,
+      right: 335,
+      bottom: 185,
+    },
+  );
+});
+
+test("buildMeasurements rejects a repeat template child with no rows", () => {
+  assert.throws(
+    () =>
+      buildMeasurements({
+        surface: "notifications",
+        k: K,
+        layout: REPEAT_CHILD_LAYOUT,
+        sizePx: SIZE_PX,
+        densityDpi: DPI,
+        xml: REPEAT_CHILD_HIERARCHY.replaceAll(
+          'resource-id="row_text"',
+          'resource-id=""',
+        ),
+      }),
+    /missing box id\(s\) in the UI hierarchy: row_text/,
+  );
+});
+
 test("measurementDocument has the exact conformance shape", () => {
   const document = measurementDocument({
     surface: "login",

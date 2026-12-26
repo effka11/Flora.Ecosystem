@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "flora-bridge-contracts",
-  "description": "Command/event payloads of the native UI <-> flora-client-ffi bridge (ADR-22, next_architecture.md 8.1, documents/security/ffi_abi.md 1-4). Declares $defs only: the FFI transport envelope is #[repr(C)] and belongs to flora-client-ffi, numeric event/command kinds are ABI constants of the same crate. BridgeHandshake mirrors the published bridge_abi_version envelope field-for-field; every other DTO is camelCase and closed, with explicit nulls for absent values. Version 2 adds the async FSCP command surface and the host transport seam (transport.request/transport.response); the addition is additive: v1 kinds, payloads and layouts are unchanged. Version 3 adds the local material lifecycle (fscp.materialStatus/fscp.clearMaterial/fscp.wipeMaterial and the optional session.sign_out wipe); it is additive too: v2 kinds, payloads and layouts are unchanged. Version 4 adds the FCS-2 directed-session surface (fscp.v2.materialEnsure/establishOutbound/establishInbound/sendDm/receiveDm and the fscp.v2.material/session/sent/received events); it is additive as well: v3 kinds, payloads and layouts are unchanged. Version 5 adds the device-bundle read surface (fscp.v2.deviceBundles and the fscp.v2.bundles event): the public signed §3.2 pending and active UserDeviceKey bundles travel as JSON objects and private key material never crosses the bridge; it is additive too: v4 kinds, payloads and layouts are unchanged. Version 6 adds the safety-number v2 identity/request/result DTOs and the exact-wire send-retry request/result DTOs with their closed outcome and action vocabularies; it is additive too: v5 kinds, payloads and layouts are unchanged. Version 7 adds the device-approval signing surface (fscp.v2.signDeviceApproval and the fscp.v2.deviceApproval event) with the closed approver-status vocabulary; it is additive too: v6 kinds, payloads and layouts are unchanged. Version 8 adds the verified sender account identity and the D54 identity-binding verdict to the fscp.v2.received event; it is additive too: v7 kinds, payloads and layouts are unchanged. Version 9 adds the D2D recovery envelope apply surface (fscp.v2.applyD2dEnvelope and the fscp.v2.d2dApplied event) with the redacted recoveryRequestId and epochsApplied result; it is additive too: v8 kinds, payloads and layouts are unchanged. Version 10 adds the mobile-first v2 epoch bootstrap surface (fscp.v2.bootstrapEpoch and the fscp.v2.bootstrapOutcome event) with the postEpochs host transport operation; it is additive too: v9 kinds, payloads and layouts are unchanged. Version 11 adds the active-device D2D recovery source surface (fscp.v2.prepareD2dTarget and fscp.v2.sendD2dRecovery with the fscp.v2.d2dTargetPrepared and fscp.v2.d2dEnvelopeBuilt events) and the closed stored-device status vocabulary; it is additive too: v10 kinds, payloads and layouts are unchanged. Version 12 adds the password-bound bootstrap (fscp.v2.bootstrapEpochWithPassword), the password-based key-backup restore (fscp.v2.restoreKeyBackup) and the backup passphrase rotation (fscp.v2.rotateKeyBackupPassphrase) with the fscp.v2.backupOutcome event; the bridge carries the user's own password input only, and no stored credential, private key or backup plaintext crosses it. Version 13 adds the per-request device proof signing surface (fscp.v2.signDeviceProof and the fscp.v2.deviceProof event); the bridge carries the HTTP method, pathAndQuery and signature halves only, and private key material never crosses it. Version 14 adds the optional per-request device proof fields (method, pathAndQuery, deviceProof) to BridgeTransportRequestDto so core-orchestrated bootstrap and key-backup calls carry the same signed proof as host calls; it is additive too: v13 kinds, payloads and layouts are unchanged.",
-  "x-bridge-version": 14,
+  "description": "Command/event payloads of the native UI <-> flora-client-ffi bridge (ADR-22, next_architecture.md 8.1, documents/security/ffi_abi.md 1-4). Declares $defs only: the FFI transport envelope is #[repr(C)] and belongs to flora-client-ffi, numeric event/command kinds are ABI constants of the same crate. BridgeHandshake mirrors the published bridge_abi_version envelope field-for-field; every other DTO is camelCase and closed, with explicit nulls for absent values. Version 2 adds the async FSCP command surface and the host transport seam (transport.request/transport.response); the addition is additive: v1 kinds, payloads and layouts are unchanged. Version 3 adds the local material lifecycle (fscp.materialStatus/fscp.clearMaterial/fscp.wipeMaterial and the optional session.sign_out wipe); it is additive too: v2 kinds, payloads and layouts are unchanged. Version 4 adds the FCS-2 directed-session surface (fscp.v2.materialEnsure/establishOutbound/establishInbound/sendDm/receiveDm and the fscp.v2.material/session/sent/received events); it is additive as well: v3 kinds, payloads and layouts are unchanged. Version 5 adds the device-bundle read surface (fscp.v2.deviceBundles and the fscp.v2.bundles event): the public signed §3.2 pending and active UserDeviceKey bundles travel as JSON objects and private key material never crosses the bridge; it is additive too: v4 kinds, payloads and layouts are unchanged. Version 6 adds the safety-number v2 identity/request/result DTOs and the exact-wire send-retry request/result DTOs with their closed outcome and action vocabularies; it is additive too: v5 kinds, payloads and layouts are unchanged. Version 7 adds the device-approval signing surface (fscp.v2.signDeviceApproval and the fscp.v2.deviceApproval event) with the closed approver-status vocabulary; it is additive too: v6 kinds, payloads and layouts are unchanged. Version 8 adds the verified sender account identity and the D54 identity-binding verdict to the fscp.v2.received event; it is additive too: v7 kinds, payloads and layouts are unchanged. Version 9 adds the D2D recovery envelope apply surface (fscp.v2.applyD2dEnvelope and the fscp.v2.d2dApplied event) with the redacted recoveryRequestId and epochsApplied result; it is additive too: v8 kinds, payloads and layouts are unchanged. Version 10 adds the mobile-first v2 epoch bootstrap surface (fscp.v2.bootstrapEpoch and the fscp.v2.bootstrapOutcome event) with the postEpochs host transport operation; it is additive too: v9 kinds, payloads and layouts are unchanged. Version 11 adds the active-device D2D recovery source surface (fscp.v2.prepareD2dTarget and fscp.v2.sendD2dRecovery with the fscp.v2.d2dTargetPrepared and fscp.v2.d2dEnvelopeBuilt events) and the closed stored-device status vocabulary; it is additive too: v10 kinds, payloads and layouts are unchanged. Version 12 adds the password-bound bootstrap (fscp.v2.bootstrapEpochWithPassword), the password-based key-backup restore (fscp.v2.restoreKeyBackup) and the backup passphrase rotation (fscp.v2.rotateKeyBackupPassphrase) with the fscp.v2.backupOutcome event; the bridge carries the user's own password input only, and no stored credential, private key or backup plaintext crosses it. Version 13 adds the per-request device proof signing surface (fscp.v2.signDeviceProof and the fscp.v2.deviceProof event); the bridge carries the HTTP method, pathAndQuery and signature halves only, and private key material never crosses it. Version 14 adds the optional per-request device proof fields (method, pathAndQuery, deviceProof) to BridgeTransportRequestDto so core-orchestrated bootstrap and key-backup calls carry the same signed proof as host calls; it is additive too: v13 kinds, payloads and layouts are unchanged. Version 15 adds the additive session/auth and authenticated API proxy surface: token-free session.* request/result DTOs (sign-in, two-factor variants, registration/verification/cancel, password reset start/verify/complete, complete-profile) with closed SessionAuthStatus/SessionAuthErrorCode vocabularies, the api.request/api.response pair with a closed HTTP-method enum, origin-less pathAndQuery and allowlisted response headers, and the api.upload/api.download requests with a host-owned sandbox file handle and non-secret metadata; it is additive too: v14 kinds, payloads and layouts are unchanged.",
+  "x-bridge-version": 15,
   "$defs": {
     "BridgeHandshake": {
       "title": "BridgeHandshake",
@@ -2425,6 +2425,554 @@
           "format": "int64",
           "minimum": 0,
           "maximum": 9007199254740991
+        }
+      }
+    },
+    "BridgeHttpMethod": {
+      "title": "BridgeHttpMethod",
+      "description": "Closed set of HTTP methods the authenticated API proxy and sandbox-file transfers accept; any other method is refused before a host call is built.",
+      "type": "string",
+      "enum": [
+        "GET",
+        "POST",
+        "PUT",
+        "PATCH",
+        "DELETE"
+      ]
+    },
+    "BridgeApiResponseHeadersDto": {
+      "title": "BridgeApiResponseHeadersDto",
+      "description": "Allowlisted response headers of one API response: closed set, explicit null when a header is absent. Credential-bearing headers (Set-Cookie, Authorization, DPoP and cookie variants) are not representable.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "cacheControl",
+        "contentType",
+        "etag",
+        "requestId",
+        "retryAfter"
+      ],
+      "properties": {
+        "cacheControl": {
+          "description": "Cache-Control response header value; null when absent.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 512
+        },
+        "contentType": {
+          "description": "Content-Type response header value; null when absent.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 512
+        },
+        "etag": {
+          "description": "ETag response header value; null when absent.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 512
+        },
+        "requestId": {
+          "description": "Server request-id response header value for correlation; null when absent.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 512
+        },
+        "retryAfter": {
+          "description": "Retry-After response header value; null when absent.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 512
+        }
+      }
+    },
+    "BridgeApiRequestDto": {
+      "title": "BridgeApiRequestDto",
+      "description": "Payload of the api.request command: one authenticated API call the core executes through the host HTTP executor with its own Bearer token and DPoP proof. requestId must equal the command request_id; pathAndQuery is an origin-less relative path on the configured API origin; body is optional JSON text (null when absent). No origin, token or secret field is accepted.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "body",
+        "method",
+        "pathAndQuery",
+        "requestId"
+      ],
+      "properties": {
+        "body": {
+          "description": "Serialized JSON request body text; null when the request has no body. The whole command payload is bounded by FFI_MAX_PAYLOAD.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 262144
+        },
+        "method": {
+          "description": "HTTP method of the proxied call.",
+          "$ref": "#/$defs/BridgeHttpMethod"
+        },
+        "pathAndQuery": {
+          "description": "Relative request path and query starting with '/', never an origin, protocol-relative authority or whitespace.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "pattern": "^/([^/\\s]|$)[^\\s]*$"
+        },
+        "requestId": {
+          "description": "request_id of the api.request command; the core echoes it in api.response.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "BridgeApiResponseDto": {
+      "title": "BridgeApiResponseDto",
+      "description": "Payload of the api.response event, correlated with the api.request request_id (also used as the typed completion of api.upload/api.download): the HTTP status 100..=599, the allowlisted response headers and the optional JSON response body text. No Set-Cookie, Authorization or other credential-bearing header crosses the bridge.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "body",
+        "headers",
+        "requestId",
+        "status"
+      ],
+      "properties": {
+        "body": {
+          "description": "Serialized JSON response body text; null when the response has no body. The whole event payload is bounded by FFI_MAX_PAYLOAD.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 262144
+        },
+        "headers": {
+          "description": "Allowlisted response headers; every field is explicit null when absent.",
+          "$ref": "#/$defs/BridgeApiResponseHeadersDto"
+        },
+        "requestId": {
+          "description": "request_id of the api.request/api.upload/api.download command this response answers.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "status": {
+          "description": "HTTP status of the API response within 100..=599.",
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 100,
+          "maximum": 599
+        }
+      }
+    },
+    "BridgeApiTransferMetadataDto": {
+      "title": "BridgeApiTransferMetadataDto",
+      "description": "Non-secret metadata of one streaming upload or download (api.upload/api.download): content type, known byte length and display file name. File bytes never cross the bridge; the host streams them by sandbox handle.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contentLength",
+        "contentType",
+        "fileName"
+      ],
+      "properties": {
+        "contentLength": {
+          "description": "Byte length of the streamed body when known; null when unknown.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "contentType": {
+          "description": "MIME type of the streamed body; null when unknown.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 512
+        },
+        "fileName": {
+          "description": "Display file name hint for the streamed body; null when unknown.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 256
+        }
+      }
+    },
+    "BridgeApiUploadRequestDto": {
+      "title": "BridgeApiUploadRequestDto",
+      "description": "Payload of the api.upload command: the core authorizes one authenticated upload and the host streams the bytes of a host-owned sandbox file by handle. No file body, filesystem path, origin, token or secret crosses the bridge; bodies larger than FFI_MAX_PAYLOAD never travel through the bridge.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "fileHandle",
+        "metadata",
+        "method",
+        "pathAndQuery",
+        "requestId"
+      ],
+      "properties": {
+        "fileHandle": {
+          "description": "Opaque handle of the host-owned sandbox file whose bytes the host streams to the API.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "metadata": {
+          "description": "Non-secret metadata of the uploaded body.",
+          "$ref": "#/$defs/BridgeApiTransferMetadataDto"
+        },
+        "method": {
+          "description": "HTTP method of the upload request.",
+          "$ref": "#/$defs/BridgeHttpMethod"
+        },
+        "pathAndQuery": {
+          "description": "Relative upload path and query starting with '/', never an origin, protocol-relative authority or whitespace.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "pattern": "^/([^/\\s]|$)[^\\s]*$"
+        },
+        "requestId": {
+          "description": "request_id of the api.upload command; the core echoes it in the completion.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "BridgeApiDownloadRequestDto": {
+      "title": "BridgeApiDownloadRequestDto",
+      "description": "Payload of the api.download command: the core authorizes one authenticated download and the host streams the response bytes into a host-owned sandbox file by handle. No file body, filesystem path, origin, token or secret crosses the bridge; bodies larger than FFI_MAX_PAYLOAD never travel through the bridge.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "fileHandle",
+        "metadata",
+        "method",
+        "pathAndQuery",
+        "requestId"
+      ],
+      "properties": {
+        "fileHandle": {
+          "description": "Opaque handle of the destination host-owned sandbox file the host streams the response into.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "metadata": {
+          "description": "Non-secret metadata of the expected downloaded body.",
+          "$ref": "#/$defs/BridgeApiTransferMetadataDto"
+        },
+        "method": {
+          "description": "HTTP method of the download request.",
+          "$ref": "#/$defs/BridgeHttpMethod"
+        },
+        "pathAndQuery": {
+          "description": "Relative download path and query starting with '/', never an origin, protocol-relative authority or whitespace.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048,
+          "pattern": "^/([^/\\s]|$)[^\\s]*$"
+        },
+        "requestId": {
+          "description": "request_id of the api.download command; the core echoes it in the completion.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "SessionAuthStatus": {
+      "title": "SessionAuthStatus",
+      "description": "Closed outcome status of a session.* operation: authenticated opened a token-holding core session; twoFactorRequired accepted the password and waits for a second factor; verificationPending started registration or password reset and waits for a user code; completed finished a step without changing the session status; rejected carries a SessionAuthErrorCode.",
+      "type": "string",
+      "enum": [
+        "authenticated",
+        "twoFactorRequired",
+        "verificationPending",
+        "completed",
+        "rejected"
+      ]
+    },
+    "SessionAuthErrorCode": {
+      "title": "SessionAuthErrorCode",
+      "description": "Closed token-free refusal vocabulary of session.* results; any other code is refused by the generated type. Password, code and token values are never part of any error.",
+      "type": "string",
+      "enum": [
+        "invalidCredentials",
+        "invalidCode",
+        "expiredCode",
+        "accountBlocked",
+        "upgradeRequired",
+        "rateLimited",
+        "conflict",
+        "malformed",
+        "unavailable",
+        "unknown"
+      ]
+    },
+    "SessionAuthResultDto": {
+      "title": "SessionAuthResultDto",
+      "description": "Token-free result of one session.* command, correlated with its request_id: accepted statuses carry errorCode null; rejected carries a closed SessionAuthErrorCode. No access token, refresh token, server verification/reset token, password or code ever appears here or in the emitted session.state.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "errorCode",
+        "requestId",
+        "status"
+      ],
+      "properties": {
+        "errorCode": {
+          "description": "Closed refusal reason for rejected; null for every accepted status.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SessionAuthErrorCode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "requestId": {
+          "description": "request_id of the session.* command.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "status": {
+          "description": "Closed outcome status of the session operation.",
+          "$ref": "#/$defs/SessionAuthStatus"
+        }
+      }
+    },
+    "SessionSignInRequest": {
+      "title": "SessionSignInRequest",
+      "description": "Payload of the session.sign_in command: the account identifier and password typed by the user. The core performs the login call through the host HTTP executor and stores server tokens itself; password is input only and no token crosses the bridge.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "identifier",
+        "password"
+      ],
+      "properties": {
+        "identifier": {
+          "description": "Account identifier (email address) typed by the user; never logged or echoed.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 320
+        },
+        "password": {
+          "description": "User-entered account password; input to the core only, never logged, echoed or returned.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        }
+      }
+    },
+    "SessionTwoFactorPasswordRequest": {
+      "title": "SessionTwoFactorPasswordRequest",
+      "description": "Payload of the session.twoFactorPassword command variant: re-checks the user's account password as the second-factor step (mirrors flora-auth TwoFactorPasswordRequest). The password is input to the core only and is never logged, echoed or returned.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "password"
+      ],
+      "properties": {
+        "password": {
+          "description": "User-entered account password; input to the core only, never logged, echoed or returned.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        }
+      }
+    },
+    "SessionTwoFactorCodeRequest": {
+      "title": "SessionTwoFactorCodeRequest",
+      "description": "Payload of the session.twoFactorCode command variant: the TOTP code typed by the user (mirrors flora-auth TwoFactorCodeRequest). The code is input to the core only and is never logged, echoed or returned.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code"
+      ],
+      "properties": {
+        "code": {
+          "description": "User-entered TOTP code; input to the core only, never logged, echoed or returned.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      }
+    },
+    "SessionRegisterRequest": {
+      "title": "SessionRegisterRequest",
+      "description": "Payload of the session.register command: the email and password typed by the user to start registration. The core owns any server verification token; no token crosses the bridge.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "email",
+        "password"
+      ],
+      "properties": {
+        "email": {
+          "description": "Registration email typed by the user; never logged or echoed.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 320
+        },
+        "password": {
+          "description": "User-entered account password; input to the core only, never logged, echoed or returned.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        }
+      }
+    },
+    "SessionRegisterVerifyRequest": {
+      "title": "SessionRegisterVerifyRequest",
+      "description": "Payload of the session.registerVerify command: the email identifying the pending registration and the user-entered verification code. The core supplies the server verification token from its own state; none travels over the bridge.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "email"
+      ],
+      "properties": {
+        "code": {
+          "description": "User-entered registration verification code; input to the core only, never logged, echoed or returned.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "email": {
+          "description": "Email of the pending registration; never logged or echoed.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 320
+        }
+      }
+    },
+    "SessionRegisterCancelRequest": {
+      "title": "SessionRegisterCancelRequest",
+      "description": "Payload of the session.registerCancel command: the email identifying the pending registration to cancel. The server verification token stays in the core and never crosses the bridge.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "email"
+      ],
+      "properties": {
+        "email": {
+          "description": "Email of the pending registration to cancel; never logged or echoed.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 320
+        }
+      }
+    },
+    "SessionPasswordResetStartRequest": {
+      "title": "SessionPasswordResetStartRequest",
+      "description": "Payload of the session.passwordResetStart command: the account email typed by the user to start a password reset. No token crosses the bridge.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "email"
+      ],
+      "properties": {
+        "email": {
+          "description": "Account email typed by the user; never logged or echoed.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 320
+        }
+      }
+    },
+    "SessionPasswordResetVerifyRequest": {
+      "title": "SessionPasswordResetVerifyRequest",
+      "description": "Payload of the session.passwordResetVerify command: the email identifying the pending reset and the user-entered verification code. The core supplies any server reset token from its own state; none travels over the bridge.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "email"
+      ],
+      "properties": {
+        "code": {
+          "description": "User-entered password reset code; input to the core only, never logged, echoed or returned.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        },
+        "email": {
+          "description": "Email of the pending password reset; never logged or echoed.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 320
+        }
+      }
+    },
+    "SessionPasswordResetCompleteRequest": {
+      "title": "SessionPasswordResetCompleteRequest",
+      "description": "Payload of the session.passwordResetComplete command: the email identifying the pending reset and the new password typed by the user. The core supplies any server completion token from its own state; no token or password is echoed back.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "email",
+        "newPassword"
+      ],
+      "properties": {
+        "email": {
+          "description": "Email of the pending password reset; never logged or echoed.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 320
+        },
+        "newPassword": {
+          "description": "New account password typed by the user; input to the core only, never logged, echoed or returned.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        }
+      }
+    },
+    "SessionCompleteProfileRequest": {
+      "title": "SessionCompleteProfileRequest",
+      "description": "Payload of the session.completeProfile command: the display name and username typed by the user to finish an account that requires profile completion. No token crosses the bridge.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "displayName",
+        "username"
+      ],
+      "properties": {
+        "displayName": {
+          "description": "Display name typed by the user; never logged or echoed.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "username": {
+          "description": "Username typed by the user; never logged or echoed.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
         }
       }
     }

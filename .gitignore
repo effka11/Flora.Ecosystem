@@ -42,6 +42,9 @@ apps/mobile/modules/*/android/.cxx/
 !apps/mobile/android/**
 !apps/mobile/ios/
 !apps/mobile/ios/**
+# Android TS-free scanner fixtures mirror apps/mobile/android paths.
+!tools/android_ts_free_fixtures/**/android/
+!tools/android_ts_free_fixtures/**/android/**
 .kotlin/
 
 # Environment — never commit secrets; examples are ok

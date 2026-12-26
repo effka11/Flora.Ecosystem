@@ -8,7 +8,14 @@
  */
 
 import assert from "node:assert/strict";
-import { cpSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, describe, test } from "node:test";
@@ -19,6 +26,7 @@ import {
   BASELINE_PATHS,
   GENERATED_APP_FILES,
   JOB_NAMES,
+  NATIVE_EXTENSIONS,
   NATIVE_ROOTS,
   RED_FIXTURE_EXPECTATIONS,
   VENDOR_PATTERN,
@@ -107,7 +115,7 @@ describe("collectFiles", () => {
     assert.deepEqual(js, ["apps/web/public/ffmpeg/core.js"]);
     const native = collectFiles(greenRoot, {
       roots: NATIVE_ROOTS,
-      extensions: [".ts", ".tsx", ".js", ".jsx", ".kt", ".swift"],
+      extensions: [".ts", ".tsx", ".js", ".jsx", ".kt", ".swift", ".c"],
     });
     assert.ok(
       !native.some((file) => file.includes("node_modules")),
@@ -117,6 +125,42 @@ describe("collectFiles", () => {
       !native.some((file) => file.startsWith("apps/mobile/.prebuild-")),
       ".prebuild-* is skipped",
     );
+  });
+
+  test("skips CMake .cxx build artifacts when scanning C host glue", () => {
+    const root = mkdtempSync(path.join(tmpdir(), "flora-ts-allowlist-cxx-"));
+    try {
+      mkdirSync(
+        path.join(root, "apps/mobile/android/core/ffi/.cxx/Debug/CMakeFiles"),
+        { recursive: true },
+      );
+      writeFileSync(
+        path.join(
+          root,
+          "apps/mobile/android/core/ffi/.cxx/Debug/CompilerIdC.c",
+        ),
+        "int main(void) { return 0; }\n",
+      );
+      mkdirSync(path.join(root, "apps/mobile/android/core/ffi/src/main/cpp"), {
+        recursive: true,
+      });
+      writeFileSync(
+        path.join(
+          root,
+          "apps/mobile/android/core/ffi/src/main/cpp/flora_client_ffi_jni.c",
+        ),
+        "int x;\n",
+      );
+      assert.deepEqual(
+        collectFiles(root, {
+          roots: ["apps/mobile"],
+          extensions: [".c"],
+        }),
+        ["apps/mobile/android/core/ffi/src/main/cpp/flora_client_ffi_jni.c"],
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   test("ignores a missing root", () => {
@@ -137,6 +181,7 @@ describe("collectFiles", () => {
 
 describe("path classification", () => {
   test("recognises bridge/FFI host glue by directory, token and CamelCase", () => {
+    assert.ok(NATIVE_EXTENSIONS.includes(".c"), ".c host glue is scanned");
     for (const file of [
       "apps/mobile/lib/bridge/dto.ts",
       "apps/mobile/lib/ffi/index.ts",
@@ -145,6 +190,7 @@ describe("path classification", () => {
       "apps/mobile/lib/hostGlueFfi.ts",
       "apps/mobile/lib/secureFFI.ts",
       "apps/mobile/android/app/src/main/java/BridgeDto.kt",
+      "apps/mobile/android/core/ffi/src/main/cpp/flora_client_ffi_jni.c",
     ]) {
       assert.equal(isNativeBridgePath(file), true, file);
     }

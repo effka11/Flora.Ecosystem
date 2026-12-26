@@ -36,7 +36,7 @@ int32_t ffi_poll_events(uint8_t *buffer, size_t capacity, size_t *out_written);
 ### 1.1. Event kinds
 
 Номер — часть ABI: значение не переиспользуется и не перенумеровывается; breaking — новый номер и
-новый `FFI_ABI_VERSION`. Бит подписки — `kind − 1`, `COUNT = 24`, `all_events_mask = 0xffffff`.
+новый `FFI_ABI_VERSION`. Бит подписки — `kind − 1`, `COUNT = 26`, `all_events_mask = 0x3ffffff`.
 Payload каждого kind — UTF-8 JSON закрытого bridge-DTO (`artifacts/contracts/bridge`, §2.4).
 
 | kind | событие | payload (bridge DTO) | семантика |
@@ -65,11 +65,16 @@ Payload каждого kind — UTF-8 JSON закрытого bridge-DTO (`artif
 | 22 | `fscp.v2.d2dEnvelopeBuilt` | `FscpV2D2dEnvelopeBuiltDto` | публичный `DeviceToDeviceRecoveryEnvelopeV2` для `POST .../recover-key`; приватные ключи, ratchet state и approval token не пересекают bridge (`fcs2`) |
 | 23 | `fscp.v2.backupOutcome` | `FscpV2BackupOutcomeDto` | redacted итог `fscp.v2.restoreKeyBackup` / `fscp.v2.rotateKeyBackupPassphrase`: `restored` с `epochsApplied`, `rotated` с `backupRevision`, `missing` без счётчиков, `rejected` с closed-кодом; пароли не возвращаются (`fcs2`) |
 | 24 | `fscp.v2.deviceProof` | `FscpV2DeviceProofDto` | per-request device proof §3.4: `requestId`, `deviceUuid`, `timestampUnixSeconds`, `nonceBase64Url` (16 B), обе гибридные подписи над exact method/pathAndQuery; приватные ключи не пересекают bridge (`fcs2`) |
+| 25 | `session.auth` | `SessionAuthResultDto` | token-free результат `session.*` (кроме `sign_out`): `requestId`, `status`, `errorCode`; emitted перед `command.completed` (§2.5) |
+| 26 | `api.response` | `BridgeApiResponseDto` | ответ `api.request`, а также typed-completion `api.upload`/`api.download` (`body = null`); emitted перед `command.completed` (§2.5) |
 
-- Типизированный результат асинхронной команды (7–28, 29) приходит отдельным событием непосредственно
-  перед `command.completed`; оба replay-ятся при идемпотентном повторе `requestId`.
+- Типизированный результат асинхронной команды (`fscp.bootstrap`/`fscp.epoch`/…/`fscp.v2.DeviceProof`,
+  `session.auth`, `api.response`) приходит отдельным событием непосредственно перед
+  `command.completed`; оба replay-ятся при идемпотентном повторе `requestId`. Для `session.*`/`api.*`
+  изменённый `session.state` идёт перед typed-событием: `session.state` → `session.auth`/
+  `api.response` → `command.completed`.
 - events 10–24 выдаёт только `fcs2`-сборка; сборка без `fcs2` биты маски принимает (номер в ABI
-  закреплён), но такие события не эмитит никогда.
+  закреплён), но такие события не эмитит никогда. События 25–26 доступны всегда.
 
 ## 2. Command ABI
 
@@ -85,20 +90,26 @@ int32_t ffi_cancel(uint64_t request_id);
 - Синхронные команды (`bridge.handshake`, `state.snapshot`, `bridge.ping`, `session.sign_out` без
   payload, `transport.response`) исполняются в вызывающем потоке и не блокируют его.
 - Асинхронные команды (`fscp.resolve`, `fscp.syncOnLogin`, `fscp.checkEpoch`,
-  `fscp.materialStatus`, `fscp.clearMaterial`, `fscp.wipeMaterial`) валидируют payload,
+  `fscp.materialStatus`, `fscp.clearMaterial`, `fscp.wipeMaterial`, все `session.*` кроме
+  `session.sign_out`, `api.request`/`api.upload`/`api.download`) валидируют payload,
   фиксируются как in-flight и исполняются одним worker-потоком: `ffi_command` возвращает
   `FFI_OK` до результата. Не более `FFI_ASYNC_INFLIGHT_LIMIT` (8) одновременно; следующая —
-  `FFI_BACKPRESSURE`.
-- `session.sign_out` с payload `SessionSignOutRequest` исполняет стирание на worker-е и завершается
-  только после него (§2.2); без payload команда синхронна и материал не трогает. Повторный
-  `sign_out` идемпотентен: за сессией не остаётся скрытого состояния, а незавершённое стирание
-  возобновляется тем же `request_id`; `FFI_BACKPRESSURE` не меняет ни сессию, ни материал.
+  `FFI_BACKPRESSURE`. `session.*` и `api.*` используют тот же worker, лимит, `ffi_cancel` и
+  идемпотентный replay, что FSCP (§2.5).
+- `session.sign_out` очищает сессию и host TokenStore (ошибка очистки — `rejected` +
+  `FFI_HOST_ERROR`), с payload `SessionSignOutRequest` исполняет стирание материала на worker-е
+  и завершается только после него (§2.2); без payload команда синхронна и материал не трогает.
+  Повторный `sign_out` идемпотентен: за сессией не остаётся скрытого состояния, а незавершённое
+  стирание возобновляется тем же `request_id`; `FFI_BACKPRESSURE` не меняет ни сессию, ни
+  материал.
 - `ffi_cancel` завершает in-flight асинхронную команду статусом `cancelled` (без result-события);
   ожидание транспорта прерывается; результат, который успел появиться, отбрасывается.
   Завершённый `request_id` — no-op, неизвестный — `FFI_UNKNOWN_REQUEST`.
 - Типизированный результат асинхронной команды приходит отдельным событием
-  (`fscp.bootstrap`/`fscp.epoch`/…/`fscp.v2.sendRetry`/`fscp.v2.deviceApproval`) непосредственно перед `command.completed`; оба
-  replay-ятся при идемпотентном повторе `request_id`. Полная таблица команд — §2.3.
+  (`fscp.bootstrap`/`fscp.epoch`/…/`fscp.v2.deviceProof`, `session.auth`, `api.response`)
+  непосредственно перед `command.completed`; оба replay-ятся при идемпотентном повторе
+  `request_id`. Для `session.*`/`api.*` изменённый `session.state` идёт перед typed-событием.
+  Полная таблица команд — §2.3, граница хоста — §2.5.
 
 ### 2.1. Host transport seam
 
@@ -140,10 +151,11 @@ int32_t ffi_cancel(uint64_t request_id);
 - Все три — асинхронные: очередь и in-flight limit общие с `fscp.resolve`/`syncOnLogin`/`checkEpoch`;
   `ffi_cancel` до начала исполнения даёт `cancelled` без стирания, отмена во время стирания —
   `cancelled` после его завершения.
-- `session.sign_out` принимает **опциональный** `SessionSignOutRequest`: `wipeLocalMaterial`
-  стирает профиль `ownerUserUuid` или все профили при `null`; completion приходит только после
-  стирания (аналог web lock/logout wipe в P6-2h). Пустой payload — v1-поведение: сессия
-  очищается, материал остаётся.
+- `session.sign_out` очищает host TokenStore и локальную сессию (токены, pending login,
+  незавершённые registration/reset-токены), эмитит `session.state` (`anonymous`) и принимает
+  **опциональный** `SessionSignOutRequest`: `wipeLocalMaterial` стирает профиль `ownerUserUuid`
+  или все профили при `null`; completion приходит только после стирания (аналог web lock/logout
+  wipe в P6-2h). Пустой payload — сессия и токены очищаются, локальный FSCP-материал остаётся.
 - Добавление additive: номера событий/команд v1–v2 не менялись, `FFI_ABI_VERSION` остаётся 1,
   revision контракта — `BRIDGE_SCHEMA_VERSION`. Версия 3 добавила material lifecycle
   (status/clear/wipe и опциональный sign-out wipe), версия 4 — FCS-2 directed-session surface
@@ -153,7 +165,7 @@ int32_t ffi_cancel(uint64_t request_id);
 
 ### 2.3. Command kinds
 
-Номер — часть ABI; значения 1–29 закреплены. Payload — закрытый bridge-DTO (§2.4); превышение
+Номер — часть ABI; значения 1–43 закреплены. Payload — закрытый bridge-DTO (§2.4); превышение
 `FFI_MAX_PAYLOAD` даёт `FFI_PAYLOAD_TOO_LARGE` до разбора.
 
 | kind | команда | payload | исполнение | результат |
@@ -187,10 +199,24 @@ int32_t ffi_cancel(uint64_t request_id);
 | 27 | `fscp.v2.restoreKeyBackup` | `FscpV2RestoreKeyBackupRequest` | асинхронно, `fcs2` | `fscp.v2.backupOutcome` → `command.completed` |
 | 28 | `fscp.v2.rotateKeyBackupPassphrase` | `FscpV2RotateKeyBackupPassphraseRequest` | асинхронно, `fcs2` | `fscp.v2.backupOutcome` → `command.completed` |
 | 29 | `fscp.v2.signDeviceProof` | `FscpV2SignDeviceProofRequest` | асинхронно, `fcs2` | `fscp.v2.deviceProof` → `command.completed` |
+| 30 | `session.sign_in` | `SessionSignInRequest` | асинхронно | `session.auth` (+ `session.state` при смене) → `command.completed` (§2.5) |
+| 31 | `session.two_factor_password` | `SessionTwoFactorPasswordRequest` | асинхронно | `session.auth` → `command.completed` |
+| 32 | `session.two_factor_code` | `SessionTwoFactorCodeRequest` | асинхронно | `session.auth` → `command.completed` |
+| 33 | `session.register` | `SessionRegisterRequest` | асинхронно | `session.auth` → `command.completed` |
+| 34 | `session.register_verify` | `SessionRegisterVerifyRequest` | асинхронно | `session.auth` (+ `session.state`) → `command.completed` |
+| 35 | `session.register_cancel` | `SessionRegisterCancelRequest` | асинхронно | `session.auth` → `command.completed` |
+| 36 | `session.password_reset_start` | `SessionPasswordResetStartRequest` | асинхронно | `session.auth` → `command.completed` |
+| 37 | `session.password_reset_verify` | `SessionPasswordResetVerifyRequest` | асинхронно | `session.auth` → `command.completed` |
+| 38 | `session.password_reset_complete` | `SessionPasswordResetCompleteRequest` | асинхронно | `session.auth` → `command.completed` |
+| 39 | `session.complete_profile` | `SessionCompleteProfileRequest` | асинхронно | `session.auth` (+ `session.state`) → `command.completed` |
+| 40 | `session.refresh` | пустой payload | асинхронно | `session.auth` (+ `session.state`) → `command.completed` |
+| 41 | `api.request` | `BridgeApiRequestDto` | асинхронно | `api.response` (+ `session.state` при auto-refresh) → `command.completed` |
+| 42 | `api.upload` | `BridgeApiUploadRequestDto` | асинхронно | `api.response` (`body = null`) → `command.completed` |
+| 43 | `api.download` | `BridgeApiDownloadRequestDto` | асинхронно | `api.response` (`body = null`) → `command.completed` |
 
 #### FCS-2 (`fcs2`) behavior
 
-- **Feature gate.** Номера 12–25 закреплены в ABI-таблице, но исполняются только в `fcs2`-сборке;
+- **Feature gate.** Номера 12–29 закреплены в ABI-таблице, но исполняются только в `fcs2`-сборке;
   без неё тот же номер даёт `FFI_UNSUPPORTED_KIND` (−3), номер не переиспользуется и не
   смягчается до no-op (`an_unknown_command_kind_is_refused` в `flora_client_ffi/src/lib.rs`).
 - **Execution.** Команды идут на общий worker, подчиняются тому же in-flight limit (`FFI_ASYNC_INFLIGHT_LIMIT`
@@ -288,12 +314,14 @@ int32_t ffi_cancel(uint64_t request_id);
   недоверенного устройства действует reset-маркер: устройство сброса trusted до следующей
   primary epoch, остальные устройства отозваны, сессии завершены, настройка не меняется.
 
-### 2.4. Bridge schema v14
+### 2.4. Bridge schema v14–v15
 
-Schema — `artifacts/contracts/bridge/bridge.schema.json` (`x-bridge-version: 14`), Rust-константа
-`BRIDGE_SCHEMA_VERSION = 14` в `flora-client-bridge-contracts`; `BRIDGE_ABI_VERSION` остаётся 1,
-DTO генерируются из схемы (`cargo run -p flora-contracts-schema -- generate`), ручные зеркала
-запрещены.
+Schema — `artifacts/contracts/bridge/bridge.schema.json` (`x-bridge-version: 15`), Rust-константа
+`BRIDGE_SCHEMA_VERSION = 15` в `flora-client-bridge-contracts`; `BRIDGE_ABI_VERSION = 2` (C-конверт
+остаётся `FFI_ABI_VERSION` = 1). DTO генерируются из схемы
+(`cargo run -p flora-contracts-schema -- generate`), ручные зеркала запрещены. Handshake
+принимает bridge ABI N и N−1 (2 и 1), любое другое значение — `FFI_UNSUPPORTED_ABI_VERSION`
+без downgrade; `bridge.ready` эхом возвращает принятый handshake.
 
 - Аддитивная цепь: v2 — асинхронные результаты FSCP и transport seam, v3 — material lifecycle и
   опциональный sign-out wipe, v4 — FCS-2 directed-session surface (`fscp.v2.*` с событиями
@@ -474,13 +502,136 @@ DTO генерируются из схемы (`cargo run -p flora-contracts-sche
   обе половины гибридной подписи над canonical preimage §3.4; приватные ключи не пересекают
   bridge. v14 расширяет `BridgeTransportRequestDto` nullable-полями `method`, `pathAndQuery`,
   `deviceProof` (без новых kind-номеров), чтобы core-оркестрированные `postEpochs` и
-  `keyBackup.get|put` несли тот же proof; FFI_ABI_VERSION остаётся 1, `BRIDGE_SCHEMA_VERSION` — 14.
+  `keyBackup.get|put` несли тот же proof; FFI_ABI_VERSION остаётся 1, `BRIDGE_SCHEMA_VERSION` на
+  срезе v14 — 14.
+- **v15 (контракт; `BRIDGE_ABI_VERSION = 2`)** добавляет token-free session/auth и
+  аутентифицированный API-proxy контуры (D1, `documents/plan/android_kotlin_migration.md`
+  §3.3/§9):
+  - Session: `SessionSignInRequest` (`identifier` + `password`),
+    `SessionTwoFactorPasswordRequest`/`SessionTwoFactorCodeRequest` (зеркала `flora-auth`
+    вариантов 2FA), `SessionRegisterRequest`/`SessionRegisterVerifyRequest`/
+    `SessionRegisterCancelRequest`, `SessionPasswordResetStartRequest`/`Verify`/`Complete`,
+    `SessionCompleteProfileRequest` и результат `SessionAuthResultDto` с закрытыми
+    `SessionAuthStatus`/`SessionAuthErrorCode` (инвариант: `rejected` несёт код, любой
+    принятый статус — `null`). `session.refresh` payload не несёт и входных полей не
+    требует: refresh single-flight ведёт ядро. Пароль и код — только пользовательский
+    ввод в request; они не возвращаются в событиях/логах, а серверные
+    verification/reset/completion-токены остаются в ядре и bridge не пересекают.
+  - API proxy: `BridgeApiRequestDto` (`requestId`, `method` из закрытого `BridgeHttpMethod`
+    `GET`/`POST`/`PUT`/`PATCH`/`DELETE`, относительный `pathAndQuery` без origin по
+    pattern, nullable JSON-текст `body`) и `BridgeApiResponseDto` (`requestId`, `status`
+    100..=599, `headers` — закрытый `BridgeApiResponseHeadersDto` с allowlist и явными
+    `null`, `body` — nullable JSON-текст). `BridgeApiUploadRequestDto`/
+    `BridgeApiDownloadRequestDto` несут `requestId`, `method`, `pathAndQuery`, непрозрачный
+    `fileHandle` host-owned sandbox-файла и несекретный
+    `BridgeApiTransferMetadataDto`; байты файла и тело > `FFI_MAX_PAYLOAD` через bridge
+    не идут. Origin, токены, `Authorization`/`Set-Cookie`/DPoP-ключи и прочие секрет-поля
+    в DTO запрещены: генератор отклоняет credential-образные имена полей
+    (`token`/`secret`/`privateKey`/`authorization`/`cookie`), а `additionalProperties: false` +
+    `deny_unknown_fields` закрывают объекты.
+  - `SessionStateDto` остаётся token-free и в v15 не расширяется: `accountBlocked` и
+    `upgradeRequired` приходят закрытыми кодами `SessionAuthErrorCode` в результате
+    операции. Runtime-реализация `session.*`/`api.*` и host-call boundary (HTTP
+    executor/transfer, DPoP signer, TokenStore) закреплены следующей частью P0-1: команды
+    30–43, события 25 `session.auth`/26 `api.response`, `FFI_HOST_ERROR = −13`,
+    `flora_ffi_set_host_services` (§2.5); существующие kind-таблицы 1–29/1–24 и
+    `FFI_ABI_VERSION = 1` не менялись. Фикстуры — `artifacts/contracts/bridge/fixtures/`:
+    green и red на каждый новый DTO.
+
+### 2.5. Host-call boundary и runtime `session.*`/`api.*`
+
+Ядро не ходит в сеть и не читает платформенный keystore само: host glue устанавливает C
+callbacks один раз на процесс (`include/flora_client_ffi.h`, `ffi_abi.md` §2.5):
+
+```c
+int32_t flora_ffi_set_host_services(const flora_ffi_host_services *services);
+```
+
+`flora_ffi_host_services` — `#[repr(C)]` из семи указателей (`http_execute`, `http_transfer`,
+`dpop_sign`, `token_load`, `token_store`, `token_clear`, `free_bytes`). Нулевой указатель на
+структуру — `FFI_INVALID_ARGUMENT`; структура со всеми `NULL` снимает установленные сервисы
+(возвращается in-process fallback TokenStore для тестов); частично заполненная структура
+принимается, отсутствующий callback fail-closed в точке использования. Любой callback,
+возвращающий выделенный буфер, требует `free_bytes`; буферы освобождаются только им. Все
+строки — UTF-8 JSON с camelCase-полями; это доверенная граница core ↔ host, а не bridge-event.
+
+Коды возврата callbacks: `0` — успех; `1` — сетевой сбой (а для `token_load` — пара
+отсутствует); `2` — таймаут хоста; `3` — нарушение протокола; любой другой — внутренний сбой
+хоста. `unavailable` (нет сервисов/нужного callback) и внутренний сбой дают
+`command.completed` `rejected` + `FFI_HOST_ERROR` (−13) без typed-события; сетевой сбой,
+таймаут и отказ token store на `session.*` мапятся в закрытый `SessionAuthErrorCode::unavailable`
+(валидный `session.auth` `rejected`, completion `ok`).
+
+- **`http_execute`** — один относительный HTTP-вызов. Request:
+  `{"method":"POST","pathAndQuery":"/api/auth/login","headers":{...},"body":"{...}"|null}`.
+  Хост сам добавляет origin к `pathAndQuery` и выполняет HTTP; переданные ядром заголовки
+  (`authorization: Bearer <access>`, `dpop: <proof>`, `content-type: application/json` при
+  непустом body) обязательны и отправляются дословно. Response:
+  `{"status":200,"headers":{...},"body":"..."|null}`; `status` — 100..=599, тело — текст
+  (JSON/plain), не base64. Response-заголовки читаются case-insensitively; в
+  `BridgeApiResponseDto.headers` попадает только allowlist `content-type`, `cache-control`,
+  `etag`, `retry-after` и `x-request-id` (→ `requestId`), остальные отбрасываются.
+- **`http_transfer`** — потоковая передача файла через непрозрачный sandbox-handle. Request:
+  `{"direction":"upload"|"download","method":"...","pathAndQuery":"...","headers":{...},
+  "fileHandle":"...","metadata":{"contentType":...,"contentLength":...,"fileName":...}}`;
+  response — как у `http_execute` (`body = null`). Байты файла не проходят ни через Rust, ни через
+  bridge; ядро добавляет те же auth/DPoP-заголовки и возвращает `api.response` с `body = null`.
+- **`dpop_sign`** — proof над точными `method`/`pathAndQuery`: request
+  `{"method":"...","pathAndQuery":"...","accessToken":"..."|null}` → компактный JWT
+  (UTF-8). Если callback не установлен или вернул пустой proof, заголовок `dpop` не добавляется
+  (тесты/устройства без DPoP).
+- **`token_load`/`token_store`/`token_clear`** — пара токенов как JSON
+  `{"access":"...","refresh":"...","expiresAtMs":123}`. `token_load`: `0` + буфер, `1` —
+  отсутствует, иное — ошибка. Без установленных сервисов действует in-process memory-store
+  (только тесты); при установленных сервисах используется только host store (fail-closed:
+  ошибка store — transient error, токены не логируются). Handshake восстанавливает сессию из
+  `token_load` (битый/недоступный store оставляет сессию `anonymous`).
+
+**Session runtime.** Ядро владеет сессией и парой токенов; wire-эндпоинты и тела взяты из
+`flora-auth`/TS: `POST /api/auth/login` (`email`, `password`, опциональный `twoFactorCode`),
+`/api/auth/verify-registration` (`verificationToken` из ядра + `code`),
+`/api/auth/cancel-registration`, `/api/auth/password-reset/start|verify|complete` (reset и
+completion-токены живут только в ядре между шагами, ключ — нормализованный email),
+`POST /api/auth/refresh` (`refreshToken`), `PATCH /api/auth/profile` (`displayName`,
+`username`), `POST /api/auth/me/2fa/setup|enable` (ветка уже аутентифицированной сессии).
+Пароль/код — только вход команды; pending-login и серверные токены хранятся в памяти в
+`Zeroizing`, bridge их не видит и не возвращает. Закрытый маппинг ошибок: 400 → `malformed`
+(401/код `invalid_code` → `invalidCode`, истёкший код → `expiredCode`), 401 →
+`invalidCredentials`/`invalidCode`, 403 → `accountBlocked`, 409 → `conflict`, 426 →
+`upgradeRequired`, 429 → `rateLimited`, 5xx/сеть/таймаут → `unavailable`, прочее → `unknown`.
+Принятый статус (`authenticated`/`twoFactorRequired`/`verificationPending`/`completed`) и
+типизированный отказ (`rejected` + `SessionAuthErrorCode`) — оба валидный результат команды:
+`session.auth` → `command.completed` `ok`. Только ошибка до типизированного исхода
+(отсутствующие host services, protocol/internal) — `command.completed` `rejected` +
+`FFI_HOST_ERROR` без `session.auth`. `session.state` эмитится при каждом изменении
+`SessionStateDto` и bump-ает `generation`.
+
+**Refresh single-flight.** `session.refresh` не несёт payload. Ядро ведёт один refresh-слот:
+команда, отправленная пока предыдущая ротация в полёте, после её завершения видит newer
+`refresh_epoch` и coalesce-ится в `authenticated` без второго HTTP-запроса; параллельный вызов
+при активном слоте получает `rejected` `conflict`. Ротация сохраняет новую пару в TokenStore и
+обновляет `session.state` (`expiresAtMs`). `401` на refresh очищает токены и сессию
+(`session.state` `anonymous`, `rejected` `invalidCredentials`). Прочие ошибки — transient
+(`rejected` `unavailable`/closed-код) с сохранением сессии.
+
+**API proxy runtime.** `api.request` валидирует `BridgeApiRequestDto` (`requestId == command
+request_id`, иначе `FFI_INVALID_ARGUMENT` до worker-а), добавляет `authorization: Bearer` при
+аутентифицированной сессии и `dpop` при наличии signer-а, `content-type: application/json` при
+непрозрачном JSON-body. Проактивный refresh выполняется за 120 s до `expiresAtMs`; `401`
+запускает `refresh` single-flight и один retry с новым access-токеном. Любой HTTP-статус
+100..=599 (включая 4xx/5xx) возвращается как `api.response` + `command.completed` `ok`; тело
+`api.request` — текст (если > `FFI_MAX_PAYLOAD` или превышает лимит DTO — `command.completed`
+`rejected` + `FFI_PAYLOAD_TOO_LARGE` без `api.response`). `api.upload`/`api.download` требуют
+непустой `fileHandle` и metadata, вызывают `http_transfer` и отвечают `api.response` с
+`body = null`. Ошибки хоста (сеть/таймаут/protocol/невалидный статус или заголовок) —
+`command.completed` `rejected` + `FFI_HOST_ERROR` без `api.response`; тела ответов и секреты не
+логируются. `session.state` (при auto-refresh) идёт перед `api.response`.
 
 ## 3. Доставка и backpressure
 
 Каждый kind классифицируется:
 
-- **Critical** — session/auth/state/chat state/key lifecycle: state не теряется; event может быть coalesced в `state.snapshot`; при заполнении очереди producer применяет bounded backpressure, не вечный block. `transport.request` и типизированные результаты `fscp.*` — critical и не coalesce-ятся: у каждого свой коррелят (`transportId`/`requestId`). Bounded backpressure (2 s), затем исход остаётся replayable по `request_id`; silent loss запрещён.
+- **Critical** — session/auth/state/chat state/key lifecycle: state не теряется; event может быть coalesced в `state.snapshot`; при заполнении очереди producer применяет bounded backpressure, не вечный block. `transport.request` и типизированные результаты `fscp.*`/`session.auth`/`api.response` — critical и не coalesce-ятся: у каждого свой коррелят (`transportId`/`requestId`). Bounded backpressure (2 s), затем исход остаётся replayable по `request_id`; silent loss запрещён.
 - **Droppable** — progress/telemetry/non-critical UI hints: drop-политика `latest`/`oldest` per kind, drop counters.
 
 Требования:
@@ -520,6 +671,15 @@ DTO генерируются из схемы (`cargo run -p flora-contracts-sche
   sealed-файл читается/пишется/удаляется, tamper последнего байта и чужой owner — fail-closed,
   невалидный owner/пустой аргумент — `FFI_INVALID_ARGUMENT`; layout `flora_ffi_state_host`
   совпадает с C-структурой заголовка; без настроенного host — no-op.
+- session/api runtime (`session_api_tests.rs`): фейковый `HostServices` (in-memory очередь
+  HTTP-ответов, запись запросов/заголовков/body, gate для single-flight); sign_in →
+  `session.state` + `session.auth` + токены в host store, отсутствие access/refresh/password в
+  JSON событий; 2FA-ветки; закрытые коды отказов; register/verify/cancel и password-reset
+  start/verify/complete с серверными токенами только в ядре; complete_profile; refresh
+  ротация/401-очистка/coalescing; api.request с Bearer+DPoP, allowlist заголовков,
+  proactive refresh и 401-retry; upload/download через `http_transfer` без байтов файла;
+  cancel/backpressure/replay typed+completion; invalid payload → `FFI_INVALID_ARGUMENT`;
+  sign_out очищает host TokenStore; layout `flora_ffi_host_services` совпадает с C-структурой.
 - `catch_unwind`/`panic=abort`; unwind not across FFI.
 - FFI call/event latency budget — [`budgets.md`](../perf/budgets.md).
 
@@ -528,4 +688,5 @@ DTO генерируются из схемы (`cargo run -p flora-contracts-sche
 - Не второй UI↔core contract; background — `bridge-background` schema под тем же transport.
 - Не wasm UI.
 - Не передаёт токены/ключи/raw state в UI; transport-порт не несёт ни URL, ни credentials.
-- Не сетевой клиент: HTTP выполняет host glue, ядро ждёт `transport.response`.
+- Не сетевой клиент: HTTP выполняет host glue (`transport.response` для FSCP и host-call
+  boundary §2.5 для `session.*`/`api.*`), ядро не знает origin и не читает keystore напрямую.

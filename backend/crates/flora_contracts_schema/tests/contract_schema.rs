@@ -23,7 +23,7 @@ fn green_fixture_is_accepted_by_the_generated_type() {
     let envelope: BridgeAbiVersion =
         schema::bridge_abi_version(&green).expect("green fixture is a valid ABI envelope");
 
-    assert_eq!(envelope.bridge_abi_version.get(), 1);
+    assert_eq!(envelope.bridge_abi_version.get(), 2);
     assert_eq!(envelope.ui_build_id.as_str(), "ui-2026.11.16+build.1");
 }
 

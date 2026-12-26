@@ -16,7 +16,8 @@
 //! ## Versioning
 //!
 //! [`BRIDGE_ABI_VERSION`] is the ABI this crate publishes; a UI built against another version is
-//! refused at handshake instead of downgraded (`ffi_abi.md` §1). [`BRIDGE_SCHEMA_VERSION`] marks
+//! refused at handshake instead of downgraded (`ffi_abi.md` §1); the host accepts bridge ABI N
+//! and N-1. [`BRIDGE_SCHEMA_VERSION`] marks
 //! the payload schema revision of the source artifact: version 2 adds the async FSCP command
 //! results and the host transport seam (`transport.request`/`transport.response`), version 3 adds
 //! the local material lifecycle (status/clear/wipe and the optional sign-out wipe), version 4 adds
@@ -39,8 +40,12 @@
 //! `fscp.v2.backupOutcome` event; version 13 adds the per-request device proof signing surface
 //! (`fscp.v2.signDeviceProof` with `fscp.v2.deviceProof`); version 14 adds the optional
 //! `method`, `pathAndQuery` and `deviceProof` fields to `BridgeTransportRequestDto` so
-//! core-orchestrated bootstrap and key-backup calls carry the signed proof; none changes an
-//! earlier DTO, so the ABI version stays 1.
+//! core-orchestrated bootstrap and key-backup calls carry the signed proof; version 15 adds the
+//! token-free session/auth surface (`session.*` request/result DTOs with closed status/error
+//! vocabularies) and the authenticated API proxy surface (`api.request`/`api.response`,
+//! `api.upload`/`api.download` with host-owned sandbox handles) and bumps the published bridge
+//! ABI to 2 for that additive session/API surface; none changes an earlier DTO, kind number or
+//! payload layout.
 
 pub mod generated {
     include!("generated/bridge.rs");
@@ -49,42 +54,48 @@ pub mod generated {
 // `typify` normalizes the `D2d` acronym in the generated item name; the contract keeps the
 // published `FscpV2D2dAppliedDto` name on the crate surface.
 pub use generated::{
+    BridgeApiDownloadRequestDto, BridgeApiRequestDto, BridgeApiResponseDto,
+    BridgeApiResponseHeadersDto, BridgeApiTransferMetadataDto, BridgeApiUploadRequestDto,
     BridgeCommandStatus, BridgeFscpBackupSkipReason, BridgeFscpBootstrapStatus,
     BridgeFscpEpochStatus, BridgeFscpFailureClass, BridgeFscpPendingOperation, BridgeHandshake,
-    BridgeSessionStatus, BridgeStateKind, BridgeTransportOperation, BridgeTransportOutcome,
-    BridgeTransportRequestDto, BridgeTransportResponseDto, CommandResultDto, CommandResultDtoError,
-    DropCountersDto, FscpBootstrapEventDto, FscpBootstrapResultDto, FscpCheckEpochRequest,
-    FscpEpochEventDto, FscpMaterialEventDto, FscpMaterialRequest, FscpResolveRequest,
-    FscpSyncOnLoginRequest, FscpV2ApplyD2dEnvelopeRequest, FscpV2BackupOutcomeCode,
-    FscpV2BackupOutcomeDto, FscpV2BackupOutcomeStatus, FscpV2BootstrapEpochRequest,
-    FscpV2BootstrapEpochWithPasswordRequest, FscpV2BootstrapFlowState, FscpV2BootstrapOutcomeCode,
-    FscpV2BootstrapOutcomeDto, FscpV2BootstrapStatus, FscpV2DeviceApprovalDto,
-    FscpV2DeviceApproverStatus, FscpV2DeviceBundlesDto, FscpV2DeviceBundlesRequest,
-    FscpV2DeviceProofDto, FscpV2DeviceRefDto, FscpV2EstablishInboundRequest,
-    FscpV2EstablishOutboundRequest, FscpV2HandshakeDto, FscpV2IdentityBindingVerdict,
-    FscpV2MaterialEnsureRequest, FscpV2MaterialStateDto, FscpV2PrepareD2dTargetRequest,
-    FscpV2ReceiveDmRequest, FscpV2ReceiveOutcome, FscpV2ReceivedDto, FscpV2RestoreKeyBackupRequest,
-    FscpV2RotateKeyBackupPassphraseRequest, FscpV2SafetyIdentityDto, FscpV2SafetyNumberDto,
-    FscpV2SafetyNumberRequest, FscpV2SendAttemptOutcome, FscpV2SendD2dRecoveryRequest,
-    FscpV2SendDmRequest, FscpV2SendRecipientDto, FscpV2SendRetryAction, FscpV2SendRetryDto,
-    FscpV2SendRetryRequest, FscpV2SenderDeviceStatus, FscpV2SentDto, FscpV2SessionDto,
-    FscpV2SignDeviceApprovalRequest, FscpV2SignDeviceProofRequest, FscpV2StoredDeviceStatus,
-    FscpV2d2dAppliedDto as FscpV2D2dAppliedDto,
+    BridgeHttpMethod, BridgeSessionStatus, BridgeStateKind, BridgeTransportOperation,
+    BridgeTransportOutcome, BridgeTransportRequestDto, BridgeTransportResponseDto,
+    CommandResultDto, CommandResultDtoError, DropCountersDto, FscpBootstrapEventDto,
+    FscpBootstrapResultDto, FscpCheckEpochRequest, FscpEpochEventDto, FscpMaterialEventDto,
+    FscpMaterialRequest, FscpResolveRequest, FscpSyncOnLoginRequest, FscpV2ApplyD2dEnvelopeRequest,
+    FscpV2BackupOutcomeCode, FscpV2BackupOutcomeDto, FscpV2BackupOutcomeStatus,
+    FscpV2BootstrapEpochRequest, FscpV2BootstrapEpochWithPasswordRequest, FscpV2BootstrapFlowState,
+    FscpV2BootstrapOutcomeCode, FscpV2BootstrapOutcomeDto, FscpV2BootstrapStatus,
+    FscpV2DeviceApprovalDto, FscpV2DeviceApproverStatus, FscpV2DeviceBundlesDto,
+    FscpV2DeviceBundlesRequest, FscpV2DeviceProofDto, FscpV2DeviceRefDto,
+    FscpV2EstablishInboundRequest, FscpV2EstablishOutboundRequest, FscpV2HandshakeDto,
+    FscpV2IdentityBindingVerdict, FscpV2MaterialEnsureRequest, FscpV2MaterialStateDto,
+    FscpV2PrepareD2dTargetRequest, FscpV2ReceiveDmRequest, FscpV2ReceiveOutcome, FscpV2ReceivedDto,
+    FscpV2RestoreKeyBackupRequest, FscpV2RotateKeyBackupPassphraseRequest, FscpV2SafetyIdentityDto,
+    FscpV2SafetyNumberDto, FscpV2SafetyNumberRequest, FscpV2SendAttemptOutcome,
+    FscpV2SendD2dRecoveryRequest, FscpV2SendDmRequest, FscpV2SendRecipientDto,
+    FscpV2SendRetryAction, FscpV2SendRetryDto, FscpV2SendRetryRequest, FscpV2SenderDeviceStatus,
+    FscpV2SentDto, FscpV2SessionDto, FscpV2SignDeviceApprovalRequest, FscpV2SignDeviceProofRequest,
+    FscpV2StoredDeviceStatus, FscpV2d2dAppliedDto as FscpV2D2dAppliedDto,
     FscpV2d2dEnvelopeBuiltDto as FscpV2D2dEnvelopeBuiltDto,
     FscpV2d2dEnvelopeBuiltDtoRecoveryRequestId as FscpV2D2dEnvelopeBuiltDtoRecoveryRequestId,
     FscpV2d2dTargetPreparedDto as FscpV2D2dTargetPreparedDto,
     FscpV2d2dTargetPreparedDtoDeviceKeyId as FscpV2D2dTargetPreparedDtoDeviceKeyId,
     FscpV2d2dTargetPreparedDtoDeviceUuid as FscpV2D2dTargetPreparedDtoDeviceUuid,
     FscpV2d2dTargetPreparedDtoFingerprintHex as FscpV2D2dTargetPreparedDtoFingerprintHex,
-    SessionSignOutRequest, SessionStateDto, SessionStateDtoChallengeError, StateSnapshotDto,
-    StateSnapshotRequest,
+    SessionAuthErrorCode, SessionAuthResultDto, SessionAuthStatus, SessionCompleteProfileRequest,
+    SessionPasswordResetCompleteRequest, SessionPasswordResetStartRequest,
+    SessionPasswordResetVerifyRequest, SessionRegisterCancelRequest, SessionRegisterRequest,
+    SessionRegisterVerifyRequest, SessionSignInRequest, SessionSignOutRequest, SessionStateDto,
+    SessionStateDtoChallengeError, SessionTwoFactorCodeRequest, SessionTwoFactorPasswordRequest,
+    StateSnapshotDto, StateSnapshotRequest,
 };
 
 /// ABI version of the bridge command/event surface (`bridge_abi_version`).
-pub const BRIDGE_ABI_VERSION: u32 = 1;
+pub const BRIDGE_ABI_VERSION: u32 = 2;
 
 /// Revision of the bridge payload schema in `artifacts/contracts/bridge/bridge.schema.json`.
-pub const BRIDGE_SCHEMA_VERSION: u32 = 14;
+pub const BRIDGE_SCHEMA_VERSION: u32 = 15;
 
 #[cfg(test)]
 mod tests {
@@ -102,8 +113,8 @@ mod tests {
 
     #[test]
     fn the_published_abi_and_schema_versions_are_pinned() {
-        assert_eq!(BRIDGE_ABI_VERSION, 1);
-        assert_eq!(BRIDGE_SCHEMA_VERSION, 14);
+        assert_eq!(BRIDGE_ABI_VERSION, 2);
+        assert_eq!(BRIDGE_SCHEMA_VERSION, 15);
     }
 
     #[test]
@@ -309,6 +320,14 @@ mod tests {
 
     #[test]
     fn a_stale_ui_is_refused_not_downgraded() {
+        // The generated envelope accepts any published ABI >= 1: the runtime narrows the
+        // handshake to N/N-1 and refuses stale builds (`ffi_abi.md` §1, ffi handshake tests).
+        let mut value = fixture("bridge_handshake.green.json");
+        value["bridge_abi_version"] = serde_json::json!(BRIDGE_ABI_VERSION - 1);
+        let previous: BridgeHandshake =
+            serde_json::from_value(value).expect("the previous ABI is representable");
+        assert_eq!(previous.bridge_abi_version.get(), BRIDGE_ABI_VERSION - 1);
+
         let mut value = fixture("bridge_handshake.green.json");
         value["bridge_abi_version"] = serde_json::json!(0);
         assert!(serde_json::from_value::<BridgeHandshake>(value).is_err());
@@ -1268,6 +1287,219 @@ mod tests {
         ] {
             assert!(
                 serde_json::from_value::<FscpV2D2dEnvelopeBuiltDto>(fixture(name)).is_err(),
+                "{name} must be rejected by the generated DTO"
+            );
+        }
+    }
+
+    #[test]
+    fn the_session_auth_surface_takes_user_input_only_and_never_echoes_a_token() {
+        let sign_in: SessionSignInRequest =
+            serde_json::from_value(fixture("session_sign_in_request.green.json"))
+                .expect("the sign-in request parses");
+        assert_eq!(sign_in.identifier.as_str(), "user@example.com");
+        assert_eq!(sign_in.password.as_str(), "correct horse battery staple");
+        for name in [
+            "session_sign_in_request.red.missing_password.json",
+            "session_sign_in_request.red.unknown_field.json",
+        ] {
+            assert!(
+                serde_json::from_value::<SessionSignInRequest>(fixture(name)).is_err(),
+                "{name} must be rejected by the generated DTO"
+            );
+        }
+
+        let password: SessionTwoFactorPasswordRequest =
+            serde_json::from_value(fixture("session_two_factor_password_request.green.json"))
+                .expect("the two-factor password variant parses");
+        assert_eq!(password.password.as_str(), "correct horse battery staple");
+        assert!(
+            serde_json::from_value::<SessionTwoFactorPasswordRequest>(fixture(
+                "session_two_factor_password_request.red.blank_password.json"
+            ))
+            .is_err()
+        );
+        let code: SessionTwoFactorCodeRequest =
+            serde_json::from_value(fixture("session_two_factor_code_request.green.json"))
+                .expect("the two-factor code variant parses");
+        assert_eq!(code.code.as_str(), "123456");
+        assert!(
+            serde_json::from_value::<SessionTwoFactorCodeRequest>(fixture(
+                "session_two_factor_code_request.red.blank_code.json"
+            ))
+            .is_err()
+        );
+
+        let register: SessionRegisterRequest =
+            serde_json::from_value(fixture("session_register_request.green.json"))
+                .expect("the register request parses");
+        assert_eq!(register.email.as_str(), "new@example.com");
+        let verify: SessionRegisterVerifyRequest =
+            serde_json::from_value(fixture("session_register_verify_request.green.json"))
+                .expect("the register verification parses");
+        assert_eq!(verify.code.as_str(), "123456");
+        assert_eq!(verify.email.as_str(), "new@example.com");
+        let cancel: SessionRegisterCancelRequest =
+            serde_json::from_value(fixture("session_register_cancel_request.green.json"))
+                .expect("the register cancellation parses");
+        assert_eq!(cancel.email.as_str(), "new@example.com");
+
+        let reset_start: SessionPasswordResetStartRequest =
+            serde_json::from_value(fixture("session_password_reset_start_request.green.json"))
+                .expect("the reset start parses");
+        assert_eq!(reset_start.email.as_str(), "user@example.com");
+        let reset_verify: SessionPasswordResetVerifyRequest =
+            serde_json::from_value(fixture("session_password_reset_verify_request.green.json"))
+                .expect("the reset verification parses");
+        assert_eq!(reset_verify.code.as_str(), "123456");
+        let reset_complete: SessionPasswordResetCompleteRequest = serde_json::from_value(fixture(
+            "session_password_reset_complete_request.green.json",
+        ))
+        .expect("the reset completion parses");
+        assert_eq!(
+            reset_complete.new_password.as_str(),
+            "another strong password"
+        );
+        let profile: SessionCompleteProfileRequest =
+            serde_json::from_value(fixture("session_complete_profile_request.green.json"))
+                .expect("the complete-profile request parses");
+        assert_eq!(profile.display_name.as_str(), "Egor");
+        assert_eq!(profile.username.as_str(), "egor");
+
+        let authenticated: SessionAuthResultDto =
+            serde_json::from_value(fixture("session_auth_result.authenticated.green.json"))
+                .expect("the authenticated result parses");
+        assert_eq!(authenticated.status, SessionAuthStatus::Authenticated);
+        assert!(authenticated.error_code.is_none());
+        let rejected: SessionAuthResultDto =
+            serde_json::from_value(fixture("session_auth_result.rejected.green.json"))
+                .expect("the rejected result parses");
+        assert_eq!(rejected.status, SessionAuthStatus::Rejected);
+        assert_eq!(
+            rejected.error_code,
+            Some(SessionAuthErrorCode::InvalidCredentials)
+        );
+        for name in [
+            "session_auth_result.red.unknown_status.json",
+            "session_auth_result.red.unknown_error_code.json",
+            "session_auth_result.red.unknown_field.json",
+            "session_auth_result.red.negative_request_id.json",
+        ] {
+            assert!(
+                serde_json::from_value::<SessionAuthResultDto>(fixture(name)).is_err(),
+                "{name} must be rejected by the generated DTO"
+            );
+        }
+        for name in [
+            "session_auth_result.red.rejected_without_code.json",
+            "session_auth_result.red.authenticated_with_code.json",
+        ] {
+            let result: SessionAuthResultDto =
+                serde_json::from_value(fixture(name)).expect("the invariant red fixture decodes");
+            let consistent = match result.status {
+                SessionAuthStatus::Rejected => result.error_code.is_some(),
+                _ => result.error_code.is_none(),
+            };
+            assert!(
+                !consistent,
+                "{name} violates the status/errorCode invariant"
+            );
+        }
+    }
+
+    #[test]
+    fn the_api_proxy_surface_is_originless_and_header_allowlisted() {
+        let request: BridgeApiRequestDto =
+            serde_json::from_value(fixture("bridge_api_request.green.json"))
+                .expect("the API request parses");
+        assert_eq!(request.request_id, 501);
+        assert_eq!(request.method, BridgeHttpMethod::Get);
+        assert_eq!(request.path_and_query.as_str(), "/api/auth/me");
+        assert!(request.body.is_none());
+        assert!(BridgeHttpMethod::from_str("HEAD").is_err());
+        for name in [
+            "bridge_api_request.red.unknown_method.json",
+            "bridge_api_request.red.origin_path.json",
+            "bridge_api_request.red.unknown_field.json",
+        ] {
+            assert!(
+                serde_json::from_value::<BridgeApiRequestDto>(fixture(name)).is_err(),
+                "{name} must be rejected by the generated DTO"
+            );
+        }
+
+        let response: BridgeApiResponseDto =
+            serde_json::from_value(fixture("bridge_api_response.green.json"))
+                .expect("the API response parses");
+        assert_eq!(response.request_id, 501);
+        assert_eq!(response.status, 200);
+        assert_eq!(
+            response
+                .headers
+                .content_type
+                .as_ref()
+                .map(|value| value.as_str()),
+            Some("application/json")
+        );
+        assert!(response.headers.etag.is_none());
+        assert!(response.body.is_some());
+        for name in [
+            "bridge_api_response.red.unknown_field.json",
+            "bridge_api_response_headers.red.credential_header.json",
+        ] {
+            assert!(
+                serde_json::from_value::<BridgeApiResponseDto>(fixture(name)).is_err(),
+                "{name} must be rejected by the generated DTO"
+            );
+        }
+        let headers: BridgeApiResponseHeadersDto =
+            serde_json::from_value(fixture("bridge_api_response_headers.green.json"))
+                .expect("the API response headers parse");
+        assert!(headers.cache_control.is_none());
+        assert!(headers.retry_after.is_none());
+
+        let metadata: BridgeApiTransferMetadataDto =
+            serde_json::from_value(fixture("bridge_api_transfer_metadata.green.json"))
+                .expect("the transfer metadata parses");
+        assert_eq!(metadata.content_length, Some(2048));
+        assert_eq!(
+            metadata.file_name.as_deref().map(String::as_str),
+            Some("photo.jpg")
+        );
+        assert!(
+            serde_json::from_value::<BridgeApiTransferMetadataDto>(fixture(
+                "bridge_api_transfer_metadata.red.negative_content_length.json"
+            ))
+            .is_err()
+        );
+
+        let upload: BridgeApiUploadRequestDto =
+            serde_json::from_value(fixture("bridge_api_upload_request.green.json"))
+                .expect("the upload request parses");
+        assert_eq!(upload.method, BridgeHttpMethod::Post);
+        assert_eq!(upload.file_handle.as_str(), "sandbox:upload:7f3a9c2e");
+        for name in [
+            "bridge_api_upload_request.red.missing_handle.json",
+            "bridge_api_upload_request.red.unknown_field.json",
+        ] {
+            assert!(
+                serde_json::from_value::<BridgeApiUploadRequestDto>(fixture(name)).is_err(),
+                "{name} must be rejected by the generated DTO"
+            );
+        }
+
+        let download: BridgeApiDownloadRequestDto =
+            serde_json::from_value(fixture("bridge_api_download_request.green.json"))
+                .expect("the download request parses");
+        assert_eq!(download.method, BridgeHttpMethod::Get);
+        assert_eq!(download.file_handle.as_str(), "sandbox:download:2c4b8e1d");
+        assert!(download.metadata.content_length.is_none());
+        for name in [
+            "bridge_api_download_request.red.origin_path.json",
+            "bridge_api_download_request.red.missing_metadata.json",
+        ] {
+            assert!(
+                serde_json::from_value::<BridgeApiDownloadRequestDto>(fixture(name)).is_err(),
                 "{name} must be rejected by the generated DTO"
             );
         }

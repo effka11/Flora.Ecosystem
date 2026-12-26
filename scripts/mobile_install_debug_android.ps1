@@ -1,14 +1,16 @@
 #Requires -Version 5.1
 <#
-  Build + install Flora Dev (expo-dev-client) on USB device.
-  Package: social.flora.mobile.dev — coexists with production Flora APK.
+  Build + install Flora Dev (native Kotlin/Compose debug APK) on USB device.
+  Package: social.flora.mobile.dev — coexists with production Flora APK (social.flora.mobile).
 
   Usage:
     .\scripts\mobile_install_debug_android.ps1
     .\scripts\mobile_install_debug_android.ps1 -ReplaceExisting
+    .\scripts\mobile_install_debug_android.ps1 -Serial RFCY11L8FDL
 #>
 param(
-    [switch] $ReplaceExisting
+    [switch] $ReplaceExisting,
+    [string] $Serial = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -16,102 +18,122 @@ $ErrorActionPreference = "Stop"
 
 $root = Split-Path $PSScriptRoot -Parent
 $mobile = Join-Path $root "apps\mobile"
+$androidDir = Join-Path $mobile "android"
+$gradlew = Join-Path $androidDir "gradlew.bat"
 $devPackage = Get-FloraAndroidPackageId development
 
+if (-not (Test-Path -LiteralPath $gradlew)) {
+    throw "Missing $gradlew. apps/mobile/android must be the native Kotlin/Compose Gradle project."
+}
 if (-not (Get-Command adb -ErrorAction SilentlyContinue)) {
     throw "adb not found. Install Android SDK platform-tools and add to PATH."
 }
 
-& (Join-Path $PSScriptRoot "mobile_adb_reverse.ps1")
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-$serial = Get-AdbDeviceSerial
-Ensure-MobileEnvFile $mobile
-Initialize-FloraAndroidBuildEnv -MobileDir $mobile -RepoRoot $root | Out-Null
-Ensure-FfmpegAndroid $root $mobile
-$hadFrcINative = Test-FrcIAndroidNativePresent $root
-Ensure-FrcIAndroidNative $root
-$frcINativeJustBuilt = -not $hadFrcINative
-$hadFscpPushNative = Test-FscpSecurePushAndroidNativePresent $root
-Ensure-FscpSecurePushAndroidNative $root
-$fscpPushNativeJustBuilt = -not $hadFscpPushNative
-$hadClientFfiNative = Test-FloraClientFfiAndroidNativePresent $root
-Ensure-FloraClientFfiAndroidNative $root
-$clientFfiJustBuilt = -not $hadClientFfiNative
-
-$env:APP_VARIANT = "development"
-
-$hasDevClient = Test-FloraDevClientInstalled
-
-if ($hasDevClient -and -not $ReplaceExisting -and -not $frcINativeJustBuilt -and -not $fscpPushNativeJustBuilt -and -not $clientFfiJustBuilt) {
-    Write-Host "Flora Dev already installed on $serial ($devPackage). Skipping Gradle build."
-    Write-Host "Reinstall: .\scripts\mobile_install_debug_android.ps1 -ReplaceExisting"
-    Write-Host "If FRI photos are blank, reinstall so libfrc_i_mobile_ffi.so is packaged into the APK."
-    exit 0
-}
-
-if ($frcINativeJustBuilt -and $hasDevClient -and -not $ReplaceExisting) {
-    Write-Host "FRC-I native was just built - reinstalling Flora Dev so .so is in the APK ..."
-}
-
-if ($clientFfiJustBuilt) {
-    Write-Host "Flora client FFI native was just built - reinstalling Flora Dev so libflora_client_ffi.so is packaged and the v2 runtime (event 18 / command 21) is available on device ..."
-}
-
-if (($ReplaceExisting -or $frcINativeJustBuilt -or $fscpPushNativeJustBuilt -or $clientFfiJustBuilt) -and (Test-FloraPackageInstalled -Variant development)) {
-    Write-Host "Removing existing Flora Dev ($devPackage) ..."
-    Invoke-Adb uninstall $devPackage | Out-Null
-}
-
-Write-Host ""
-Write-Host "================================================================"
-Write-Host "  Building Flora Dev (debug dev-client APK)"
-Write-Host "================================================================"
-Write-Host "Device: $serial"
-Write-Host "Package: $devPackage (production Flora APK is not touched)"
-Write-Host "Metro: VS Code task Flora Social Android: debug (USB) or .\scripts\mobile_debug_android.ps1"
-Write-Host ""
-
-$env:FLORA_ADB_SERIAL = $serial
-$env:ANDROID_SERIAL = $serial
 $previousCi = $env:CI
-$env:CI = "1"
-
-Push-Location $mobile
 try {
-    Enter-FloraAndroidWorkspaceLock $mobile
-    $androidBackup = $null
-    try {
-        $androidBackup = Backup-FloraAndroidProject $mobile
-        Write-Host "expo prebuild (android, development variant) ..."
-        Invoke-ExpoAndroidPrebuildClean $mobile
-        # prebuild /MIR пересоздаёт android/ и стирает libs/*.aar — вернуть до Gradle.
-        Ensure-FfmpegAndroid $root $mobile
+    Ensure-AdbReady
+    $deviceSerial = Resolve-AdbSerial -Preferred $Serial
+    $env:FLORA_ADB_SERIAL = $deviceSerial
+    $env:ANDROID_SERIAL = $deviceSerial
 
-        npx expo run:android --no-bundler
-        if ($LASTEXITCODE -ne 0) {
-            throw "expo run:android failed with exit code $LASTEXITCODE"
+    Initialize-FloraAndroidBuildEnv -MobileDir $mobile -RepoRoot $root | Out-Null
+    Ensure-FfmpegAndroid $root $mobile
+
+    # Rust .so are prebuilt into modules/*/android/src/main/jniLibs. Debug install stays fast:
+    # warn when a lib looks stale instead of running cargo-ndk here.
+    $staleNative = @()
+    if (-not (Test-FrcIAndroidNativePresent $root)) {
+        $staleNative += "libfrc_i_mobile_ffi.so -> scripts\build_frc_i_mobile_android.ps1"
+    }
+    if (-not (Test-FscpSecurePushAndroidNativePresent $root)) {
+        $staleNative += "libfscp_mobile_ffi.so -> scripts\build_fscp_mobile_android.ps1"
+    }
+    if (-not (Test-FloraClientFfiAndroidNativePresent $root)) {
+        $staleNative += "libflora_client_ffi.so -> apps\mobile\scripts\build_flora_client_ffi_android.ps1"
+    }
+    if ($staleNative.Count -gt 0) {
+        Write-Warning "Native .so look older than Rust sources (rebuild separately if needed): $($staleNative -join '; ')"
+    }
+
+    & (Join-Path $PSScriptRoot "mobile_adb_reverse.ps1") -Serial $deviceSerial
+    if ($LASTEXITCODE -ne 0) { throw "adb reverse failed (exit $LASTEXITCODE)." }
+
+    if ($ReplaceExisting -and (Test-FloraPackageInstalled -Variant development)) {
+        Write-Host "Removing existing Flora Dev ($devPackage) and its app data ..."
+        $uninstall = Invoke-Adb -ArgumentList @("-s", $deviceSerial, "uninstall", $devPackage)
+        if ($uninstall.ExitCode -ne 0) {
+            $detail = ($uninstall.Output -join "`n")
+            throw "adb uninstall $devPackage failed (exit $($uninstall.ExitCode)): $detail"
+        }
+    }
+
+    Write-Host ""
+    Write-Host "================================================================"
+    Write-Host "  Building Flora Dev (native debug APK)"
+    Write-Host "================================================================"
+    Write-Host "Device: $deviceSerial"
+    Write-Host "Package: $devPackage (production Flora APK is not touched)"
+    Write-Host "Gradle: apps\mobile\android :app:assembleDebug"
+    Write-Host ""
+
+    $env:CI = "1"
+    Push-Location $androidDir
+    try {
+        Enter-FloraAndroidWorkspaceLock $mobile
+        try {
+            $maxAttempts = 3
+            $built = $false
+            for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+                Write-Host "gradle :app:assembleDebug (attempt $attempt/$maxAttempts) ..."
+                & .\gradlew.bat :app:assembleDebug --console=plain
+                if ($LASTEXITCODE -eq 0) {
+                    $built = $true
+                    break
+                }
+                if ($attempt -lt $maxAttempts) {
+                    Write-Host "Gradle failed; retrying in 5s (Windows output locks) ..."
+                    Stop-AndroidGradleDaemons $mobile
+                    Start-Sleep -Seconds 5
+                }
+            }
+            if (-not $built) {
+                throw "Gradle :app:assembleDebug failed after $maxAttempts attempts."
+            }
+        }
+        finally {
+            Exit-FloraAndroidWorkspaceLock
         }
     }
     finally {
-        if ($androidBackup) {
-            Restore-FloraAndroidProject -MobileDir $mobile -BackupDir $androidBackup
-        }
+        Pop-Location
     }
+
+    $apkPath = Join-Path $androidDir "app\build\outputs\apk\debug\app-debug.apk"
+    if (-not (Test-Path -LiteralPath $apkPath)) {
+        throw "Debug APK not found after Gradle build: $apkPath"
+    }
+
+    Write-Host "Installing $devPackage on $deviceSerial ..."
+    $install = Invoke-Adb -ArgumentList @("-s", $deviceSerial, "install", "-r", $apkPath)
+    foreach ($line in $install.Output) {
+        if (-not [string]::IsNullOrWhiteSpace($line)) { Write-Host $line }
+    }
+    if ($install.ExitCode -ne 0) {
+        throw "adb install failed with exit code $($install.ExitCode)."
+    }
+
+    if (-not (Test-FloraDevClientInstalled)) {
+        throw "Install finished but Flora Dev ($devPackage) not detected on $deviceSerial. Check adb output above."
+    }
+
+    Write-Host "Flora Dev installed on $deviceSerial ($devPackage)."
+    Write-Host "API: http://localhost:5290 via adb reverse tcp:5290 tcp:5290 (active)."
+    Write-Host "Launch: adb -s $deviceSerial shell am start -n $devPackage/social.flora.mobile.shell.FloraShellActivity"
 }
 finally {
-    Remove-Item Env:APP_VARIANT -ErrorAction SilentlyContinue
     if ($null -eq $previousCi) {
         Remove-Item Env:CI -ErrorAction SilentlyContinue
     } else {
         $env:CI = $previousCi
     }
-    Exit-FloraAndroidWorkspaceLock
-    Pop-Location
 }
-
-if (-not (Test-FloraDevClientInstalled)) {
-    throw "Install finished but Flora Dev not detected on device. Check Gradle output above."
-}
-
-Write-Host "Flora Dev installed. Next: VS Code task Flora Social Android: debug (USB) or .\scripts\mobile_debug_android.ps1"

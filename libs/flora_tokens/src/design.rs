@@ -82,6 +82,9 @@ pub struct MobileTemplate {
     pub min_short_side: u32,
 }
 
+/// Canonical theme ids in generated palette order.
+pub const THEME_IDS: [&str; 3] = ["dark", "light", "flora"];
+
 /// Colour token document (`design/colors.json`).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -94,6 +97,70 @@ pub struct ColorsDoc {
     pub service: Vec<ColorToken>,
     /// Silver-on-black reference levels; `percent` is absent for the pinned gray.
     pub silver_levels: Vec<SilverLevel>,
+    /// Full UI palettes for `dark`, `light` and `flora`.
+    pub themes: Vec<ColorTheme>,
+}
+
+/// One theme palette (`themes[]` in `design/colors.json`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ColorTheme {
+    /// Stable theme id: `dark`, `light` or `flora`.
+    pub id: String,
+    /// Dark polarity flag used for status bar and system chrome.
+    pub is_dark: bool,
+    /// Token palette keyed by `FloraThemeTokens` names.
+    pub tokens: ThemeTokens,
+}
+
+/// Ordered `token -> hex` palette as written in `design/colors.json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThemeTokens {
+    entries: Vec<(String, String)>,
+}
+
+impl ThemeTokens {
+    /// Palette entries in source order.
+    #[must_use]
+    pub fn entries(&self) -> &[(String, String)] {
+        &self.entries
+    }
+
+    /// True when the palette declares no tokens.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+}
+
+impl<'de> Deserialize<'de> for ThemeTokens {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct ThemeTokensVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for ThemeTokensVisitor {
+            type Value = ThemeTokens;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a map of palette token names to hex colours")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut entries = Vec::new();
+                while let Some((name, hex)) = map.next_entry::<String, String>()? {
+                    entries.push((name, hex));
+                }
+                Ok(ThemeTokens { entries })
+            }
+        }
+
+        deserializer.deserialize_map(ThemeTokensVisitor)
+    }
 }
 
 /// One CSS colour token.
@@ -298,6 +365,60 @@ impl ColorsDoc {
                     "silver level {:?} percent must be <= 100",
                     level.name
                 )));
+            }
+        }
+        if self.themes.is_empty() {
+            return Err(invalid("themes must not be empty"));
+        }
+        let mut theme_ids = BTreeSet::new();
+        let mut reference_keys: Option<(String, BTreeSet<String>)> = None;
+        for theme in &self.themes {
+            if theme.id.is_empty() {
+                return Err(invalid("theme id must not be empty"));
+            }
+            if !THEME_IDS.contains(&theme.id.as_str()) {
+                return Err(invalid(format!("unknown theme id {:?}", theme.id)));
+            }
+            if !theme_ids.insert(theme.id.as_str()) {
+                return Err(invalid(format!("duplicate theme id {:?}", theme.id)));
+            }
+            if theme.tokens.is_empty() {
+                return Err(invalid(format!(
+                    "theme {:?} tokens must not be empty",
+                    theme.id
+                )));
+            }
+            let mut names = BTreeSet::new();
+            for (name, hex) in theme.tokens.entries() {
+                if name.is_empty() {
+                    return Err(invalid(format!(
+                        "theme {:?} token name must not be empty",
+                        theme.id
+                    )));
+                }
+                if !names.insert(name.as_str()) {
+                    return Err(invalid(format!(
+                        "theme {:?} duplicate token {:?}",
+                        theme.id, name
+                    )));
+                }
+                validate_hex(hex, &format!("{}.{name}", theme.id))?;
+            }
+            let keys: BTreeSet<String> = names.into_iter().map(str::to_owned).collect();
+            if let Some((reference_id, reference)) = &reference_keys {
+                if *reference != keys {
+                    return Err(invalid(format!(
+                        "theme {:?} token keys differ from theme {reference_id:?}",
+                        theme.id
+                    )));
+                }
+            } else {
+                reference_keys = Some((theme.id.clone(), keys));
+            }
+        }
+        for expected in THEME_IDS {
+            if !theme_ids.contains(expected) {
+                return Err(invalid(format!("missing theme {expected:?}")));
             }
         }
         Ok(())
@@ -592,6 +713,31 @@ pub fn generate_design_kotlin(grid: &GridDoc, colors: &ColorsDoc) -> String {
         );
     }
     out.push_str("    )\n");
+    out.push_str("    val FLORA_THEME_PALETTES: Map<String, FloraThemePalette> = linkedMapOf(\n");
+    for id in THEME_IDS {
+        let Some(theme) = colors.themes.iter().find(|theme| theme.id == id) else {
+            continue;
+        };
+        let _ = writeln!(
+            out,
+            "        \"{}\" to FloraThemePalette(",
+            escape_literal(&theme.id)
+        );
+        let _ = writeln!(out, "            id = \"{}\",", escape_literal(&theme.id));
+        let _ = writeln!(out, "            isDark = {},", theme.is_dark);
+        out.push_str("            tokens = linkedMapOf(\n");
+        for (name, hex) in theme.tokens.entries() {
+            let _ = writeln!(
+                out,
+                "                \"{}\" to \"{}\",",
+                escape_literal(name),
+                escape_literal(hex)
+            );
+        }
+        out.push_str("            ),\n");
+        out.push_str("        ),\n");
+    }
+    out.push_str("    )\n");
     out.push_str("}\n\n");
     out.push_str(
         "data class FloraColorToken(val name: String, val hex: String, val cssVar: String)\n\n",
@@ -600,7 +746,10 @@ pub fn generate_design_kotlin(grid: &GridDoc, colors: &ColorsDoc) -> String {
         "data class FloraSilverLevel(val name: String, val percent: Int?, val hex: String)\n\n",
     );
     out.push_str(
-        "data class FloraGridTemplate(val id: String, val scale: Double, val minShortSide: Int)\n",
+        "data class FloraGridTemplate(val id: String, val scale: Double, val minShortSide: Int)\n\n",
+    );
+    out.push_str(
+        "data class FloraThemePalette(val id: String, val isDark: Boolean, val tokens: Map<String, String>)\n",
     );
     out
 }
@@ -828,6 +977,14 @@ mod tests {
         assert!(kotlin.contains(
             "data class FloraGridTemplate(val id: String, val scale: Double, val minShortSide: Int)"
         ));
+        assert!(kotlin.contains(
+            "data class FloraThemePalette(val id: String, val isDark: Boolean, val tokens: Map<String, String>)"
+        ));
+        assert!(
+            kotlin.contains(
+                "val FLORA_THEME_PALETTES: Map<String, FloraThemePalette> = linkedMapOf("
+            )
+        );
 
         assert!(swift.contains("public enum FloraDesignTokens {"));
         assert!(swift.contains("public struct FloraColorToken: Equatable {"));
@@ -864,6 +1021,15 @@ mod tests {
         assert!(
             swift.contains("FloraGridTemplate(id: \"mobile-1-4\", scale: 1.4, minShortSide: 1024)")
         );
+        assert!(kotlin.contains("        \"dark\" to FloraThemePalette("));
+        assert!(kotlin.contains("            id = \"dark\",\n            isDark = true,"));
+        assert!(kotlin.contains("                \"bg\" to \"#0a0a0a\","));
+        assert!(kotlin.contains("        \"light\" to FloraThemePalette("));
+        assert!(kotlin.contains("            id = \"light\",\n            isDark = false,"));
+        assert!(kotlin.contains("                \"bg\" to \"#f3f5f8\","));
+        assert!(kotlin.contains("        \"flora\" to FloraThemePalette("));
+        assert!(kotlin.contains("            id = \"flora\",\n            isDark = true,"));
+        assert!(kotlin.contains("                \"greenLight\" to \"#a4d18a\","));
     }
 
     #[test]

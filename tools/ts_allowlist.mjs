@@ -57,6 +57,8 @@ export const NATIVE_ROOTS = Object.freeze(["apps/mobile", "apps/_shared"]);
 export const SKIP_DIRECTORY_NAMES = Object.freeze([
   ".git",
   ".gradle",
+  ".cxx",
+  ".kotlin",
   ".next",
   ".expo",
   "android_gen",
@@ -84,6 +86,7 @@ export const NATIVE_EXTENSIONS = Object.freeze([
   ".jsx",
   ".kt",
   ".swift",
+  ".c",
 ]);
 
 /**
@@ -134,9 +137,10 @@ const JS_NOTE =
   "assets under apps/web/public/ffmpeg are listed separately with a reason.";
 
 const NATIVE_NOTE =
-  "Host-glue / FFI / bridge DTO registry (architecture.md §7.5 gate 3). Empty today: the " +
-  "bridge schema lands in P7-1a. `exempt` records files that match the bridge naming pattern " +
-  "but carry no host-glue surface; each entry needs a reason.";
+  "Host-glue / FFI / bridge DTO registry (architecture.md §7.5 gate 3). Registers the P0-3 " +
+  "native skeleton and existing Expo module host glue; P7 removes the transitional entries. " +
+  "`exempt` records files that match the bridge naming pattern but carry no host-glue " +
+  "surface; each entry needs a reason.";
 
 const LOC_NOTE =
   "Non-empty line count per ts-allowlist entry (architecture.md §7.5 gate 5). Growth is " +

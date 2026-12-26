@@ -1,8 +1,10 @@
 # `apps/mobile/scripts` — flora-client-ffi cross-builds
 
-The Expo module `modules/flora_client_ffi` wraps the `flora-client-ffi` C ABI
+The shared native module directory `modules/flora_client_ffi` wraps the `flora-client-ffi` C ABI
 (`documents/security/ffi_abi.md`). Rust builds are host-specific, so the binaries are produced by
-these scripts and stay out of git; the Kotlin/Swift sources are committed.
+these scripts and stay out of git; the Kotlin/Swift sources are committed. Android consumes the
+built `jniLibs` through the native Gradle project `apps/mobile/android` (`:core:ffi`), iOS through
+the Expo module.
 
 ## Android
 
@@ -45,9 +47,10 @@ copied ABI header.
 
 ## Wiring the module into the app
 
-1. `npm install` in the repository root links the local module
+1. `npm install` in the repository root links the local iPhone/iOS Expo module
    (`"flora-client-ffi": "file:./modules/flora_client_ffi"`).
-2. Android: run the cross-build above, then `cd apps/mobile && npx expo run:android`.
+2. Android: run the cross-build above, then build natively with Gradle —
+   `cd apps/mobile/android && ./gradlew.bat :app:assembleDebug` (no Node/Expo/Metro needed).
    iOS: run the cross-build above, then `cd apps/mobile && npx expo prebuild -p ios && npx expo run:ios`.
 
 The JNI shim (`android/src/main/cpp/flora_client_ffi_jni.c`) and the CMake project are compiled by

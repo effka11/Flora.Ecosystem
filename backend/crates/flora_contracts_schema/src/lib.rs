@@ -12,5 +12,6 @@
 
 pub mod generated;
 pub mod instance;
+pub mod kotlin;
 pub mod schema;
 pub mod typescript;
