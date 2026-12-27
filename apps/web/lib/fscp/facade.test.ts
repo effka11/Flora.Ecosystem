@@ -61,6 +61,7 @@ import {
   syncOnLogin,
 } from "./facade.js";
 import { FSCP_V2_PROFILE_ID, setFscpV2FacadeHarnessForTests } from "./v2_facade.js";
+import { setV2SenderFactsForTests } from "./v2_sender_facts.js";
 import {
   v2OwnIdentityFromDeviceBundle,
   v2PeerIdentityFromWire,
@@ -69,6 +70,18 @@ import {
 const OWNER = "11111111-1111-4111-8111-111111111111";
 const PEER = "22222222-2222-4222-8222-222222222222";
 const PEER_DEVICE = "66666666-6666-4666-8666-666666666666";
+
+/** Registry answer the v2 tests default to: the peer device is active in its current epoch. */
+const ACTIVE_REGISTRY = {
+  primaryKeyEpochId: "00000000-0000-4000-8000-0000000000e1",
+  devices: [{ deviceUuid: PEER_DEVICE, deviceKeyId: "peer-device-key" }],
+};
+
+function installDefaultSenderFactsRegistry(): void {
+  setV2SenderFactsForTests(async () => ACTIVE_REGISTRY);
+}
+
+installDefaultSenderFactsRegistry();
 const CONVERSATION = "33333333-3333-4333-8333-333333333333";
 const RECORD_JSON = JSON.stringify({
   agreementPrivateB64: "agreement",
@@ -786,6 +799,26 @@ test("clears the namespace of another account before migrating", async () => {
   }
 });
 
+test("a transient sealed-store failure does not clear the namespace", async () => {
+  const unavailable = new FscpFacadeError(
+    "sealed state unavailable",
+    FSCP_FACADE_ERROR_CODES.sealedStateUnavailable,
+  );
+  const fake = createFakeFacade([SUMMARY], unavailable);
+  installHarness(fake, RECORD_JSON);
+  try {
+    await assert.rejects(() => ensureFacadeProfile(OWNER), (error: unknown) => {
+      assert.ok(error instanceof FscpFacadeError);
+      assert.equal(error.code, FSCP_FACADE_ERROR_CODES.sealedStateUnavailable);
+      return true;
+    });
+    assert.deepEqual(fake.clears, []);
+    assert.equal(fake.persists.length, 0);
+  } finally {
+    setFscpFacadeHarnessForTests(null);
+  }
+});
+
 test("forgetting the profiles frees the imported session state", async () => {
   const fake = createFakeFacade([null, SUMMARY]);
   installHarness(fake, RECORD_JSON);
@@ -1068,6 +1101,160 @@ test("openThreadEnvelope forwards the v2 receive context verbatim", async () => 
       senderBundleRevisionRetained: true,
       receivedAtUnixSeconds: 1_700_000_000,
     });
+  } finally {
+    setFscpV2FacadeHarnessForTests(null);
+    setFscpFacadeHarnessForTests(null);
+  }
+});
+
+test("openThreadEnvelope resolves the v2 credential gate from the sender registry", async () => {
+  const v1 = createFakeFacade([SUMMARY]);
+  installHarness(v1, RECORD_JSON);
+  const v2 = installV2Harness({ receive: () => receiveOutcome("opened", V2_OPENED_JSON) });
+  setV2SenderFactsForTests(async () => ({
+    primaryKeyEpochId: "00000000-0000-4000-8000-0000000000e1",
+    devices: [],
+  }));
+  try {
+    await openThreadEnvelope({
+      ownerUserUuid: OWNER,
+      wire: "fscp2:REGISTRY",
+      expectedSenderUserUuid: PEER,
+      expectedSenderDeviceUuid: PEER_DEVICE,
+    });
+
+    const request = JSON.parse(v2.receives[0] as string) as FscpV2ReceiveRequest;
+    assert.equal(request.senderDeviceStatus, "unknown");
+    assert.equal(request.senderEpochCurrent, false);
+  } finally {
+    installDefaultSenderFactsRegistry();
+    setFscpV2FacadeHarnessForTests(null);
+    setFscpFacadeHarnessForTests(null);
+  }
+});
+
+test("openThreadEnvelope fails open to active/current facts when the registry is unavailable", async () => {
+  const v1 = createFakeFacade([SUMMARY]);
+  installHarness(v1, RECORD_JSON);
+  const v2 = installV2Harness({ receive: () => receiveOutcome("opened", V2_OPENED_JSON) });
+  setV2SenderFactsForTests(async () => {
+    throw new Error("registry down");
+  });
+  try {
+    await openThreadEnvelope({
+      ownerUserUuid: OWNER,
+      wire: "fscp2:REGISTRYDOWN",
+      expectedSenderUserUuid: PEER,
+      expectedSenderDeviceUuid: PEER_DEVICE,
+    });
+
+    const request = JSON.parse(v2.receives[0] as string) as FscpV2ReceiveRequest;
+    assert.equal(request.senderDeviceStatus, "active");
+    assert.equal(request.senderEpochCurrent, true);
+  } finally {
+    installDefaultSenderFactsRegistry();
+    setFscpV2FacadeHarnessForTests(null);
+    setFscpFacadeHarnessForTests(null);
+  }
+});
+
+test("openThreadEnvelope rejects a v2 wire naming another sender before any store or local lookup", async () => {
+  const v1 = createFakeFacade([SUMMARY]);
+  installHarness(v1, RECORD_JSON);
+  const v2 = installV2Harness({
+    receive: () => receiveOutcome("opened", V2_OPENED_JSON),
+    own: () => undefined,
+  });
+  const wire = v2WireOf({ senderUserUuid: PEER, senderDeviceUuid: PEER_DEVICE });
+  try {
+    await assertFacadeError(
+      () =>
+        openThreadEnvelope({
+          ownerUserUuid: OWNER,
+          wire,
+          expectedSenderUserUuid: PEER,
+          expectedSenderDeviceUuid: SELF_DEVICE,
+        }),
+      FSCP_FACADE_ERROR_CODES.senderMismatch,
+    );
+    await assertFacadeError(
+      () =>
+        openThreadEnvelope({
+          ownerUserUuid: OWNER,
+          wire,
+          expectedSenderUserUuid: OWNER,
+          expectedSenderDeviceUuid: PEER_DEVICE,
+        }),
+      FSCP_FACADE_ERROR_CODES.senderMismatch,
+    );
+
+    assert.equal(v2.receives.length, 0);
+    assert.equal(v2.ownLookups.length, 0);
+    assert.equal(v1.loads.length, 0);
+  } finally {
+    setFscpV2FacadeHarnessForTests(null);
+    setFscpFacadeHarnessForTests(null);
+  }
+});
+
+test("openThreadEnvelope maps a v2 kernel sender mismatch to senderMismatch without history fallback", async () => {
+  const v1 = createFakeFacade([SUMMARY]);
+  installHarness(v1, RECORD_JSON);
+  const v2 = installV2Harness({
+    checkedReceive: () => {
+      throw FSCP_V2_FACADE_ERROR_CODES.senderMismatch;
+    },
+  });
+  const wire = v2WireOf({ senderUserUuid: PEER, senderDeviceUuid: PEER_DEVICE });
+  try {
+    const error = await assertFacadeError(
+      () =>
+        openThreadEnvelope({
+          ownerUserUuid: OWNER,
+          wire,
+          expectedSenderUserUuid: PEER,
+          expectedSenderDeviceUuid: PEER_DEVICE,
+        }),
+      FSCP_FACADE_ERROR_CODES.senderMismatch,
+    );
+
+    assert.equal(error.message, "FSCP sender does not match the pinned sender");
+    assert.equal(v2.receives.length, 1);
+    assert.equal(v2.persists(), 0);
+    assert.equal(v1.loads.length, 0);
+  } finally {
+    setFscpV2FacadeHarnessForTests(null);
+    setFscpFacadeHarnessForTests(null);
+  }
+});
+
+test("openPreviewEnvelope rejects a v2 preview wire whose sender differs from the named pair", async () => {
+  const v1 = createFakeFacade([SUMMARY]);
+  installHarness(v1, RECORD_JSON);
+  const v2 = installV2Harness({ receive: () => receiveOutcome("opened", V2_OPENED_JSON) });
+  const wire = v2WireOf({ senderUserUuid: PEER, senderDeviceUuid: PEER_DEVICE });
+  try {
+    await assertFacadeError(
+      () =>
+        openPreviewEnvelope({
+          ownerUserUuid: OWNER,
+          wire,
+          v2: { senderUserUuid: PEER, senderDeviceUuid: SELF_DEVICE },
+        }),
+      FSCP_FACADE_ERROR_CODES.senderMismatch,
+    );
+    await assertFacadeError(
+      () =>
+        openPreviewEnvelope({
+          ownerUserUuid: OWNER,
+          wire,
+          v2: { senderUserUuid: OWNER, senderDeviceUuid: PEER_DEVICE },
+        }),
+      FSCP_FACADE_ERROR_CODES.senderMismatch,
+    );
+
+    assert.equal(v2.receives.length, 0);
+    assert.equal(v1.loads.length, 0);
   } finally {
     setFscpV2FacadeHarnessForTests(null);
     setFscpFacadeHarnessForTests(null);

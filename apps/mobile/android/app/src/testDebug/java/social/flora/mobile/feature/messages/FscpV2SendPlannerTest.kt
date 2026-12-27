@@ -154,6 +154,25 @@ class FscpV2SendPlannerTest {
         )
     }
 
+    private suspend fun planOutcome(
+        planner: FscpV2SendPlanner,
+        recipient: String = peer,
+        text: String = "hello",
+        ownerUserUuid: String = owner,
+        conversationUuid: String = conversation,
+        messageUuid: String = message,
+        messageKeyId: String = messageKey,
+        clientCreatedAt: String = createdAt,
+    ): FscpSendPlanOutcome = planner.plan(
+        ownerUserUuid = ownerUserUuid,
+        conversationUuid = conversationUuid,
+        recipientUserUuid = recipient,
+        text = text,
+        messageUuid = messageUuid,
+        messageKeyId = messageKeyId,
+        clientCreatedAt = clientCreatedAt,
+    )
+
     private suspend fun plan(
         planner: FscpV2SendPlanner,
         recipient: String = peer,
@@ -163,15 +182,17 @@ class FscpV2SendPlannerTest {
         messageUuid: String = message,
         messageKeyId: String = messageKey,
         clientCreatedAt: String = createdAt,
-    ): FscpV2SendDmRequest? = planner.plan(
-        ownerUserUuid = ownerUserUuid,
-        conversationUuid = conversationUuid,
-        recipientUserUuid = recipient,
-        text = text,
-        messageUuid = messageUuid,
-        messageKeyId = messageKeyId,
-        clientCreatedAt = clientCreatedAt,
-    )
+    ): FscpV2SendDmRequest? =
+        (planOutcome(
+            planner = planner,
+            recipient = recipient,
+            text = text,
+            ownerUserUuid = ownerUserUuid,
+            conversationUuid = conversationUuid,
+            messageUuid = messageUuid,
+            messageKeyId = messageKeyId,
+            clientCreatedAt = clientCreatedAt,
+        ) as? FscpSendPlanOutcome.Ready)?.request
 
     @Test
     fun `composes non-self send with peer devices, self copy and canonical recipients`() = runBlocking {
@@ -542,5 +563,236 @@ class FscpV2SendPlannerTest {
         val foreignBinding = FscpV2OwnerDeviceIds { installDevice }
         foreignBinding.remember(peer, verifiedDevice)
         assertNull(plan(verifiedHarness(foreignBinding::get).planner))
+    }
+
+    @Test
+    fun `maps every refusal to a closed failure code without losing the reason`() = runBlocking {
+        val wrongBundle = Harness()
+        wrongBundle.commands.bundlesResult = FscpOutcome.Completed(
+            fscpV2BundlesDto(active = bundle(owner, otherDevice, ownEpoch, localDeviceKey)),
+        )
+        assertEquals(
+            FscpSendPlanOutcome.Failed("fscp.v2.bundle", "own-bundle"),
+            planOutcome(wrongBundle.planner),
+        )
+
+        val listFailure = Harness()
+        listFailure.ownDevicesRead = FscpV2DeviceListRead.Failed(503, "messaging.e2e.devices.unavailable")
+        assertEquals(
+            FscpSendPlanOutcome.Failed(
+                "fscp.v2.rejected",
+                "own-devices:503:messaging.e2e.devices.unavailable",
+            ),
+            planOutcome(listFailure.planner),
+        )
+
+        val epochMismatch = Harness()
+        epochMismatch.ownDevicesRead = FscpV2DeviceListRead.Ok(
+            peerEpoch,
+            listOf(FscpV2DeviceRef(localDevice, localDeviceKey)),
+        )
+        assertEquals(
+            FscpSendPlanOutcome.Failed("fscp.v2.bundle", "own-epoch"),
+            planOutcome(epochMismatch.planner),
+        )
+
+        val missingLocal = Harness(
+            ownDevices = listOf(FscpV2DeviceRef(otherDevice, otherDeviceKey)),
+        )
+        assertEquals(
+            FscpSendPlanOutcome.Failed("fscp.v2.bundle", "own-device"),
+            planOutcome(missingLocal.planner),
+        )
+
+        val peerFailure = Harness()
+        peerFailure.peerDevicesRead = FscpV2DeviceListRead.Failed(404, "messaging.e2e.users.not_found")
+        assertEquals(
+            FscpSendPlanOutcome.Failed(
+                "fscp.v2.rejected",
+                "recipient-devices:404:messaging.e2e.users.not_found",
+            ),
+            planOutcome(peerFailure.planner),
+        )
+
+        val leaseFail = Harness()
+        leaseFail.leaseHandler = {
+            FscpV2PreKeyLeaseResult.Failed(409, "messaging.e2e.pre_keys.exhausted")
+        }
+        assertEquals(
+            FscpSendPlanOutcome.Failed(
+                "fscp.v2.rejected",
+                "recipient-lease:409:messaging.e2e.pre_keys.exhausted",
+            ),
+            planOutcome(leaseFail.planner),
+        )
+
+        val wrongOwner = Harness()
+        wrongOwner.leaseHandler = { request ->
+            val ok = defaultLease(request) as FscpV2PreKeyLeaseResult.Ok
+            FscpV2PreKeyLeaseResult.Ok(
+                deviceKeyBundle = bundle(
+                    userUuid = owner,
+                    deviceUuid = request.recipientDeviceUuid,
+                    keyEpochId = peerEpoch,
+                    deviceKeyId = request.recipientDeviceKeyId,
+                ),
+                lease = ok.lease,
+            )
+        }
+        assertEquals(
+            FscpSendPlanOutcome.Failed("fscp.v2.bundle", "bundle-owner"),
+            planOutcome(wrongOwner.planner),
+        )
+
+        val expired = Harness()
+        expired.leaseHandler = { request ->
+            val ok = defaultLease(request) as FscpV2PreKeyLeaseResult.Ok
+            FscpV2PreKeyLeaseResult.Ok(
+                ok.deviceKeyBundle,
+                ok.lease.copy(expiresAt = "2026-12-07T12:00:00.000Z"),
+            )
+        }
+        assertEquals(
+            FscpSendPlanOutcome.Failed("fscp.v2.bundle", "lease-expired"),
+            planOutcome(expired.planner),
+        )
+
+        val failing = Harness()
+        failing.api.deviceListHandler = { throw FscpV2TransportException() }
+        assertEquals(
+            FscpSendPlanOutcome.Failed("fscp.v2.transport"),
+            planOutcome(failing.planner),
+        )
+
+        val establishFail = Harness()
+        establishFail.commands.establishHandler = { FscpOutcome.Unavailable }
+        assertEquals(
+            FscpSendPlanOutcome.Failed("fscp.v2.bundle", "establish"),
+            planOutcome(establishFail.planner),
+        )
+
+        val blank = Harness()
+        assertEquals(
+            FscpSendPlanOutcome.Failed("fscp.v2.bundle", "params"),
+            planOutcome(blank.planner, ownerUserUuid = " "),
+        )
+
+        val missingOwnPrimary = Harness()
+        missingOwnPrimary.ownDevicesRead = FscpV2DeviceListRead.Ok(
+            null,
+            listOf(FscpV2DeviceRef(localDevice, localDeviceKey)),
+        )
+        assertEquals(
+            FscpSendPlanOutcome.Failed("fscp.v2.bundle", "own-devices"),
+            planOutcome(missingOwnPrimary.planner),
+        )
+
+        val emptyOwnDevices = Harness()
+        emptyOwnDevices.ownDevicesRead = FscpV2DeviceListRead.Ok(ownEpoch, emptyList())
+        assertEquals(
+            FscpSendPlanOutcome.Failed("fscp.v2.bundle", "own-devices"),
+            planOutcome(emptyOwnDevices.planner),
+        )
+
+        val ownListNoCode = Harness()
+        ownListNoCode.ownDevicesRead = FscpV2DeviceListRead.Failed(503, null)
+        assertEquals(
+            FscpSendPlanOutcome.Failed("fscp.v2.rejected", "own-devices:503"),
+            planOutcome(ownListNoCode.planner),
+        )
+
+        val noPeerDevices = Harness(peerDevices = emptyList())
+        assertEquals(
+            FscpSendPlanOutcome.Failed("fscp.v2.bundle", "no-devices"),
+            planOutcome(noPeerDevices.planner),
+        )
+
+        val blankPeerDevice = Harness(
+            peerDevices = listOf(FscpV2DeviceRef(peerDeviceA, " ")),
+        )
+        assertEquals(
+            FscpSendPlanOutcome.Failed("fscp.v2.bundle", "device"),
+            planOutcome(blankPeerDevice.planner),
+        )
+
+        val foreignLease = Harness()
+        foreignLease.leaseHandler = { request ->
+            val ok = defaultLease(request) as FscpV2PreKeyLeaseResult.Ok
+            FscpV2PreKeyLeaseResult.Ok(
+                ok.deviceKeyBundle,
+                ok.lease.copy(reservedByDeviceUuid = otherDevice),
+            )
+        }
+        assertEquals(
+            FscpSendPlanOutcome.Failed("fscp.v2.bundle", "lease-owner"),
+            planOutcome(foreignLease.planner),
+        )
+
+        val blankPreKey = Harness()
+        blankPreKey.leaseHandler = { request ->
+            val ok = defaultLease(request) as FscpV2PreKeyLeaseResult.Ok
+            FscpV2PreKeyLeaseResult.Ok(
+                ok.deviceKeyBundle,
+                ok.lease.copy(preKeyId = " "),
+            )
+        }
+        assertEquals(
+            FscpSendPlanOutcome.Failed("fscp.v2.bundle", "pre-key"),
+            planOutcome(blankPreKey.planner),
+        )
+
+        val wrongBundleDevice = Harness()
+        wrongBundleDevice.leaseHandler = { request ->
+            val ok = defaultLease(request) as FscpV2PreKeyLeaseResult.Ok
+            FscpV2PreKeyLeaseResult.Ok(
+                deviceKeyBundle = bundle(
+                    userUuid = peer,
+                    deviceUuid = peerDeviceB,
+                    keyEpochId = peerEpoch,
+                    deviceKeyId = request.recipientDeviceKeyId,
+                ),
+                lease = ok.lease,
+            )
+        }
+        assertEquals(
+            FscpSendPlanOutcome.Failed("fscp.v2.bundle", "bundle-device"),
+            planOutcome(wrongBundleDevice.planner),
+        )
+
+        val wrongBundleDeviceKey = Harness()
+        wrongBundleDeviceKey.leaseHandler = { request ->
+            val ok = defaultLease(request) as FscpV2PreKeyLeaseResult.Ok
+            FscpV2PreKeyLeaseResult.Ok(
+                deviceKeyBundle = bundle(
+                    userUuid = peer,
+                    deviceUuid = request.recipientDeviceUuid,
+                    keyEpochId = peerEpoch,
+                    deviceKeyId = peerDeviceBKey,
+                ),
+                lease = ok.lease,
+            )
+        }
+        assertEquals(
+            FscpSendPlanOutcome.Failed("fscp.v2.bundle", "bundle-device-key"),
+            planOutcome(wrongBundleDeviceKey.planner),
+        )
+
+        val wrongBundleEpoch = Harness()
+        wrongBundleEpoch.leaseHandler = { request ->
+            val ok = defaultLease(request) as FscpV2PreKeyLeaseResult.Ok
+            FscpV2PreKeyLeaseResult.Ok(
+                deviceKeyBundle = bundle(
+                    userUuid = peer,
+                    deviceUuid = request.recipientDeviceUuid,
+                    keyEpochId = ownEpoch,
+                    deviceKeyId = request.recipientDeviceKeyId,
+                ),
+                lease = ok.lease,
+            )
+        }
+        assertEquals(
+            FscpSendPlanOutcome.Failed("fscp.v2.bundle", "bundle-epoch"),
+            planOutcome(wrongBundleEpoch.planner),
+        )
     }
 }

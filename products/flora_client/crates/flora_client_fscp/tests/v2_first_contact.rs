@@ -358,6 +358,7 @@ impl FirstContact {
             owner_user_uuid: OWNER_B,
             own: &self.own_b,
             sender: &self.sender,
+            expected_sender: None,
             received_at_unix_seconds: RECEIVED_AT,
         }
     }

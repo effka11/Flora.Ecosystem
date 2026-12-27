@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -81,17 +82,27 @@ import social.flora.i18n.format
 import social.flora.mobile.app.FloraRuntime
 import social.flora.mobile.app.FloraScreenProvider
 import social.flora.mobile.app.FloraScreenRegistry
+import social.flora.mobile.feature.profile.ProfileApi
+import social.flora.mobile.feature.profile.ProfileMe
 import social.flora.mobile.feature.shell.LocalFloraShellMenu
+import social.flora.mobile.preload.FloraDataCache
+import social.flora.mobile.preload.FloraPreloadKeys
+import social.flora.mobile.preload.FloraPreloadTtl
+import social.flora.mobile.preload.LocalFloraDataCache
 import social.flora.mobile.shell.FloraShellFixture
 import social.flora.mobile.shell.LocalFloraShellFixture
 import social.flora.navigation.FloraDeepLinks
 import social.flora.navigation.FloraRoute
 import social.flora.navigation.FloraSurface
+import social.flora.ui.FloraListScrollActivity
+import social.flora.ui.FloraSearchSwap
 import social.flora.ui.FloraSurfaceScaffold
 import social.flora.ui.FloraTabBar
+import social.flora.ui.FloraTabPager
 import social.flora.ui.Ionicon
 import social.flora.ui.RnChipTabs
 import social.flora.ui.RnTabScreenHeader
+import social.flora.ui.rememberFloraTabPagerState
 import social.flora.ui.rnTextStyle
 import social.flora.ui.rnTrimTrailingTrackingPx
 
@@ -119,10 +130,20 @@ fun PeopleScreen(runtime: FloraRuntime) {
     val menu = LocalFloraShellMenu.current
     val fixture = LocalFloraShellFixture.current == FloraShellFixture.People
     val api = remember(runtime) { PeopleApi(runtime.apiClient) }
+    val profileApi = remember(runtime) { ProfileApi(runtime.apiClient) }
+    val dataCache = if (fixture) null else LocalFloraDataCache.current
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
     var activeTab by rememberSaveable { mutableIntStateOf(0) }
+    val initialTab = remember { activeTab }
+    val pager = rememberFloraTabPagerState(
+        pageCount = PeopleTabKeys.size,
+        initialIndex = initialTab.coerceIn(0, PeopleTabKeys.lastIndex),
+        onCommitIndex = { index ->
+            if (index in PeopleTabKeys.indices) activeTab = index
+        },
+    )
     var search by rememberSaveable { mutableStateOf("") }
     var searchActive by rememberSaveable { mutableStateOf(false) }
     val searchQuery = search.trim()
@@ -130,13 +151,42 @@ fun PeopleScreen(runtime: FloraRuntime) {
     val tabKey = PeopleTabKeys[activeTab]
     val viewKey = if (searching) "search:$searchQuery" else tabKey
 
-    var myUsername by remember { mutableStateOf<String?>(null) }
-    var meResolved by remember { mutableStateOf(fixture) }
+    val seededMe = dataCache?.peek<ProfileMe>(FloraPreloadKeys.AUTH_ME)
+    var myUsername by remember {
+        mutableStateOf(if (fixture) null else seededMe?.username?.takeIf { it.isNotEmpty() })
+    }
+    var meResolved by remember { mutableStateOf(fixture || seededMe != null) }
     var reloadToken by remember { mutableIntStateOf(0) }
+    var lastAppliedReload by remember { mutableIntStateOf(0) }
     val cache = remember { mutableStateMapOf<String, PeopleListState>() }
     var serverFollowing by remember { mutableStateOf<Set<String>>(emptySet()) }
     var localFollowing by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
     var busyUsers by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    fun seededList(): List<PeopleUser>? =
+        if (fixture) {
+            null
+        } else {
+            peopleSeededList(
+                tabKey = tabKey,
+                searching = searching,
+                seeds = readPeopleCacheSeeds(dataCache, myUsername),
+            )
+        }
+
+    fun seededState(): PeopleListState? =
+        seededList()?.let { PeopleListState(items = it, loading = false, error = false) }
+
+    fun seededStateFor(key: String): PeopleListState? =
+        if (fixture) {
+            null
+        } else {
+            peopleSeededList(
+                tabKey = key,
+                searching = false,
+                seeds = readPeopleCacheSeeds(dataCache, myUsername),
+            )?.let { PeopleListState(items = it, loading = false, error = false) }
+        }
 
     val listPaddingBottom = sPx(59).dp +
         maxOf(WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(), sPx(8).dp) +
@@ -146,7 +196,7 @@ fun PeopleScreen(runtime: FloraRuntime) {
         if (fixture) {
             myUsername = "enalskiy"
         } else {
-            myUsername = api.myUsername()
+            myUsername = loadPeopleMe(profileApi, dataCache)?.username?.takeIf { it.isNotEmpty() }
         }
         meResolved = true
     }
@@ -161,7 +211,7 @@ fun PeopleScreen(runtime: FloraRuntime) {
             cache[viewKey] = PeopleListState(items = list, loading = false, error = false)
             return@LaunchedEffect
         }
-        val cached = cache[viewKey]
+        val cached = cache[viewKey] ?: seededState()
         val needsUsername = searching.not() && tabKey != "recommended"
         if (needsUsername && !meResolved) {
             cache[viewKey] = PeopleListState(items = cached?.items.orEmpty(), loading = true)
@@ -172,25 +222,47 @@ fun PeopleScreen(runtime: FloraRuntime) {
             cache[viewKey] = PeopleListState(items = emptyList(), loading = false, error = false)
             return@LaunchedEffect
         }
+        val force = reloadToken != lastAppliedReload
+        lastAppliedReload = reloadToken
         val showLoading = cached == null || cached.items.isEmpty()
         cache[viewKey] = PeopleListState(items = cached?.items.orEmpty(), loading = showLoading)
+        val username = myUsername.orEmpty()
         val result: List<PeopleUser>? = when {
             searching -> api.search(searchQuery, 40)
-            tabKey == "recommended" -> api.recommended(40)
-            tabKey == "followers" -> api.followers(myUsername.orEmpty(), 50)
+            tabKey == "recommended" -> loadPeopleList(
+                dataCache,
+                FloraPreloadKeys.PEOPLE_RECOMMENDED,
+                force,
+            ) { api.recommended(40) }
+            tabKey == "followers" -> loadPeopleList(
+                dataCache,
+                FloraPreloadKeys.peopleFollowers(username),
+                force,
+            ) { api.followers(username, 50) }
             tabKey == "following" -> {
-                val list = api.following(myUsername.orEmpty(), 50)
+                val list = loadPeopleList(
+                    dataCache,
+                    FloraPreloadKeys.peopleFollowing(username),
+                    force,
+                ) { api.following(username, 50) }
                 if (list != null) serverFollowing = serverFollowing + list.map { it.username }
                 list
             }
 
             else -> {
-                val followers = api.followers(myUsername.orEmpty(), 50)
-                val following = api.following(myUsername.orEmpty(), 50)
+                val followers = loadPeopleList(
+                    dataCache,
+                    FloraPreloadKeys.peopleFollowers(username),
+                    force,
+                ) { api.followers(username, 50) }
+                val following = loadPeopleList(
+                    dataCache,
+                    FloraPreloadKeys.peopleFollowing(username),
+                    force,
+                ) { api.following(username, 50) }
                 if (followers != null && following != null) {
-                    val followingNames = following.map { it.username }.toSet()
-                    serverFollowing = serverFollowing + followingNames
-                    followers.filter { it.username in followingNames }
+                    serverFollowing = serverFollowing + following.map { it.username }
+                    peopleFriends(followers, following)
                 } else {
                     null
                 }
@@ -224,7 +296,11 @@ fun PeopleScreen(runtime: FloraRuntime) {
                 api.unfollow(user.username)
             }
             if (ok) {
-                if (!fixture) reloadToken += 1
+                if (!fixture) {
+                    invalidatePeopleCache(dataCache, user.username)
+                    patchCachedMeFollowingCount(dataCache, if (nextFollowing) 1 else -1)
+                    reloadToken += 1
+                }
             } else {
                 localFollowing = previous
                 Toast.makeText(
@@ -237,15 +313,12 @@ fun PeopleScreen(runtime: FloraRuntime) {
         }
     }
 
-    val listState = cache[viewKey] ?: PeopleListState()
+    val lazyListState = rememberLazyListState()
+    val scrollOwner = remember { Any() }
+    FloraListScrollActivity(lazyListState, scrollOwner)
+
+    val listState = cache[viewKey] ?: seededState() ?: PeopleListState()
     val users = listState.items
-    val emptyText = when {
-        searching -> strings.get("mobile.common.empty_search")
-        activeTab == 1 -> strings.get("mobile.people.empty_friends")
-        activeTab == 2 -> strings.get("mobile.people.empty_followers")
-        activeTab == 3 -> strings.get("mobile.people.empty_following")
-        else -> strings.get("mobile.people.empty_recommendations")
-    }
     val tabLabels = listOf(
         strings.get("mobile.people.tab.recommendations"),
         strings.get("mobile.people.tab.friends"),
@@ -259,77 +332,136 @@ fun PeopleScreen(runtime: FloraRuntime) {
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             Column(modifier = Modifier.fillMaxSize()) {
-                if (searchActive) {
-                    PeopleSearchHeader(
-                        value = search,
-                        placeholder = strings.get("mobile.people.search_placeholder"),
-                        onValueChange = { search = it },
-                        onClose = {
-                            search = ""
-                            searchActive = false
-                        },
-                    )
-                } else {
-                    RnTabScreenHeader(
-                        title = strings.get("mobile.people.title"),
-                        onMenu = menu?.let { state -> { state.open() } },
-                        trailing = {
-                            PeopleHeaderButton(
-                                icon = "search-outline",
-                                iconSize = 22,
-                                label = strings.get("mobile.common.search"),
-                                shiftXDp = -1f / 3f,
-                                shiftYDp = 0f,
-                                onClick = { searchActive = true },
-                            )
-                        },
-                        tabs = {
-                            RnChipTabs(
-                                labels = tabLabels,
-                                selectedIndex = activeTab,
-                                onSelect = { index ->
-                                    if (index != activeTab) {
-                                        activeTab = index
-                                        search = ""
-                                        searchActive = false
-                                    }
-                                },
-                            )
-                        },
-                    )
-                }
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                ) {
-                    when {
-                        users.isEmpty() -> PeopleEmptyState(
-                            loading = listState.loading,
-                            failed = listState.error && !listState.loading,
-                            message = emptyText,
-                        )
-
-                        else -> LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(bottom = listPaddingBottom),
-                        ) {
-                            items(users, key = { it.username }) { user ->
-                                PeopleRow(
-                                    user = user,
-                                    following = isFollowing(user),
-                                    actionBusy = user.username in busyUsers,
-                                    onToggleFollow = { toggleFollow(user) },
-                                    onOpen = {
-                                        runtime.navigator.navigate(
-                                            FloraRoute(
-                                                FloraSurface.PROFILE_USERNAME,
-                                                mapOf(FloraDeepLinks.PARAM_USERNAME to user.username),
-                                            ),
-                                        )
-                                    },
+                FloraSearchSwap(
+                    searchActive = searchActive,
+                    modifier = Modifier.fillMaxWidth(),
+                    idle = {
+                        RnTabScreenHeader(
+                            title = strings.get("mobile.people.title"),
+                            onMenu = menu?.let { state -> { state.open() } },
+                            trailing = {
+                                PeopleHeaderButton(
+                                    icon = "search-outline",
+                                    iconSize = 22,
+                                    label = strings.get("mobile.common.search"),
+                                    shiftXDp = -1f / 3f,
+                                    shiftYDp = 0f,
+                                    onClick = { searchActive = true },
                                 )
+                            },
+                            tabs = {
+                                RnChipTabs(
+                                    labels = tabLabels,
+                                    selectedIndex = activeTab,
+                                    onSelect = { index ->
+                                        if (index != activeTab) {
+                                            search = ""
+                                            searchActive = false
+                                            pager.selectIndex(index)
+                                        }
+                                    },
+                                    pager = pager,
+                                )
+                            },
+                        )
+                    },
+                    search = {
+                        PeopleSearchHeader(
+                            value = search,
+                            placeholder = strings.get("mobile.people.search_placeholder"),
+                            onValueChange = { search = it },
+                            onClose = {
+                                search = ""
+                                searchActive = false
+                            },
+                        )
+                    },
+                )
+
+                if (searching) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                    ) {
+                        when {
+                            users.isEmpty() -> PeopleEmptyState(
+                                loading = listState.loading,
+                                failed = listState.error && !listState.loading,
+                                message = strings.get("mobile.common.empty_search"),
+                            )
+
+                            else -> LazyColumn(
+                                state = lazyListState,
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(bottom = listPaddingBottom),
+                            ) {
+                                items(users, key = { it.username }) { user ->
+                                    PeopleRow(
+                                        user = user,
+                                        following = isFollowing(user),
+                                        actionBusy = user.username in busyUsers,
+                                        onToggleFollow = { toggleFollow(user) },
+                                        onOpen = {
+                                            runtime.navigator.navigate(
+                                                FloraRoute(
+                                                    FloraSurface.PROFILE_USERNAME,
+                                                    mapOf(FloraDeepLinks.PARAM_USERNAME to user.username),
+                                                ),
+                                            )
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    FloraTabPager(
+                        state = pager,
+                        enabled = !searching && !searchActive,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                    ) { index ->
+                        val pageKey = PeopleTabKeys.getOrNull(index) ?: PeopleTabKeys.first()
+                        val pageState = cache[pageKey] ?: seededStateFor(pageKey) ?: PeopleListState()
+                        val pageEmptyText = when (index) {
+                            1 -> strings.get("mobile.people.empty_friends")
+                            2 -> strings.get("mobile.people.empty_followers")
+                            3 -> strings.get("mobile.people.empty_following")
+                            else -> strings.get("mobile.people.empty_recommendations")
+                        }
+                        if (pageState.items.isEmpty()) {
+                            PeopleEmptyState(
+                                loading = pageState.loading,
+                                failed = pageState.error && !pageState.loading,
+                                message = pageEmptyText,
+                            )
+                        } else {
+                            val pageListState = rememberLazyListState()
+                            val pageScrollOwner = remember { Any() }
+                            FloraListScrollActivity(pageListState, pageScrollOwner)
+                            LazyColumn(
+                                state = pageListState,
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(bottom = listPaddingBottom),
+                            ) {
+                                items(pageState.items, key = { it.username }) { user ->
+                                    PeopleRow(
+                                        user = user,
+                                        following = isFollowing(user),
+                                        actionBusy = user.username in busyUsers,
+                                        onToggleFollow = { toggleFollow(user) },
+                                        onOpen = {
+                                            runtime.navigator.navigate(
+                                                FloraRoute(
+                                                    FloraSurface.PROFILE_USERNAME,
+                                                    mapOf(FloraDeepLinks.PARAM_USERNAME to user.username),
+                                                ),
+                                            )
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
@@ -816,6 +948,105 @@ private fun PeopleSearchHeader(
         }
     }
 }
+
+private val PeopleCachePrefix: String =
+    FloraPreloadKeys.PEOPLE_RECOMMENDED.substringBefore(":") + ":"
+
+/** Cache entries the people screen can seed from; value types match `FloraPreloadRuntime.kt` loaders. */
+internal data class PeopleCacheSeeds(
+    val recommended: List<PeopleUser>? = null,
+    val followers: List<PeopleUser>? = null,
+    val following: List<PeopleUser>? = null,
+)
+
+internal fun readPeopleCacheSeeds(cache: FloraDataCache?, username: String?): PeopleCacheSeeds {
+    if (cache == null) return PeopleCacheSeeds()
+    val handle = username?.takeIf { it.isNotBlank() }
+    return PeopleCacheSeeds(
+        recommended = cache.peek<List<PeopleUser>>(FloraPreloadKeys.PEOPLE_RECOMMENDED),
+        followers = handle?.let {
+            cache.peek<List<PeopleUser>>(FloraPreloadKeys.peopleFollowers(it))
+        },
+        following = handle?.let {
+            cache.peek<List<PeopleUser>>(FloraPreloadKeys.peopleFollowing(it))
+        },
+    )
+}
+
+internal fun peopleSeededList(
+    tabKey: String,
+    searching: Boolean,
+    seeds: PeopleCacheSeeds,
+): List<PeopleUser>? {
+    if (searching) return null
+    return when (tabKey) {
+        "recommended" -> seeds.recommended
+        "followers" -> seeds.followers
+        "following" -> seeds.following
+        "friends" -> if (seeds.followers != null && seeds.following != null) {
+            peopleFriends(seeds.followers, seeds.following)
+        } else {
+            null
+        }
+
+        else -> null
+    }
+}
+
+/** RN friends tab: followers that the viewer also follows. */
+internal fun peopleFriends(
+    followers: List<PeopleUser>,
+    following: List<PeopleUser>,
+): List<PeopleUser> {
+    val followingNames = following.map { it.username }.toSet()
+    return followers.filter { it.username in followingNames }
+}
+
+internal fun invalidatePeopleCache(cache: FloraDataCache?, targetUsername: String? = null) {
+    if (cache == null) return
+    cache.invalidatePrefix(PeopleCachePrefix)
+    if (!targetUsername.isNullOrBlank()) {
+        cache.invalidate(FloraPreloadKeys.profile(targetUsername))
+    }
+}
+
+internal fun patchCachedMeFollowingCount(cache: FloraDataCache?, delta: Int) {
+    if (cache == null || delta == 0) return
+    val me = cache.peek<ProfileMe>(FloraPreloadKeys.AUTH_ME) ?: return
+    val next = (me.followingCount + delta).coerceAtLeast(0)
+    if (next != me.followingCount) {
+        cache.put(FloraPreloadKeys.AUTH_ME, me.copy(followingCount = next))
+    }
+}
+
+private suspend fun loadPeopleMe(
+    api: ProfileApi,
+    cache: FloraDataCache?,
+): ProfileMe? {
+    if (cache == null) return api.getMe()
+    return cache.fetch(
+        key = FloraPreloadKeys.AUTH_ME,
+        ttlMs = FloraPreloadTtl.DEFAULT_MS,
+        loader = { api.getMe() },
+    ) ?: cache.peek<ProfileMe>(FloraPreloadKeys.AUTH_ME)
+}
+
+private suspend fun loadPeopleList(
+    cache: FloraDataCache?,
+    key: String,
+    force: Boolean,
+    loader: suspend () -> List<PeopleUser>?,
+): List<PeopleUser>? =
+    if (cache == null) {
+        loader()
+    } else {
+        cache.fetch(
+            key = key,
+            ttlMs = FloraPreloadTtl.DEFAULT_MS,
+            force = force,
+            loader = loader,
+        )
+    }
 
 private val RuIntegerFormat: NumberFormat = NumberFormat.getIntegerInstance(Locale.forLanguageTag("ru-RU"))
 

@@ -10,11 +10,15 @@
 //! them as a cache that is neither serialized nor exported (see `fscp_v2.rs`).
 //!
 //! Strict decoding: unknown fields, unsupported versions, wrong secret lengths, duplicate keys
-//! and reordered `appliedEpochs`/`sessionMetadata` entries fail closed. No secret is ever logged;
-//! the document is returned in a [`Zeroizing`] buffer and all private halves deserialize into
-//! [`Zeroizing`] buffers.
+//! and reordered `appliedEpochs`/`sessionMetadata` entries fail closed. Every document written by
+//! this build embeds the normalized owner, so a document with or without device material is bound
+//! to one account. No secret is ever logged; the document is returned in a [`Zeroizing`] buffer
+//! and all private halves deserialize into [`Zeroizing`] buffers.
 
 use flora_client_fscp::v2::{
+    FSCP_V2_MAX_APPLIED_EPOCHS, FSCP_V2_MAX_DEVICE_RECORDS, FSCP_V2_MAX_OUTBOX_SENDS,
+    FSCP_V2_MAX_RATCHET_POSITIONS, FSCP_V2_MAX_SEALED_IDENTITIES, FSCP_V2_MAX_SESSION_METADATA,
+    FSCP_V2_MAX_STATE_BYTES, FSCP_V2_MAX_STORED_INBOUND, FSCP_V2_MAX_STORED_SESSIONS,
     FscpV2SessionRecordV2, FscpV2SessionStatus, FscpV2StoredDeviceRecord, FscpV2StoredDeviceStatus,
     InboundReplayKeysV2, MessageReplayKeyV2, PersistedOutboundSendV2, RatchetPositionV2,
     SealedAccountIdentityV2, StoredInboundResultV2, decode_base64url_strict_v2,
@@ -40,7 +44,9 @@ use crate::fscp_v2::NativeV2StoreError;
 use crate::normalize_owner;
 
 /// Format version of the persisted v2 document this build reads and writes.
-const STATE_VERSION: u8 = 1;
+const STATE_VERSION: u8 = 2;
+/// First format version, still readable: it carries no embedded owner.
+const STATE_VERSION_V1: u8 = 1;
 
 /// X25519 secret key length (32 bytes).
 const X25519_SECRET_LEN: usize = 32;
@@ -58,6 +64,7 @@ const ROOT_KEY_LEN: usize = 32;
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PersistedV2State {
     version: u8,
+    owner_user_uuid: Option<String>,
     material: Option<PersistedMaterialV2>,
     sessions: Vec<PersistedSessionV2>,
     stored_inbound: Vec<PersistedStoredInboundV2>,
@@ -791,9 +798,21 @@ impl PersistedPendingEnvelopeV2 {
 }
 
 /// Serialize the whole store into the persisted document.
-pub(super) fn encode_state(state: &NativeV2State) -> Result<Zeroizing<String>, NativeV2StoreError> {
+///
+/// The document embeds the normalized owner (`ownerUserUuid`) so a reload binds it to that account
+/// even without device material. A state outside the persisted count bounds or an encoded document
+/// above [`FSCP_V2_MAX_STATE_BYTES`] is refused with [`NativeV2StoreError::PersistedSerialization`],
+/// so an oversized state can never be persisted into a document that decoding would reject.
+pub(super) fn encode_state(
+    state: &NativeV2State,
+    owner_norm: &str,
+) -> Result<Zeroizing<String>, NativeV2StoreError> {
+    if !state_counts_within_bounds(state) {
+        return Err(NativeV2StoreError::PersistedSerialization);
+    }
     let persisted = PersistedV2State {
         version: STATE_VERSION,
+        owner_user_uuid: Some(owner_norm.to_owned()),
         material: state
             .device_material
             .as_ref()
@@ -869,22 +888,105 @@ pub(super) fn encode_state(state: &NativeV2State) -> Result<Zeroizing<String>, N
             .as_ref()
             .map(PersistedPendingEnvelopeV2::from_stored),
     };
-    serde_json::to_string(&persisted)
-        .map(Zeroizing::new)
-        .map_err(|_| NativeV2StoreError::PersistedSerialization)
+    let encoded = serde_json::to_string(&persisted)
+        .map_err(|_| NativeV2StoreError::PersistedSerialization)?;
+    if !state_bytes_within_bounds(encoded.len()) {
+        return Err(NativeV2StoreError::PersistedSerialization);
+    }
+    Ok(Zeroizing::new(encoded))
 }
 
-/// Rebuild the store state from the persisted document, failing closed on any unknown shape.
+/// Whether a payload fits the persisted state byte bound; checked before any JSON parsing so a
+/// huge document is refused without being materialized.
+fn state_bytes_within_bounds(len: usize) -> bool {
+    len <= FSCP_V2_MAX_STATE_BYTES
+}
+
+/// Whether every persisted collection of `state` fits its count bound.
+fn state_counts_within_bounds(state: &NativeV2State) -> bool {
+    state.sessions.len() <= FSCP_V2_MAX_STORED_SESSIONS
+        && state.stored_inbound.len() <= FSCP_V2_MAX_STORED_INBOUND
+        && state.ratchet_positions.len() <= FSCP_V2_MAX_RATCHET_POSITIONS
+        && state.outbox.len() <= FSCP_V2_MAX_OUTBOX_SENDS
+        && state.devices.len() <= FSCP_V2_MAX_DEVICE_RECORDS
+        && state.sealed_identities.len() <= FSCP_V2_MAX_SEALED_IDENTITIES
+        && state.applied_epochs.len() <= FSCP_V2_MAX_APPLIED_EPOCHS
+        && state.session_metadata.len() <= FSCP_V2_MAX_SESSION_METADATA
+}
+
+/// Whether every persisted collection of a decoded document fits its count bound.
+fn persisted_counts_within_bounds(persisted: &PersistedV2State) -> bool {
+    persisted.sessions.len() <= FSCP_V2_MAX_STORED_SESSIONS
+        && persisted.stored_inbound.len() <= FSCP_V2_MAX_STORED_INBOUND
+        && persisted.ratchet_positions.len() <= FSCP_V2_MAX_RATCHET_POSITIONS
+        && persisted.outbox.len() <= FSCP_V2_MAX_OUTBOX_SENDS
+        && persisted.devices.len() <= FSCP_V2_MAX_DEVICE_RECORDS
+        && persisted.sealed_identities.len() <= FSCP_V2_MAX_SEALED_IDENTITIES
+        && persisted.applied_epochs.len() <= FSCP_V2_MAX_APPLIED_EPOCHS
+        && persisted.session_metadata.len() <= FSCP_V2_MAX_SESSION_METADATA
+}
+
+/// Whether a legacy document without device material carries no state at all.
+///
+/// Version 1 did not embed the owner: without material such a document has nothing that binds it
+/// to an account, so only the empty shape is readable.
+fn persisted_has_no_state(persisted: &PersistedV2State) -> bool {
+    persisted.sessions.is_empty()
+        && persisted.stored_inbound.is_empty()
+        && persisted.ratchet_positions.is_empty()
+        && persisted.outbox.is_empty()
+        && persisted.devices.is_empty()
+        && persisted.sealed_identities.is_empty()
+        && persisted.pending_rotation.is_none()
+        && persisted.pending_bootstrap.is_none()
+        && persisted.applied_epochs.is_empty()
+        && persisted.revision_pin.is_none()
+        && persisted.watermark.is_none()
+        && persisted.session_metadata.is_empty()
+        && persisted.pending_envelope.is_none()
+}
+
+/// Rebuild the store state from the persisted document, failing closed on any unknown shape, an
+/// out-of-bounds document or a document of another owner.
 pub(super) fn decode_state(
     plaintext: &[u8],
     owner_norm: &str,
 ) -> Result<NativeV2State, NativeV2StoreError> {
+    if !state_bytes_within_bounds(plaintext.len()) {
+        return Err(NativeV2StoreError::PersistedCorrupt);
+    }
     let persisted: PersistedV2State =
         serde_json::from_slice(plaintext).map_err(|_| NativeV2StoreError::PersistedCorrupt)?;
-    if persisted.version != STATE_VERSION {
+    if !matches!(persisted.version, STATE_VERSION_V1 | STATE_VERSION) {
         return Err(NativeV2StoreError::PersistedVersionUnsupported {
             found: persisted.version,
         });
+    }
+    if persisted.version == STATE_VERSION {
+        let Some(owner) = persisted.owner_user_uuid.as_deref() else {
+            return Err(NativeV2StoreError::PersistedCorrupt);
+        };
+        if normalize_owner(owner).is_empty() {
+            return Err(NativeV2StoreError::PersistedCorrupt);
+        }
+        if normalize_owner(owner) != owner_norm {
+            return Err(NativeV2StoreError::ForeignOwner);
+        }
+    } else {
+        // Version 1 carries no embedded owner; the material check below binds documents that have
+        // material, and a document without material is accepted only while it is empty.
+        if persisted.owner_user_uuid.is_some() {
+            return Err(NativeV2StoreError::PersistedCorrupt);
+        }
+    }
+    if !persisted_counts_within_bounds(&persisted) {
+        return Err(NativeV2StoreError::PersistedCorrupt);
+    }
+    if persisted.version == STATE_VERSION_V1
+        && persisted.material.is_none()
+        && !persisted_has_no_state(&persisted)
+    {
+        return Err(NativeV2StoreError::PersistedCorrupt);
     }
 
     let mut state = NativeV2State::default();
@@ -1197,6 +1299,9 @@ mod tests {
         let store = seeded_store();
         let encoded = store.export_persisted_json().expect("encode");
         assert!(!encoded.contains("identityAnchors"));
+        let encoded_value: serde_json::Value = serde_json::from_str(&encoded).expect("json");
+        assert_eq!(encoded_value["version"], json!(STATE_VERSION));
+        assert_eq!(encoded_value["ownerUserUuid"], json!(OWNER));
         let restored =
             NativeV2Stores::from_persisted_json(OWNER, encoded.as_bytes()).expect("decode");
         let encoded_again = restored.export_persisted_json().expect("re-encode");
@@ -1256,13 +1361,13 @@ mod tests {
         ));
         let mut value: serde_json::Value = serde_json::from_str(&encoded).expect("json");
         let mut newer = value.clone();
-        newer["version"] = json!(2);
+        newer["version"] = json!(3);
         assert!(matches!(
             NativeV2Stores::from_persisted_json(
                 OWNER,
                 serde_json::to_string(&newer).expect("json").as_bytes()
             ),
-            Err(NativeV2StoreError::PersistedVersionUnsupported { found: 2 })
+            Err(NativeV2StoreError::PersistedVersionUnsupported { found: 3 })
         ));
         value["unknownField"] = json!(true);
         assert!(matches!(
@@ -1295,5 +1400,546 @@ mod tests {
                 .as_str(),
             encoded.as_str()
         );
+    }
+
+    #[test]
+    fn a_store_without_material_is_still_bound_to_its_owner() {
+        let store = NativeV2Stores::new(OWNER).expect("store");
+        {
+            let mut state = store.state.lock().expect("state");
+            let result = StoredInboundResultV2 {
+                keys: InboundReplayKeysV2 {
+                    message: MessageReplayKeyV2::new(id(DEVICE), id(MESSAGE)),
+                    position: RatchetPositionV2 {
+                        session_id: "session-without-material".to_owned(),
+                        dh_public: [0x24; 32],
+                        n: 1,
+                    },
+                },
+                padded_plaintext: "{}".to_owned(),
+                plaintext_json: "{}".to_owned(),
+                stored_at_unix_seconds: 1_700_000_000,
+            };
+            state.stored_inbound.insert(result.keys.message, result);
+        }
+        assert!(!store.has_device_material().expect("material flag"));
+        let encoded = store.export_persisted_json().expect("encode");
+        let restored =
+            NativeV2Stores::from_persisted_json(OWNER, encoded.as_bytes()).expect("decode");
+        assert!(!restored.has_device_material().expect("material flag"));
+        assert_eq!(
+            restored.state.lock().expect("state").stored_inbound.len(),
+            1
+        );
+        assert!(matches!(
+            NativeV2Stores::from_persisted_json(OTHER_OWNER, encoded.as_bytes()),
+            Err(NativeV2StoreError::ForeignOwner)
+        ));
+    }
+
+    #[test]
+    fn legacy_ownerless_documents_need_material_or_must_be_empty() {
+        let seeded = seeded_store();
+        let seeded_value: serde_json::Value =
+            serde_json::from_str(&seeded.export_persisted_json().expect("encode")).expect("json");
+
+        // A v2 document without the embedded owner is rejected.
+        let mut missing_owner = seeded_value.clone();
+        missing_owner
+            .as_object_mut()
+            .expect("object")
+            .remove("ownerUserUuid");
+        let payload = serde_json::to_string(&missing_owner).expect("json");
+        assert!(matches!(
+            NativeV2Stores::from_persisted_json(OWNER, payload.as_bytes()),
+            Err(NativeV2StoreError::PersistedCorrupt)
+        ));
+
+        // A v2 document naming another owner is refused.
+        let mut foreign_owner = seeded_value.clone();
+        foreign_owner["ownerUserUuid"] = json!(OTHER_OWNER);
+        let payload = serde_json::to_string(&foreign_owner).expect("json");
+        assert!(matches!(
+            NativeV2Stores::from_persisted_json(OWNER, payload.as_bytes()),
+            Err(NativeV2StoreError::ForeignOwner)
+        ));
+
+        // A legacy (version 1) document carrying an owner field is a forged shape.
+        let mut legacy_with_owner = seeded_value.clone();
+        legacy_with_owner["version"] = json!(STATE_VERSION_V1);
+        let payload = serde_json::to_string(&legacy_with_owner).expect("json");
+        assert!(matches!(
+            NativeV2Stores::from_persisted_json(OWNER, payload.as_bytes()),
+            Err(NativeV2StoreError::PersistedCorrupt)
+        ));
+
+        // A legacy document with material is bound by the material owner.
+        let mut legacy_seeded = seeded_value;
+        legacy_seeded["version"] = json!(STATE_VERSION_V1);
+        legacy_seeded
+            .as_object_mut()
+            .expect("object")
+            .remove("ownerUserUuid");
+        let payload = serde_json::to_string(&legacy_seeded).expect("json");
+        assert!(
+            NativeV2Stores::from_persisted_json(OWNER, payload.as_bytes()).is_ok(),
+            "a legacy material-bound document still loads for its owner"
+        );
+        assert!(matches!(
+            NativeV2Stores::from_persisted_json(OTHER_OWNER, payload.as_bytes()),
+            Err(NativeV2StoreError::ForeignOwner)
+        ));
+
+        // A legacy document without material is readable only while it is empty.
+        let empty = NativeV2Stores::new(OWNER).expect("store");
+        let mut legacy_empty: serde_json::Value =
+            serde_json::from_str(&empty.export_persisted_json().expect("encode")).expect("json");
+        legacy_empty["version"] = json!(STATE_VERSION_V1);
+        legacy_empty
+            .as_object_mut()
+            .expect("object")
+            .remove("ownerUserUuid");
+        let payload = serde_json::to_string(&legacy_empty).expect("json");
+        assert!(NativeV2Stores::from_persisted_json(OWNER, payload.as_bytes()).is_ok());
+
+        // A legacy ownerless document carrying any state must fail closed; the stored inbound
+        // record decodes on its own (see a_store_without_material_is_still_bound_to_its_owner),
+        // so only the ownerless-state guard rejects it.
+        let stateful = NativeV2Stores::new(OWNER).expect("store");
+        {
+            let mut state = stateful.state.lock().expect("state");
+            let result = StoredInboundResultV2 {
+                keys: InboundReplayKeysV2 {
+                    message: MessageReplayKeyV2::new(id(DEVICE), id(MESSAGE)),
+                    position: RatchetPositionV2 {
+                        session_id: "legacy-ownerless-session".to_owned(),
+                        dh_public: [0x24; 32],
+                        n: 1,
+                    },
+                },
+                padded_plaintext: "{}".to_owned(),
+                plaintext_json: "{}".to_owned(),
+                stored_at_unix_seconds: 1_700_000_000,
+            };
+            state.stored_inbound.insert(result.keys.message, result);
+        }
+        let mut legacy_stateful: serde_json::Value =
+            serde_json::from_str(&stateful.export_persisted_json().expect("encode")).expect("json");
+        legacy_stateful["version"] = json!(STATE_VERSION_V1);
+        legacy_stateful
+            .as_object_mut()
+            .expect("object")
+            .remove("ownerUserUuid");
+        let payload = serde_json::to_string(&legacy_stateful).expect("json");
+        for owner in [OWNER, OTHER_OWNER] {
+            assert!(
+                matches!(
+                    NativeV2Stores::from_persisted_json(owner, payload.as_bytes()),
+                    Err(NativeV2StoreError::PersistedCorrupt)
+                ),
+                "a legacy ownerless document with state must fail closed"
+            );
+        }
+    }
+
+    fn stored_inbound_json(message_uuid: u128) -> serde_json::Value {
+        json!({
+            "message": {
+                "senderDeviceUuid": id(DEVICE),
+                "messageUuid": Uuid::from_u128(message_uuid),
+            },
+            "position": {
+                "sessionId": "session-bounded",
+                "dhPublic": encode_base64url_v2(&[0x21; 32]),
+                "n": 0,
+            },
+            "paddedPlaintext": "{}",
+            "plaintextJson": "{}",
+            "storedAtUnixSeconds": 1_700_000_000_i64,
+        })
+    }
+
+    #[test]
+    fn state_counts_are_bounded_for_every_persisted_collection() {
+        let seeded = seeded_store();
+        let material = seeded
+            .device_material()
+            .expect("material read")
+            .expect("seeded material");
+        assert!(state_counts_within_bounds(
+            &seeded.state.lock().expect("state")
+        ));
+
+        macro_rules! assert_bounded {
+            ($cap:expr, $fill:expr) => {{
+                let mut state = NativeV2State::default();
+                for index in 0..$cap {
+                    $fill(&mut state, index);
+                }
+                assert!(
+                    state_counts_within_bounds(&state),
+                    "{} at the bound must pass",
+                    stringify!($cap)
+                );
+                $fill(&mut state, $cap);
+                assert!(
+                    !state_counts_within_bounds(&state),
+                    "{} above the bound must fail",
+                    stringify!($cap)
+                );
+            }};
+        }
+
+        assert_bounded!(
+            FSCP_V2_MAX_STORED_SESSIONS,
+            |state: &mut NativeV2State, index: usize| {
+                let session_id = format!("session-{index}");
+                state.sessions.insert(
+                    session_id.clone(),
+                    FscpV2SessionRecordV2 {
+                        session_id,
+                        own_device_uuid: id(DEVICE),
+                        state: json!({}),
+                        status: FscpV2SessionStatus::Ready,
+                        consecutive_key_mismatches: 0,
+                    },
+                );
+            }
+        );
+        assert_bounded!(
+            FSCP_V2_MAX_STORED_INBOUND,
+            |state: &mut NativeV2State, index: usize| {
+                let result = StoredInboundResultV2 {
+                    keys: InboundReplayKeysV2 {
+                        message: MessageReplayKeyV2::new(
+                            id(DEVICE),
+                            Uuid::from_u128(0x500 + index as u128),
+                        ),
+                        position: RatchetPositionV2 {
+                            session_id: format!("session-{index}"),
+                            dh_public: [0x21; 32],
+                            n: index as u32,
+                        },
+                    },
+                    padded_plaintext: "{}".to_owned(),
+                    plaintext_json: "{}".to_owned(),
+                    stored_at_unix_seconds: 1_700_000_000,
+                };
+                state.stored_inbound.insert(result.keys.message, result);
+            }
+        );
+        assert_bounded!(
+            FSCP_V2_MAX_RATCHET_POSITIONS,
+            |state: &mut NativeV2State, index: usize| {
+                state.ratchet_positions.insert(RatchetPositionV2 {
+                    session_id: "session-bounded".to_owned(),
+                    dh_public: [0x22; 32],
+                    n: index as u32,
+                });
+            }
+        );
+        assert_bounded!(
+            FSCP_V2_MAX_OUTBOX_SENDS,
+            |state: &mut NativeV2State, index: usize| {
+                let message_uuid = Uuid::from_u128(0x700 + index as u128);
+                state.outbox.insert(
+                    message_uuid,
+                    PersistedOutboundSendV2 {
+                        message_uuid,
+                        wire: "fscp2:bounded".to_owned(),
+                        created_at: "2026-12-06T10:00:00.000Z".to_owned(),
+                        acknowledged: false,
+                    },
+                );
+            }
+        );
+        assert_bounded!(
+            FSCP_V2_MAX_DEVICE_RECORDS,
+            |state: &mut NativeV2State, index: usize| {
+                let device_uuid = Uuid::from_u128(0x900 + index as u128);
+                state.devices.insert(
+                    device_uuid,
+                    FscpV2StoredDeviceRecord {
+                        device_uuid,
+                        key_epoch_id: id(EPOCH),
+                        status: FscpV2StoredDeviceStatus::Active,
+                        bundle: json!({}),
+                    },
+                );
+            }
+        );
+        assert_bounded!(
+            FSCP_V2_MAX_SEALED_IDENTITIES,
+            |state: &mut NativeV2State, index: usize| {
+                state.sealed_identities.insert(
+                    Uuid::from_u128(0xa00 + index as u128),
+                    SealedAccountIdentityV2::from_host_sealed(vec![1, 2, 3]),
+                );
+            }
+        );
+        assert_bounded!(
+            FSCP_V2_MAX_APPLIED_EPOCHS,
+            |state: &mut NativeV2State, index: usize| {
+                let epoch = Uuid::from_u128(0xb00 + index as u128);
+                state
+                    .applied_epochs
+                    .insert(epoch, epoch_material(&material, epoch));
+            }
+        );
+        assert_bounded!(
+            FSCP_V2_MAX_SESSION_METADATA,
+            |state: &mut NativeV2State, index: usize| {
+                state.session_metadata.insert(
+                    format!("meta-{index}"),
+                    NativeV2SessionMetadata {
+                        conversation_uuid: id(CONVERSATION),
+                        peer_user_uuid: id(PEER_USER),
+                        peer_device_uuid: id(PEER_DEVICE),
+                    },
+                );
+            }
+        );
+    }
+
+    #[test]
+    fn persisted_counts_are_bounded_for_every_decoded_collection() {
+        fn persisted_session(index: usize) -> PersistedSessionV2 {
+            PersistedSessionV2 {
+                session_id: format!("session-{index}"),
+                own_device_uuid: id(DEVICE),
+                state: json!({}),
+                status: PersistedSessionStatusV2::Ready,
+                consecutive_key_mismatches: 0,
+            }
+        }
+        fn persisted_inbound(index: usize) -> PersistedStoredInboundV2 {
+            PersistedStoredInboundV2 {
+                message: PersistedMessageKeyV2 {
+                    sender_device_uuid: id(DEVICE),
+                    message_uuid: Uuid::from_u128(0x500 + index as u128),
+                },
+                position: PersistedRatchetPositionV2 {
+                    session_id: format!("session-{index}"),
+                    dh_public: Zeroizing::new([0x21; 32]),
+                    n: index as u32,
+                },
+                padded_plaintext: "{}".to_owned(),
+                plaintext_json: "{}".to_owned(),
+                stored_at_unix_seconds: 1_700_000_000,
+            }
+        }
+        fn persisted_position(index: usize) -> PersistedRatchetPositionV2 {
+            PersistedRatchetPositionV2 {
+                session_id: "session-bounded".to_owned(),
+                dh_public: Zeroizing::new([0x22; 32]),
+                n: index as u32,
+            }
+        }
+        fn persisted_outbound(index: usize) -> PersistedOutboundV2 {
+            PersistedOutboundV2 {
+                message_uuid: Uuid::from_u128(0x700 + index as u128),
+                wire: "fscp2:bounded".to_owned(),
+                created_at: "2026-12-06T10:00:00.000Z".to_owned(),
+                acknowledged: false,
+            }
+        }
+        fn persisted_device(index: usize) -> PersistedDeviceRecordV2 {
+            PersistedDeviceRecordV2 {
+                device_uuid: Uuid::from_u128(0x900 + index as u128),
+                key_epoch_id: id(EPOCH),
+                status: PersistedDeviceStatusV2::Active,
+                bundle: json!({}),
+            }
+        }
+        fn persisted_sealed(index: usize) -> PersistedSealedIdentityV2 {
+            PersistedSealedIdentityV2 {
+                key_epoch_id: Uuid::from_u128(0xa00 + index as u128),
+                sealed: vec![1, 2, 3],
+            }
+        }
+        fn persisted_epoch(index: usize) -> PersistedEpochMaterialV2 {
+            PersistedEpochMaterialV2 {
+                key_epoch_id: Uuid::from_u128(0xb00 + index as u128),
+                root_key: Zeroizing::new([0; ROOT_KEY_LEN]),
+                ed25519_public_key: vec![1; 32],
+                ml_dsa_65_public_key: vec![2; 1952],
+                ed25519_private_key: Zeroizing::new(vec![3; 32]),
+                ml_dsa_65_private_key: Zeroizing::new(vec![4; 32]),
+            }
+        }
+        fn persisted_metadata(index: usize) -> PersistedSessionMetadataV2 {
+            PersistedSessionMetadataV2 {
+                session_id: format!("meta-{index}"),
+                conversation_uuid: id(CONVERSATION),
+                peer_user_uuid: id(PEER_USER),
+                peer_device_uuid: id(PEER_DEVICE),
+            }
+        }
+
+        let mut doc = PersistedV2State {
+            version: STATE_VERSION,
+            owner_user_uuid: Some(OWNER.to_owned()),
+            material: None,
+            sessions: Vec::new(),
+            stored_inbound: Vec::new(),
+            ratchet_positions: Vec::new(),
+            outbox: Vec::new(),
+            devices: Vec::new(),
+            sealed_identities: Vec::new(),
+            pending_rotation: None,
+            pending_bootstrap: None,
+            applied_epochs: Vec::new(),
+            revision_pin: None,
+            watermark: None,
+            session_metadata: Vec::new(),
+            pending_envelope: None,
+        };
+        assert!(persisted_counts_within_bounds(&doc));
+
+        macro_rules! assert_bounded {
+            ($field:ident, $cap:expr, $make:expr) => {{
+                doc.$field = (0..$cap).map($make).collect();
+                assert!(
+                    persisted_counts_within_bounds(&doc),
+                    "{} at the bound must be accepted",
+                    stringify!($field)
+                );
+                doc.$field = (0..=$cap).map($make).collect();
+                assert!(
+                    !persisted_counts_within_bounds(&doc),
+                    "{} above the bound must be refused",
+                    stringify!($field)
+                );
+                doc.$field.clear();
+            }};
+        }
+
+        assert_bounded!(sessions, FSCP_V2_MAX_STORED_SESSIONS, persisted_session);
+        assert_bounded!(
+            stored_inbound,
+            FSCP_V2_MAX_STORED_INBOUND,
+            persisted_inbound
+        );
+        assert_bounded!(
+            ratchet_positions,
+            FSCP_V2_MAX_RATCHET_POSITIONS,
+            persisted_position
+        );
+        assert_bounded!(outbox, FSCP_V2_MAX_OUTBOX_SENDS, persisted_outbound);
+        assert_bounded!(devices, FSCP_V2_MAX_DEVICE_RECORDS, persisted_device);
+        assert_bounded!(
+            sealed_identities,
+            FSCP_V2_MAX_SEALED_IDENTITIES,
+            persisted_sealed
+        );
+        assert_bounded!(applied_epochs, FSCP_V2_MAX_APPLIED_EPOCHS, persisted_epoch);
+        assert_bounded!(
+            session_metadata,
+            FSCP_V2_MAX_SESSION_METADATA,
+            persisted_metadata
+        );
+    }
+
+    #[test]
+    fn a_state_above_a_count_bound_is_not_encoded() {
+        let store = NativeV2Stores::new(OWNER).expect("store");
+        {
+            let mut state = store.state.lock().expect("state");
+            for index in 0..=FSCP_V2_MAX_STORED_INBOUND {
+                let result = StoredInboundResultV2 {
+                    keys: InboundReplayKeysV2 {
+                        message: MessageReplayKeyV2::new(
+                            id(DEVICE),
+                            Uuid::from_u128(0x600 + index as u128),
+                        ),
+                        position: RatchetPositionV2 {
+                            session_id: format!("session-{index}"),
+                            dh_public: [0x23; 32],
+                            n: index as u32,
+                        },
+                    },
+                    padded_plaintext: "{}".to_owned(),
+                    plaintext_json: "{}".to_owned(),
+                    stored_at_unix_seconds: 1_700_000_000,
+                };
+                state.stored_inbound.insert(result.keys.message, result);
+            }
+        }
+        assert!(matches!(
+            store.export_persisted_json(),
+            Err(NativeV2StoreError::PersistedSerialization)
+        ));
+    }
+
+    #[test]
+    fn a_document_above_a_count_bound_is_not_decoded() {
+        let store = NativeV2Stores::new(OWNER).expect("store");
+        let base: serde_json::Value =
+            serde_json::from_str(&store.export_persisted_json().expect("encode")).expect("json");
+        let mut entries: Vec<serde_json::Value> = (0..FSCP_V2_MAX_STORED_INBOUND)
+            .map(|index| stored_inbound_json(0x500 + index as u128))
+            .collect();
+
+        let mut in_bound = base.clone();
+        in_bound["storedInbound"] = serde_json::Value::Array(entries.clone());
+        let payload = serde_json::to_string(&in_bound).expect("json");
+        let decoded = NativeV2Stores::from_persisted_json(OWNER, payload.as_bytes())
+            .expect("decode at the bound");
+        assert_eq!(
+            decoded.state.lock().expect("state").stored_inbound.len(),
+            FSCP_V2_MAX_STORED_INBOUND
+        );
+
+        let mut over_bound = base;
+        entries.push(stored_inbound_json(0xffff));
+        over_bound["storedInbound"] = serde_json::Value::Array(entries);
+        let payload = serde_json::to_string(&over_bound).expect("json");
+        assert!(matches!(
+            NativeV2Stores::from_persisted_json(OWNER, payload.as_bytes()),
+            Err(NativeV2StoreError::PersistedCorrupt)
+        ));
+    }
+
+    #[test]
+    fn a_document_above_the_byte_bound_is_not_decoded() {
+        assert!(state_bytes_within_bounds(FSCP_V2_MAX_STATE_BYTES));
+        assert!(!state_bytes_within_bounds(FSCP_V2_MAX_STATE_BYTES + 1));
+
+        let store = NativeV2Stores::new(OWNER).expect("store");
+        let encoded = store.export_persisted_json().expect("encode");
+        let mut padded = encoded.as_bytes().to_vec();
+        padded.resize(FSCP_V2_MAX_STATE_BYTES, b' ');
+        assert!(NativeV2Stores::from_persisted_json(OWNER, &padded).is_ok());
+        padded.push(b' ');
+        assert_eq!(padded.len(), FSCP_V2_MAX_STATE_BYTES + 1);
+        assert!(matches!(
+            NativeV2Stores::from_persisted_json(OWNER, &padded),
+            Err(NativeV2StoreError::PersistedCorrupt)
+        ));
+    }
+
+    #[test]
+    fn an_encoded_document_above_the_byte_bound_is_not_encoded() {
+        let store = NativeV2Stores::new(OWNER).expect("store");
+        {
+            let mut state = store.state.lock().expect("state");
+            state.sessions.insert(
+                "session-large".to_owned(),
+                FscpV2SessionRecordV2 {
+                    session_id: "session-large".to_owned(),
+                    own_device_uuid: id(DEVICE),
+                    state: json!("x".repeat(FSCP_V2_MAX_STATE_BYTES)),
+                    status: FscpV2SessionStatus::Ready,
+                    consecutive_key_mismatches: 0,
+                },
+            );
+        }
+        assert!(state_counts_within_bounds(
+            &store.state.lock().expect("state")
+        ));
+        assert!(matches!(
+            store.export_persisted_json(),
+            Err(NativeV2StoreError::PersistedSerialization)
+        ));
     }
 }

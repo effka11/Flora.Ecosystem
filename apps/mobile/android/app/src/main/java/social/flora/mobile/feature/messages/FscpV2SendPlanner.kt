@@ -251,7 +251,8 @@ internal interface FscpV2SendCommands {
  * Reads the local active bundle, validates the local device against the owner device list,
  * prepares verified recipient plans (including the other-own-device self-copy), resolves directed
  * sessions through [FscpV2SessionCache] and builds the `fscp.v2.sendDm` request. Any failure maps
- * to `null`, so the controller reports a clean failed/retry state instead of throwing.
+ * to a closed [FscpSendPlanOutcome.Failed] code with its reason, so the controller reports a
+ * clean failed/retry state instead of throwing.
  */
 internal class FscpV2SendPlanner(
     private val commands: FscpV2SendCommands,
@@ -269,8 +270,8 @@ internal class FscpV2SendPlanner(
         messageUuid: String,
         messageKeyId: String,
         clientCreatedAt: String,
-    ): FscpV2SendDmRequest? = try {
-        planOrNull(
+    ): FscpSendPlanOutcome = try {
+        planOrOutcome(
             ownerUserUuid = ownerUserUuid,
             conversationUuid = conversationUuid,
             recipientUserUuid = recipientUserUuid,
@@ -282,10 +283,10 @@ internal class FscpV2SendPlanner(
     } catch (cancellation: CancellationException) {
         throw cancellation
     } catch (_: Exception) {
-        null
+        FscpSendPlanOutcome.Failed("fscp.v2.transport")
     }
 
-    private suspend fun planOrNull(
+    private suspend fun planOrOutcome(
         ownerUserUuid: String,
         conversationUuid: String,
         recipientUserUuid: String,
@@ -293,39 +294,51 @@ internal class FscpV2SendPlanner(
         messageUuid: String,
         messageKeyId: String,
         clientCreatedAt: String,
-    ): FscpV2SendDmRequest? {
+    ): FscpSendPlanOutcome {
         if (!ownerUserUuid.hasFscpV2Text() || !conversationUuid.hasFscpV2Text() ||
             !recipientUserUuid.hasFscpV2Text() ||
             !messageUuid.hasFscpV2Text() || !messageKeyId.hasFscpV2Text() ||
             !clientCreatedAt.hasFscpV2Text()
         ) {
-            return null
+            return FscpSendPlanOutcome.Failed("fscp.v2.bundle", "params")
         }
         val owner = normalizeFscpV2Id(ownerUserUuid)
         // The sender device resolves per owner so a restored installation sends with the id
         // verified for that owner rather than the freshly minted install id.
         val senderDeviceRaw = runCatching { deviceUuidProvider(owner) }.getOrNull().orEmpty()
-        if (!senderDeviceRaw.hasFscpV2Text()) return null
+        if (!senderDeviceRaw.hasFscpV2Text()) {
+            return FscpSendPlanOutcome.Failed("fscp.v2.bundle", "own-device")
+        }
         val senderDeviceUuid = normalizeFscpV2Id(senderDeviceRaw)
         val recipient = normalizeFscpV2Id(recipientUserUuid)
 
         val bundles = (commands.deviceBundles(FscpV2DeviceBundlesRequest(owner)) as? FscpOutcome.Completed)
             ?.value
-            ?: return null
+            ?: return FscpSendPlanOutcome.Failed("fscp.v2.bundle", "own-bundle")
         val activeBundle = bundles.activeBundle
-        val ownEpoch = fscpV2BundleNormalizedId(activeBundle, "keyEpochId") ?: return null
-        val localDeviceKeyId = fscpV2BundleNormalizedId(activeBundle, "deviceKeyId") ?: return null
+        val ownEpoch = fscpV2BundleNormalizedId(activeBundle, "keyEpochId")
+            ?: return FscpSendPlanOutcome.Failed("fscp.v2.bundle", "own-bundle")
+        val localDeviceKeyId = fscpV2BundleNormalizedId(activeBundle, "deviceKeyId")
+            ?: return FscpSendPlanOutcome.Failed("fscp.v2.bundle", "own-bundle")
         if (fscpV2BundleNormalizedId(activeBundle, "userUuid") != owner ||
             fscpV2BundleNormalizedId(activeBundle, "deviceUuid") != senderDeviceUuid
         ) {
-            return null
+            return FscpSendPlanOutcome.Failed("fscp.v2.bundle", "own-bundle")
         }
 
         val own = api.deviceList(owner)
-        if (own !is FscpV2DeviceListRead.Ok) return null
-        val ownPrimary = own.primaryKeyEpochId?.takeIf { it.hasFscpV2Text() } ?: return null
-        if (own.devices.isEmpty()) return null
-        if (normalizeFscpV2Id(ownPrimary) != ownEpoch) return null
+        if (own !is FscpV2DeviceListRead.Ok) {
+            val failed = own as FscpV2DeviceListRead.Failed
+            return rejectedOutcome("own-devices", failed.status, failed.code)
+        }
+        val ownPrimary = own.primaryKeyEpochId?.takeIf { it.hasFscpV2Text() }
+            ?: return FscpSendPlanOutcome.Failed("fscp.v2.bundle", "own-devices")
+        if (own.devices.isEmpty()) {
+            return FscpSendPlanOutcome.Failed("fscp.v2.bundle", "own-devices")
+        }
+        if (normalizeFscpV2Id(ownPrimary) != ownEpoch) {
+            return FscpSendPlanOutcome.Failed("fscp.v2.bundle", "own-epoch")
+        }
 
         val ownDevices = own.devices.map {
             FscpV2RecipientDeviceRef(
@@ -337,7 +350,7 @@ internal class FscpV2SendPlanner(
                 it.deviceUuid == senderDeviceUuid && it.deviceKeyId == localDeviceKeyId
             }
         ) {
-            return null
+            return FscpSendPlanOutcome.Failed("fscp.v2.bundle", "own-device")
         }
         val senderDevices = ownDevices.map {
             FscpV2DeviceRefDto(
@@ -358,15 +371,22 @@ internal class FscpV2SendPlanner(
                 request: FscpV2PreKeyLeaseRequest,
             ): FscpV2PreKeyLeaseResult = api.leasePreKey(request)
         }
-        val peer = FscpV2SendRecipients(recipientApi).prepare(
-            recipientUserUuid = recipient,
-            senderUserUuid = owner,
-            senderDeviceUuid = senderDeviceUuid,
-            senderKeyEpochId = ownEpoch,
-            newIdempotencyKey = newIdempotencyKey,
-            nowMillis = nowMillis,
-        )
-        if (peer !is FscpV2RecipientsOutcome.Prepared) return null
+        val peer = when (
+            val prepared = FscpV2SendRecipients(recipientApi).prepare(
+                recipientUserUuid = recipient,
+                senderUserUuid = owner,
+                senderDeviceUuid = senderDeviceUuid,
+                senderKeyEpochId = ownEpoch,
+                newIdempotencyKey = newIdempotencyKey,
+                nowMillis = nowMillis,
+            )
+        ) {
+            is FscpV2RecipientsOutcome.Prepared -> prepared.plans to prepared.receiverDevices
+            is FscpV2RecipientsOutcome.Rejected ->
+                return rejectedOutcome(recipientStage(prepared.stage), prepared.status, prepared.code)
+            is FscpV2RecipientsOutcome.Bundle ->
+                return FscpSendPlanOutcome.Failed("fscp.v2.bundle", prepared.reason.wireName())
+        }
 
         val selfDm = recipient == owner
         val plans = if (!selfDm && otherOwnDevices.isNotEmpty()) {
@@ -385,37 +405,47 @@ internal class FscpV2SendPlanner(
                     request: FscpV2PreKeyLeaseRequest,
                 ): FscpV2PreKeyLeaseResult = api.leasePreKey(request)
             }
-            val selfCopy = FscpV2SendRecipients(selfCopyApi).prepare(
-                recipientUserUuid = owner,
-                senderUserUuid = owner,
-                senderDeviceUuid = senderDeviceUuid,
-                senderKeyEpochId = ownEpoch,
-                newIdempotencyKey = newIdempotencyKey,
-                nowMillis = nowMillis,
-            )
-            if (selfCopy !is FscpV2RecipientsOutcome.Prepared) return null
-            peer.plans + selfCopy.plans
+            val selfCopy = when (
+                val prepared = FscpV2SendRecipients(selfCopyApi).prepare(
+                    recipientUserUuid = owner,
+                    senderUserUuid = owner,
+                    senderDeviceUuid = senderDeviceUuid,
+                    senderKeyEpochId = ownEpoch,
+                    newIdempotencyKey = newIdempotencyKey,
+                    nowMillis = nowMillis,
+                )
+            ) {
+                is FscpV2RecipientsOutcome.Prepared -> prepared.plans
+                is FscpV2RecipientsOutcome.Rejected ->
+                    return rejectedOutcome(recipientStage(prepared.stage), prepared.status, prepared.code)
+                is FscpV2RecipientsOutcome.Bundle ->
+                    return FscpSendPlanOutcome.Failed("fscp.v2.bundle", prepared.reason.wireName())
+            }
+            peer.first + selfCopy
         } else {
-            peer.plans
+            peer.first
         }
 
-        val recipients = resolveRecipients(owner, plans) ?: return null
-        return FscpV2SendDmRequest(
-            ownerUserUuid = owner,
-            conversationUuid = conversationUuid,
-            keyEpochId = ownEpoch,
-            messageUuid = messageUuid,
-            messageKeyId = messageKeyId,
-            senderUserUuid = owner,
-            senderDeviceUuid = senderDeviceUuid,
-            createdAt = clientCreatedAt,
-            plaintext = fscpTextPlaintextJson(text, clientCreatedAt),
-            recipients = recipients,
-            senderDeviceKeyBundle = null,
-            frankTagBase64Url = null,
-            senderDevices = senderDevices,
-            receiverDevices = peer.receiverDevices,
-            senderOtherEpochDevices = emptyList(),
+        val recipients = resolveRecipients(owner, plans)
+            ?: return FscpSendPlanOutcome.Failed("fscp.v2.bundle", "establish")
+        return FscpSendPlanOutcome.Ready(
+            FscpV2SendDmRequest(
+                ownerUserUuid = owner,
+                conversationUuid = conversationUuid,
+                keyEpochId = ownEpoch,
+                messageUuid = messageUuid,
+                messageKeyId = messageKeyId,
+                senderUserUuid = owner,
+                senderDeviceUuid = senderDeviceUuid,
+                createdAt = clientCreatedAt,
+                plaintext = fscpTextPlaintextJson(text, clientCreatedAt),
+                recipients = recipients,
+                senderDeviceKeyBundle = null,
+                frankTagBase64Url = null,
+                senderDevices = senderDevices,
+                receiverDevices = peer.second,
+                senderOtherEpochDevices = emptyList(),
+            ),
         )
     }
 
@@ -470,7 +500,10 @@ internal class FscpV2SendPlanner(
                     recipientOneTimePreKeyId = recipient.plan.oneTimePreKeyId,
                 ),
             )
-            val session = (established as? FscpOutcome.Completed)?.value ?: return null
+            if (established !is FscpOutcome.Completed) {
+                return null
+            }
+            val session = established.value
             sessionCache.put(cacheKey, session.sessionId)
             recipients += FscpV2SendRecipientDto(
                 userUuid = recipient.plan.userUuid,
@@ -518,6 +551,30 @@ internal class FscpV2SendPlanner(
 private fun fscpV2BundleNormalizedId(bundle: JsonObject, field: String): String? {
     val value = bundle.nonBlankString(field) ?: return null
     return normalizeFscpV2Id(value)
+}
+
+private fun recipientStage(stage: FscpV2RecipientsStage): String = when (stage) {
+    FscpV2RecipientsStage.DEVICES -> "recipient-devices"
+    FscpV2RecipientsStage.LEASE -> "recipient-lease"
+}
+
+private fun rejectedOutcome(stage: String, status: Int, code: String?): FscpSendPlanOutcome.Failed {
+    val detail = listOfNotNull(stage, status.toString(), code?.trim()?.takeIf { it.isNotEmpty() })
+        .joinToString(":")
+    return FscpSendPlanOutcome.Failed("fscp.v2.rejected", detail)
+}
+
+private fun FscpV2RecipientsBundleReason.wireName(): String = when (this) {
+    FscpV2RecipientsBundleReason.PARAMS -> "params"
+    FscpV2RecipientsBundleReason.NO_DEVICES -> "no-devices"
+    FscpV2RecipientsBundleReason.DEVICE -> "device"
+    FscpV2RecipientsBundleReason.LEASE_OWNER -> "lease-owner"
+    FscpV2RecipientsBundleReason.LEASE_EXPIRED -> "lease-expired"
+    FscpV2RecipientsBundleReason.PRE_KEY -> "pre-key"
+    FscpV2RecipientsBundleReason.BUNDLE_OWNER -> "bundle-owner"
+    FscpV2RecipientsBundleReason.BUNDLE_DEVICE -> "bundle-device"
+    FscpV2RecipientsBundleReason.BUNDLE_DEVICE_KEY -> "bundle-device-key"
+    FscpV2RecipientsBundleReason.BUNDLE_EPOCH -> "bundle-epoch"
 }
 
 private fun String.hasFscpV2Text(): Boolean = trim().isNotEmpty()

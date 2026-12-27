@@ -203,9 +203,14 @@ private val ISO_PATTERNS: List<String> = listOf(
     "yyyy-MM-dd'T'HH:mm:ss",
 )
 
-/** Formats epoch millis as an ISO-8601 UTC timestamp (for local echoes). */
+/**
+ * Formats epoch millis like JS `Date.prototype.toISOString()`: `YYYY-MM-DDTHH:MM:SS.sssZ`.
+ *
+ * The exact millisecond form is FSCP v2 §8 `createdAt` (envelope and plaintext) and the local
+ * echo format the RN client writes into the wire (`new Date().toISOString()`).
+ */
 fun formatThreadIsoUtc(millis: Long): String =
-    SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US).apply {
+    SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US).apply {
         timeZone = TimeZone.getTimeZone("UTC")
     }.format(Date(millis))
 

@@ -12,10 +12,30 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
+import social.flora.ffi.ApiErrorKind
+import social.flora.ffi.ApiResult
 import social.flora.ffi.FloraApiClient
 
+/** HTTP seam of [MessagesApi]; production wraps [FloraApiClient] and tests inject a fake. */
+internal interface MessagesTransport {
+    suspend fun get(pathAndQuery: String): ApiResult
+
+    suspend fun post(pathAndQuery: String, body: JsonElement): ApiResult
+
+    suspend fun delete(pathAndQuery: String): ApiResult
+}
+
+private class FloraMessagesTransport(private val api: FloraApiClient) : MessagesTransport {
+    override suspend fun get(pathAndQuery: String): ApiResult = api.getOrDownload(pathAndQuery)
+
+    override suspend fun post(pathAndQuery: String, body: JsonElement): ApiResult =
+        api.postOrUpload(pathAndQuery, body)
+
+    override suspend fun delete(pathAndQuery: String): ApiResult = api.delete(pathAndQuery)
+}
+
 /**
- * Messaging API over the `api.request` proxy. Paths mirror
+ * Messaging API over the `api.request` / `api.upload` / `api.download` proxy. Paths mirror
  * `packages/flora_client_core/src/api/{messaging,groups}.ts`:
  * - `GET /api/messaging/conversations` (`apiGetConversations`),
  * - `GET /api/messaging/groups` (`apiListGroups`),
@@ -35,11 +55,38 @@ import social.flora.ffi.FloraApiClient
  * FSCP v2 key restore/commands stay deferred to P4-3; the unlock sheet keeps
  * its local fixture state only.
  */
-class MessagesApi(private val api: FloraApiClient) {
-    suspend fun getConversations(cursor: String? = null): MessagesConversationsPage? {
-        val result = api.get(messagesConversationsPath(cursor))
+class MessagesApi internal constructor(private val api: MessagesTransport) {
+    constructor(api: FloraApiClient) : this(FloraMessagesTransport(api))
+
+    suspend fun getConversations(
+        cursor: String? = null,
+        take: Int? = null,
+    ): MessagesConversationsPage? {
+        val result = api.get(messagesConversationsPath(cursor, take))
         if (!result.isSuccess) return null
         return parseMessagesConversationsPage(result.body)
+    }
+
+    /**
+     * Loads up to [limit] newest conversations through the FFI proxy. The response carries the
+     * last-message wire of every row, so a full page can exceed `FFI_MAX_PAYLOAD`; such a page is
+     * streamed through `api.download` into a sandbox file, and only when that is unavailable or
+     * still oversized is the loader retrying with a smaller `take` and paging by cursor.
+     */
+    suspend fun loadConversations(
+        limit: Int = MESSAGES_CONVERSATIONS_LIMIT,
+    ): MessagesConversationsPage? {
+        val loaded = loadMessagesNewestFirst(
+            limit = limit,
+            id = { it.conversationUuid },
+            fetch = { cursor, take ->
+                mapMessagesPageResult(api.get(messagesConversationsPath(cursor, take))) { body ->
+                    val page = parseMessagesConversationsPage(body)
+                    page.items to page.nextCursor
+                }
+            },
+        ) ?: return null
+        return MessagesConversationsPage(items = loaded.items, nextCursor = loaded.nextCursor)
     }
 
     suspend fun listGroups(): List<MessagesGroup>? {
@@ -133,10 +180,38 @@ class MessagesApi(private val api: FloraApiClient) {
         conversationUuid: String,
         cursor: String? = null,
         otherUserUuid: String? = null,
+        take: Int? = null,
     ): ThreadMessagesPage? {
-        val result = api.get(messagesThreadPath(conversationUuid, cursor, otherUserUuid))
+        val result = api.get(messagesThreadPath(conversationUuid, cursor, otherUserUuid, take))
         if (!result.isSuccess) return null
         return parseThreadMessagesPage(result.body)
+    }
+
+    /**
+     * Loads up to [limit] newest messages of one thread through the FFI proxy. A single page of
+     * FSCP wires can exceed `FFI_MAX_PAYLOAD` (256 KiB): the transport streams it through
+     * `api.download` into a sandbox file, and only when that is unavailable or still oversized is
+     * the page retried with a halved `take` and older pages merged by cursor into the same
+     * oldest-first page shape.
+     */
+    suspend fun loadMessages(
+        conversationUuid: String,
+        otherUserUuid: String? = null,
+        limit: Int = MESSAGES_THREAD_LIMIT,
+    ): ThreadMessagesPage? {
+        val loaded = loadMessagesNewestFirst(
+            limit = limit,
+            id = { it.messageUuid },
+            fetch = { cursor, take ->
+                mapMessagesPageResult(
+                    api.get(messagesThreadPath(conversationUuid, cursor, otherUserUuid, take)),
+                ) { body ->
+                    val page = parseThreadMessagesPage(body)
+                    page.items.reversed() to page.nextCursor
+                }
+            },
+        ) ?: return null
+        return ThreadMessagesPage(items = loaded.items.reversed(), nextCursor = loaded.nextCursor)
     }
 
     /** Signed-in owner uuid from `/api/auth/me` for the FSCP commands; null on failure. */
@@ -148,6 +223,12 @@ class MessagesApi(private val api: FloraApiClient) {
             ?: obj.readString("user_uuid")?.trim()?.takeIf { it.isNotEmpty() }
     }
 
+    /**
+     * Sends one encrypted wire. A body above `FFI_MAX_PAYLOAD` (two copies of a large wire plus
+     * previews) goes through `api.upload`, whose `api.response` carries no body; the
+     * server-assigned `messageUuid`/`createdAt` are then read back from the newest thread page
+     * by exact wire match.
+     */
     suspend fun sendMessage(
         conversationUuid: String,
         encryptedForReceiver: String,
@@ -175,7 +256,31 @@ class MessagesApi(private val api: FloraApiClient) {
         }
         val result = api.post(messagesThreadPath(conversationUuid), body)
         if (!result.isSuccess) return null
-        return parseThreadSentMessage(result.body)
+        parseThreadSentMessage(result.body)?.let { return it }
+        if (result.rawBody != null) return null
+        return resolveSentMessage(conversationUuid, wireForSender)
+    }
+
+    /**
+     * An upload response drops the echoed `encryptedForMe` wire (it would exceed the bridge
+     * payload), so the stored message is looked up on the newest page: for the sender the server
+     * returns `encryptedForSender` as `encryptedForMe`, which equals [wire]. `null` leaves the
+     * caller to retry the exact same wire (an idempotent replay on the v2 send path).
+     */
+    private suspend fun resolveSentMessage(
+        conversationUuid: String,
+        wire: String,
+    ): ThreadSentMessage? {
+        val result = api.get(messagesThreadPath(conversationUuid, take = SENT_MESSAGE_LOOKUP_LIMIT))
+        if (!result.isSuccess) return null
+        val sent = parseThreadMessagesPage(result.body).items
+            .lastOrNull { it.encryptedPayload == wire } ?: return null
+        return ThreadSentMessage(
+            messageUuid = sent.messageUuid,
+            createdAt = sent.createdAt.takeIf { it.isNotEmpty() }
+                ?: formatThreadIsoUtc(System.currentTimeMillis()),
+            encryptedForMe = sent.encryptedPayload,
+        )
     }
 
     suspend fun markConversationRead(conversationUuid: String): Boolean =
@@ -188,12 +293,19 @@ class MessagesApi(private val api: FloraApiClient) {
 internal fun encodeMessagesSegment(value: String): String =
     URLEncoder.encode(value.trim(), "UTF-8").replace("+", "%20")
 
-internal fun messagesConversationsPath(cursor: String? = null): String =
-    if (cursor.isNullOrEmpty()) {
+internal fun messagesConversationsPath(
+    cursor: String? = null,
+    take: Int? = null,
+): String {
+    val query = ArrayList<String>(2)
+    if (!cursor.isNullOrEmpty()) query.add("cursor=${encodeMessagesSegment(cursor)}")
+    if (take != null && take > 0) query.add("take=$take")
+    return if (query.isEmpty()) {
         "/api/messaging/conversations"
     } else {
-        "/api/messaging/conversations?cursor=${encodeMessagesSegment(cursor)}"
+        "/api/messaging/conversations?${query.joinToString("&")}"
     }
+}
 
 internal fun messagesGroupsPath(): String = "/api/messaging/groups"
 
@@ -250,10 +362,12 @@ internal fun messagesThreadPath(
     conversationUuid: String,
     cursor: String? = null,
     otherUserUuid: String? = null,
+    take: Int? = null,
 ): String {
     val base = "/api/messaging/conversations/${encodeMessagesSegment(conversationUuid)}/messages"
-    val query = ArrayList<String>(2)
+    val query = ArrayList<String>(3)
     if (!cursor.isNullOrEmpty()) query.add("cursor=${encodeMessagesSegment(cursor)}")
+    if (take != null && take > 0) query.add("take=$take")
     val peer = otherUserUuid?.trim().orEmpty()
     if (peer.isNotEmpty()) query.add("otherUserUuid=${encodeMessagesSegment(peer)}")
     return if (query.isEmpty()) base else "$base?${query.joinToString("&")}"
@@ -463,4 +577,87 @@ internal fun parseThreadSentMessage(
         createdAt = obj.readString("createdAt")?.takeIf { it.isNotEmpty() } ?: nowIso,
         encryptedForMe = obj.readString("encryptedForMe").orEmpty(),
     )
+}
+
+internal const val MESSAGES_THREAD_LIMIT: Int = 20
+internal const val MESSAGES_CONVERSATIONS_LIMIT: Int = 20
+private const val SENT_MESSAGE_LOOKUP_LIMIT: Int = 5
+
+/** One page fetch of a messaging list through the FFI proxy. */
+internal sealed interface MessagesPageFetch<out T> {
+    /** Page items in server order (newest first) and the cursor of the next older page. */
+    data class Page<T>(val items: List<T>, val nextCursor: String?) : MessagesPageFetch<T>
+
+    /**
+     * The page is still oversized after the `api.download` fallback (the streamed body exceeded
+     * the download bound or the sandbox was unavailable); a smaller `take` may fit.
+     */
+    data object Oversized : MessagesPageFetch<Nothing>
+
+    /** Transport, HTTP or parse failure that a smaller page cannot fix. */
+    data object Failed : MessagesPageFetch<Nothing>
+}
+
+internal data class MessagesAdaptivePage<T>(val items: List<T>, val nextCursor: String?)
+
+internal fun <T> mapMessagesPageResult(
+    result: ApiResult,
+    parse: (JsonElement?) -> Pair<List<T>, String?>,
+): MessagesPageFetch<T> = when {
+    result.isSuccess -> {
+        val (items, nextCursor) = parse(result.body)
+        MessagesPageFetch.Page(items, nextCursor)
+    }
+    result.error?.kind == ApiErrorKind.OVERSIZED -> MessagesPageFetch.Oversized
+    else -> MessagesPageFetch.Failed
+}
+
+/**
+ * Loads up to [limit] newest items, newest first, across cursor pages.
+ *
+ * The FFI bridge rejects an `api.response` larger than `FFI_MAX_PAYLOAD`; the transport first
+ * streams such a page through `api.download`, so `Oversized` here means the stored body also
+ * exceeded the download bound (or the sandbox was unavailable). Then the page halves its `take`
+ * and retries at the same cursor; a fitting page advances to the next cursor
+ * until [limit] items are collected or the server has no older rows. Repeated or empty cursors
+ * stop the walk so a misbehaving response can never spin the caller.
+ */
+internal suspend fun <T> loadMessagesNewestFirst(
+    limit: Int,
+    id: (T) -> String,
+    fetch: suspend (cursor: String?, take: Int) -> MessagesPageFetch<T>,
+): MessagesAdaptivePage<T>? {
+    if (limit <= 0) return MessagesAdaptivePage(emptyList(), null)
+    val collected = ArrayList<T>(limit)
+    val seen = HashSet<String>(limit * 2)
+    var cursor: String? = null
+    var nextCursor: String? = null
+    var take = limit
+    var attempts = 0
+    val maxAttempts = limit * 2 + 8
+    while (collected.size < limit && attempts < maxAttempts) {
+        attempts += 1
+        val want = minOf(take, limit - collected.size)
+        when (val outcome = fetch(cursor, want)) {
+            is MessagesPageFetch.Page -> {
+                val next = outcome.nextCursor?.takeIf { it.isNotBlank() }
+                for (item in outcome.items) {
+                    if (seen.add(id(item)) && collected.size < limit) collected += item
+                }
+                if (outcome.items.isEmpty() || next == cursor) {
+                    nextCursor = null
+                    break
+                }
+                nextCursor = next
+                if (next == null || collected.size >= limit) break
+                cursor = next
+            }
+            MessagesPageFetch.Oversized -> {
+                if (want <= 1) return null
+                take = maxOf(1, want / 2)
+            }
+            MessagesPageFetch.Failed -> return null
+        }
+    }
+    return MessagesAdaptivePage(collected, nextCursor)
 }

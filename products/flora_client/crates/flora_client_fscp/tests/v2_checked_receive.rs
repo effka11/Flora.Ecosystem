@@ -25,12 +25,13 @@ use std::thread::{self, Thread};
 
 use flora_client_fscp::v2::{
     AccountIdentityPublicV2, ActiveDeviceBundleV2, DeviceKeyRefV2, EnvelopeRecipientPolicyV2,
-    FscpV2CheckedReceiveError, FscpV2IdentityAnchorSourceV2, FscpV2IdentityAnchorsV2,
-    FscpV2OutboxStore, FscpV2ReceiveDmInputV2, FscpV2ReceiveOutcomeV2, FscpV2ReplayStore,
-    FscpV2SendDmInputV2, FscpV2SendRecipientV2, FscpV2SessionRecordV2, FscpV2SessionStore,
-    IdentityBindingVerdictV2, MessageReplayKeyV2, OwnEnvelopeRecipientV2, PersistedOutboundSendV2,
-    RatchetPositionV2, SecureRandom, SenderBundleError, SenderDeviceStatusV2, SenderInboundStateV2,
-    StoredInboundResultV2, answer_inbound_handshake_v2, receive_dm_checked_v2, send_dm_v2,
+    ExpectedInboundSenderV2, FscpV2CheckedReceiveError, FscpV2IdentityAnchorSourceV2,
+    FscpV2IdentityAnchorsV2, FscpV2OutboxStore, FscpV2ReceiveDmInputV2, FscpV2ReceiveError,
+    FscpV2ReceiveOutcomeV2, FscpV2ReplayStore, FscpV2SendDmInputV2, FscpV2SendRecipientV2,
+    FscpV2SessionRecordV2, FscpV2SessionStore, IdentityBindingVerdictV2, MessageReplayKeyV2,
+    OwnEnvelopeRecipientV2, PersistedOutboundSendV2, RatchetPositionV2, SecureRandom,
+    SenderBundleError, SenderDeviceStatusV2, SenderInboundStateV2, StoredInboundResultV2,
+    answer_inbound_handshake_v2, receive_dm_checked_v2, send_dm_v2,
 };
 use flora_client_fscp::v2_material::{
     FscpV2DeviceMaterialPartsV2, FscpV2DeviceMaterialV2, FscpV2OneTimePreKeyPartsV2,
@@ -416,6 +417,7 @@ impl Contact {
             owner_user_uuid: RECIPIENT_USER,
             own: &self.own_b,
             sender: &self.sender,
+            expected_sender: None,
             received_at_unix_seconds: RECEIVED_AT,
         }
     }
@@ -559,6 +561,71 @@ fn a_first_contact_wire_with_a_bundle_reports_first_contact_and_opens() {
         checked.account_identity,
         Some(identity_of(&contact.a)),
         "first contact exposes the verified bundle identity for caching"
+    );
+    assert_eq!(opened_plaintext(&checked.outcome), contact.plaintext);
+}
+
+#[test]
+fn a_pinned_expected_sender_is_enforced_before_the_replay_gate_or_the_anchors() {
+    let contact = Contact::new();
+    let mut store = MemoryStore::default();
+    contact.answer(&mut store);
+    let replay_reads = store.replay_reads.get();
+    let session_reads = store.session_reads.get();
+    let stored_writes = store.stored_writes.get();
+
+    let source = RecordingAnchorSource {
+        identity: identity_of(&contact.a),
+        cached_calls: Cell::new(None),
+        registry_calls: Cell::new(None),
+    };
+    let mut wrong = contact.receive_input(&contact.wire);
+    wrong.expected_sender = Some(ExpectedInboundSenderV2 {
+        user_uuid: uuid(RECIPIENT_USER),
+        device_uuid: contact.a.device_uuid(),
+    });
+    let error = block_on(receive_dm_checked_v2(
+        &mut store,
+        &wrong,
+        &source,
+        &mut SequentialRng::new(0x60),
+    ))
+    .expect_err("a wire naming another sender is refused");
+    assert!(
+        matches!(
+            error,
+            FscpV2CheckedReceiveError::Receive(FscpV2ReceiveError::SenderMismatch)
+        ),
+        "got {error:?}"
+    );
+    assert_eq!(source.cached_calls.get(), None, "no anchor lookup");
+    assert_eq!(source.registry_calls.get(), None, "no anchor lookup");
+    assert_eq!(
+        store.replay_reads.get(),
+        replay_reads,
+        "no replay-store read"
+    );
+    assert_eq!(store.session_reads.get(), session_reads, "no session read");
+    assert_eq!(store.stored_writes.get(), stored_writes, "no replay record");
+
+    let mut matching = contact.receive_input(&contact.wire);
+    matching.expected_sender = Some(ExpectedInboundSenderV2 {
+        user_uuid: contact.a.user_uuid(),
+        device_uuid: contact.a.device_uuid(),
+    });
+    let checked = block_on(receive_dm_checked_v2(
+        &mut store,
+        &matching,
+        &FscpV2IdentityAnchorsV2 {
+            cached: None,
+            registry: None,
+        },
+        &mut SequentialRng::new(0x60),
+    ))
+    .expect("matching pins reach the checked receive");
+    assert_eq!(
+        checked.identity,
+        Some(IdentityBindingVerdictV2::FirstContact)
     );
     assert_eq!(opened_plaintext(&checked.outcome), contact.plaintext);
 }

@@ -1,5 +1,8 @@
 package social.flora.mobile.feature.messages
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -68,6 +71,21 @@ class FscpV2HistoryBackupSessionTest {
         }
     }
 
+    private class BlockingTransport : FscpV2Transport {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+
+        override suspend fun request(
+            method: BridgeHttpMethod,
+            pathAndQuery: String,
+            body: JsonElement?,
+        ): FscpV2HttpResponse {
+            started.complete(Unit)
+            release.await()
+            return FscpV2HttpResponse(404, null)
+        }
+    }
+
     private fun plaintextObj(body: String): JsonObject = buildJsonObject {
         put("type", "blocks")
         put("version", 1)
@@ -116,7 +134,7 @@ class FscpV2HistoryBackupSessionTest {
     )
 
     private fun session(
-        transport: FakeTransport,
+        transport: FscpV2Transport,
         keyStore: FscpV2HistoryBackupKeyStore? = MemoryKeyStore(),
         password: String? = null,
         getDeviceUuid: (String) -> String = { device },
@@ -319,5 +337,18 @@ class FscpV2HistoryBackupSessionTest {
         assertNotNull(session.lookup(owner, wire))
         session.reset()
         assertNull(session.lookup(owner, wire))
+    }
+
+    @Test
+    fun `reset during an in-flight sync prevents a late key save`() = runBlocking {
+        val transport = BlockingTransport()
+        val keyStore = MemoryKeyStore()
+        val session = session(transport, keyStore = keyStore, password = "correct horse battery staple")
+        val job = launch(Dispatchers.Default) { session.sync(owner) }
+        transport.started.await()
+        session.reset()
+        transport.release.complete(Unit)
+        job.join()
+        assertTrue(keyStore.saved.isEmpty())
     }
 }

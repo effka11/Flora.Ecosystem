@@ -147,6 +147,9 @@ impl SearchIndex {
     /// `cap`. Сам префикс (точный терм) не включается — он отдельный вариант.
     pub fn prefix_terms(&self, prefix: &str, cap: usize) -> Vec<TermId> {
         let mut out = Vec::new();
+        if cap == 0 {
+            return out;
+        }
         for (text, id) in self.term_ids.range(prefix.to_string()..) {
             if !text.starts_with(prefix) {
                 break;
@@ -445,6 +448,14 @@ mod tests {
         assert_eq!(index.doc(posting_doc).ext_id, "d2");
         // Fuzzy-сигнатуры пересобраны: "betta" находит "beta".
         assert_eq!(index.fuzzy_terms("betta", 8).len(), 1);
+    }
+
+    #[test]
+    fn prefix_scan_respects_zero_cap() {
+        let mut index = SearchIndex::new(1, false);
+        index.insert(prepared("d1", &["rust", "rustacean", "runner"]));
+        assert!(index.prefix_terms("ru", 0).is_empty());
+        assert_eq!(index.prefix_terms("ru", 10).len(), 3);
     }
 
     #[test]

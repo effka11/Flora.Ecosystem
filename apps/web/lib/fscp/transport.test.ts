@@ -162,6 +162,28 @@ test("a 2xx with a non-JSON body is a protocol failure", async () => {
   assert.deepEqual(response, { ok: false, error: "protocol" });
 });
 
+test("a 2xx body over the transport limit is a protocol failure and cancels the stream", async () => {
+  let cancelled = false;
+  let pulls = 0;
+  const chunk = new Uint8Array(1024 * 1024).fill(0x61);
+  const stream = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      pulls += 1;
+      controller.enqueue(chunk);
+    },
+    cancel() {
+      cancelled = true;
+    },
+  });
+  const { fetchImpl } = recordingFetch(() => new Response(stream, { status: 200 }));
+
+  const response = await createWebFscpTransport(fetchImpl)({ op: "getE2eState" });
+
+  assert.deepEqual(response, { ok: false, error: "protocol" });
+  assert.equal(cancelled, true);
+  assert.ok(pulls < 100, `the reader stopped early (pulls=${pulls})`);
+});
+
 test("an empty 2xx body answers null", async () => {
   const { fetchImpl } = recordingFetch(() => new Response(null, { status: 204 }));
   const response = await createWebFscpTransport(fetchImpl)({ op: "putKeyBackup", payload: {} });

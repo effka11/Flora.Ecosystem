@@ -7,6 +7,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
 import social.flora.platform.AndroidKeystoreSecretBox
 import social.flora.platform.SecurePushSecretBox
@@ -82,45 +83,38 @@ internal class FscpV2AndroidHistoryBackupKeyStore(
     override fun load(ownerUserUuid: String): FscpHistoryBackupKeyMaterial? {
         val owner = normalizeOwner(ownerUserUuid)
         if (owner.isEmpty()) return null
-        return try {
-            val raw = prefs.getString(itemKey(owner), null)
-            if (raw.isNullOrEmpty()) return null
-            val sealed = Json.parseToJsonElement(raw) as? JsonObject ?: run {
-                prefs.edit().remove(itemKey(owner)).apply()
-                forgetOwner(owner)
-                return null
-            }
-            val iv = (sealed["iv"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-            val ciphertext = (sealed["ciphertext"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-            val plaintext = if (iv != null && ciphertext != null) {
-                secretBox.decrypt(ciphertext, iv)
-            } else {
+        val raw = try {
+            prefs.getString(itemKey(owner), null)
+        } catch (_: Exception) {
+            return null
+        }
+        val result = decideHistoryBackupKeyStoreLoad(owner, raw, secretBox::decrypt)
+        return when (result.decision) {
+            HistoryBackupKeyStoreLoadDecision.ABSENT,
+            HistoryBackupKeyStoreLoadDecision.KEEP_STORED,
+            -> null
+            HistoryBackupKeyStoreLoadDecision.REMOVE_STORED -> {
+                removeStored(owner)
                 null
             }
-            val material = plaintext?.let { bytes ->
-                parseHistoryBackupKeyMaterialV2(
-                    Json.parseToJsonElement(String(bytes, Charsets.UTF_8)),
-                )
+            HistoryBackupKeyStoreLoadDecision.LOADED -> result.material
+            HistoryBackupKeyStoreLoadDecision.UPGRADE_LEGACY -> {
+                val material = result.material ?: return null
+                // Best-effort upgrade of a legacy owner-unbound blob to the owner-bound envelope.
+                save(owner, material)
+                material
             }
-            if (material == null) {
-                prefs.edit().remove(itemKey(owner)).apply()
-                forgetOwner(owner)
-                return null
-            }
-            material
-        } catch (_: Exception) {
-            null
         }
     }
 
     override fun save(ownerUserUuid: String, material: FscpHistoryBackupKeyMaterial) {
         val owner = normalizeOwner(ownerUserUuid)
-        val parsed = parseHistoryBackupKeyMaterialV2(material.toJson()) ?: return
         if (owner.isEmpty()) return
+        val plaintext = encodeHistoryBackupKeyStorePlaintext(owner, material) ?: return
         try {
-            val sealed = secretBox.encrypt(parsed.toJson().toString().toByteArray(Charsets.UTF_8))
-                ?: return
+            val sealed = secretBox.encrypt(plaintext) ?: return
             val value = buildJsonObject {
+                put("v", ENVELOPE_VERSION)
                 put("iv", sealed.ivBase64)
                 put("ciphertext", sealed.ciphertextBase64)
             }.toString()
@@ -128,12 +122,18 @@ internal class FscpV2AndroidHistoryBackupKeyStore(
             rememberOwner(owner)
         } catch (_: Exception) {
             // Best-effort: the in-memory key still works for this process.
+        } finally {
+            plaintext.fill(0)
         }
     }
 
     override fun clear(ownerUserUuid: String) {
         val owner = normalizeOwner(ownerUserUuid)
         if (owner.isEmpty()) return
+        removeStored(owner)
+    }
+
+    private fun removeStored(owner: String) {
         try {
             prefs.edit().remove(itemKey(owner)).apply()
         } catch (_: Exception) {
@@ -159,5 +159,131 @@ internal class FscpV2AndroidHistoryBackupKeyStore(
         private const val KEY_PREFIX = "flora.fscp.v2.historyKey."
         private const val OWNERS_INDEX_KEY = "flora.fscp.v2.historyKey.owners"
         private const val KEY_ALIAS = "flora_fscp_history_backup_aes_v1"
+    }
+}
+
+private const val ENVELOPE_VERSION = 2
+private const val OWNER_FIELD = "ownerUserUuid"
+private const val MATERIAL_FIELD = "keyMaterial"
+
+private fun JsonObject.stringMember(name: String): String? =
+    (this[name] as? JsonPrimitive)?.takeIf { it.isString }?.content
+
+internal enum class HistoryBackupKeyStoreLoadDecision {
+    /** No sealed record exists for the owner. */
+    ABSENT,
+    /** Malformed or foreign record: the caller drops it from storage. */
+    REMOVE_STORED,
+    /** Transient decrypt failure or a newer envelope: the stored record stays intact. */
+    KEEP_STORED,
+    /** Owner-bound v2 material decoded. */
+    LOADED,
+    /** Legacy owner-unbound material decoded and ready to re-save as the v2 envelope. */
+    UPGRADE_LEGACY,
+}
+
+internal data class HistoryBackupKeyStoreLoadResult(
+    val decision: HistoryBackupKeyStoreLoadDecision,
+    val material: FscpHistoryBackupKeyMaterial? = null,
+)
+
+/**
+ * Pure state machine behind [FscpV2AndroidHistoryBackupKeyStore.load].
+ *
+ * The envelope version is inspected before the record shape so a newer envelope (even with an
+ * unfamiliar field layout or a non-integer `v`) is preserved instead of being removed as
+ * malformed. [decrypt] returns the sealed plaintext bytes or `null` when the keystore is
+ * unavailable; a `null` result is transient and keeps the stored blob.
+ */
+internal fun decideHistoryBackupKeyStoreLoad(
+    ownerUserUuid: String,
+    raw: String?,
+    decrypt: (ciphertextBase64: String, ivBase64: String) -> ByteArray?,
+): HistoryBackupKeyStoreLoadResult {
+    val owner = normalizeHistoryBackupOwner(ownerUserUuid)
+    if (owner.isEmpty() || raw.isNullOrEmpty()) {
+        return HistoryBackupKeyStoreLoadResult(HistoryBackupKeyStoreLoadDecision.ABSENT)
+    }
+    val sealed = try {
+        Json.parseToJsonElement(raw) as? JsonObject
+    } catch (_: Exception) {
+        null
+    } ?: return HistoryBackupKeyStoreLoadResult(HistoryBackupKeyStoreLoadDecision.KEEP_STORED)
+    val versionElement = sealed["v"]
+    val version = (versionElement as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
+    if (versionElement != null && version != ENVELOPE_VERSION) {
+        // A newer or unrecognized envelope stays intact: an older app must not destroy the key.
+        return HistoryBackupKeyStoreLoadResult(HistoryBackupKeyStoreLoadDecision.KEEP_STORED)
+    }
+    val iv = sealed.stringMember("iv")
+    val ciphertext = sealed.stringMember("ciphertext")
+    if (iv == null || ciphertext == null) {
+        return HistoryBackupKeyStoreLoadResult(HistoryBackupKeyStoreLoadDecision.REMOVE_STORED)
+    }
+    val plaintext = try {
+        decrypt(ciphertext, iv)
+    } catch (_: Exception) {
+        null
+    } ?: return HistoryBackupKeyStoreLoadResult(HistoryBackupKeyStoreLoadDecision.KEEP_STORED)
+    val material = try {
+        decodeHistoryBackupKeyStorePlaintext(
+            ownerUserUuid = owner,
+            plaintext = plaintext,
+            legacy = versionElement == null,
+        )
+    } finally {
+        plaintext.fill(0)
+    }
+    if (material == null) {
+        return HistoryBackupKeyStoreLoadResult(HistoryBackupKeyStoreLoadDecision.REMOVE_STORED)
+    }
+    return HistoryBackupKeyStoreLoadResult(
+        decision = if (versionElement == null) {
+            HistoryBackupKeyStoreLoadDecision.UPGRADE_LEGACY
+        } else {
+            HistoryBackupKeyStoreLoadDecision.LOADED
+        },
+        material = material,
+    )
+}
+
+/** Owner-bound plaintext sealed into the keystore blob (v2 envelope). */
+internal fun encodeHistoryBackupKeyStorePlaintext(
+    ownerUserUuid: String,
+    material: FscpHistoryBackupKeyMaterial,
+): ByteArray? {
+    val owner = normalizeHistoryBackupOwner(ownerUserUuid)
+    if (owner.isEmpty()) return null
+    val parsed = parseHistoryBackupKeyMaterialV2(material.toJson()) ?: return null
+    val envelope = buildJsonObject {
+        put(OWNER_FIELD, owner)
+        put(MATERIAL_FIELD, parsed.toJson())
+    }
+    return envelope.toString().toByteArray(Charsets.UTF_8)
+}
+
+/**
+ * Decodes sealed keystore plaintext for [ownerUserUuid].
+ *
+ * A v2 envelope must name the same normalized owner; a legacy (owner-unbound) plaintext is the
+ * material JSON written before the envelope existed and is accepted for a best-effort upgrade.
+ */
+internal fun decodeHistoryBackupKeyStorePlaintext(
+    ownerUserUuid: String,
+    plaintext: ByteArray,
+    legacy: Boolean,
+): FscpHistoryBackupKeyMaterial? {
+    val owner = normalizeHistoryBackupOwner(ownerUserUuid)
+    if (owner.isEmpty()) return null
+    return try {
+        val parsed = Json.parseToJsonElement(String(plaintext, Charsets.UTF_8))
+        if (legacy) return parseHistoryBackupKeyMaterialV2(parsed)
+        val obj = parsed as? JsonObject ?: return null
+        if (obj.size != 2) return null
+        val storedOwner = obj.stringMember(OWNER_FIELD) ?: return null
+        if (normalizeHistoryBackupOwner(storedOwner) != owner) return null
+        parseHistoryBackupKeyMaterialV2(obj[MATERIAL_FIELD])
+    } catch (_: Exception) {
+        null
     }
 }

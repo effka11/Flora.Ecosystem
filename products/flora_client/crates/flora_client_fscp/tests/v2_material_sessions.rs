@@ -514,6 +514,7 @@ fn run_conversation(recipient_one_time_pre_key_id: Option<&str>) -> Conversation
         owner_user_uuid: OWNER_B,
         own: &own,
         sender: &sender,
+        expected_sender: None,
         received_at_unix_seconds: RECEIVED_AT,
     };
     let outcome = block_on(receive_dm_v2(

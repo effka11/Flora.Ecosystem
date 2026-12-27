@@ -44,10 +44,12 @@ pub use fscp_core::{
 // keeps the façade free of duplicate definitions.
 pub use fscp_crypto::franking::{
     FSCP_FRANKING_BUNDLE_MAX_MESSAGES, FSCP_FRANKING_BUNDLE_VERSION_V2, FSCP_FRANKING_CONTEXT_V1,
-    FSCP_FRANKING_DISCLOSURE_AAD_V1, FSCP_FRANKING_DISCLOSURE_NONCE_BYTES,
-    FSCP_FRANKING_DISCLOSURE_VERSION_V1, FSCP_FRANKING_KEY_BYTES,
-    FSCP_FRANKING_REPORT_CONTENT_KEY_BYTES, FSCP_FRANKING_WRAP_CONTEXT_V1,
+    FSCP_FRANKING_DISCLOSURE_AAD_V1, FSCP_FRANKING_DISCLOSURE_MAX_BASE64URL_CHARS,
+    FSCP_FRANKING_DISCLOSURE_MAX_BYTES, FSCP_FRANKING_DISCLOSURE_MAX_PLAINTEXT_BYTES,
+    FSCP_FRANKING_DISCLOSURE_NONCE_BYTES, FSCP_FRANKING_DISCLOSURE_VERSION_V1,
+    FSCP_FRANKING_KEY_BYTES, FSCP_FRANKING_REPORT_CONTENT_KEY_BYTES, FSCP_FRANKING_WRAP_CONTEXT_V1,
     FSCP_FRANKING_WRAP_CONTEXT_V2, FSCP_FRANKING_WRAP_EPHEMERAL_BYTES,
+    FSCP_FRANKING_WRAP_MAX_BASE64URL_CHARS, FSCP_FRANKING_WRAP_MAX_BYTES,
     FSCP_FRANKING_WRAP_NONCE_BYTES, FSCP_FRANKING_WRAP_SALT_BYTES, FrankCommitContextV1,
     FrankComplaintTupleV1, FrankTag, FrankVerificationV1, FrankingComplaintBundleInputV2,
     FrankingComplaintBundleV2, FrankingComplaintDisclosureInputV1, FrankingComplaintDisclosureV1,
@@ -58,10 +60,11 @@ pub use fscp_crypto::franking::{
     assemble_franking_report_v2, decode_franking_complaint_bundle_v2,
     decode_franking_complaint_disclosure_v1, encode_franking_complaint_bundle_v2,
     encode_franking_complaint_disclosure_v1, frank_commit_input_v1, frank_tag_v1,
-    franking_wrap_aad_v1, franking_wrap_aad_v2, open_franking_disclosure_v1,
-    seal_franking_complaint_bundle_v2, seal_franking_complaint_disclosure_v1,
-    seal_franking_disclosure_v1, unwrap_report_content_key_v1, unwrap_report_content_key_v2,
-    verify_franked_complaint_v1, wrap_report_content_key_v1, wrap_report_content_key_v2,
+    franking_wrap_aad_v1, franking_wrap_aad_v2, fscp_franking_base64url_max_chars,
+    open_franking_disclosure_v1, seal_franking_complaint_bundle_v2,
+    seal_franking_complaint_disclosure_v1, seal_franking_disclosure_v1,
+    unwrap_report_content_key_v1, unwrap_report_content_key_v2, verify_franked_complaint_v1,
+    wrap_report_content_key_v1, wrap_report_content_key_v2,
 };
 
 /// `frankingReportBlockedByMissingReceipt` input shape.
@@ -110,12 +113,16 @@ pub enum FrankedPlaintextError {
 ///
 /// # Errors
 ///
-/// [`FrankedPlaintextError::InvalidJson`] when the bytes are not JSON, and
+/// [`FrankedPlaintextError::InvalidJson`] when the bytes exceed
+/// [`FSCP_FRANKING_DISCLOSURE_MAX_PLAINTEXT_BYTES`] or are not JSON, and
 /// [`FrankedPlaintextError::Plaintext`] when the object is not a `blocks` (or
 /// legacy `text`) plaintext.
 pub fn parse_franked_plaintext_v1(
     plaintext_utf8: &[u8],
 ) -> Result<FscpMessagePlaintext, FrankedPlaintextError> {
+    if plaintext_utf8.len() > FSCP_FRANKING_DISCLOSURE_MAX_PLAINTEXT_BYTES {
+        return Err(FrankedPlaintextError::InvalidJson);
+    }
     let parsed: Value =
         serde_json::from_slice(plaintext_utf8).map_err(|_| FrankedPlaintextError::InvalidJson)?;
     normalize_fscp_message_plaintext(&parsed).map_err(FrankedPlaintextError::from)

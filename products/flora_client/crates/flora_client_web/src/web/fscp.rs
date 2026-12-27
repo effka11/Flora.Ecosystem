@@ -39,7 +39,6 @@
 
 use std::future::Future;
 
-use flora_client::Rng;
 use flora_client_fscp::{FscpProfileRecord, KeyStorage, OwnerSerializer, Sleeper};
 use flora_client_state::{
     Aead, ClientStateEnvelope, EnvelopeHeader, StateError, StateKind, StateStore, open, seal,
@@ -50,7 +49,6 @@ use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{CryptoKey, IdbTransactionMode};
 
-use super::rng::WebRng;
 use super::state::{WebCryptoAead, WebCryptoError, generate_aes_gcm_key};
 use super::state_db::{KEYS_STORE, StateDbError, open_state_db, wait};
 use super::state_store::{IdbStateStore, StateStoreError};
@@ -241,7 +239,7 @@ impl WebFscpKeyStorage {
             .await?
             .ok_or(WebFscpStorageError::Unreadable)?;
         let plaintext = serde_json::to_vec(record).map_err(|_| WebFscpStorageError::Corrupt)?;
-        let nonce = fresh_nonce();
+        let nonce = fresh_nonce().map_err(WebFscpStorageError::Crypto)?;
         let header = EnvelopeHeader {
             kind: FSCP_PROFILE_KIND,
             revision,
@@ -301,15 +299,21 @@ impl KeyStorage for WebFscpKeyStorage {
     }
 }
 
-/// 12-byte AES-GCM nonce from the platform CSPRNG.
-fn fresh_nonce() -> [u8; 12] {
-    let mut rng = WebRng;
-    let first = rng.next_u64().to_le_bytes();
-    let second = rng.next_u64().to_le_bytes();
-    let mut nonce = [0_u8; 12];
-    nonce[..8].copy_from_slice(&first);
-    nonce[8..].copy_from_slice(&second[..4]);
-    nonce
+/// 12-byte AES-GCM nonce from the platform CSPRNG; fails closed without WebCrypto.
+fn fresh_nonce() -> Result<[u8; 12], WebCryptoError> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let crypto = super::state::crypto()?;
+        let mut nonce = [0_u8; 12];
+        crypto
+            .get_random_values_with_u8_array(&mut nonce)
+            .map_err(|_| WebCryptoError::Operation)?;
+        Ok(nonce)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        Err(WebCryptoError::Unavailable)
+    }
 }
 
 /// `OwnerSerializer` backed by the Web Locks API (`navigator.locks.request`).
@@ -460,6 +464,29 @@ async fn acquire(name: &str) -> Option<LockGate> {
     })
 }
 
+/// Runs `body` while holding the exclusive origin-wide Web Lock `name` when the Web Locks API
+/// is available; otherwise runs `body` inline like [`SerialExecutor`].
+///
+/// Shared by the durable FCS-2 v2 slot writer under its own `flora.fscp.v2.<profile>` lock, so the
+/// read/check/seal/write window of two documents cannot interleave.
+pub(super) async fn with_web_lock<T, F, Fut>(name: &str, body: F) -> T
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = T>,
+{
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(gate) = acquire(name).await {
+            let value = body().await;
+            gate.release();
+            return value;
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = name;
+    body().await
+}
+
 /// Timer port over `window.setTimeout`.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct WebSleeper;
@@ -479,21 +506,31 @@ impl Sleeper for WebSleeper {
     }
 }
 
-/// `SecureRandom` fed by the platform CSPRNG.
+/// `SecureRandom` fed by `crypto.getRandomValues`; fails closed without WebCrypto.
 ///
-/// The kernel signature is fallible; [`WebRng`] is not, so the adapter never fails and no
-/// second entropy source is introduced (`architecture.md` §8.1).
+/// The kernel signature is fallible and this adapter uses it: a missing `window.crypto` or a
+/// refused `getRandomValues` is [`CryptoError::RandomSource`], never a clock-derived fallback.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct WebSecureRandom;
 
 impl SecureRandom for WebSecureRandom {
     fn fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), CryptoError> {
-        let mut rng = WebRng;
-        for chunk in dst.chunks_mut(8) {
-            let word = rng.next_u64().to_le_bytes();
-            chunk.copy_from_slice(&word[..chunk.len()]);
+        #[cfg(target_arch = "wasm32")]
+        {
+            let crypto = super::state::crypto().map_err(|_| CryptoError::RandomSource)?;
+            // `getRandomValues` caps one call at 65536 bytes.
+            for chunk in dst.chunks_mut(65536) {
+                crypto
+                    .get_random_values_with_u8_array(chunk)
+                    .map_err(|_| CryptoError::RandomSource)?;
+            }
+            Ok(())
         }
-        Ok(())
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = dst;
+            Err(CryptoError::RandomSource)
+        }
     }
 }
 
@@ -512,10 +549,24 @@ mod tests {
     #[cfg(target_arch = "wasm32")]
     #[test]
     fn fresh_nonces_are_twelve_bytes_and_distinct() {
-        let first = fresh_nonce();
-        let second = fresh_nonce();
+        let first = fresh_nonce().expect("platform nonce");
+        let second = fresh_nonce().expect("platform nonce");
         assert_eq!(first.len(), Aead::Aes256Gcm.nonce_len());
         assert_ne!(first, second, "two platform nonces must differ");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_secure_random_and_nonce_fail_closed_without_webcrypto() {
+        let mut bytes = [0_u8; 32];
+        assert_eq!(
+            WebSecureRandom.fill_bytes(&mut bytes),
+            Err(CryptoError::RandomSource)
+        );
+        assert_eq!(
+            fresh_nonce().expect_err("no WebCrypto on a host build"),
+            WebCryptoError::Unavailable
+        );
     }
 
     #[test]

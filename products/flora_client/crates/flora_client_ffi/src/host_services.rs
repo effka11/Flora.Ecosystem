@@ -206,10 +206,11 @@ where
     let mut ptr: *mut u8 = std::ptr::null_mut();
     let mut len: usize = 0;
     let status = invoke(&mut ptr, &mut len);
-    let buffer = HostBuffer { ptr, len, free };
     if status != 0 {
+        // The host keeps ownership on failure; the caller never frees the output then.
         return Err(status);
     }
+    let buffer = HostBuffer { ptr, len, free };
     Ok(buffer.as_slice().to_vec())
 }
 
@@ -507,6 +508,7 @@ mod tests {
     use super::*;
     use std::ffi::c_void;
     use std::mem::{offset_of, size_of};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     #[test]
     fn the_host_services_layout_matches_the_c_struct() {
@@ -834,6 +836,33 @@ mod tests {
             };
             assert_eq!(unsafe { flora_ffi_set_host_services(&empty) }, FFI_OK);
             let _unused: *mut c_void = std::ptr::null_mut();
+        });
+    }
+
+    static mut FAILED_OUTPUT: [u8; 4] = [0; 4];
+    static FAILED_FREE_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" fn counting_free(_bytes: *mut u8, _len: usize) {
+        FAILED_FREE_CALLS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn a_failed_callback_output_is_never_freed() {
+        crate::tests::scoped(|| {
+            FAILED_FREE_CALLS.store(0, Ordering::SeqCst);
+            let status = invoke_with_output(counting_free, |out, out_len| {
+                unsafe {
+                    *out = std::ptr::addr_of_mut!(FAILED_OUTPUT).cast::<u8>();
+                    *out_len = 4;
+                }
+                3
+            });
+            assert_eq!(status, Err(3));
+            assert_eq!(
+                FAILED_FREE_CALLS.load(Ordering::SeqCst),
+                0,
+                "a failed host callback output stays owned by the host"
+            );
         });
     }
 }

@@ -653,6 +653,25 @@ fn argon2id_enforces_the_libsodium_parameter_contract() {
     assert!(crypto_pwhash(15, b"pw", &salt, 1, 8 * 1024, PWHASH_ALG_ARGON2ID13).is_err());
     assert!(crypto_pwhash(16, b"pw", &salt, 0, 8 * 1024, PWHASH_ALG_ARGON2ID13).is_err());
     assert!(crypto_pwhash(16, b"pw", &salt, 1, 8191, PWHASH_ALG_ARGON2ID13).is_err());
+    assert!(crypto_pwhash(16, b"pw", &salt, 1, 8 * 1024, PWHASH_ALG_ARGON2ID13).is_ok());
+    assert_eq!(
+        crypto_pwhash(16, b"pw", &salt, 17, 8 * 1024, PWHASH_ALG_ARGON2ID13).unwrap_err(),
+        CryptoError::PwhashParameters,
+        "opslimit above the bounded window is refused before Argon2 runs"
+    );
+    assert_eq!(
+        crypto_pwhash(
+            16,
+            b"pw",
+            &salt,
+            1,
+            262_144 * 1024 + 1,
+            PWHASH_ALG_ARGON2ID13
+        )
+        .unwrap_err(),
+        CryptoError::PwhashParameters,
+        "memlimit above the bounded window is refused before Argon2 runs"
+    );
 
     // libsodium floors memlimit to 1 KiB blocks: 8192 and 9215 both cost 8 KiB.
     let exact = crypto_pwhash(16, b"pw", &salt, 1, 8 * 1024, PWHASH_ALG_ARGON2ID13).unwrap();

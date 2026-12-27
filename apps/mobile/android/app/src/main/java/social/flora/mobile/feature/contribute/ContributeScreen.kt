@@ -55,9 +55,11 @@ import social.flora.navigation.FloraRoute
 import social.flora.navigation.FloraSurface
 import social.flora.ui.FloraSurfaceScaffold
 import social.flora.ui.FloraTabBar
+import social.flora.ui.FloraTabPager
 import social.flora.ui.Ionicon
 import social.flora.ui.RnChipTabs
 import social.flora.ui.RnTabScreenHeader
+import social.flora.ui.rememberFloraTabPagerState
 import social.flora.ui.rnTextStyle
 
 private const val GITHUB_REPO_URL = "https://github.com/effka11/Flora.Ecosystem"
@@ -74,9 +76,15 @@ fun ContributeScreen(runtime: FloraRuntime) {
     val context = LocalContext.current
     val menu = LocalFloraShellMenu.current
     var selected by rememberSaveable { mutableIntStateOf(0) }
+    val initialSelected = remember { selected }
     val tabs = listOf(
         strings.get("mobile.contribute.tab.development"),
         strings.get("mobile.contribute.tab.donations"),
+    )
+    val pager = rememberFloraTabPagerState(
+        pageCount = 2,
+        initialIndex = initialSelected,
+        onCommitIndex = { selected = it },
     )
     val openUrl: (String) -> Unit = { url ->
         runCatching {
@@ -100,17 +108,19 @@ fun ContributeScreen(runtime: FloraRuntime) {
                         RnChipTabs(
                             labels = tabs,
                             selectedIndex = selected,
-                            onSelect = { selected = it },
+                            onSelect = { pager.selectIndex(it) },
+                            pager = pager,
                         )
                     },
                 )
-                Box(
+                FloraTabPager(
+                    state = pager,
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),
-                ) {
+                ) { index ->
                     ContributePane(
-                        tab = selected,
+                        tab = index,
                         onOpen = openUrl,
                     )
                 }

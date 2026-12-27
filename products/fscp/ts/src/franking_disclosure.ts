@@ -10,6 +10,8 @@
  */
 import { normalizeFscpMessagePlaintext, type FscpMessagePlaintext } from "./envelope.js";
 import {
+  FSCP_FRANKING_DISCLOSURE_MAX_BASE64URL_CHARS,
+  FSCP_FRANKING_DISCLOSURE_MAX_PLAINTEXT_BYTES,
   decodeFrankingComplaintBundleV2,
   decodeFscpBase64Url,
   openFrankingDisclosureV1,
@@ -133,6 +135,11 @@ function readDisclosureReceipt(raw: unknown): ServerFrankReceiptV1 | null {
 export function decodeFrankingComplaintDisclosureV1(
   bytes: Uint8Array,
 ): FrankingComplaintDisclosureV1 {
+  if (bytes.length > FSCP_FRANKING_DISCLOSURE_MAX_PLAINTEXT_BYTES) {
+    throw disclosureError(
+      `байты кортежа превышают предел ${FSCP_FRANKING_DISCLOSURE_MAX_PLAINTEXT_BYTES} байт.`,
+    );
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(new TextDecoder().decode(bytes));
@@ -183,6 +190,11 @@ export function decodeFrankingComplaintDisclosureV1(
  * выкачивание и расшифровка вложений — задача потребителя, не FSCP.
  */
 export function parseFrankedPlaintextV1(plaintextUtf8: Uint8Array): FscpMessagePlaintext {
+  if (plaintextUtf8.length > FSCP_FRANKING_DISCLOSURE_MAX_PLAINTEXT_BYTES) {
+    throw disclosureError(
+      `plaintext кортежа превышает предел ${FSCP_FRANKING_DISCLOSURE_MAX_PLAINTEXT_BYTES} байт.`,
+    );
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(new TextDecoder().decode(plaintextUtf8));
@@ -305,6 +317,19 @@ function reviewFrankingComplaintRecordV1(
   };
 }
 
+function decodeSealedDisclosure(
+  sodium: FrankingReviewSodium,
+  sealed: Uint8Array | string,
+): Uint8Array {
+  if (typeof sealed === "string") {
+    if (sealed.trim().length > FSCP_FRANKING_DISCLOSURE_MAX_BASE64URL_CHARS) {
+      throw new Error("franking disclosure слишком длинный.");
+    }
+    return decodeFscpBase64Url(sodium, sealed);
+  }
+  return sealed;
+}
+
 /**
  * Единственный вызов, который нужен ревьюеру (franking.md §4.4, §4.7):
  * `sealed` + `reportContentKey` + серверный публичный ключ → кортеж, блоки, вердикт.
@@ -323,8 +348,7 @@ export function reviewFrankingComplaintDisclosureV1(
     serverFrankingPublicKey: Uint8Array;
   },
 ): FrankingComplaintReviewV1 {
-  const sealed =
-    typeof params.sealed === "string" ? decodeFscpBase64Url(sodium, params.sealed) : params.sealed;
+  const sealed = decodeSealedDisclosure(sodium, params.sealed);
   const disclosure = decodeFrankingComplaintDisclosureV1(
     openFrankingDisclosureV1(sodium, sealed, params.reportContentKey),
   );
@@ -344,8 +368,7 @@ export function reviewFrankingComplaintBundleV2(
     serverFrankingPublicKey: Uint8Array;
   },
 ): FrankingComplaintBundleReviewV2 {
-  const sealed =
-    typeof params.sealed === "string" ? decodeFscpBase64Url(sodium, params.sealed) : params.sealed;
+  const sealed = decodeSealedDisclosure(sodium, params.sealed);
   const bundle = decodeFrankingComplaintBundleV2(
     openFrankingDisclosureV1(sodium, sealed, params.reportContentKey),
   );

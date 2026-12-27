@@ -212,6 +212,15 @@ impl SecurityService {
             );
         }
 
+        // The token must belong to the email-change flow: another challenge kind
+        // carrying the same subject must not be redeemable here.
+        if validation.kind != Some(KIND_EMAIL_CHANGE) {
+            let _ = self.verification.cancel(change_token).await;
+            return Err(SecurityMutationError::BadRequest(
+                "Запрос на смену email истёк. Начните заново.",
+            ));
+        }
+
         let Some(target) = validation.target.filter(|t| !t.trim().is_empty()) else {
             return Err(SecurityMutationError::BadRequest(
                 "Запрос на смену email истёк. Начните заново.",
@@ -779,6 +788,91 @@ pub fn normalize_phone(raw: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use flora_verification_contracts::{
+        BoxFuture, ChallengeBeginResult, ChallengeValidateResult, ChallengeValidateStatus,
+        KIND_EMAIL_PASSWORD_RESET,
+    };
+    use sqlx::PgPool;
+
+    struct StubVerification {
+        validation: ChallengeValidateResult,
+        cancelled: Arc<AtomicBool>,
+    }
+
+    impl VerificationChallengePort for StubVerification {
+        fn begin(
+            &self,
+            _kind: i32,
+            _target: &str,
+            _subject_user_uuid: Option<Uuid>,
+        ) -> BoxFuture<'_, Result<ChallengeBeginResult, String>> {
+            Box::pin(async { Err("begin is not used in this test".into()) })
+        }
+
+        fn validate(
+            &self,
+            _token: Uuid,
+            _code_plain: &str,
+        ) -> BoxFuture<'_, Result<ChallengeValidateResult, String>> {
+            let validation = self.validation.clone();
+            Box::pin(async move { Ok(validation) })
+        }
+
+        fn cancel(&self, _token: Uuid) -> BoxFuture<'_, Result<(), String>> {
+            self.cancelled.store(true, Ordering::SeqCst);
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    fn service_with_validation(
+        validation: ChallengeValidateResult,
+        cancelled: Arc<AtomicBool>,
+    ) -> SecurityService {
+        // The kind check runs before any repository call, so a lazy
+        // unreachable pool is enough and the test needs no database.
+        let pool = PgPool::connect_lazy("postgres://unused@127.0.0.1:1/unused")
+            .expect("valid lazy PostgreSQL URL");
+        SecurityService::new(
+            Arc::new(AuthRepo::new(pool)),
+            Arc::new(StubVerification {
+                validation,
+                cancelled,
+            }),
+            Arc::new(TotpAtRest::plain()),
+            None,
+        )
+    }
+
+    #[tokio::test]
+    async fn confirm_email_change_rejects_a_foreign_challenge_kind() {
+        let user_uuid = Uuid::from_u128(0x1234);
+        let change_token = Uuid::from_u128(0x5678);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let service = service_with_validation(
+            ChallengeValidateResult {
+                status: ChallengeValidateStatus::Success,
+                kind: Some(KIND_EMAIL_PASSWORD_RESET),
+                target: Some("new@example.com".into()),
+                subject_user_uuid: Some(user_uuid),
+            },
+            Arc::clone(&cancelled),
+        );
+
+        let error = service
+            .confirm_email_change(user_uuid, &change_token.to_string(), "123456")
+            .await
+            .expect_err("foreign kind must be rejected");
+        assert!(matches!(
+            error,
+            SecurityMutationError::BadRequest("Запрос на смену email истёк. Начните заново.")
+        ));
+        assert!(
+            cancelled.load(Ordering::SeqCst),
+            "foreign challenge must be cancelled"
+        );
+    }
 
     #[test]
     fn normalize_phone_ru_mobile() {

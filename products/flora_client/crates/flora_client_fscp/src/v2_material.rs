@@ -345,6 +345,9 @@ impl FscpV2DeviceMaterialV2 {
     where
         R: SecureRandom + ?Sized,
     {
+        // Validate the pool before any key generation: a hostile spec must not burn CSPRNG and
+        // CPU on a pool the contract refuses anyway.
+        validate_pre_key_ids(spec.signed_pre_key_id, None, &spec.one_time_pre_key_ids)?;
         let identity_dh_secret_key = generate_x25519(random)?;
         let signing_ed25519 = Ed25519Keypair::generate(random)
             .map_err(|_| FscpV2DeviceMaterialError::RandomSource)?;

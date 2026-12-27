@@ -644,6 +644,68 @@ fn a_second_handshake_from_the_same_epoch_is_bound_without_a_warning() {
 }
 
 #[test]
+fn a_pinned_sender_mismatch_is_refused_before_any_replay_lookup_or_write() {
+    let endpoints = Endpoints::new();
+    let (_session_id, wire) = new_session_wire(
+        &endpoints,
+        MESSAGE_UUID,
+        Some(B_ONE_TIME_PRE_KEY),
+        0x5eed_d001,
+    );
+
+    for (sender_user, sender_device) in [(B_USER, A_DEVICE), (A_USER, B_DEVICE)] {
+        let mut request = receive_request(&wire);
+        request.sender_user_uuid = uuid(sender_user);
+        request.sender_device_uuid = uuid(sender_device);
+        let mut rng = CountingRandom::new(0x5eed_d002);
+        let error = block_on(
+            endpoints
+                .store_b
+                .receive_dm_checked_with_rng(&mut rng, request),
+        )
+        .expect_err("a wire naming another sender is refused");
+        assert!(
+            matches!(error, WebFscpV2FacadeError::SenderMismatch),
+            "got {error:?}"
+        );
+        assert_eq!(error.code(), WebFscpV2FacadeErrorCode::SenderMismatch);
+        assert_eq!(error.code() as u32, 16);
+    }
+    assert_eq!(
+        endpoints
+            .store_b
+            .cached_sender_identity(uuid(A_USER), uuid(A_EPOCH)),
+        None,
+        "a refused pin mismatch records no identity anchor"
+    );
+
+    let outcome = checked_receive(&endpoints, &wire, 0x5eed_d003).expect("matching pins");
+    assert_eq!(outcome.outcome.outcome, WebV2ReceiveOutcomeKind::Opened);
+    assert_eq!(
+        outcome.identity,
+        Some(IdentityBindingVerdictV2::FirstContact)
+    );
+
+    // The accepted wire is an exact replay for the matching pins and a mismatch for any other.
+    let mut wrong_replay = receive_request(&wire);
+    wrong_replay.sender_user_uuid = uuid(B_USER);
+    let mut rng = CountingRandom::new(0x5eed_d004);
+    let error = block_on(
+        endpoints
+            .store_b
+            .receive_dm_checked_with_rng(&mut rng, wrong_replay),
+    )
+    .expect_err("a replay with mismatching pins is refused");
+    assert!(
+        matches!(error, WebFscpV2FacadeError::SenderMismatch),
+        "got {error:?}"
+    );
+    let replay = checked_receive(&endpoints, &wire, 0x5eed_d005).expect("matching replay");
+    assert_eq!(replay.outcome.outcome, WebV2ReceiveOutcomeKind::Stored);
+    assert_eq!(opened_plaintext(&replay), sent_plaintext());
+}
+
+#[test]
 fn a_foreign_anchor_refuses_the_fresh_wire_as_an_identity_rebind() {
     let endpoints = Endpoints::new();
     let (session_id, wire) = new_session_wire(

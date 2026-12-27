@@ -972,6 +972,20 @@ fun fscpSendStep(
     FscpSendRetryAction.FAIL -> FscpSendStep.Failed(decision.code ?: "failed")
 }
 
+/** Planner closed code: the recipient has no active v2 device in a primary epoch to encrypt for. */
+const val FSCP_SEND_CODE_PEER_NO_KEYS: String = "fscp.v2.bundle:no-devices"
+
+/**
+ * UI copy key of a failed send: a peer without keys gets an actionable hint that names the cause,
+ * every other failure keeps the retry copy.
+ */
+fun fscpSendFailureMessageKey(code: String?): String =
+    if (code == FSCP_SEND_CODE_PEER_NO_KEYS) {
+        "mobile.chat.send.peer_no_keys"
+    } else {
+        "mobile.chat.send.retry_failed"
+    }
+
 fun fscpSendUiState(step: FscpSendStep, messageUuid: String): FscpSendUiState = when (step) {
     is FscpSendStep.UploadExactWire -> FscpSendUiState.RetryWire(messageUuid)
     is FscpSendStep.Rebuild -> FscpSendUiState.Rebuild(messageUuid, step.newMessageUuid)

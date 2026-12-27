@@ -16,6 +16,7 @@
 
 import {
   buildHistoryBackupEntryV2,
+  FSCP_V2_MAX_HISTORY_ENTRIES,
   historyWireHashV2,
   normalizeFscpMessagePlaintext,
   type FscpMessagePlaintext,
@@ -62,6 +63,11 @@ export type V2HistoryBackupSessionDeps = Readonly<{
   nowMs?: () => number;
   /** Debounce window for queued capture entries; defaults to 1500 ms. */
   flushDelayMs?: number;
+  /**
+   * Upper bound of the per-owner memory cache and pending upload queue; defaults to
+   * `FSCP_V2_MAX_HISTORY_ENTRIES` and is clamped to `[1, FSCP_V2_MAX_HISTORY_ENTRIES]`.
+   */
+  maxEntries?: number;
   /** Optional timer seam (node tests can use it to avoid real timers). */
   schedule?: (callback: () => void, delayMs: number) => void;
 }>;
@@ -101,6 +107,12 @@ function normalizeOwner(ownerUserUuid: string): string {
   return ownerUserUuid.trim().toLowerCase();
 }
 
+function clampMaxEntries(requested: number | undefined): number {
+  if (requested === undefined) return FSCP_V2_MAX_HISTORY_ENTRIES;
+  if (!Number.isInteger(requested) || requested < 1) return 1;
+  return Math.min(requested, FSCP_V2_MAX_HISTORY_ENTRIES);
+}
+
 export function createV2HistoryBackupSession(
   deps: V2HistoryBackupSessionDeps,
 ): V2HistoryBackupSession {
@@ -108,6 +120,7 @@ export function createV2HistoryBackupSession(
   const now = deps.now ?? (() => new Date().toISOString());
   const nowMs = deps.nowMs ?? (() => Date.now());
   const delay = deps.flushDelayMs ?? 1500;
+  const maxEntries = clampMaxEntries(deps.maxEntries);
   const schedule =
     deps.schedule ?? ((callback: () => void, ms: number) => void setTimeout(callback, ms));
 
@@ -129,6 +142,27 @@ export function createV2HistoryBackupSession(
       states.set(owner, state);
     }
     return state;
+  }
+
+  function rememberEntry(state: OwnerState, entry: HistoryBackupEntryV2): void {
+    if (state.entries.has(entry.wireHashBase64Url)) return;
+    state.entries.set(entry.wireHashBase64Url, entry);
+    while (state.entries.size > maxEntries) {
+      const oldest = state.entries.keys().next();
+      if (oldest.done) break;
+      state.entries.delete(oldest.value);
+    }
+  }
+
+  function trimPending(state: OwnerState): void {
+    if (state.pending.length > maxEntries) {
+      state.pending = state.pending.slice(state.pending.length - maxEntries);
+    }
+  }
+
+  function enqueuePending(state: OwnerState, entry: HistoryBackupEntryV2): void {
+    state.pending.push(entry);
+    trimPending(state);
   }
 
   function requestOptions(deviceUuid: string): {
@@ -283,9 +317,7 @@ export function createV2HistoryBackupSession(
         state.contextEpochId = record.primaryKeyEpochId;
       }
       for (const entry of opened.plaintext.entries) {
-        if (!state.entries.has(entry.wireHashBase64Url)) {
-          state.entries.set(entry.wireHashBase64Url, entry);
-        }
+        rememberEntry(state, entry);
       }
     }
     if (state.pending.length > 0) {
@@ -370,6 +402,7 @@ export function createV2HistoryBackupSession(
           } finally {
             if (!uploaded) {
               state.pending = [...batch, ...state.pending];
+              trimPending(state);
             }
           }
           if (!uploaded) return;
@@ -439,8 +472,8 @@ export function createV2HistoryBackupSession(
         const entry = buildHistoryBackupEntryV2({ wire, plaintext });
         const state = stateOf(owner);
         if (state.entries.has(entry.wireHashBase64Url)) return;
-        state.entries.set(entry.wireHashBase64Url, entry);
-        state.pending.push(entry);
+        rememberEntry(state, entry);
+        enqueuePending(state, entry);
         if (canFlush(owner, state)) {
           scheduleFlush(owner);
         }

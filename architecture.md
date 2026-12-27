@@ -305,5 +305,6 @@ Rust-реализация воспроизводит контракт бит-в-
 | Кодеки FRC | [`documents/codecs/codecs.md`](documents/codecs/codecs.md), [`products/frc`](products/frc) |
 | Trellis (Flora Studio) | [`libs/flora_trellis`](libs/flora_trellis), [`documents/design/client_trellis.md`](documents/design/client_trellis.md) |
 | Дизайн, сетка, layout | [`documents/design/flora_grid.md`](documents/design/flora_grid.md), [`documents/design/client_trellis.md`](documents/design/client_trellis.md) |
+| Предзагрузка (Android) | [`documents/preload/readme.md`](documents/preload/readme.md), [`documents/preload/android.md`](documents/preload/android.md) |
 | Правила разработки и агентов | [`agents.md`](agents.md), [`documents/zed.md`](documents/zed.md), [`.agents/skills/`](.agents/skills/) |
 | Открытые проблемы | [`documents/known/security.md`](documents/known/security.md) |

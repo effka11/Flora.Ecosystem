@@ -121,6 +121,7 @@ impl FscpV2EpochService {
                 request.idempotency_key,
                 EPOCHS_V2_IDEMPOTENCY_SCOPE,
                 &body_hash,
+                now,
             )
             .await
             .map_err(lifecycle_internal)?

@@ -60,6 +60,7 @@ import social.flora.mobile.shell.shellUiBuildId
 import social.flora.navigation.FloraNavController
 import social.flora.platform.AndroidHostServices
 import social.flora.platform.AndroidStateStore
+import social.flora.platform.media.AndroidHostServicesSandbox
 import social.flora.platform.system.cache.PlatformDiskCache
 import social.flora.platform.system.connectivity.ConnectivitySnapshot
 import social.flora.platform.system.connectivity.SystemConnectivity
@@ -86,7 +87,11 @@ class FloraRuntime(
     }
 
     val ffiClient: FfiClient = FfiClient(JniFfiTransport)
-    val apiClient: FloraApiClient = FloraApiClient(ffiClient)
+    val apiClient: FloraApiClient = FloraApiClient(
+        ffiClient,
+        downloadSandbox = AndroidHostServicesSandbox,
+        uploadSandbox = AndroidHostServicesSandbox,
+    )
     val sessionStore: FloraSessionStore = FloraSessionStore(ffiClient, scope)
     val navigator: FloraNavController = FloraNavController()
     val screens: FloraScreenRegistry = FloraScreenRegistry().also {
@@ -230,8 +235,9 @@ class FloraRuntime(
         FscpV2AccountPasswordStore.shared.clearAll()
         FscpV2OwnPlaintext.clear()
         v2HistoryBackup.reset()
+        // Wipe cached history keys synchronously before any new session can persist one.
+        runCatching { v2HistoryBackupKeyStore.clearAll() }
         scope.launch(Dispatchers.IO) {
-            runCatching { v2HistoryBackupKeyStore.clearAll() }
             runCatching {
                 diskCache.clear()
                 PlatformDiskCache.clearAll(applicationContext)

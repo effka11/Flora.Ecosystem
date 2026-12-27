@@ -26,10 +26,15 @@ import {
   type FscpMessagePlaintext,
 } from "./envelope.js";
 import {
+  FSCP_FRANKING_DISCLOSURE_MAX_BASE64URL_CHARS,
+  FSCP_FRANKING_DISCLOSURE_MAX_BYTES,
+  FSCP_FRANKING_DISCLOSURE_MAX_PLAINTEXT_BYTES,
+  FSCP_FRANKING_WRAP_MAX_BASE64URL_CHARS,
   assembleFrankingReportV1,
   decodeFscpBase64Url,
   encodeFrankingComplaintDisclosureV1,
   frankReceiptPayloadV1,
+  openFrankingDisclosureV1,
   sealFrankingComplaintDisclosureV1,
   sealFrankingDisclosureV1,
   unwrapReportContentKeyV1,
@@ -39,6 +44,7 @@ import {
 import {
   decodeFrankingComplaintDisclosureV1,
   parseFrankedPlaintextV1,
+  reviewFrankingComplaintBundleV2,
   reviewFrankingComplaintDisclosureV1,
 } from "./franking_disclosure.js";
 import { configureSodiumLoader, type SodiumModule } from "./sodium.js";
@@ -589,5 +595,110 @@ describe("reviewFrankingComplaintDisclosureV1 — фасад ревьюера", 
         serverFrankingPublicKey: fixture.serverFranking.publicKey,
       }),
     ).toThrow();
+  });
+});
+
+describe("franking size caps — Rust parity", () => {
+  it("seals and opens only disclosures within the server cap", () => {
+    const maxPlaintext = new Uint8Array(FSCP_FRANKING_DISCLOSURE_MAX_PLAINTEXT_BYTES);
+    expect(() =>
+      sealFrankingDisclosureV1(
+        sodium,
+        new Uint8Array(FSCP_FRANKING_DISCLOSURE_MAX_PLAINTEXT_BYTES + 1),
+      ),
+    ).toThrow(/слишком длинный/);
+
+    const sealed = sealFrankingDisclosureV1(sodium, maxPlaintext);
+    expect(sealed.sealed.length).toBe(FSCP_FRANKING_DISCLOSURE_MAX_BYTES);
+    expect(openFrankingDisclosureV1(sodium, sealed.sealed, sealed.reportContentKey)).toEqual(
+      maxPlaintext,
+    );
+    expect(() =>
+      openFrankingDisclosureV1(
+        sodium,
+        new Uint8Array(FSCP_FRANKING_DISCLOSURE_MAX_BYTES + 1),
+        sealed.reportContentKey,
+      ),
+    ).toThrow(/слишком длинный/);
+  });
+
+  it("rejects oversized sealed strings before opening", () => {
+    const key = new Uint8Array(32);
+    const serverKey = sodium.crypto_sign_keypair().publicKey;
+    const oversized = "A".repeat(FSCP_FRANKING_DISCLOSURE_MAX_BASE64URL_CHARS + 1);
+
+    expect(() =>
+      reviewFrankingComplaintDisclosureV1(sodium, {
+        sealed: oversized,
+        reportContentKey: key,
+        serverFrankingPublicKey: serverKey,
+      }),
+    ).toThrow(/слишком длинный/);
+    expect(() =>
+      reviewFrankingComplaintBundleV2(sodium, {
+        sealed: oversized,
+        reportContentKey: key,
+        serverFrankingPublicKey: serverKey,
+      }),
+    ).toThrow(/слишком длинный/);
+
+    const boundary = "A".repeat(FSCP_FRANKING_DISCLOSURE_MAX_BASE64URL_CHARS);
+    let boundaryError: unknown;
+    try {
+      reviewFrankingComplaintDisclosureV1(sodium, {
+        sealed: boundary,
+        reportContentKey: key,
+        serverFrankingPublicKey: serverKey,
+      });
+    } catch (error) {
+      boundaryError = error;
+    }
+    expect(boundaryError).toBeInstanceOf(Error);
+    expect((boundaryError as Error).message).not.toMatch(/слишком длинный/);
+  });
+
+  it("caps decoded disclosure and plaintext bytes before JSON.parse", () => {
+    const oversized = new Uint8Array(FSCP_FRANKING_DISCLOSURE_MAX_PLAINTEXT_BYTES + 1);
+    expect(() => decodeFrankingComplaintDisclosureV1(oversized)).toThrow(
+      /превыша(ет|ют) предел/,
+    );
+    expect(() => parseFrankedPlaintextV1(oversized)).toThrow(/превышает предел/);
+
+    const boundary = new Uint8Array(FSCP_FRANKING_DISCLOSURE_MAX_PLAINTEXT_BYTES);
+    expect(() => decodeFrankingComplaintDisclosureV1(boundary)).toThrow(
+      /не разбираются как JSON/,
+    );
+  });
+
+  it("rejects oversized wrappedKey strings before base64url decode", () => {
+    const reviewer = newParty();
+    const key = reviewer.box.privateKey.subarray(0, 32);
+    const oversized = "A".repeat(FSCP_FRANKING_WRAP_MAX_BASE64URL_CHARS + 1);
+
+    expect(() =>
+      unwrapReportContentKeyV1(sodium, {
+        wrappedKey: oversized,
+        persistedMessageUuid: PERSISTED_MESSAGE,
+        userUuid: SENDER,
+        deviceUuid: FSCP_BOOTSTRAP_DEVICE_UUID,
+        agreementPrivateKey: key,
+      }),
+    ).toThrow(/слишком длинный/);
+
+    const boundary = "A".repeat(FSCP_FRANKING_WRAP_MAX_BASE64URL_CHARS);
+    let boundaryError: unknown;
+    try {
+      unwrapReportContentKeyV1(sodium, {
+        wrappedKey: boundary,
+        persistedMessageUuid: PERSISTED_MESSAGE,
+        userUuid: SENDER,
+        deviceUuid: FSCP_BOOTSTRAP_DEVICE_UUID,
+        agreementPrivateKey: key,
+      });
+    } catch (error) {
+      boundaryError = error;
+    }
+    expect(boundaryError).toBeInstanceOf(Error);
+    expect((boundaryError as Error).message).not.toMatch(/слишком длинный/);
   });
 });

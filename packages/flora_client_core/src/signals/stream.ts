@@ -93,34 +93,84 @@ function parseMessageSignal(raw: unknown): MessageRealtimeSignal | null {
   return { conversationUuid, senderUserUuid, sentAt, kind };
 }
 
+const RELEASE_VERSION_PATTERN = /^[0-9A-Za-z][0-9A-Za-z._+-]{0,127}$/;
+const MAX_APP_UPDATE_SIZE_BYTES = 512 * 1024 * 1024;
+/** Official Flora APK channel (mirrors `apps/mobile/lib/apk_update/manifest_security.ts`). */
+const UPDATE_APK_PATHS = [
+  /^\/apk\/flora-v([0-9A-Za-z][0-9A-Za-z._+-]{0,127})\.apk$/i,
+  /^\/apk\/flora\.social-v([0-9A-Za-z][0-9A-Za-z._+-]{0,127})-android(?:-[a-f0-9]{6,16})?\.apk$/i,
+];
+
+function trustedApkVersionFromUrl(value: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+  if (
+    url.protocol !== "https:" ||
+    url.hostname !== "social.flora-s.net" ||
+    url.port !== "" ||
+    url.username !== "" ||
+    url.password !== "" ||
+    url.search !== "" ||
+    url.hash !== ""
+  ) {
+    return null;
+  }
+  for (const pattern of UPDATE_APK_PATHS) {
+    const match = url.pathname.match(pattern);
+    if (match?.[1]) return match[1];
+  }
+  return null;
+}
+
+function parsePositiveInt(raw: unknown, max: number): number | null {
+  const value =
+    typeof raw === "number"
+      ? raw
+      : typeof raw === "string" && /^\d+$/.test(raw.trim())
+        ? Number(raw.trim())
+        : NaN;
+  if (!Number.isSafeInteger(value) || value < 1 || value > max) return null;
+  return value;
+}
+
 function parseAppUpdatePayload(raw: unknown): AppUpdateRealtimePayload | null {
   const o = asRecord(raw);
   if (!o) return null;
-  const version = readStr(o, ["version", "Version"]);
-  const apkUrl = readStr(o, ["apkUrl", "ApkUrl"]);
-  const sha256 = readStr(o, ["sha256", "Sha256"]).toLowerCase();
-  const versionCodeRaw = o.versionCode ?? o.VersionCode;
-  const versionCode =
-    typeof versionCodeRaw === "number"
-      ? versionCodeRaw
-      : typeof versionCodeRaw === "string"
-        ? Number.parseInt(versionCodeRaw, 10)
-        : NaN;
-  if (!version || !apkUrl || versionCode < 1 || !/^[a-f0-9]{64}$/.test(sha256)) return null;
+  const version = readStr(o, ["version", "Version"]).trim();
+  const apkUrl = readStr(o, ["apkUrl", "ApkUrl"]).trim();
+  const sha256 = readStr(o, ["sha256", "Sha256"]).trim().toLowerCase();
+  const versionCode = parsePositiveInt(o.versionCode ?? o.VersionCode, 2_147_483_647);
+  if (
+    !RELEASE_VERSION_PATTERN.test(version) ||
+    versionCode === null ||
+    !/^[a-f0-9]{64}$/.test(sha256) ||
+    trustedApkVersionFromUrl(apkUrl) !== version
+  ) {
+    return null;
+  }
   const sizeRaw = o.sizeBytes ?? o.SizeBytes;
-  const sizeBytes =
-    typeof sizeRaw === "number" && sizeRaw > 0
-      ? sizeRaw
-      : typeof sizeRaw === "string"
-        ? Number.parseInt(sizeRaw, 10)
-        : undefined;
+  let sizeBytes: number | undefined;
+  if (sizeRaw !== undefined && sizeRaw !== null) {
+    const parsed = parsePositiveInt(sizeRaw, MAX_APP_UPDATE_SIZE_BYTES);
+    if (parsed === null) return null;
+    sizeBytes = parsed;
+  }
   return {
     version,
     versionCode,
     apkUrl,
     sha256,
-    sizeBytes: sizeBytes && sizeBytes > 0 ? sizeBytes : undefined,
+    sizeBytes,
   };
+}
+
+/** @internal exported for unit tests */
+export function parseAppUpdatePayloadForTest(raw: unknown): AppUpdateRealtimePayload | null {
+  return parseAppUpdatePayload(raw);
 }
 
 function parseNotificationSignal(raw: unknown): NotificationRealtimeSignal | null {
@@ -259,11 +309,24 @@ function dispatchSseEvent(
   }
 }
 
+/** Upper bound of one buffered SSE frame; signal payloads are small JSON objects. */
+const MAX_SSE_BUFFER_CHARS = 1_048_576;
+
+function normalizeSseNewlines(input: string): string {
+  // Keep a trailing CR for the next chunk so a CRLF split across reads normalizes as one newline.
+  const pendingCr = input.endsWith("\r");
+  const body = pendingCr ? input.slice(0, -1) : input;
+  const normalized = body.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  return pendingCr ? `${normalized}\r` : normalized;
+}
+
 function parseSseChunk(
   buffer: string,
   options: ConnectSignalsStreamOptions,
 ): string {
-  const blocks = buffer.split("\n\n");
+  const normalized = normalizeSseNewlines(buffer);
+  if (normalized.length > MAX_SSE_BUFFER_CHARS) return "";
+  const blocks = normalized.split("\n\n");
   const rest = blocks.pop() ?? "";
 
   for (const block of blocks) {
@@ -280,6 +343,14 @@ function parseSseChunk(
   }
 
   return rest;
+}
+
+/** @internal exported for unit tests */
+export function parseSseChunkForTest(
+  buffer: string,
+  options: ConnectSignalsStreamOptions = {},
+): string {
+  return parseSseChunk(buffer, options);
 }
 
 /**

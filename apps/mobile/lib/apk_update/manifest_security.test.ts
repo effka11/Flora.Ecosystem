@@ -55,6 +55,13 @@ describe("APK update manifest security", () => {
     ).toBe(false);
   });
 
+  it("rejects non-string release versions without coercion", () => {
+    expect(isSafeReleaseVersion(null)).toBe(false);
+    expect(isSafeReleaseVersion(undefined)).toBe(false);
+    expect(isSafeReleaseVersion(42)).toBe(false);
+    expect(isSafeReleaseVersion("1.2.3")).toBe(true);
+  });
+
   it("requires a complete SHA-256 digest", () => {
     const digest = "A".repeat(64);
     expect(normalizeTrustedSha256(digest)).toBe("a".repeat(64));

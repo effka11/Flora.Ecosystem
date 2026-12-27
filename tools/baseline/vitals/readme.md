@@ -63,7 +63,7 @@ Missing audits map to `null` and are reported in `warnings` — a missing metric
 Lab Lighthouse usually has no INP. `collect_inp.mjs` drives Chromium through Playwright, performs a scripted interaction (click → scroll → Tab), and reads `PerformanceEventTiming` / `longtask` / LCP / layout-shift entries.
 
 ```sh
-npm --prefix tools/baseline/vitals install --no-save --no-package-lock playwright
+npm --prefix tools/baseline/vitals install --no-save --no-package-lock playwright@1.62.1
 (cd tools/baseline/vitals && npx playwright install --with-deps chromium)
 
 node tools/baseline/vitals/collect_inp.mjs --url http://127.0.0.1:3000/ \

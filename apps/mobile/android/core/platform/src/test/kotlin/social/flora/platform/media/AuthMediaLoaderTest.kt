@@ -228,7 +228,7 @@ class AuthMediaLoaderTest {
     @Test
     fun `upload copies bytes into sandbox and maps success`() = runBlocking {
         val harness = Harness()
-        val source = File(harness.root, "voice.m4a").apply { writeBytes(ByteArray(32) { 7 }) }
+        val source = File(harness.cacheDir, "voice.m4a").apply { writeBytes(ByteArray(32) { 7 }) }
         var observedBytes: ByteArray? = null
         var observedContentType: String? = null
         var observedLength: Long? = null
@@ -263,17 +263,17 @@ class AuthMediaLoaderTest {
         val harness = Harness()
         val loader = harness.loader(maxUploadBytes = 4L)
         val missing = loader.upload(
-            localPath = File(harness.root, "missing.bin").absolutePath,
+            localPath = File(harness.cacheDir, "missing.bin").absolutePath,
             pathAndQuery = "/api/upload",
         )
         assertEquals(
             MediaLoadErrorKind.FILE_MISSING,
             (missing as MediaUploadResult.Failure).error.kind,
         )
-        val empty = File(harness.root, "empty.bin").apply { writeBytes(ByteArray(0)) }
+        val empty = File(harness.cacheDir, "empty.bin").apply { writeBytes(ByteArray(0)) }
         val emptyResult = loader.upload(empty.absolutePath, "/api/upload")
         assertEquals(MediaLoadErrorKind.EMPTY, (emptyResult as MediaUploadResult.Failure).error.kind)
-        val tooLarge = File(harness.root, "large.bin").apply { writeBytes(ByteArray(5)) }
+        val tooLarge = File(harness.cacheDir, "large.bin").apply { writeBytes(ByteArray(5)) }
         val largeResult = loader.upload(tooLarge.absolutePath, "/api/upload")
         assertEquals(
             MediaLoadErrorKind.TOO_LARGE,
@@ -284,8 +284,23 @@ class AuthMediaLoaderTest {
             MediaLoadErrorKind.INVALID_REQUEST,
             (invalid as MediaUploadResult.Failure).error.kind,
         )
+        val outside = File(harness.root, "outside.bin").apply { writeBytes(ByteArray(3)) }
+        val outsideResult = loader.upload(outside.absolutePath, "/api/upload")
+        assertEquals(
+            MediaLoadErrorKind.INVALID_REQUEST,
+            (outsideResult as MediaUploadResult.Failure).error.kind,
+        )
+        val traversal = loader.upload(
+            File(harness.cacheDir, "../escape.bin").absolutePath,
+            "/api/upload",
+        )
+        assertEquals(
+            MediaLoadErrorKind.INVALID_REQUEST,
+            (traversal as MediaUploadResult.Failure).error.kind,
+        )
+        assertEquals(0, harness.uploadCalls)
 
-        val small = File(harness.root, "small.bin").apply { writeBytes(ByteArray(3)) }
+        val small = File(harness.cacheDir, "small.bin").apply { writeBytes(ByteArray(3)) }
         harness.upload = { request, _ -> ApiOutcome.Completed(mediaResponse(500, request.requestId)) }
         assertEquals(
             500,

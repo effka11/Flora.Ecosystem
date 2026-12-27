@@ -1220,6 +1220,8 @@ fn unlock_posts_both_halves_bound_to_the_outer_key_backup() {
             idempotency_key: uuid(72),
             new_device_key_id: uuid(1),
             new_device_key_bundle: &bundle,
+            recovery_unlock_token: Some("recovery-proof"),
+            trusted_device_approval_token: None,
             signer: &signer,
         },
     ))
@@ -1269,13 +1271,17 @@ fn unlock_posts_both_halves_bound_to_the_outer_key_backup() {
         .cloned()
         .collect();
     assert_eq!(
-        body_keys, required,
-        "the request carries exactly the v2 unlock-complete DTO fields"
+        body_keys,
+        required
+            .union(&BTreeSet::from(["recoveryUnlockToken".to_owned()]))
+            .cloned()
+            .collect::<BTreeSet<_>>(),
+        "the request carries the required DTO fields plus the supplied recovery proof"
     );
-    assert!(
-        body_keys.is_disjoint(&optional),
-        "this call never injects the host's optional proof tokens"
-    );
+    assert_eq!(body["recoveryUnlockToken"], json!("recovery-proof"));
+    assert!(!body_keys.contains("trustedDeviceApprovalToken"));
+    assert!(optional.contains("recoveryUnlockToken"));
+    assert!(optional.contains("trustedDeviceApprovalToken"));
 }
 
 // Helper for the recovery test: read back the stored record without exposing

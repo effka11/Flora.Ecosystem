@@ -24,6 +24,7 @@ import {
   invalidateChannelManifestCache,
 } from "@/lib/apk_update/channel_release";
 import { parseAppUpdateVersionFromText } from "@/lib/app_links";
+import { isTrustedAutoUpdateManifest } from "@/lib/apk_update/auto_update_validation";
 
 function toNativeManifest(input: {
   version: string;
@@ -60,8 +61,8 @@ export async function runAutoUpdateFromManifest(
   manifest: NativeUpdateManifest,
 ): Promise<void> {
   if (!canRunAuto()) return;
+  if (!isTrustedAutoUpdateManifest(manifest)) return;
   if (manifest.versionCode <= getInstalledVersionCode()) return;
-  if (!/^[a-f0-9]{64}$/i.test(manifest.sha256)) return;
   await startNativeAutoUpdate(manifest);
 }
 

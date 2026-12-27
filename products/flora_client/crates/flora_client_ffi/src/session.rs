@@ -73,6 +73,9 @@ struct SessionInner {
     epoch: u64,
     /// Token-generation counter: a queued refresh that observed an older value coalesces.
     refresh_epoch: u64,
+    /// Set when a logout could not clear the host TokenStore: a following handshake must not
+    /// restore the leftover pair until the store is cleared.
+    restore_blocked: bool,
 }
 
 impl SessionInner {
@@ -86,6 +89,7 @@ impl SessionInner {
             refreshing: false,
             epoch: 0,
             refresh_epoch: 0,
+            restore_blocked: false,
         }
     }
 
@@ -181,6 +185,14 @@ pub(crate) fn access_token() -> Option<String> {
 /// A store failure or missing pair leaves the session anonymous (fail-closed); the identity is
 /// only taken from a loadable, non-empty pair.
 pub(crate) fn restore_session() -> bool {
+    if lock_session().restore_blocked {
+        // A previous logout could not clear the host TokenStore; retry the clear on the handshake
+        // and keep the session anonymous, otherwise the leftover pair would resurrect it.
+        if host_services::tokens_clear().is_ok() {
+            clear_restore_blocked();
+        }
+        return false;
+    }
     let Ok(Some(tokens)) = host_services::tokens_load() else {
         return false;
     };
@@ -210,8 +222,19 @@ pub(crate) fn sign_out_local() {
     session.registrations.clear();
     session.resets.clear();
     session.refreshing = false;
+    session.restore_blocked = false;
     session.epoch = session.epoch.saturating_add(1);
     session.refresh_epoch = session.refresh_epoch.saturating_add(1);
+}
+
+/// Block restoring the host token pair until a pending logout clear succeeds.
+pub(crate) fn mark_restore_blocked() {
+    lock_session().restore_blocked = true;
+}
+
+/// Lift the restore block once the host TokenStore no longer holds a leftover pair.
+pub(crate) fn clear_restore_blocked() {
+    lock_session().restore_blocked = false;
 }
 
 #[cfg(test)]
@@ -514,7 +537,7 @@ fn complete_login(
     }
     let tokens = SessionTokens::new(login.access_token, login.refresh_token, login.expires_at_ms);
     match host_services::tokens_store(&tokens) {
-        Ok(()) => {}
+        Ok(()) => clear_restore_blocked(),
         Err(HostError::Storage) => {
             return Ok(rejected_result(
                 request_id,
@@ -527,6 +550,7 @@ fn complete_login(
     }
     if is_cancelled(request_id) {
         if clear_tokens_host().is_err() {
+            mark_restore_blocked();
             return Err(SessionFailure::Internal(
                 "session: token store rollback failed",
             ));
@@ -547,6 +571,7 @@ fn complete_login(
         remove_registration,
     ) {
         if clear_tokens_host().is_err() {
+            mark_restore_blocked();
             return Err(SessionFailure::Internal(
                 "session: token store rollback failed",
             ));
@@ -1407,7 +1432,7 @@ fn perform_refresh(request_id: u64) -> RefreshResult {
         let tokens =
             SessionTokens::new(login.access_token, login.refresh_token, login.expires_at_ms);
         match host_services::tokens_store(&tokens) {
-            Ok(()) => {}
+            Ok(()) => clear_restore_blocked(),
             Err(HostError::Storage) => {
                 abandon_refresh(guard_epoch);
                 return RefreshResult::Transient(SessionAuthErrorCode::Unavailable);
@@ -1419,6 +1444,7 @@ fn perform_refresh(request_id: u64) -> RefreshResult {
         }
         if is_cancelled(request_id) || !epoch_matches(guard_epoch) {
             if clear_tokens_host().is_err() {
+                mark_restore_blocked();
                 return RefreshResult::Internal("session.refresh: token rollback failed");
             }
             abandon_refresh(guard_epoch);
@@ -1445,6 +1471,7 @@ fn perform_refresh(request_id: u64) -> RefreshResult {
         };
         if !committed {
             if clear_tokens_host().is_err() {
+                mark_restore_blocked();
                 return RefreshResult::Internal("session.refresh: token rollback failed");
             }
             return RefreshResult::NotAuthenticated;
@@ -1474,8 +1501,14 @@ fn perform_refresh(request_id: u64) -> RefreshResult {
             return RefreshResult::Invalid;
         }
         return match clear_tokens_host() {
-            Ok(()) => RefreshResult::Invalid,
-            Err(_) => RefreshResult::Transient(SessionAuthErrorCode::Unavailable),
+            Ok(()) => {
+                clear_restore_blocked();
+                RefreshResult::Invalid
+            }
+            Err(_) => {
+                mark_restore_blocked();
+                RefreshResult::Transient(SessionAuthErrorCode::Unavailable)
+            }
         };
     }
     abandon_refresh(guard_epoch);

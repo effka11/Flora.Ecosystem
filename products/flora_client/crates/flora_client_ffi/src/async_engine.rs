@@ -540,7 +540,16 @@ fn run_job(request_id: u64, slot: &Mutex<Option<Facade>>, job: AsyncJob) -> JobO
                 None => block_on(facade.clear_all_local_material()).map_err(Into::into),
             };
             let tokens = if clear_tokens {
-                crate::host_services::tokens_clear()
+                match crate::host_services::tokens_clear() {
+                    Ok(()) => {
+                        crate::session::clear_restore_blocked();
+                        Ok(())
+                    }
+                    Err(error) => {
+                        crate::session::mark_restore_blocked();
+                        Err(error)
+                    }
+                }
             } else {
                 Ok(())
             };
@@ -839,17 +848,40 @@ fn material_event(
 fn finish(request_id: u64, outcome: Completion) {
     let events = completion_events(&outcome);
     let completion = result_dto(request_id, &outcome);
-    {
-        let mut runtime = crate::lock_runtime();
-        runtime.complete_async(request_id, events.clone(), completion.clone());
-    }
-    for (kind, payload) in &events {
-        if !emit_blocking(*kind, payload) {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let done = {
+            let mut runtime = crate::lock_runtime();
+            // `session.sign_out` may have cancelled this command after the worker's own check;
+            // the runtime lock serialises this re-check with the logout reset.
+            if is_cancelled(request_id) {
+                runtime.try_finish_async(
+                    request_id,
+                    Vec::new(),
+                    result_dto(request_id, &Completion::Cancelled),
+                )
+            } else {
+                runtime.try_finish_async(request_id, events.clone(), completion.clone())
+            }
+        };
+        if done {
+            crate::notify_wake();
             return;
         }
-    }
-    if let Ok(payload) = serde_json::to_string(&completion) {
-        emit_blocking(event_kind::COMMAND_COMPLETED, &payload);
+        if Instant::now() >= deadline {
+            let mut runtime = crate::lock_runtime();
+            if is_cancelled(request_id) {
+                runtime.record_async_only(
+                    request_id,
+                    Vec::new(),
+                    result_dto(request_id, &Completion::Cancelled),
+                );
+            } else {
+                runtime.record_async_only(request_id, events, completion);
+            }
+            return;
+        }
+        thread::sleep(Duration::from_millis(1));
     }
 }
 

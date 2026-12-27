@@ -752,6 +752,34 @@ fn parse_rfc3339_ms(raw: &str) -> Option<i64> {
     )
 }
 
+/// Remote (server DTO) avatar URIs must be absolute HTTPS URLs with a plain host (no
+/// credentials or port); local `file://` cache values stay confined to the local entity shape
+/// (`parse_custom_entity`) and the mobile renderer still accepts only HTTPS URLs.
+fn safe_remote_avatar_uri(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 512 {
+        return None;
+    }
+    let rest = trimmed
+        .strip_prefix("https://")
+        .or_else(|| trimmed.strip_prefix("HTTPS://"))?;
+    if rest.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return None;
+    }
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    let valid_authority = !authority.is_empty()
+        && !authority.starts_with('.')
+        && !authority.ends_with('.')
+        && authority
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+    if !valid_authority || rest[authority_end..].starts_with("//") {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
 /// `parseApiEntity` (server DTO shape).
 fn parse_api_entity(raw: &Value, now_ms: i64) -> Option<ChatListCustomEntity> {
     let object = raw.as_object()?;
@@ -787,15 +815,15 @@ fn parse_api_entity(raw: &Value, now_ms: i64) -> Option<ChatListCustomEntity> {
             .and_then(Value::as_str)
             .map(str::to_string),
         avatar_uri: match object.get("avatarUri") {
-            Some(Value::String(uri)) => Some(uri.clone()),
+            Some(Value::String(uri)) => safe_remote_avatar_uri(uri),
             Some(Value::Null) | None => object
                 .get("avatar_uri")
                 .and_then(Value::as_str)
-                .map(str::to_string),
+                .and_then(safe_remote_avatar_uri),
             _ => object
                 .get("avatar_uri")
                 .and_then(Value::as_str)
-                .map(str::to_string),
+                .and_then(safe_remote_avatar_uri),
         },
         member_peer_uuids,
         member_conversation_uuids: Vec::new(),
@@ -1196,6 +1224,42 @@ mod tests {
                 .unwrap(),
             vec!["u1", "u2"]
         );
+    }
+
+    #[test]
+    fn api_entities_only_keep_https_avatar_uris() {
+        let base = json!({
+            "id": "grp_1",
+            "kind": "group",
+            "label": "Команда",
+            "memberPeerUuids": ["u1"],
+        });
+        let mut trusted = base.clone();
+        trusted["avatarUri"] = json!("https://social.flora-s.net/api/media/avatar.jpg");
+        assert_eq!(
+            parse_api_entity(&trusted, 7).unwrap().avatar_uri.as_deref(),
+            Some("https://social.flora-s.net/api/media/avatar.jpg")
+        );
+        for avatar in [
+            "file:///data/user/0/social.flora.mobile/files/secret",
+            "content://media/external/images/1",
+            "javascript:alert(1)",
+            "data:image/svg+xml,<svg/>",
+            "http://social.flora-s.net/avatar.jpg",
+            "https://user:pass@social.flora-s.net/avatar.jpg",
+            "https://social.flora-s.net:8443/avatar.jpg",
+            "https://.evil.example/avatar.jpg",
+            "https://?x",
+            "https://",
+            "not a url",
+        ] {
+            let mut raw = base.clone();
+            raw["avatarUri"] = json!(avatar);
+            assert!(
+                parse_api_entity(&raw, 7).unwrap().avatar_uri.is_none(),
+                "expected rejection for {avatar}"
+            );
+        }
     }
 
     #[test]

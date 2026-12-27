@@ -17,9 +17,12 @@
 //! 4. re-encrypt **only this kind's** envelope with the new DEK at `revision + 1`;
 //! 5. persist `state=active`, `committed=true`, `key_id = new_key_id`, `writes = 0`.
 //!
-//! A crash before step 5 leaves a `rotating` meta whose old DEK still reads every envelope; the
-//! next run resumes with the same transaction. A crash after step 5 leaves a committed record; the
-//! old DEK is `N-1` read material and the cleanup is a separate, idempotent step.
+//! A crash before step 5 leaves a `rotating` meta. If the crash happened before the envelope
+//! rewrite, the old DEK still reads the envelope; if it happened after the envelope write, the
+//! envelope already carries `new_key_id` at `revision + 1`. The next run resumes with the same
+//! transaction, detects which of the two states the store is in, and finishes the commit without
+//! re-encrypting twice. A crash after step 5 leaves a committed record; the old DEK is `N-1` read
+//! material and the cleanup is a separate, idempotent step.
 //!
 //! The caller holds the writer lock (`flora-state-writer` on web, §5.2 step 1). The optimistic
 //! guard inside this module is [`RotationPlan::expected_key_id`]: a stale caller is rejected with
@@ -31,7 +34,7 @@ use std::future::Future;
 use crate::StateKind;
 use crate::aead::{AeadAdapter, EnvelopeHeader, StateError, open, seal};
 use crate::envelope::{Aead, ClientStateEnvelope, EnvelopeError};
-use crate::key_meta::{ClientStateKeyMeta, KeyState, MetaError, WrapAead};
+use crate::key_meta::{ClientStateKeyMeta, KeyState, MetaError, WrapAead, write_policy};
 use crate::mac::{MacAdapter, MetaMacError, sign_meta, verify_meta};
 use crate::store::StateStore;
 use crate::wrap::{KekAdapter, WrapContext, WrapError, wrap_dek};
@@ -253,7 +256,9 @@ where
 pub struct RotationOutcome {
     /// The committed record: `state=active`, `key_id = new_key_id`, `writes = 0`.
     pub meta: ClientStateKeyMeta,
-    /// Whether an envelope of this kind existed and was re-encrypted at `revision + 1`.
+    /// Whether this run re-encrypted an existing envelope at `revision + 1`. A resumed
+    /// transaction whose envelope already carries the new DEK does not write again and reports
+    /// `false`.
     pub envelope_rewritten: bool,
     /// Whether this run resumed an in-flight transaction instead of starting one.
     pub resumed: bool,
@@ -301,6 +306,14 @@ where
     }
     if previous.kind != plan.kind {
         return Err(RotationError::IdentityMismatch);
+    }
+    let policy = write_policy(plan.envelope_aead);
+    if plan.write_limit == 0 || plan.write_limit > policy.hard_limit {
+        return Err(RotationError::Meta(MetaError::WriteLimitPolicy {
+            limit: plan.write_limit,
+            hard_limit: policy.hard_limit,
+            aead: plan.envelope_aead.as_str(),
+        }));
     }
 
     let (rotating, new_dek, resumed) = if previous.is_rotating() {
@@ -413,36 +426,52 @@ where
                     expected: plan.envelope_aead.as_str(),
                 });
             }
-            let plaintext = open(
-                context.aead,
-                context.old_dek,
-                plan.kind,
-                &stored,
-                plan.account_id,
-                plan.profile_id,
-            )
-            .await?;
-            let nonce = nonces(plan.envelope_aead.nonce_len());
-            let envelope = seal(
-                context.aead,
-                &new_dek,
-                &EnvelopeHeader {
-                    kind: plan.kind,
-                    revision: stored.revision + 1,
-                    key_id: &new_key_id,
-                    aead: plan.envelope_aead,
-                    nonce: &nonce,
-                    account_id: plan.account_id,
-                    profile_id: plan.profile_id,
-                },
-                &plaintext,
-            )
-            .await?;
-            envelopes
-                .write(envelope)
-                .await
-                .map_err(RotationError::Store)?;
-            true
+            if resumed && stored.key_id == new_key_id {
+                // Crash between the envelope rewrite (step 4) and the commit (step 5): the
+                // envelope already carries the new DEK at `revision + 1`. Prove it still
+                // authenticates under the unwrapped new DEK and skip the second rewrite.
+                open(
+                    context.aead,
+                    &new_dek,
+                    plan.kind,
+                    &stored,
+                    plan.account_id,
+                    plan.profile_id,
+                )
+                .await?;
+                false
+            } else {
+                let plaintext = open(
+                    context.aead,
+                    context.old_dek,
+                    plan.kind,
+                    &stored,
+                    plan.account_id,
+                    plan.profile_id,
+                )
+                .await?;
+                let nonce = nonces(plan.envelope_aead.nonce_len());
+                let envelope = seal(
+                    context.aead,
+                    &new_dek,
+                    &EnvelopeHeader {
+                        kind: plan.kind,
+                        revision: stored.revision + 1,
+                        key_id: &new_key_id,
+                        aead: plan.envelope_aead,
+                        nonce: &nonce,
+                        account_id: plan.account_id,
+                        profile_id: plan.profile_id,
+                    },
+                    &plaintext,
+                )
+                .await?;
+                envelopes
+                    .write(envelope)
+                    .await
+                    .map_err(RotationError::Store)?;
+                true
+            }
         }
     };
 
@@ -1150,6 +1179,217 @@ mod tests {
             .expect("rewritten envelope");
         assert_eq!(stored.revision, 2);
         assert_eq!(stored.key_id, "dek-2");
+    }
+
+    fn crashed_after_envelope_rewrite(
+        new_dek: &TestDek,
+        stored: ClientStateEnvelope,
+    ) -> (MemoryEnvelopes, MemoryMetas) {
+        let mac_key = TestMacKey(b"mac-key".to_vec());
+        let kek = WrapCrypto::default();
+        let kek_key = TestKekKey(vec![0x33; 8]);
+        let wrap_nonce = nonce();
+        let wrap_context = WrapContext {
+            kind: StateKind::FscpSession,
+            account_id: ACCOUNT,
+            profile_id: PROFILE,
+            key_id: "dek-2",
+            kek_id: "kek-1",
+        };
+        let wrapped = block_on(wrap_dek(
+            &kek,
+            &kek_key,
+            new_dek,
+            &wrap_context,
+            WrapAead::Aes256Gcm,
+            &wrap_nonce,
+        ))
+        .expect("wrap");
+        let mut rotating = meta("dek-1");
+        rotating.state = KeyState::Rotating;
+        rotating.committed = false;
+        rotating.old_key_id = Some("dek-1".to_owned());
+        rotating.new_key_id = Some("dek-2".to_owned());
+        rotating.rotation_txn_id = Some(7);
+        rotating.wrapped_dek = wrapped;
+        rotating.wrap_nonce = wrap_nonce;
+        rotating.wrap_aead = WrapAead::Aes256Gcm;
+        rotating.mac = block_on(sign_meta(&MetaMac, &mac_key, &rotating)).expect("sign");
+        let envelopes = MemoryEnvelopes::default();
+        envelopes
+            .slots
+            .borrow_mut()
+            .insert(StateKind::FscpSession, stored);
+        let metas = MemoryMetas::default();
+        metas
+            .slots
+            .borrow_mut()
+            .insert(StateKind::FscpSession, rotating);
+        (envelopes, metas)
+    }
+
+    #[test]
+    fn rotation_resumes_when_the_envelope_already_carries_the_new_dek() {
+        let aead = EnvelopeCrypto;
+        let kek = WrapCrypto::default();
+        let mac = MetaMac;
+        let mac_key = TestMacKey(b"mac-key".to_vec());
+        let kek_key = TestKekKey(vec![0x33; 8]);
+        let old_dek = TestDek(vec![0x44; 4]);
+        let new_dek = TestDek(vec![0x99; 4]);
+
+        // Crash after step 4: the envelope is already sealed by `dek-2` at revision 2,
+        // while the meta still says `rotating`.
+        let rewritten = block_on(seal(
+            &EnvelopeCrypto,
+            &new_dek,
+            &EnvelopeHeader {
+                kind: StateKind::FscpSession,
+                revision: 2,
+                key_id: "dek-2",
+                aead: Aead::Aes256Gcm,
+                nonce: &[0x03; WRAP_NONCE_BYTES],
+                account_id: ACCOUNT,
+                profile_id: PROFILE,
+            },
+            b"payload",
+        ))
+        .expect("seed rewritten envelope");
+        let (mut envelopes, mut metas) = crashed_after_envelope_rewrite(&new_dek, rewritten);
+
+        let outcome = block_on(rotate_kind(
+            &context(&aead, &kek, &mac, &mac_key, &kek_key, &old_dek),
+            &mut envelopes,
+            &mut metas,
+            &plan("dek-1", "dek-2", &nonce()),
+            |len| vec![0x77; len],
+        ))
+        .expect("resume after the envelope rewrite");
+
+        assert!(outcome.resumed);
+        assert!(
+            !outcome.envelope_rewritten,
+            "the envelope already carries the new DEK; this run does not rewrite it"
+        );
+        assert_eq!(outcome.meta.key_id, "dek-2");
+        assert_eq!(outcome.meta.state, KeyState::Active);
+        assert_eq!(outcome.meta.writes, 0);
+        let stored = envelopes
+            .slots
+            .borrow()
+            .get(&StateKind::FscpSession)
+            .cloned()
+            .expect("envelope");
+        assert_eq!(
+            stored.revision, 2,
+            "no extra revision bump on idempotent resume"
+        );
+        assert_eq!(stored.key_id, "dek-2");
+        assert_eq!(
+            envelopes.writes.get(),
+            0,
+            "nothing was written to the envelope store"
+        );
+        let plaintext = block_on(open(
+            &EnvelopeCrypto,
+            &new_dek,
+            StateKind::FscpSession,
+            &stored,
+            ACCOUNT,
+            PROFILE,
+        ))
+        .expect("new DEK opens the stored envelope");
+        assert_eq!(plaintext, b"payload");
+    }
+
+    #[test]
+    fn rotation_resume_rejects_an_envelope_that_does_not_open_with_the_new_dek() {
+        let aead = EnvelopeCrypto;
+        let kek = WrapCrypto::default();
+        let mac = MetaMac;
+        let mac_key = TestMacKey(b"mac-key".to_vec());
+        let kek_key = TestKekKey(vec![0x33; 8]);
+        let old_dek = TestDek(vec![0x44; 4]);
+        let new_dek = TestDek(vec![0x99; 4]);
+
+        // The envelope claims the new key id but is sealed with the old DEK: fail closed.
+        let impostor = block_on(seal(
+            &EnvelopeCrypto,
+            &old_dek,
+            &EnvelopeHeader {
+                kind: StateKind::FscpSession,
+                revision: 2,
+                key_id: "dek-2",
+                aead: Aead::Aes256Gcm,
+                nonce: &[0x04; WRAP_NONCE_BYTES],
+                account_id: ACCOUNT,
+                profile_id: PROFILE,
+            },
+            b"payload",
+        ))
+        .expect("seed impostor envelope");
+        let (mut envelopes, mut metas) = crashed_after_envelope_rewrite(&new_dek, impostor);
+
+        let result = block_on(rotate_kind(
+            &context(&aead, &kek, &mac, &mac_key, &kek_key, &old_dek),
+            &mut envelopes,
+            &mut metas,
+            &plan("dek-1", "dek-2", &nonce()),
+            |len| vec![0x77; len],
+        ));
+        assert!(
+            matches!(result, Err(RotationError::Aead(_))),
+            "a new-key envelope that does not authenticate must fail closed"
+        );
+        assert_eq!(
+            metas
+                .slots
+                .borrow()
+                .get(&StateKind::FscpSession)
+                .map(|m| m.state),
+            Some(KeyState::Rotating),
+            "the record stays rotating and is not committed"
+        );
+    }
+
+    #[test]
+    fn a_rotation_plan_cannot_exceed_the_aead_write_limit() {
+        let aead = EnvelopeCrypto;
+        let kek = WrapCrypto::default();
+        let mac = MetaMac;
+        let mac_key = TestMacKey(b"mac-key".to_vec());
+        let kek_key = TestKekKey(vec![0x33; 8]);
+        let old_dek = TestDek(vec![0x44; 4]);
+        let mut envelopes = MemoryEnvelopes::default();
+        let mut metas = MemoryMetas::default();
+        metas
+            .slots
+            .borrow_mut()
+            .insert(StateKind::FscpSession, meta("dek-1"));
+
+        let plan_nonce = nonce();
+        let mut over_limit = plan("dek-1", "dek-2", &plan_nonce);
+        over_limit.write_limit = write_policy(Aead::Aes256Gcm).hard_limit + 1;
+        let result = block_on(rotate_kind(
+            &context(&aead, &kek, &mac, &mac_key, &kek_key, &old_dek),
+            &mut envelopes,
+            &mut metas,
+            &over_limit,
+            |len| vec![0x77; len],
+        ));
+        assert!(
+            matches!(
+                result,
+                Err(RotationError::Meta(MetaError::WriteLimitPolicy { .. }))
+            ),
+            "the new write limit must stay within the envelope AEAD policy"
+        );
+        assert_eq!(metas.writes.get(), 0, "no meta write on an invalid plan");
+        assert_eq!(
+            kek.generated.get(),
+            0,
+            "no key material created on an invalid plan"
+        );
     }
 
     #[test]

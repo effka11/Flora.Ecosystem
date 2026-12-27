@@ -1,5 +1,5 @@
-export { ApiRequestError, isApiRequestError, isNetworkError, isUpgradeRequired, parseApiError, parseApiErrorBody, parseApiErrorMessage, throwApiRequestError } from "./errors.js";
-export type { ParsedApiError } from "./errors.js";
+export { ApiRequestError, isApiRequestError, isNetworkError, isUpgradeRequired, parseApiError, parseApiErrorBody, parseApiErrorMessage, readBoundedResponseBody, throwApiRequestError } from "./errors.js";
+export type { BoundedResponseBody, ParsedApiError } from "./errors.js";
 export {
   DEVICE_PROOF_HEADER,
   isDeviceProofProtectedPath,

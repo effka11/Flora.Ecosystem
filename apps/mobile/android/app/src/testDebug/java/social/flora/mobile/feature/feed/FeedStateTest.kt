@@ -408,6 +408,6 @@ class FeedStateTest {
         )) {
             assertTrue(key, key in FloraI18nKeys.ALL_KEYS)
         }
-        assertEquals(1086, FloraI18nKeys.ALL_KEYS.size)
+        assertEquals(1087, FloraI18nKeys.ALL_KEYS.size)
     }
 }

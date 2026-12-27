@@ -34,12 +34,12 @@ $remoteSh = Join-Path $PSScriptRoot "fix_apex_nginx_ssl.sh"
 if (-not (Test-Path $remoteSh)) { throw "Missing $remoteSh" }
 
 $sshTarget = "${User}@${Server}"
-scp -i $IdentityFile -o StrictHostKeyChecking=no $remoteSh "${sshTarget}:/tmp/fix_apex_nginx_ssl.sh"
+scp -i $IdentityFile -o StrictHostKeyChecking=accept-new $remoteSh "${sshTarget}:/tmp/fix_apex_nginx_ssl.sh"
 $emailArg = if ([string]::IsNullOrWhiteSpace($CertbotEmail)) { "" } else { "CERTBOT_EMAIL=$CertbotEmail" }
-ssh -i $IdentityFile -o StrictHostKeyChecking=no $sshTarget "sudo DOMAIN=$Domain PUBLIC_SUBDOMAIN=$PublicSubdomain $emailArg bash /tmp/fix_apex_nginx_ssl.sh"
+ssh -i $IdentityFile -o StrictHostKeyChecking=accept-new $sshTarget "sudo DOMAIN=$Domain PUBLIC_SUBDOMAIN=$PublicSubdomain $emailArg bash /tmp/fix_apex_nginx_ssl.sh"
 
 # HTTP: apex ACME + 301 to HTTPS; www → https://apex.
-ssh -i $IdentityFile -o StrictHostKeyChecking=no $sshTarget @"
+ssh -i $IdentityFile -o StrictHostKeyChecking=accept-new $sshTarget @"
 sudo tee /etc/nginx/sites-available/flora-apex.conf >/dev/null <<'EOF'
 server {
     listen 80;

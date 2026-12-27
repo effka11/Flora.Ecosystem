@@ -54,6 +54,33 @@ fn is_allowed_folder_icon(icon: &str) -> bool {
     CHAT_LIST_FOLDER_ICONS.contains(&icon)
 }
 
+/// Folder avatars are not rendered yet (groups are disabled), but persisted values must stay
+/// harmless if a client later sends one: absolute HTTPS URLs with a plain host (no credentials
+/// or port), bounded length.
+fn is_allowed_avatar_uri(uri: &str) -> bool {
+    if uri.is_empty() || uri.len() > 512 {
+        return false;
+    }
+    if uri.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    let Some(rest) = uri
+        .strip_prefix("https://")
+        .or_else(|| uri.strip_prefix("HTTPS://"))
+    else {
+        return false;
+    };
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    let valid_authority = !authority.is_empty()
+        && !authority.starts_with('.')
+        && !authority.ends_with('.')
+        && authority
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+    valid_authority && !rest[authority_end..].starts_with("//")
+}
+
 /// RFC3339 с миллисекундами — wire-формат заморожен (`...00.000Z`).
 /// `Err` недостижим: `OffsetDateTime` из `timestamptz` укладывается в год 0..=9999.
 fn format_utc(at: OffsetDateTime) -> String {
@@ -166,6 +193,13 @@ impl ChatListService {
             .avatar_uri
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
+        if let Some(ref uri) = avatar_uri
+            && !is_allowed_avatar_uri(uri)
+        {
+            return Err(ChatListError::BadRequest(
+                "Недопустимый аватар папки.".into(),
+            ));
+        }
 
         self.repo
             .create_folder(
@@ -293,4 +327,37 @@ fn require_peer(
         ));
     }
     Ok(other_user_uuid)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_allowed_avatar_uri;
+
+    #[test]
+    fn avatar_uri_only_accepts_bounded_https_urls() {
+        assert!(is_allowed_avatar_uri(
+            "https://social.flora-s.net/api/media/avatar.jpg"
+        ));
+        for uri in [
+            "",
+            "file:///data/user/0/social.flora.mobile/files/secret",
+            "content://media/external/images/1",
+            "javascript:alert(1)",
+            "data:image/svg+xml,<svg/>",
+            "http://social.flora-s.net/avatar.jpg",
+            "https://user:pass@social.flora-s.net/avatar.jpg",
+            "https://social.flora-s.net:8443/avatar.jpg",
+            "https://.evil.example/avatar.jpg",
+            "https://?x",
+            "https://social.flora-s.net/avatar with space.jpg",
+            "https://",
+            "not a url",
+        ] {
+            assert!(!is_allowed_avatar_uri(uri), "expected rejection for {uri}");
+        }
+        assert!(!is_allowed_avatar_uri(&format!(
+            "https://social.flora-s.net/{}",
+            "a".repeat(600)
+        )));
+    }
 }

@@ -32,6 +32,7 @@ import {
 } from "@/components/messages/messages_folder_pager_scroll";
 import { useSPx } from "@/lib/flora_grid_provider";
 import { liveGridStyles } from "@/lib/live_grid_styles";
+import { safeGroupAvatarUri } from "@/lib/messages_folder_avatar";
 import { floraColors, floraSpacing, floraTabFilter, sPx } from "@/lib/theme";
 
 type Props = {
@@ -266,7 +267,8 @@ export function MessagesChatFolders({
 
         {ordered.map((folder) => {
           const active = activeFolder === folder.id;
-          const avatarUri = folder.kind === "group" ? folder.avatarUri : null;
+          const avatarUri =
+            folder.kind === "group" ? safeGroupAvatarUri(folder.avatarUri) : null;
           const canDelete = folder.id !== CHAT_LIST_ARCHIVE_FOLDER_ID;
           const pageIndex = pageIndexById.get(folder.id) ?? -1;
           return (

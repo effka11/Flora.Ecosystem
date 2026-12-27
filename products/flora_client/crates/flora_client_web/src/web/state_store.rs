@@ -332,10 +332,23 @@ pub async fn apply_shadow_import(input_json: String) -> Result<String, wasm_bind
             .and_then(|window| window.crypto().ok())
             .ok_or_else(|| wasm_bindgen::JsValue::from_str("WebCrypto is unavailable"))?;
 
+        // Draw every nonce before the first write so a refused CSPRNG aborts the import instead
+        // of sealing an envelope with a zero nonce. An exhausted pool yields an empty nonce,
+        // which `seal` rejects before the AEAD runs (fail closed).
+        let mut nonces = Vec::with_capacity(plan.steps.len());
+        for _ in &plan.steps {
+            let mut nonce = vec![0_u8; options.aead.nonce_len()];
+            crypto
+                .get_random_values_with_u8_array(&mut nonce)
+                .map_err(|_| wasm_bindgen::JsValue::from_str("WebCrypto RNG unavailable"))?;
+            nonces.push(nonce);
+        }
+
         let applied = apply(&mut store, &WebCryptoAead, &key, &plan, &options, |len| {
-            let mut nonce = vec![0_u8; len];
-            let _ = crypto.get_random_values_with_u8_array(&mut nonce);
-            nonce
+            nonces
+                .pop()
+                .filter(|nonce| nonce.len() == len)
+                .unwrap_or_default()
         })
         .await
         .map_err(|error| to_js(&error))?;

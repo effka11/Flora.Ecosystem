@@ -10,6 +10,7 @@ import { parseDemoPlaintextWire } from "@/lib/dev_local_demo_data";
 import { getConversationThread } from "@/lib/conversation_threads_cache";
 import { getGroupConversationThread } from "@/lib/group_threads_cache";
 import { preloadMessageMediaFromPlaintexts } from "@/lib/message_media_cache";
+import { resolveThreadWireSender } from "@/lib/fscp/v2_thread_pins";
 import {
   peekMessagePlaintext,
   plaintextThreadKey,
@@ -80,11 +81,23 @@ async function decryptWire(
       return { text };
     }
     if (!isFscpWirePayload(wire)) return { failed: true };
+    // The thread side decides the expected sender: an `fscp2:` wire pins the sender pair its
+    // top-level facts carry, and a pair that names the other side fails closed before the
+    // facade sees the wire (same rule as the rendered thread read).
+    const resolution = resolveThreadWireSender({
+      wire,
+      isFromMe,
+      viewerUserUuid,
+      peerUserUuid: threadId,
+    });
+    if (resolution.kind === "invalid") return { failed: true };
     const text = await openThreadEnvelope({
       ownerUserUuid: viewerUserUuid,
       wire,
-      expectedSenderUserUuid: isFromMe ? viewerUserUuid : threadId,
-      expectedSenderDeviceUuid: FSCP_BOOTSTRAP_DEVICE_UUID,
+      expectedSenderUserUuid:
+        resolution.kind === "v2" ? resolution.senderUserUuid : isFromMe ? viewerUserUuid : threadId,
+      expectedSenderDeviceUuid:
+        resolution.kind === "v2" ? resolution.senderDeviceUuid : FSCP_BOOTSTRAP_DEVICE_UUID,
       messageUuid,
     });
     return { text };

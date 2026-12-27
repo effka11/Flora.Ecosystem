@@ -14,7 +14,7 @@
  * facade classifies it itself (`404` of the peer-key read means "nothing published").
  */
 
-import { ApiRequestError, authFetch } from "@flora/client-core/api";
+import { ApiRequestError, authFetch, readBoundedResponseBody } from "@flora/client-core/api";
 import type {
   FscpTransportFailureName,
   FscpTransportHandler,
@@ -35,6 +35,13 @@ const TRANSPORT_PATHS = Object.freeze({
   /** `POST`: the frozen epoch-check route is a POST on the civic host. */
   checkEpoch: "/api/fscp/epoch-check",
 });
+
+/**
+ * Upper bound on a 2xx JSON response body: the largest key-backup response is a 12 MiB outer
+ * record (`FSCP_V2_MAX_BACKUP_BYTES`) plus its JSON envelope, and the BFF caps write bodies at
+ * 16 MiB; 16 MiB + 64 KiB leaves envelope headroom. A larger body is a protocol failure.
+ */
+const MAX_FSCP_TRANSPORT_RESPONSE_BYTES = 16 * 1024 * 1024 + 64 * 1024;
 
 type TransportFailure = FscpTransportFailureName | Readonly<{ status: number }>;
 
@@ -118,7 +125,11 @@ function classifyFailure(error: unknown): TransportFailure {
 /** Empty `2xx` bodies (a `204` write) answer `null`, like the facade's own absent body. */
 async function readResponseBody(response: Response): Promise<unknown> {
   if (response.status === 204 || response.status === 205) return null;
-  const text = await response.text();
+  const { text, truncated } = await readBoundedResponseBody(
+    response,
+    MAX_FSCP_TRANSPORT_RESPONSE_BYTES,
+  );
+  if (truncated) throw new Error("FSCP transport response body exceeds the size limit");
   if (text.trim().length === 0) return null;
   return JSON.parse(text) as unknown;
 }

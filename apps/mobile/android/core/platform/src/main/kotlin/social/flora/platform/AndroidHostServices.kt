@@ -42,6 +42,7 @@ object AndroidHostServices : FfiHostServices {
     private const val CONNECT_TIMEOUT_MS = 15_000
     private const val READ_TIMEOUT_MS = 30_000
     private const val MAX_EXECUTE_RESPONSE_BYTES = 4 * 1024 * 1024
+    private const val MAX_TRANSFER_DOWNLOAD_BYTES = 256L * 1024L * 1024L
     private const val STREAM_BUFFER_BYTES = 64 * 1024
     private const val SANDBOX_DIRECTORY = "flora_sandbox"
     private const val DEV_REGISTER_PATH = "/api/auth/register"
@@ -337,6 +338,9 @@ object AndroidHostServices : FfiHostServices {
         if (scheme != "http" && scheme != "https") {
             return null
         }
+        if (scheme == "http" && !isLoopbackHost(uri.host)) {
+            return null
+        }
         if (uri.rawUserInfo != null || uri.host == null) {
             return null
         }
@@ -360,6 +364,14 @@ object AndroidHostServices : FfiHostServices {
             }
         }
         return "$scheme://$authorityText"
+    }
+
+    private fun isLoopbackHost(host: String?): Boolean {
+        val normalized = host?.lowercase(Locale.ROOT)
+            ?.removePrefix("[")
+            ?.removeSuffix("]")
+            ?: return false
+        return normalized == "localhost" || normalized == "127.0.0.1" || normalized == "::1"
     }
 
     internal fun sanitizeSandboxName(name: String): String? {
@@ -687,7 +699,11 @@ object AndroidHostServices : FfiHostServices {
         }
     }
 
-    private fun writeDownloadFile(target: File, source: InputStream) {
+    internal fun writeDownloadFile(
+        target: File,
+        source: InputStream,
+        maxBytes: Long = MAX_TRANSFER_DOWNLOAD_BYTES,
+    ) {
         val directory = target.parentFile
             ?: throw FfiHostCallException(FfiHostStatus.INTERNAL)
         if (!directory.isDirectory && !directory.mkdirs()) {
@@ -702,6 +718,7 @@ object AndroidHostServices : FfiHostServices {
             }
             output.use { sink ->
                 val buffer = ByteArray(STREAM_BUFFER_BYTES)
+                var total = 0L
                 while (true) {
                     val read = try {
                         source.read(buffer)
@@ -712,6 +729,10 @@ object AndroidHostServices : FfiHostServices {
                     }
                     if (read < 0) {
                         break
+                    }
+                    total += read.toLong()
+                    if (total > maxBytes) {
+                        throw FfiHostCallException(FfiHostStatus.PROTOCOL)
                     }
                     try {
                         sink.write(buffer, 0, read)

@@ -37,13 +37,23 @@ class SystemClipboard(context: Context) {
         }
     }
 
-    /** Primary clip text if present; `null` when the clipboard is empty or denied. */
+    /**
+     * Primary clip text if present; `null` when the clipboard is empty or denied, or when the
+     * clip is marked sensitive (`ClipDescription.EXTRA_IS_SENSITIVE`, API 33+) so private text
+     * copied by another app — or by Flora's own message copy — is never read back.
+     */
     fun readPrimaryText(): String? {
         return try {
             val clipboard = manager ?: return null
             if (!clipboard.hasPrimaryClip()) return null
             val clip = clipboard.primaryClip ?: return null
-            if (clip.itemCount == 0) return null
+            if (!ClipboardPolicy.allowRead(
+                    hasText = clip.itemCount > 0,
+                    sensitive = isSensitive(clip.description),
+                )
+            ) {
+                return null
+            }
             clip.getItemAt(0).coerceToText(appContext)?.toString()
         } catch (_: Exception) {
             null

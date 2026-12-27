@@ -578,6 +578,7 @@ fn i18n_keys_and_plural_categories_are_parity() {
             "mobile.chat.safety.unavailable_peer",
             "mobile.chat.safety.verify",
             "mobile.chat.safety.verify_code",
+            "mobile.chat.send.peer_no_keys",
             "mobile.chat.send.retry_action",
             "mobile.chat.send.retry_failed",
             "mobile.chat.status.offline",

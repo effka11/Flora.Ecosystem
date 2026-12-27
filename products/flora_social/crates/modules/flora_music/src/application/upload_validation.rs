@@ -28,6 +28,10 @@ const ALLOWED_AUDIO_EXTENSIONS: &[&str] = &[
     ".aif",
 ];
 
+/// Raster-only cover types; SVG/HTML/others are rejected and never stored or
+/// served inline (stored-XSS surface).
+pub const ALLOWED_COVER_CONTENT_TYPES: &[&str] = &["image/jpeg", "image/png", "image/webp"];
+
 const ALLOWED_LICENSE_IDS: &[&str] = &[
     "all_rights_reserved",
     "cc_by",
@@ -100,7 +104,7 @@ fn extension(file_name: &str) -> &str {
     }
 }
 
-/// `MusicUploadValidation.ValidateCover`.
+/// `MusicUploadValidation.ValidateCover` (hardened: raster allowlist only).
 pub fn validate_cover(content_type: Option<&str>, length: i64) -> Option<&'static str> {
     if length <= 0 {
         return Some("Обложка пуста.");
@@ -110,13 +114,61 @@ pub fn validate_cover(content_type: Option<&str>, length: i64) -> Option<&'stati
     }
 
     let normalized_type = normalize_content_type(content_type);
-    if normalized_type.trim().is_empty()
-        || !normalized_type.to_ascii_lowercase().starts_with("image/")
-    {
+    if canonical_cover_content_type(&normalized_type).is_none() {
         return Some("Обложка должна быть изображением.");
     }
 
     None
+}
+
+/// Canonical allow-listed cover MIME (case-insensitive) or `None`.
+pub fn canonical_cover_content_type(content_type: &str) -> Option<&'static str> {
+    let normalized = normalize_content_type(Some(content_type));
+    ALLOWED_COVER_CONTENT_TYPES
+        .iter()
+        .find(|types| eq_ignore_ascii_case(types, &normalized))
+        .copied()
+}
+
+/// Canonical allow-listed audio MIME (case-insensitive) or `None`.
+pub fn canonical_audio_content_type(content_type: &str) -> Option<&'static str> {
+    let normalized = normalize_content_type(Some(content_type));
+    ALLOWED_AUDIO_CONTENT_TYPES
+        .iter()
+        .find(|types| eq_ignore_ascii_case(types, &normalized))
+        .copied()
+}
+
+/// Raster MIME detected from magic bytes; SVG/HTML/anything else → `None`.
+pub fn sniff_cover_content_type(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+        return Some("image/jpeg");
+    }
+    if bytes.len() >= 8 && bytes[..8] == [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A] {
+        return Some("image/png");
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    None
+}
+
+/// Declared content type must be an allow-listed raster type and match the
+/// sniffed magic bytes. Returns the canonical stored content type.
+pub fn validate_cover_upload(
+    content_type: Option<&str>,
+    bytes: &[u8],
+) -> Result<&'static str, &'static str> {
+    if let Some(err) = validate_cover(content_type, bytes.len() as i64) {
+        return Err(err);
+    }
+    let Some(declared) = content_type.and_then(canonical_cover_content_type) else {
+        return Err("Обложка должна быть изображением.");
+    };
+    match sniff_cover_content_type(bytes) {
+        Some(sniffed) if sniffed == declared => Ok(sniffed),
+        _ => Err("Обложка должна быть изображением."),
+    }
 }
 
 /// `MusicUploadValidation.ValidateLicenseId`.
@@ -204,6 +256,20 @@ mod tests {
             Some("Обложка должна быть изображением.")
         );
         assert_eq!(validate_cover(Some("image/jpeg"), 10), None);
+        assert_eq!(validate_cover(Some("image/png"), 10), None);
+        assert_eq!(validate_cover(Some("image/webp"), 10), None);
+        assert_eq!(
+            validate_cover(Some("image/svg+xml"), 10),
+            Some("Обложка должна быть изображением.")
+        );
+        assert_eq!(
+            validate_cover(Some("image/gif"), 10),
+            Some("Обложка должна быть изображением.")
+        );
+        assert_eq!(
+            validate_cover(Some("text/html"), 10),
+            Some("Обложка должна быть изображением.")
+        );
         assert_eq!(validate_license_id(None), Some("Выберите лицензию."));
         assert_eq!(validate_license_id(Some("cc_by")), None);
         assert_eq!(validate_license_id(Some("CC0")), None);
@@ -211,6 +277,64 @@ mod tests {
             validate_license_id(Some("nope")),
             Some("Выберите лицензию.")
         );
+    }
+
+    const PNG_BYTES: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0];
+    const JPEG_BYTES: &[u8] = &[0xFF, 0xD8, 0xFF, 0xE0, 0, 0];
+    const WEBP_BYTES: &[u8] = b"RIFF\x10\x00\x00\x00WEBPVP8 ";
+    const SVG_BYTES: &[u8] =
+        b"<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>";
+
+    #[test]
+    fn cover_sniff_and_upload_validation_reject_svg_and_mismatch() {
+        assert_eq!(sniff_cover_content_type(PNG_BYTES), Some("image/png"));
+        assert_eq!(sniff_cover_content_type(JPEG_BYTES), Some("image/jpeg"));
+        assert_eq!(sniff_cover_content_type(WEBP_BYTES), Some("image/webp"));
+        assert_eq!(sniff_cover_content_type(SVG_BYTES), None);
+
+        assert_eq!(
+            validate_cover_upload(Some("image/svg+xml"), SVG_BYTES),
+            Err("Обложка должна быть изображением.")
+        );
+        assert_eq!(
+            validate_cover_upload(Some("image/png"), SVG_BYTES),
+            Err("Обложка должна быть изображением.")
+        );
+        assert_eq!(
+            validate_cover_upload(Some("image/jpeg"), PNG_BYTES),
+            Err("Обложка должна быть изображением.")
+        );
+        assert_eq!(
+            validate_cover_upload(Some("application/octet-stream"), PNG_BYTES),
+            Err("Обложка должна быть изображением.")
+        );
+        assert_eq!(
+            validate_cover_upload(Some("image/png"), PNG_BYTES),
+            Ok("image/png")
+        );
+        assert_eq!(
+            validate_cover_upload(Some("IMAGE/JPEG"), JPEG_BYTES),
+            Ok("image/jpeg")
+        );
+        assert_eq!(
+            validate_cover_upload(Some("image/webp"), WEBP_BYTES),
+            Ok("image/webp")
+        );
+    }
+
+    #[test]
+    fn audio_content_type_canonicalization_is_allowlisted() {
+        assert_eq!(
+            canonical_audio_content_type("audio/mpeg; codecs=mp3"),
+            Some("audio/mpeg")
+        );
+        assert_eq!(canonical_audio_content_type("AUDIO/MP3"), Some("audio/mp3"));
+        assert_eq!(canonical_audio_content_type("audio/mp4"), Some("audio/mp4"));
+        assert_eq!(
+            canonical_audio_content_type("application/octet-stream"),
+            None
+        );
+        assert_eq!(canonical_audio_content_type("text/html"), None);
     }
 
     #[test]

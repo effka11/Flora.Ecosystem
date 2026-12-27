@@ -178,16 +178,64 @@ test("getUserDevicesV2 rejects malformed responses", async () => {
       body: { primaryKeyEpochId: null, devices: [{ deviceUuid: "", deviceKeyId: RECIPIENT_KEY }] },
     },
     {
+      label: "non-UUID deviceUuid",
+      body: {
+        primaryKeyEpochId: null,
+        devices: [{ deviceUuid: "not-a-uuid", deviceKeyId: RECIPIENT_KEY }],
+      },
+    },
+    {
       label: "empty deviceKeyId",
       body: { primaryKeyEpochId: null, devices: [{ deviceUuid: RECIPIENT_DEVICE, deviceKeyId: "  " }] },
     },
+    {
+      label: "non-UUID deviceKeyId",
+      body: {
+        primaryKeyEpochId: null,
+        devices: [{ deviceUuid: RECIPIENT_DEVICE, deviceKeyId: "not-a-uuid" }],
+      },
+    },
     { label: "primaryKeyEpochId wrong type", body: { primaryKeyEpochId: 5, devices: [] } },
+    {
+      label: "non-UUID primaryKeyEpochId",
+      body: { primaryKeyEpochId: "epoch-1", devices: [] },
+    },
   ];
 
   for (const { label, body } of cases) {
     const { fetchImpl } = recordingFetch(() => jsonResponse(body));
     await expectPlainError(() => getUserDevicesV2(USER, fetchImpl), label);
   }
+});
+
+test("getUserDevicesV2 caps the device list at 16 entries and normalizes UUIDs", async () => {
+  const makeDevices = (count: number) =>
+    Array.from({ length: count }, (_, index) => ({
+      deviceUuid: `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
+      deviceKeyId: `11111111-1111-4111-8111-${String(index + 1).padStart(12, "0")}`,
+    }));
+
+  const sixteen = recordingFetch(() =>
+    jsonResponse({
+      primaryKeyEpochId: ` ${EPOCH.toUpperCase()} `,
+      devices: makeDevices(16).map((device) => ({
+        deviceUuid: ` ${device.deviceUuid.toUpperCase()} `,
+        deviceKeyId: ` ${device.deviceKeyId.toUpperCase()} `,
+      })),
+    }),
+  );
+  const result = await getUserDevicesV2(USER, sixteen.fetchImpl);
+  assert.equal(result.primaryKeyEpochId, EPOCH);
+  assert.equal(result.devices.length, 16);
+  assert.deepEqual(result.devices[0], {
+    deviceUuid: "00000000-0000-4000-8000-000000000001",
+    deviceKeyId: "11111111-1111-4111-8111-000000000001",
+  });
+
+  const seventeen = recordingFetch(() =>
+    jsonResponse({ primaryKeyEpochId: EPOCH, devices: makeDevices(17) }),
+  );
+  await expectPlainError(() => getUserDevicesV2(USER, seventeen.fetchImpl), "17 devices");
 });
 
 // ── leasePreKeyV2 ────────────────────────────────────────────────────────────
@@ -230,21 +278,43 @@ test("leasePreKeyV2 parses the bundle and lease descriptor", async () => {
   });
 });
 
-test("leasePreKeyV2 encodes both path segments", async () => {
+test("leasePreKeyV2 normalizes canonical ids before the call", async () => {
   const request: PreKeyLeaseRequestV2 = {
-    ...LEASE_REQUEST,
-    keyEpochId: "epoch/one",
-    deviceUuid: "device two",
+    keyEpochId: ` ${EPOCH.toUpperCase()} `,
+    deviceUuid: ` ${DEVICE.toUpperCase()} `,
+    recipientUserUuid: ` ${RECIPIENT_USER.toUpperCase()} `,
+    recipientDeviceUuid: ` ${RECIPIENT_DEVICE.toUpperCase()} `,
+    recipientDeviceKeyId: ` ${RECIPIENT_KEY.toUpperCase()} `,
+    idempotencyKey: ` ${IDEMPOTENCY.toUpperCase()} `,
   };
   const { fetchImpl, calls } = recordingFetch(() => jsonResponse(validLeaseResponse()));
 
   await leasePreKeyV2(request, fetchImpl);
 
-  assert.equal(
-    calls[0]?.path,
-    `/api/messaging/e2e/epochs/${encodeURIComponent("epoch/one")}` +
-      `/devices/${encodeURIComponent("device two")}/pre-key`,
-  );
+  assert.equal(calls[0]?.path, `/api/messaging/e2e/epochs/${EPOCH}/devices/${DEVICE}/pre-key`);
+  assert.deepEqual(calls[0]?.body, {
+    recipientUserUuid: RECIPIENT_USER,
+    recipientDeviceUuid: RECIPIENT_DEVICE,
+    recipientDeviceKeyId: RECIPIENT_KEY,
+    idempotencyKey: IDEMPOTENCY,
+  });
+});
+
+test("leasePreKeyV2 rejects non-UUID request ids before any fetch", async () => {
+  const badFields: ReadonlyArray<keyof PreKeyLeaseRequestV2> = [
+    "keyEpochId",
+    "deviceUuid",
+    "recipientUserUuid",
+    "recipientDeviceUuid",
+    "recipientDeviceKeyId",
+    "idempotencyKey",
+  ];
+  for (const field of badFields) {
+    const { fetchImpl, calls } = recordingFetch(() => jsonResponse(validLeaseResponse()));
+    const request: PreKeyLeaseRequestV2 = { ...LEASE_REQUEST, [field]: "not-a-uuid" };
+    await expectPlainError(() => leasePreKeyV2(request, fetchImpl), `bad ${field}`);
+    assert.equal(calls.length, 0, `${field}: no lease request is sent`);
+  }
 });
 
 test("leasePreKeyV2 propagates a 409 lease rejection as an ApiRequestError", async () => {

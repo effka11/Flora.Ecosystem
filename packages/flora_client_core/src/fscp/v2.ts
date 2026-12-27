@@ -73,6 +73,10 @@ export const FSCP_V2_FACADE_ERROR_CODES = Object.freeze({
   d2d: 13,
   /** A password-based key backup restore or passphrase rotation failed. */
   backup: 14,
+  /** A transient store/platform failure (IndexedDB or WebCrypto unavailable): keep the stored document. */
+  storeUnavailable: 15,
+  /** The wire names another sender than the sender pair the receive request pinned. */
+  senderMismatch: 16,
 } as const);
 
 /** Union of the known stable v2 codes; a newer wasm build may report a number outside it. */
@@ -244,15 +248,16 @@ export type FscpV2InboundRequest = Readonly<{
 /**
  * Everything the host hands over to gate, verify and decrypt one DM.
  *
- * Mirrors `WebV2ReceiveRequest`: the wire, the verified sender ref, its registry verdict and the
- * local acceptance time.
+ * Mirrors `WebV2ReceiveRequest`: the wire, the expected sender pair, its registry verdict and the
+ * local acceptance time. The sender pair is a pin: the wire must name the same
+ * `senderUserUuid`/`senderDeviceUuid` or the receive fails with `senderMismatch`.
  */
 export type FscpV2ReceiveRequest = Readonly<{
   /** Exact `fscp2:` wire received from the transport. */
   wire: string;
-  /** Sender user from the verified sender bundle. */
+  /** Expected sender user: the wire must name the same sender. */
   senderUserUuid: string;
-  /** Sender device from the verified sender bundle. */
+  /** Expected sender device: the wire must name the same device. */
   senderDeviceUuid: string;
   /** Registry status of the sender device. */
   senderDeviceStatus: FscpV2SenderDeviceStatus;
@@ -1526,6 +1531,9 @@ export function newFscpV2(glue: FscpWasmGlue, ownerUserUuid: string): FscpV2Faca
  * The host calls this only after opening a foreign or unreadable durable store failed; the
  * namespace holds one envelope AAD-bound to its owner, so the previous account's document is
  * dropped before the current account starts from an empty store.
+ *
+ * Same-origin only: any script of the origin can erase the IndexedDB state directly, so this
+ * export is not an authorization gate (`documents/known/security.md` `fscp-web-clear-exports`).
  */
 export async function clearFscpV2Store(
   glue: FscpWasmGlue,

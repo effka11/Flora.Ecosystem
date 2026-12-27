@@ -1,5 +1,7 @@
 package social.flora.mobile.feature.messages
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -61,16 +63,23 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import social.flora.design.FloraEasing
+import social.flora.design.FloraMotion
 import social.flora.design.LocalFloraPalette
 import social.flora.design.sPx
 import social.flora.i18n.FloraStrings
 import social.flora.i18n.format
 import social.flora.mobile.feature.feed.FeedAvatar
 import social.flora.mobile.feature.feed.feedProfileInitials
+import social.flora.ui.FloraSearchSwap
 import social.flora.ui.Ionicon
+import social.flora.ui.LocalFloraReduceMotion
 import social.flora.ui.RnChipTabs
 import social.flora.ui.rnTextStyle
 import social.flora.ui.rnTrimTrailingTrackingPx
+import social.flora.ui.shouldSkipFloraMotion
 
 /** RN `FSCP_DECRYPT_ERROR_TEXT` and preview fragments in the active locale. */
 internal fun messagesCopy(strings: FloraStrings): MessagesCopy = MessagesCopy(
@@ -187,202 +196,206 @@ internal fun MessagesHeader(
                     .fillMaxWidth()
                     .height(sPx(45).dp),
             ) {
-                if (selectionCount != null) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = sPx(15).dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        MessagesHeaderIconButton(
-                            icon = "close-outline",
-                            iconSize = 26,
-                            color = palette.gray,
-                            label = strings.get("mobile.messages.selection.cancel"),
-                            shiftXDp = -1f / 3f,
-                            shiftYDp = -1f / 3f,
-                            onClick = onSelectionClose,
-                        )
-                        Text(
-                            text = selectionCount.toString(),
-                            modifier = Modifier
-                                .padding(start = sPx(15).dp)
-                                .graphicsLayer { translationY = titleShiftPx },
-                            style = messagesTitleStyle(palette.whiteTemplate),
-                            maxLines = 1,
-                        )
-                        Spacer(Modifier.weight(1f))
-                        Row(
-                            modifier = Modifier.padding(start = sPx(5).dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            MessagesHeaderIconButton(
-                                icon = null,
-                                iconSize = 24,
-                                color = palette.gray,
-                                label = strings.get("mobile.messages.selection.more"),
-                                shiftXDp = 0f,
-                                shiftYDp = 0f,
-                                onClick = onSelectionMore,
-                            ) {
-                                MessagesMoreGlyph(color = palette.gray)
-                            }
-                        }
-                    }
-                } else {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = sPx(15).dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        MessagesHeaderIconButton(
-                            icon = "menu-outline",
-                            iconSize = 24,
-                            color = palette.gray,
-                            label = strings.get("mobile.common.menu"),
-                            shiftXDp = -1f / 3f,
-                            shiftYDp = -1f / 3f,
-                            onClick = { onMenu?.invoke() },
-                        )
-                        Text(
-                            text = strings.get("mobile.messages.title"),
-                            modifier = Modifier
-                                .padding(start = sPx(15).dp)
-                                .weight(1f)
-                                .graphicsLayer { translationY = titleShiftPx },
-                            style = messagesTitleStyle(palette.whiteTemplate),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Row(
-                            modifier = Modifier.padding(start = sPx(5).dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(sPx(4).dp),
-                        ) {
-                            Box(
+                FloraSearchSwap(
+                    searchActive = searchActive && selectionCount == null,
+                    modifier = Modifier.fillMaxSize(),
+                    idle = {
+                        if (selectionCount != null) {
+                            Row(
                                 modifier = Modifier
-                                    .size(sPx(45).dp)
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null,
-                                        role = Role.Button,
-                                        onClick = onSearchOpen,
-                                    )
-                                    .semantics { contentDescription = searchLabel },
-                                contentAlignment = Alignment.Center,
+                                    .fillMaxSize()
+                                    .padding(horizontal = sPx(15).dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                if (hasSavedQuery) {
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.BottomStart)
-                                            .padding(start = sPx(2).dp, bottom = sPx(10).dp),
+                                MessagesHeaderIconButton(
+                                    icon = "close-outline",
+                                    iconSize = 26,
+                                    color = palette.gray,
+                                    label = strings.get("mobile.messages.selection.cancel"),
+                                    shiftXDp = -1f / 3f,
+                                    shiftYDp = -1f / 3f,
+                                    onClick = onSelectionClose,
+                                )
+                                Text(
+                                    text = selectionCount.toString(),
+                                    modifier = Modifier
+                                        .padding(start = sPx(15).dp)
+                                        .graphicsLayer { translationY = titleShiftPx },
+                                    style = messagesTitleStyle(palette.whiteTemplate),
+                                    maxLines = 1,
+                                )
+                                Spacer(Modifier.weight(1f))
+                                Row(
+                                    modifier = Modifier.padding(start = sPx(5).dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    MessagesHeaderIconButton(
+                                        icon = null,
+                                        iconSize = 24,
+                                        color = palette.gray,
+                                        label = strings.get("mobile.messages.selection.more"),
+                                        shiftXDp = 0f,
+                                        shiftYDp = 0f,
+                                        onClick = onSelectionMore,
                                     ) {
-                                        Ionicon(
-                                            name = "checkmark",
-                                            size = sPx(13).sp,
-                                            color = palette.greenLight,
-                                        )
+                                        MessagesMoreGlyph(color = palette.gray)
                                     }
                                 }
-                                Ionicon(
-                                    name = "search-outline",
-                                    size = sPx(22).sp,
-                                    color = palette.gray,
-                                    modifier = Modifier.graphicsLayer {
-                                        translationX = iconShiftPx
-                                        translationY = 0f
-                                    },
-                                )
                             }
-                            MessagesHeaderIconButton(
-                                icon = "add",
-                                iconSize = 24,
-                                color = palette.greenLight,
-                                label = strings.get("mobile.messages.create_action"),
-                                shiftXDp = -1f / 3f,
-                                shiftYDp = -1f / 3f,
-                                onClick = onCreate,
-                            )
-                        }
-                    }
-                }
-
-                if (searchActive && selectionCount == null) {
-                    Row(
-                        modifier = Modifier
-                            .matchParentSize()
-                            .background(palette.bg)
-                            .padding(horizontal = sPx(15).dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = sPx(45).dp)
-                                .border(1.dp, palette.greenDark, RoundedCornerShape(sPx(12).dp))
-                                .padding(horizontal = sPx(14).dp + 1.dp, vertical = 1.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(sPx(10).dp),
-                        ) {
-                            Ionicon("search-outline", size = sPx(20).sp, color = palette.gray)
-                            Box(
-                                modifier = Modifier.weight(1f).padding(start = 4.dp),
-                                contentAlignment = Alignment.CenterStart,
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = sPx(15).dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                if (search.isEmpty()) {
-                                    Text(
-                                        text = placeholder,
-                                        style = rnTextStyle(
-                                            fontSize = 15,
-                                            weight = FontWeight.Light,
+                                MessagesHeaderIconButton(
+                                    icon = "menu-outline",
+                                    iconSize = 24,
+                                    color = palette.gray,
+                                    label = strings.get("mobile.common.menu"),
+                                    shiftXDp = -1f / 3f,
+                                    shiftYDp = -1f / 3f,
+                                    onClick = { onMenu?.invoke() },
+                                )
+                                Text(
+                                    text = strings.get("mobile.messages.title"),
+                                    modifier = Modifier
+                                        .padding(start = sPx(15).dp)
+                                        .weight(1f)
+                                        .graphicsLayer { translationY = titleShiftPx },
+                                    style = messagesTitleStyle(palette.whiteTemplate),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Row(
+                                    modifier = Modifier.padding(start = sPx(5).dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(sPx(4).dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(sPx(45).dp)
+                                            .clickable(
+                                                interactionSource = remember { MutableInteractionSource() },
+                                                indication = null,
+                                                role = Role.Button,
+                                                onClick = onSearchOpen,
+                                            )
+                                            .semantics { contentDescription = searchLabel },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        if (hasSavedQuery) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomStart)
+                                                    .padding(start = sPx(2).dp, bottom = sPx(10).dp),
+                                            ) {
+                                                Ionicon(
+                                                    name = "checkmark",
+                                                    size = sPx(13).sp,
+                                                    color = palette.greenLight,
+                                                )
+                                            }
+                                        }
+                                        Ionicon(
+                                            name = "search-outline",
+                                            size = sPx(22).sp,
                                             color = palette.gray,
-                                            letterSpacing = 0.45,
-                                        ),
-                                        maxLines = 1,
+                                            modifier = Modifier.graphicsLayer {
+                                                translationX = iconShiftPx
+                                                translationY = 0f
+                                            },
+                                        )
+                                    }
+                                    MessagesHeaderIconButton(
+                                        icon = "add",
+                                        iconSize = 24,
+                                        color = palette.greenLight,
+                                        label = strings.get("mobile.messages.create_action"),
+                                        shiftXDp = -1f / 3f,
+                                        shiftYDp = -1f / 3f,
+                                        onClick = onCreate,
                                     )
                                 }
-                                BasicTextField(
-                                    value = search,
-                                    onValueChange = onSearchChange,
-                                    singleLine = true,
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    textStyle = rnTextStyle(
-                                        fontSize = 15,
-                                        weight = FontWeight.Light,
-                                        color = palette.whiteTemplate,
-                                        letterSpacing = 0.45,
-                                    ),
-                                    cursorBrush = SolidColor(palette.greenLight),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .focusRequester(focusRequester),
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .size(sPx(28).dp)
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null,
-                                        role = Role.Button,
-                                        onClick = onSearchClose,
-                                    )
-                                    .semantics {
-                                        contentDescription = strings.get("mobile.common.search_clear")
-                                    },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Ionicon(
-                                    name = "add",
-                                    size = sPx(24).sp,
-                                    color = palette.greenLight,
-                                    modifier = Modifier.graphicsLayer { rotationZ = 45f },
-                                )
                             }
                         }
-                    }
-                }
+                    },
+                    search = {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = sPx(15).dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = sPx(45).dp)
+                                    .border(1.dp, palette.greenDark, RoundedCornerShape(sPx(12).dp))
+                                    .padding(horizontal = sPx(14).dp + 1.dp, vertical = 1.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(sPx(10).dp),
+                            ) {
+                                Ionicon("search-outline", size = sPx(20).sp, color = palette.gray)
+                                Box(
+                                    modifier = Modifier.weight(1f).padding(start = 4.dp),
+                                    contentAlignment = Alignment.CenterStart,
+                                ) {
+                                    if (search.isEmpty()) {
+                                        Text(
+                                            text = placeholder,
+                                            style = rnTextStyle(
+                                                fontSize = 15,
+                                                weight = FontWeight.Light,
+                                                color = palette.gray,
+                                                letterSpacing = 0.45,
+                                            ),
+                                            maxLines = 1,
+                                        )
+                                    }
+                                    BasicTextField(
+                                        value = search,
+                                        onValueChange = onSearchChange,
+                                        singleLine = true,
+                                        interactionSource = remember { MutableInteractionSource() },
+                                        textStyle = rnTextStyle(
+                                            fontSize = 15,
+                                            weight = FontWeight.Light,
+                                            color = palette.whiteTemplate,
+                                            letterSpacing = 0.45,
+                                        ),
+                                        cursorBrush = SolidColor(palette.greenLight),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .focusRequester(focusRequester),
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(sPx(28).dp)
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            role = Role.Button,
+                                            onClick = onSearchClose,
+                                        )
+                                        .semantics {
+                                            contentDescription = strings.get("mobile.common.search_clear")
+                                        },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Ionicon(
+                                        name = "add",
+                                        size = sPx(24).sp,
+                                        color = palette.greenLight,
+                                        modifier = Modifier.graphicsLayer { rotationZ = 45f },
+                                    )
+                                }
+                            }
+                        }
+                    },
+                )
             }
             Spacer(Modifier.height(sPx(5).dp))
             Box(
@@ -390,48 +403,47 @@ internal fun MessagesHeader(
                     .fillMaxWidth()
                     .height(sPx(35).dp),
             ) {
-                if (searchActive && selectionCount == null) {
-                    val tagLabels = listOf(
-                        strings.get("mobile.common.search_scope_general"),
-                        strings.get("mobile.common.search_scope_exact"),
-                    )
-                    Box(
-                        modifier = Modifier
-                            .matchParentSize()
-                            .background(palette.bg),
-                    ) {
+                FloraSearchSwap(
+                    searchActive = searchActive && selectionCount == null,
+                    modifier = Modifier.fillMaxSize(),
+                    idle = {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = sPx(15).dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            MessagesSortPicker(
+                                sortBy = sortBy,
+                                open = sortOpen,
+                                onToggle = onSortToggle,
+                                strings = strings,
+                            )
+                            Spacer(Modifier.weight(1f))
+                            if (folders.isNotEmpty()) {
+                                MessagesFoldersRow(
+                                    folders = folders,
+                                    activeFolder = activeFolder,
+                                    onSelect = onFolderSelect,
+                                    onLongPress = onFolderLongPress,
+                                    strings = strings,
+                                )
+                            }
+                        }
+                    },
+                    search = {
+                        val tagLabels = listOf(
+                            strings.get("mobile.common.search_scope_general"),
+                            strings.get("mobile.common.search_scope_exact"),
+                        )
                         RnChipTabs(
                             labels = tagLabels,
                             selectedIndex = searchTagIndex.coerceIn(tagLabels.indices),
                             onSelect = onSearchTagSelect,
                             modifier = Modifier.fillMaxSize(),
                         )
-                    }
-                } else {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = sPx(15).dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        MessagesSortPicker(
-                            sortBy = sortBy,
-                            open = sortOpen,
-                            onToggle = onSortToggle,
-                            strings = strings,
-                        )
-                        Spacer(Modifier.weight(1f))
-                        if (folders.isNotEmpty()) {
-                            MessagesFoldersRow(
-                                folders = folders,
-                                activeFolder = activeFolder,
-                                onSelect = onFolderSelect,
-                                onLongPress = onFolderLongPress,
-                                strings = strings,
-                            )
-                        }
-                    }
-                }
+                    },
+                )
             }
         }
         Box(
@@ -665,6 +677,7 @@ internal fun MessagesConversationRow(
     val initials: String
     val receipt: MessagesReceiptState?
     val online: Boolean
+    val onlineIdentity: String?
     val unread: Int
     val a11y: String
     when (row) {
@@ -679,6 +692,7 @@ internal fun MessagesConversationRow(
             initials = feedProfileInitials(item.displayName, item.otherUsername)
             receipt = conversationLastMessageState(item.lastMessageIsFromMe, item.lastMessageIsRead)
             online = item.otherUserIsOnline
+            onlineIdentity = item.otherUserUuid
             unread = item.unreadCount
             a11y = when {
                 selectionMode && selected -> strings.format(
@@ -705,6 +719,7 @@ internal fun MessagesConversationRow(
                 isRead = false,
             )
             online = false
+            onlineIdentity = null
             unread = group.unreadCount
             a11y = when {
                 selectionMode && selected -> strings.format(
@@ -773,8 +788,8 @@ internal fun MessagesConversationRow(
                     FeedAvatar(initials = initials, avatarSizeDp = sPx(45))
                     if (selectionMode) {
                         if (selected) MessagesSelectionMark()
-                    } else if (online) {
-                        MessagesOnlineDot()
+                    } else if (onlineIdentity != null) {
+                        MessagesOnlineDot(online = online, identityKey = onlineIdentity)
                     }
                 }
                 Column(
@@ -860,14 +875,74 @@ private fun BoxScope.MessagesSelectionMark() {
     }
 }
 
+/** RN `OnlineStatusDot` resting opacity and scale of the presence dot. */
+internal data class MessagesOnlineDotValues(
+    val opacity: Float,
+    val scale: Float,
+)
+
+private const val MESSAGES_ONLINE_DOT_SCALE_FROM: Float = 0.55f
+
+internal fun messagesOnlineDotValues(online: Boolean): MessagesOnlineDotValues =
+    if (online) {
+        MessagesOnlineDotValues(opacity = 1f, scale = 1f)
+    } else {
+        MessagesOnlineDotValues(opacity = 0f, scale = MESSAGES_ONLINE_DOT_SCALE_FROM)
+    }
+
+/** RN `OnlineStatusDot`: recycle/chat switch and reduce motion snap to the new state. */
+internal fun messagesOnlineDotShouldSnap(identityChanged: Boolean, reduceMotion: Boolean?): Boolean =
+    identityChanged || shouldSkipFloraMotion(reduceMotion)
+
 @Composable
-private fun BoxScope.MessagesOnlineDot() {
+internal fun BoxScope.MessagesOnlineDot(online: Boolean, identityKey: String?) {
     val palette = LocalFloraPalette.current
+    val reduceMotion = LocalFloraReduceMotion.current
+    val opacity = remember { Animatable(messagesOnlineDotValues(online).opacity) }
+    val scale = remember { Animatable(messagesOnlineDotValues(online).scale) }
+    var lastIdentity by remember { mutableStateOf(identityKey) }
+    var initialized by remember { mutableStateOf(false) }
+    LaunchedEffect(online, identityKey, reduceMotion) {
+        val identityChanged = lastIdentity != identityKey
+        lastIdentity = identityKey
+        val target = messagesOnlineDotValues(online)
+        if (!initialized || messagesOnlineDotShouldSnap(identityChanged, reduceMotion)) {
+            opacity.snapTo(target.opacity)
+            scale.snapTo(target.scale)
+        } else {
+            coroutineScope {
+                launch {
+                    opacity.animateTo(
+                        targetValue = target.opacity,
+                        animationSpec = tween(
+                            durationMillis = FloraMotion.ONLINE_DOT_FADE_MS,
+                            easing = FloraEasing.AnimatedDefault,
+                        ),
+                    )
+                }
+                launch {
+                    scale.animateTo(
+                        targetValue = target.scale,
+                        animationSpec = tween(
+                            durationMillis = FloraMotion.ONLINE_DOT_FADE_MS,
+                            easing = FloraEasing.AnimatedDefault,
+                        ),
+                    )
+                }
+            }
+        }
+        initialized = true
+    }
     Box(
         modifier = Modifier
             .align(Alignment.BottomEnd)
             .offset(x = 0.91.dp, y = 0.91.dp)
             .size(sPx(15).dp)
+            .graphicsLayer {
+                alpha = opacity.value
+                scaleX = scale.value
+                scaleY = scale.value
+            }
             .clip(CircleShape)
             .background(palette.greenLight)
             .border(3.5.dp, palette.bg, CircleShape),

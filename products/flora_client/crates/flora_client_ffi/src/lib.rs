@@ -99,6 +99,10 @@ fn guard(body: impl FnOnce() -> i32) -> i32 {
     }
 }
 
+fn wake_matches(kind_mask: u32, queued_mask: u32) -> bool {
+    kind_mask & queued_mask != 0
+}
+
 fn wake_loop() {
     loop {
         {
@@ -114,12 +118,14 @@ fn wake_loop() {
             }
             *ready = false;
         }
-        let targets = {
+        let (targets, queued_mask) = {
             let runtime = lock_runtime();
-            runtime.wake_targets()
+            (runtime.wake_targets(), runtime.queued_kind_mask())
         };
-        for (callback, user_data, _kind_mask) in targets {
-            callback(user_data as *mut c_void);
+        for (callback, user_data, kind_mask) in targets {
+            if wake_matches(kind_mask, queued_mask) {
+                callback(user_data as *mut c_void);
+            }
         }
     }
 }
@@ -806,6 +812,30 @@ mod tests {
             handshake(1);
             assert_eq!(flora_ffi_cancel(1), FFI_OK);
             assert_eq!(flora_ffi_cancel(1), FFI_OK);
+        });
+    }
+
+    #[test]
+    fn a_wake_callback_only_matches_its_subscribed_kinds() {
+        assert!(!wake_matches(
+            event_mask(event_kind::API_RESPONSE),
+            event_mask(event_kind::SESSION_STATE) | event_mask(event_kind::COMMAND_COMPLETED)
+        ));
+        assert!(wake_matches(
+            event_mask(event_kind::API_RESPONSE),
+            event_mask(event_kind::SESSION_STATE) | event_mask(event_kind::API_RESPONSE)
+        ));
+    }
+
+    #[test]
+    fn the_queued_kind_mask_reflects_queued_events() {
+        scoped(|| {
+            handshake(1);
+            let queued = lock_runtime().queued_kind_mask();
+            assert_ne!(queued & event_mask(event_kind::SESSION_STATE), 0);
+            assert_eq!(queued & event_mask(event_kind::API_RESPONSE), 0);
+            let _ = poll_frames();
+            assert_eq!(lock_runtime().queued_kind_mask(), 0);
         });
     }
 

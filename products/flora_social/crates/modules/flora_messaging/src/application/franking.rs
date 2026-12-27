@@ -29,6 +29,12 @@ use crate::infrastructure::franking::{
 pub const MAX_VIEWER_ACCOUNTS: i64 = 5;
 pub const MAX_REPORTS_PER_DAY: i64 = 20;
 pub const QUEUE_PAGE_SIZE: i64 = 200;
+/// Максимум wraps в одном запросе создания/дополнения/пересылки заявки (кап строк wraps).
+pub const MAX_WRAPS_PER_REQUEST: usize = 256;
+/// Максимум строк wrap-targets (`items`/`ownItems`) в одном ответе server-key.
+pub const MAX_WRAP_TARGET_ROWS: i64 = 256;
+/// Максимум событий аудита в одном ответе.
+pub const MAX_AUDIT_EVENTS: i64 = 512;
 pub const SIGNING_UNAVAILABLE_CODE: &str = "messaging.franking.signing_unavailable";
 /// Срок бана при закрытии заявки: 1..=9999 суток либо «навсегда» (без `days`).
 pub const MIN_ACCOUNT_BLOCK_DAYS: u32 = 1;
@@ -182,6 +188,16 @@ fn wrap_target_is_accused(target: Uuid, accused: Uuid) -> bool {
 }
 
 const PARTY_WRAP_MSG: &str = "viewer-wrap нельзя на сторону спора.";
+
+/// Отклонить слишком длинный список wraps до любых походов в БД.
+fn ensure_wraps_within_cap(len: usize) -> Result<(), FrankingError> {
+    if len > MAX_WRAPS_PER_REQUEST {
+        return Err(FrankingError::BadRequest(format!(
+            "Кап wraps за запрос — {MAX_WRAPS_PER_REQUEST}."
+        )));
+    }
+    Ok(())
+}
 
 fn map_wrap_write_err(error: String) -> FrankingError {
     match error.as_str() {
@@ -419,10 +435,18 @@ impl FrankingService {
         if !dto.reviewer_roster_ready {
             return dto;
         }
-        let Ok(items) = self.repo.active_reviewer_wrap_targets(caller).await else {
+        let Ok(items) = self
+            .repo
+            .active_reviewer_wrap_targets(caller, MAX_WRAP_TARGET_ROWS)
+            .await
+        else {
             return dto;
         };
-        let Ok(own_items) = self.repo.active_own_wrap_targets(caller).await else {
+        let Ok(own_items) = self
+            .repo
+            .active_own_wrap_targets(caller, MAX_WRAP_TARGET_ROWS)
+            .await
+        else {
             return dto;
         };
         dto.wrap_targets = FrankingWrapTargetsDto { items, own_items };
@@ -434,6 +458,7 @@ impl FrankingService {
         reporter: Uuid,
         body: CreateFrankingReportRequest,
     ) -> Result<FrankingReportMetaDto, FrankingError> {
+        ensure_wraps_within_cap(body.wraps.len())?;
         let decoded = decode_b64u_limited(&body.disclosure_ciphertext, 262_144)
             .map_err(FrankingError::BadRequest)?;
         if decoded.is_empty() {
@@ -671,6 +696,7 @@ impl FrankingService {
         report_uuid: Uuid,
         body: PostFrankingWrapsRequest,
     ) -> Result<FrankingReportMetaDto, FrankingError> {
+        ensure_wraps_within_cap(body.wraps.len())?;
         let row = self.require_report_known_to(caller, report_uuid).await?;
         if row.reporter_user_uuid != caller {
             return Err(hidden_report());
@@ -766,6 +792,7 @@ impl FrankingService {
         report_uuid: Uuid,
         body: ForwardFrankingReportRequest,
     ) -> Result<FrankingReportMetaDto, FrankingError> {
+        ensure_wraps_within_cap(body.wraps.len())?;
         let row = self.require_report_known_to(caller, report_uuid).await?;
         if row.claimed_by != Some(caller)
             || row.status != status_token(FrankingReportStatus::Claimed)
@@ -901,7 +928,7 @@ impl FrankingService {
         }
         let events = self
             .repo
-            .list_audit(report_uuid)
+            .list_audit(report_uuid, MAX_AUDIT_EVENTS)
             .await
             .map_err(FrankingError::Internal)?;
         let viewer_account_count = self
@@ -1856,5 +1883,72 @@ mod tests {
         assert!(dto.wrap_targets.items.is_empty());
         assert!(dto.wrap_targets.own_items.is_empty());
         assert!(dto.server_franking_key_id.is_none());
+    }
+
+    #[test]
+    fn wrap_count_caps_accept_the_limit_and_reject_one_more() {
+        assert_eq!(MAX_WRAPS_PER_REQUEST, 256);
+        assert_eq!(MAX_WRAP_TARGET_ROWS, 256);
+        assert_eq!(MAX_AUDIT_EVENTS, 512);
+        assert!(ensure_wraps_within_cap(0).is_ok());
+        assert!(ensure_wraps_within_cap(MAX_WRAPS_PER_REQUEST).is_ok());
+        assert!(matches!(
+            ensure_wraps_within_cap(MAX_WRAPS_PER_REQUEST + 1),
+            Err(FrankingError::BadRequest(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn oversized_wrap_requests_are_rejected_before_any_store_read() {
+        use crate::application::test_ports::{RecordingSanctions, StubAccounts, lazy_pool};
+
+        let service = FrankingService::new(
+            Arc::new(FrankingRepo::new(lazy_pool())),
+            None,
+            Arc::new(StubAccounts),
+            Arc::new(RecordingSanctions::default()),
+        );
+        let wraps: Vec<FrankingDisclosureWrapDto> = (0..=MAX_WRAPS_PER_REQUEST as u32)
+            .map(|index| FrankingDisclosureWrapDto {
+                user_uuid: Uuid::from_u128(1),
+                device_uuid: Uuid::from_u128(u128::from(index) + 2),
+                wrapped_key: "AAAA".into(),
+            })
+            .collect();
+        let caller = Uuid::from_u128(1);
+        let report_uuid = Uuid::from_u128(9);
+
+        let create = service
+            .create_report(
+                caller,
+                CreateFrankingReportRequest {
+                    persisted_message_uuid: Uuid::from_u128(10),
+                    category: FrankingReportCategory::Abuse,
+                    disclosure_ciphertext: "AAAA".into(),
+                    wraps: wraps.clone(),
+                },
+            )
+            .await;
+        let add = service
+            .add_wraps(
+                caller,
+                report_uuid,
+                PostFrankingWrapsRequest {
+                    wraps: wraps.clone(),
+                },
+            )
+            .await;
+        let forward = service
+            .forward(caller, report_uuid, ForwardFrankingReportRequest { wraps })
+            .await;
+
+        for result in [create, add, forward] {
+            match result {
+                Err(FrankingError::BadRequest(message)) => {
+                    assert!(message.contains("wraps"), "unexpected message: {message}");
+                }
+                other => panic!("expected BadRequest, got {other:?}"),
+            }
+        }
     }
 }

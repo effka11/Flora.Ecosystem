@@ -10,7 +10,9 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -385,6 +387,22 @@ class FscpV2HistoryBackupCryptoTest {
             material.toJson() + ("keyBase64Url" to JsonPrimitive(fscpHistoryBase64Url(ByteArray(31)))),
         )
         assertNull(parseHistoryBackupKeyMaterialV2(badKey))
+    }
+
+    @Test
+    fun `key material refuses a non-canonical kdf salt and redacts toString`() {
+        val canonicalSalt = fscpHistoryBase64Url(ByteArray(16) { 1 })
+        val nonCanonicalSalt = canonicalSalt.dropLast(1) + 'R'
+        val nonCanonicalKdf = kdf.copy(saltBase64Url = nonCanonicalSalt)
+        val nonCanonical = FscpHistoryBackupKeyMaterial(
+            keyBase64Url = fscpHistoryBase64Url(key),
+            kdf = nonCanonicalKdf,
+        )
+        assertNull(parseHistoryBackupKeyMaterialV2(nonCanonical.toJson()))
+
+        val material = FscpHistoryBackupKeyMaterial(fscpHistoryBase64Url(key), kdf)
+        assertNotNull(parseHistoryBackupKeyMaterialV2(material.toJson()))
+        assertFalse(material.toString().contains(material.keyBase64Url))
     }
 
     @Test

@@ -56,6 +56,7 @@ use fscp_client::v2::{
 use fscp_crypto::v2::{AEAD_NONCE_BYTES, RootKey};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
+use zeroize::Zeroize;
 
 use super::fscp_transport::{
     FscpTransportOperation, FscpTransportReply, FscpTransportRequest, FscpV2EpochReply,
@@ -66,6 +67,12 @@ use super::fscp_v2_store::WebFscpV2Store;
 
 /// Argon2id salt length of the first-epoch backup (`fscp_v2.md` §10.1).
 const BACKUP_SALT_BYTES: usize = 16;
+/// Upper bound of the client-only backup passphrase accepted from the JS boundary.
+const MAX_PASSPHRASE_BYTES: usize = 1024;
+/// Upper bound of the optional step-up token accepted from the JS boundary.
+const MAX_STEP_UP_TOKEN_BYTES: usize = 4096;
+/// Upper bound of an ISO-8601 timestamp accepted from the JS boundary.
+const MAX_TIMESTAMP_BYTES: usize = 64;
 
 /// Every field [`WebV2BootstrapRequestV2::from_json`] accepts.
 const REQUEST_FIELDS: &[&str] = &[
@@ -146,9 +153,10 @@ impl<T: JsTransport> FscpV2EpochApi for WebV2EpochApi<T> {
 
 /// Closed camelCase input of [`bootstrap_epoch_with`].
 ///
-/// The struct owns the passphrase and the optional step-up token, so it has no `Debug` impl. All
-/// ids are parsed and the two base64url fields are length-checked by [`Self::from_json`]; the
-/// kernel still validates the nil/empty rules, because those are protocol decisions.
+/// The struct owns the passphrase and the optional step-up token, so it has no `Debug` impl; both
+/// secrets are wiped on drop. All ids are parsed and the two base64url fields are length-checked
+/// by [`Self::from_json`]; the kernel still validates the nil/empty rules, because those are
+/// protocol decisions.
 pub struct WebV2BootstrapRequestV2 {
     /// Current account FSM state (D18/D32).
     pub account_state: FscpV2BootstrapAccountStateV2,
@@ -199,23 +207,54 @@ impl WebV2BootstrapRequestV2 {
         {
             return Err(WebFscpV2FacadeError::Malformed("request"));
         }
+        let step_up_token = optional_string(object, "stepUpToken")?;
+        if step_up_token
+            .as_ref()
+            .is_some_and(|token| token.len() > MAX_STEP_UP_TOKEN_BYTES)
+        {
+            return Err(WebFscpV2FacadeError::Malformed("stepUpToken"));
+        }
+        let passphrase = required_string(object, "passphrase")?;
+        if passphrase.len() > MAX_PASSPHRASE_BYTES {
+            return Err(WebFscpV2FacadeError::Malformed("passphrase"));
+        }
+        let created_at = required_string(object, "createdAt")?;
+        let updated_at = required_string(object, "updatedAt")?;
+        if created_at.len() > MAX_TIMESTAMP_BYTES || updated_at.len() > MAX_TIMESTAMP_BYTES {
+            return Err(WebFscpV2FacadeError::Malformed("timestamp"));
+        }
         Ok(Self {
             account_state: account_state(object)?,
             new_key_epoch_id: required_uuid(object, "newKeyEpochId")?,
             idempotency_key: required_uuid(object, "idempotencyKey")?,
             ux_confirmation_id: required_uuid(object, "uxConfirmationId")?,
             account_recovery_session_id: optional_uuid(object, "accountRecoverySessionId")?,
-            step_up_token: optional_string(object, "stepUpToken")?,
+            step_up_token,
             device_uuid: required_uuid(object, "deviceUuid")?,
             signed_pre_key_id: required_uuid(object, "signedPreKeyId")?,
             one_time_pre_key_ids: one_time_pre_key_ids(object)?,
-            passphrase: required_string(object, "passphrase")?,
+            passphrase,
             salt: fixed_base64(object, "saltBase64Url")?,
             nonce: fixed_base64(object, "nonceBase64Url")?,
             backup_key_id: required_uuid(object, "backupKeyId")?,
-            created_at: required_string(object, "createdAt")?,
-            updated_at: required_string(object, "updatedAt")?,
+            created_at,
+            updated_at,
         })
+    }
+
+    /// Wipe the secret fields in place; [`Drop`] calls this so a parsed request never leaves its
+    /// passphrase or step-up token behind in freed memory.
+    fn wipe_secrets(&mut self) {
+        self.passphrase.zeroize();
+        if let Some(token) = self.step_up_token.as_mut() {
+            token.zeroize();
+        }
+    }
+}
+
+impl Drop for WebV2BootstrapRequestV2 {
+    fn drop(&mut self) {
+        self.wipe_secrets();
     }
 }
 
@@ -555,4 +594,93 @@ fn fixed_base64<const N: usize>(
     bytes
         .try_into()
         .map_err(|_| WebFscpV2FacadeError::Malformed(key))
+}
+
+#[cfg(test)]
+mod tests {
+    use flora_client_fscp::v2::encode_base64url_v2;
+    use serde_json::{Value, json};
+
+    use super::{
+        MAX_PASSPHRASE_BYTES, MAX_STEP_UP_TOKEN_BYTES, MAX_TIMESTAMP_BYTES, WebFscpV2FacadeError,
+        WebV2BootstrapRequestV2,
+    };
+
+    fn bootstrap_request() -> Value {
+        json!({
+            "accountState": "notInitialized",
+            "newKeyEpochId": "00000000-0000-4000-8000-000000000001",
+            "idempotencyKey": "00000000-0000-4000-8000-000000000002",
+            "uxConfirmationId": "00000000-0000-4000-8000-000000000003",
+            "deviceUuid": "00000000-0000-4000-8000-000000000004",
+            "signedPreKeyId": "00000000-0000-4000-8000-000000000005",
+            "oneTimePreKeyIds": ["00000000-0000-4000-8000-000000000006"],
+            "passphrase": "bootstrap passphrase",
+            "saltBase64Url": encode_base64url_v2(&[0x22_u8; 16]),
+            "nonceBase64Url": encode_base64url_v2(&[0x23_u8; 24]),
+            "backupKeyId": "00000000-0000-4000-8000-000000000007",
+            "createdAt": "2026-01-01T00:00:00Z",
+            "updatedAt": "2026-01-01T00:00:00Z",
+        })
+    }
+
+    #[test]
+    fn wiping_a_bootstrap_request_clears_the_passphrase_and_step_up_token() {
+        let mut request_json = bootstrap_request();
+        request_json["stepUpToken"] = json!("step-up-token");
+        let mut parsed = WebV2BootstrapRequestV2::from_json(&request_json).expect("request");
+        assert_eq!(parsed.passphrase, "bootstrap passphrase");
+        assert_eq!(parsed.step_up_token.as_deref(), Some("step-up-token"));
+
+        parsed.wipe_secrets();
+        assert!(parsed.passphrase.is_empty());
+        assert!(parsed.step_up_token.as_deref().is_none_or(str::is_empty));
+    }
+
+    #[test]
+    fn bootstrap_request_fields_are_bounded_at_the_boundary() {
+        let at_cap_passphrase = "p".repeat(MAX_PASSPHRASE_BYTES);
+        let over_cap_passphrase = "p".repeat(MAX_PASSPHRASE_BYTES + 1);
+        let at_cap_token = "t".repeat(MAX_STEP_UP_TOKEN_BYTES);
+        let over_cap_token = "t".repeat(MAX_STEP_UP_TOKEN_BYTES + 1);
+        let at_cap_timestamp = "2".repeat(MAX_TIMESTAMP_BYTES);
+        let over_cap_timestamp = "2".repeat(MAX_TIMESTAMP_BYTES + 1);
+
+        let mut at_cap = bootstrap_request();
+        at_cap["passphrase"] = json!(at_cap_passphrase.as_str());
+        at_cap["stepUpToken"] = json!(at_cap_token.as_str());
+        at_cap["createdAt"] = json!(at_cap_timestamp.as_str());
+        at_cap["updatedAt"] = json!(at_cap_timestamp.as_str());
+        let parsed = WebV2BootstrapRequestV2::from_json(&at_cap).expect("fields at the cap");
+        assert_eq!(parsed.passphrase, at_cap_passphrase);
+        assert_eq!(parsed.step_up_token.as_deref(), Some(at_cap_token.as_str()));
+        assert_eq!(parsed.created_at, at_cap_timestamp);
+        assert_eq!(parsed.updated_at, at_cap_timestamp);
+
+        let mut over_passphrase = bootstrap_request();
+        over_passphrase["passphrase"] = json!(over_cap_passphrase.as_str());
+        assert!(matches!(
+            WebV2BootstrapRequestV2::from_json(&over_passphrase),
+            Err(WebFscpV2FacadeError::Malformed("passphrase"))
+        ));
+
+        let mut over_token = bootstrap_request();
+        over_token["stepUpToken"] = json!(over_cap_token.as_str());
+        assert!(matches!(
+            WebV2BootstrapRequestV2::from_json(&over_token),
+            Err(WebFscpV2FacadeError::Malformed("stepUpToken"))
+        ));
+
+        for field in ["createdAt", "updatedAt"] {
+            let mut over_timestamp = bootstrap_request();
+            over_timestamp[field] = json!(over_cap_timestamp.as_str());
+            assert!(
+                matches!(
+                    WebV2BootstrapRequestV2::from_json(&over_timestamp),
+                    Err(WebFscpV2FacadeError::Malformed("timestamp"))
+                ),
+                "{field}"
+            );
+        }
+    }
 }

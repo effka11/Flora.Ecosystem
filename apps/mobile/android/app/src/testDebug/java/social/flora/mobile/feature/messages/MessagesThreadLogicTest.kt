@@ -1,13 +1,38 @@
 package social.flora.mobile.feature.messages
 
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.file.Files
 import java.util.TimeZone
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import social.flora.ffi.ApiDownloadSandbox
+import social.flora.ffi.ApiError
+import social.flora.ffi.ApiErrorKind
+import social.flora.ffi.ApiResult
+import social.flora.ffi.ApiUploadSandbox
+import social.flora.ffi.FfiAbi
+import social.flora.ffi.FfiClient
+import social.flora.ffi.FfiTransport
+import social.flora.ffi.FloraApiClient
+import social.flora.ffi.FloraClientFfiNative
+import social.flora.ffi.contracts.BridgeApiDownloadRequestDto
+import social.flora.ffi.contracts.BridgeApiRequestDto
+import social.flora.ffi.contracts.BridgeApiResponseDto
+import social.flora.ffi.contracts.BridgeApiResponseHeadersDto
+import social.flora.ffi.contracts.BridgeApiUploadRequestDto
+import social.flora.ffi.contracts.BridgeCommandStatus
+import social.flora.ffi.contracts.CommandResultDto
 import social.flora.i18n.FloraI18nKeys
 import social.flora.mobile.shell.FloraShellFixture
 
@@ -506,6 +531,18 @@ class MessagesThreadLogicTest {
             messagesThreadPath(conv, cursor = "", otherUserUuid = "user-1"),
         )
         assertEquals(
+            "/api/messaging/conversations/$conv/messages?take=4",
+            messagesThreadPath(conv, take = 4),
+        )
+        assertEquals(
+            "/api/messaging/conversations/$conv/messages?cursor=abc&take=4&otherUserUuid=user-1",
+            messagesThreadPath(conv, cursor = "abc", otherUserUuid = "user-1", take = 4),
+        )
+        assertEquals(
+            "/api/messaging/conversations/$conv/messages",
+            messagesThreadPath(conv, take = 0),
+        )
+        assertEquals(
             "/api/messaging/conversations/$conv/messages?cursor=a%20b",
             messagesThreadPath(conv, cursor = "a b"),
         )
@@ -567,6 +604,164 @@ class MessagesThreadLogicTest {
     }
 
     @Test
+    fun `adaptive page loader halves take on oversized and merges newest-first pages`() = runBlocking {
+        val calls = mutableListOf<Pair<String?, Int>>()
+        val loaded = loadMessagesNewestFirst(
+            limit = 4,
+            id = { it },
+            fetch = { cursor, take ->
+                calls += cursor to take
+                when {
+                    take > 2 -> MessagesPageFetch.Oversized
+                    cursor == null -> MessagesPageFetch.Page(listOf("m1", "m2"), "c2")
+                    else -> MessagesPageFetch.Page(listOf("m2", "m3", "m4"), null)
+                }
+            },
+        )
+        assertNotNull(loaded)
+        assertEquals(listOf("m1", "m2", "m3", "m4"), loaded?.items)
+        assertNull(loaded?.nextCursor)
+        assertEquals(
+            listOf(null to 4, null to 2, "c2" to 2),
+            calls,
+        )
+    }
+
+    @Test
+    fun `adaptive page loader stops on repeated cursor empty page failure and single oversize`() = runBlocking {
+        val repeatedCalls = mutableListOf<String?>()
+        val repeated = loadMessagesNewestFirst(
+            limit = 5,
+            id = { it },
+            fetch = { cursor, _ ->
+                repeatedCalls += cursor
+                if (cursor == null) {
+                    MessagesPageFetch.Page(listOf("m1"), "same")
+                } else {
+                    MessagesPageFetch.Page(listOf("m2"), "same")
+                }
+            },
+        )
+        assertEquals(listOf("m1", "m2"), repeated?.items)
+        assertNull(repeated?.nextCursor)
+        assertEquals(listOf(null, "same"), repeatedCalls)
+
+        val emptyCalls = mutableListOf<String?>()
+        val empty = loadMessagesNewestFirst(
+            limit = 5,
+            id = { it },
+            fetch = { cursor, _ ->
+                emptyCalls += cursor
+                if (cursor == null) {
+                    MessagesPageFetch.Page(listOf("m1"), "c2")
+                } else {
+                    MessagesPageFetch.Page(emptyList(), "c3")
+                }
+            },
+        )
+        assertEquals(listOf("m1"), empty?.items)
+        assertNull(empty?.nextCursor)
+        assertEquals(listOf(null, "c2"), emptyCalls)
+
+        val failed = loadMessagesNewestFirst<String>(
+            limit = 5,
+            id = { it },
+        ) { _, _ -> MessagesPageFetch.Failed }
+        assertNull(failed)
+
+        var singleTake = 0
+        val oversizedSingle = loadMessagesNewestFirst<String>(
+            limit = 5,
+            id = { it },
+            fetch = { _, take ->
+                singleTake = take
+                MessagesPageFetch.Oversized
+            },
+        )
+        assertNull(oversizedSingle)
+        assertEquals(1, singleTake)
+    }
+
+    @Test
+    fun `adaptive page loader keeps the older cursor when the limit cuts a page short`() = runBlocking {
+        val loaded = loadMessagesNewestFirst(
+            limit = 2,
+            id = { it },
+            fetch = { _, _ -> MessagesPageFetch.Page(listOf("m1", "m2"), "older") },
+        )
+        assertEquals(listOf("m1", "m2"), loaded?.items)
+        assertEquals("older", loaded?.nextCursor)
+        assertTrue(loadMessagesNewestFirst<String>(
+            limit = 0,
+            id = { it },
+            fetch = { _, _ -> error("must not fetch") },
+        )?.items?.isEmpty() == true)
+    }
+
+    @Test
+    fun `loadMessages merges two newest-first wire pages dedupes and returns oldest first`() = runBlocking {
+        val conv = "00000000-0000-4000-8000-000000000501"
+        val transport = FakeMessagesTransport { path ->
+            when (path) {
+                "/api/messaging/conversations/$conv/messages?take=4&otherUserUuid=user-1" ->
+                    messagesJsonResponse(
+                        """{"items":[{"messageUuid":"m4"},{"messageUuid":"m3"}],"nextCursor":"older-1"}""",
+                    )
+                "/api/messaging/conversations/$conv/messages?cursor=older-1&take=2&otherUserUuid=user-1" ->
+                    messagesJsonResponse(
+                        """{"items":[{"messageUuid":"m3"},{"messageUuid":"m2"},{"messageUuid":"m1"}]}""",
+                    )
+                else -> error("unexpected path $path")
+            }
+        }
+
+        val page = MessagesApi(transport).loadMessages(
+            conversationUuid = conv,
+            otherUserUuid = "user-1",
+            limit = 4,
+        )
+
+        assertNotNull(page)
+        assertEquals(listOf("m1", "m2", "m3", "m4"), page?.items?.map { it.messageUuid })
+        assertNull(page?.nextCursor)
+        assertEquals(
+            listOf(
+                "/api/messaging/conversations/$conv/messages?take=4&otherUserUuid=user-1",
+                "/api/messaging/conversations/$conv/messages?cursor=older-1&take=2&otherUserUuid=user-1",
+            ),
+            transport.paths,
+        )
+    }
+
+    @Test
+    fun `mapMessagesPageResult classifies oversized separately from other failures`() {
+        val oversized = mapMessagesPageResult<String>(
+            ApiResult.Failure(ApiError(ApiErrorKind.OVERSIZED)),
+        ) { error("oversized body must not reach the parser") }
+        assertEquals(MessagesPageFetch.Oversized, oversized)
+
+        val http = mapMessagesPageResult<String>(
+            ApiResult.Failure(ApiError(ApiErrorKind.HTTP, status = 500)),
+        ) { error("failed body must not reach the parser") }
+        assertEquals(MessagesPageFetch.Failed, http)
+
+        val response = ApiResult.Response(
+            status = 200,
+            headers = BridgeApiResponseHeadersDto(
+                cacheControl = null,
+                contentType = null,
+                etag = null,
+                requestId = null,
+                retryAfter = null,
+            ),
+            rawBody = """{"nextCursor":"n"}""",
+            body = Json.parseToJsonElement("""{"nextCursor":"n"}"""),
+        )
+        val parsed = mapMessagesPageResult(response) { listOf("m1") to "n" }
+        assertEquals(MessagesPageFetch.Page(listOf("m1"), "n"), parsed)
+    }
+
+    @Test
     fun `parseThreadMessageItem prefers encryptedForMe and falls back to content`() {
         val withForMe = parseThreadMessageItem(
             Json.parseToJsonElement(
@@ -605,6 +800,20 @@ class MessagesThreadLogicTest {
         assertEquals("", fallback?.encryptedForMe)
         assertNull(parseThreadSentMessage(Json.parseToJsonElement("""{"createdAt":"x"}""")))
         assertNull(parseThreadSentMessage(null))
+    }
+
+    @Test
+    fun `formatThreadIsoUtc emits the exact FSCP v2 seconds-and-millis UTC form`() {
+        val formatted = formatThreadIsoUtc(1_786_363_200_123L)
+        assertEquals("2026-08-10T12:00:00.123Z", formatted)
+        assertEquals(24, formatted.length)
+        assertEquals(1_786_363_200_123L, parseThreadIsoMillis(formatted))
+        assertTrue(FSCP_V2_CREATED_AT_REGEX.matches(formatted))
+    }
+
+    private companion object {
+        val FSCP_V2_CREATED_AT_REGEX =
+            Regex("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z$")
     }
 
     @Test
@@ -661,7 +870,7 @@ class MessagesThreadLogicTest {
         assertTrue(FloraI18nKeys.ALL_KEYS.contains("mobile.chat.report.category.abuse"))
         assertTrue(FloraI18nKeys.ALL_KEYS.contains("mobile.chat.safety.verify"))
         assertTrue(FloraI18nKeys.ALL_KEYS.contains("mobile.chat.voice.send"))
-        assertEquals(1086, FloraI18nKeys.ALL_KEYS.size)
+        assertEquals(1087, FloraI18nKeys.ALL_KEYS.size)
     }
 
     @Test
@@ -1433,5 +1642,335 @@ class MessagesThreadLogicTest {
             ThreadFixture.baselineMessages(),
             ThreadFixture.messages(FloraShellFixture.MessagesThreadKeyboard, nowMillis = nowUtc),
         )
+    }
+
+    @Test
+    fun `loadMessages downloads a single wire above FFI_MAX_PAYLOAD through api download`() =
+        runBlocking {
+            val conv = "00000000-0000-4000-8000-000000000777"
+            val wire = "fscp2:" + "A".repeat(299_994)
+            val body =
+                """{"items":[{"messageUuid":"big-1","encryptedPayload":"$wire"}],"nextCursor":null}"""
+            val dir = Files.createTempDirectory("flora-messages-download-test").toFile()
+            try {
+                val sandbox = DownloadsSandbox(dir)
+                val transport = OversizedMessagesTransport(sandbox, body)
+                val client = FfiClient(transport)
+                assertEquals(77L, client.subscribe(FfiAbi.ALL_EVENTS_MASK))
+                try {
+                    val page = MessagesApi(FloraApiClient(client, downloadSandbox = sandbox))
+                        .loadMessages(conversationUuid = conv, limit = 1)
+                    assertNotNull(page)
+                    assertEquals(listOf("big-1"), page?.items?.map { it.messageUuid })
+                    assertEquals(wire, page?.items?.single()?.encryptedPayload)
+                    assertEquals(
+                        listOf(FfiAbi.COMMAND_API_REQUEST, FfiAbi.COMMAND_API_DOWNLOAD),
+                        transport.kinds,
+                    )
+                    assertEquals(
+                        "/api/messaging/conversations/$conv/messages?take=1",
+                        transport.downloadedPath,
+                    )
+                    assertFalse(requireNotNull(sandbox.lastFile).exists())
+                } finally {
+                    client.unsubscribe()
+                }
+            } finally {
+                dir.deleteRecursively()
+            }
+        }
+
+    @Test
+    fun `sendMessage streams an oversized body through api upload and recovers the sent message`() =
+        runBlocking {
+            val conv = "00000000-0000-4000-8000-000000000778"
+            val wire = "fscp2:" + "B".repeat(140_000)
+            val pageBody = "{\"items\":[{\"messageUuid\":\"sent-big-1\"," +
+                "\"encryptedForMe\":\"$wire\"," +
+                "\"createdAt\":\"2026-12-26T12:00:00Z\",\"isFromMe\":true}]," +
+                "\"nextCursor\":null}"
+            val dir = Files.createTempDirectory("flora-messages-upload-test").toFile()
+            try {
+                val sandbox = DownloadsSandbox(dir)
+                val transport = OversizedMessagesTransport(
+                    sandbox,
+                    pageBody,
+                    rejectRequests = false,
+                )
+                val client = FfiClient(transport)
+                assertEquals(77L, client.subscribe(FfiAbi.ALL_EVENTS_MASK))
+                try {
+                    val api = MessagesApi(
+                        FloraApiClient(
+                            client,
+                            downloadSandbox = sandbox,
+                            uploadSandbox = sandbox,
+                        ),
+                    )
+                    val sent = api.sendMessage(conv, wire)
+                    assertNotNull(sent)
+                    assertEquals("sent-big-1", sent?.messageUuid)
+                    assertEquals("2026-12-26T12:00:00Z", sent?.createdAt)
+                    assertEquals(wire, sent?.encryptedForMe)
+                    assertEquals(
+                        listOf(FfiAbi.COMMAND_API_UPLOAD, FfiAbi.COMMAND_API_REQUEST),
+                        transport.kinds,
+                    )
+                    assertEquals(
+                        "/api/messaging/conversations/$conv/messages",
+                        transport.uploadedPath,
+                    )
+                    assertEquals(
+                        "/api/messaging/conversations/$conv/messages?take=5",
+                        transport.lookedUpPath,
+                    )
+                    val uploaded = Json.parseToJsonElement(requireNotNull(transport.uploadedBody))
+                    val obj = uploaded.jsonObject
+                    assertEquals(wire, obj["encryptedForReceiver"]?.jsonPrimitive?.content)
+                    assertEquals(wire, obj["encryptedForSender"]?.jsonPrimitive?.content)
+                    assertFalse(requireNotNull(sandbox.lastFile).exists())
+                } finally {
+                    client.unsubscribe()
+                }
+            } finally {
+                dir.deleteRecursively()
+            }
+        }
+
+    private class DownloadsSandbox(private val root: File) : ApiDownloadSandbox, ApiUploadSandbox {
+        val files = LinkedHashMap<String, File>()
+        var lastFile: File? = null
+
+        override fun register(name: String): String? {
+            val handle = "handle:$name"
+            val file = File(root, name)
+            files[handle] = file
+            lastFile = file
+            return handle
+        }
+
+        override fun resolve(handle: String): File? = files[handle]
+
+        override fun unregister(handle: String) {
+            files.remove(handle)
+        }
+    }
+
+    private class OversizedMessagesTransport(
+        private val sandbox: DownloadsSandbox,
+        private val body: String,
+        private val rejectRequests: Boolean = true,
+    ) : FfiTransport {
+        val kinds = ArrayList<Int>()
+        var downloadedPath: String? = null
+        var uploadedPath: String? = null
+        var uploadedBody: String? = null
+        var lookedUpPath: String? = null
+        private val pending = ArrayDeque<ByteArray>()
+
+        override fun available(): Boolean = true
+
+        override fun abiVersion(): Int = FfiAbi.FFI_ABI_VERSION
+
+        override fun subscribe(mask: Int): Long = 77L
+
+        override fun unsubscribe(id: Long): Int = FfiAbi.OK
+
+        override fun pollEvents(capacity: Int, report: LongArray): ByteArray? =
+            synchronized(pending) {
+                val bytes = pending.removeFirstOrNull()
+                if (bytes == null) {
+                    report[0] = FfiAbi.OK.toLong()
+                    report[1] = 0L
+                    null
+                } else {
+                    report[0] = FfiAbi.OK.toLong()
+                    report[1] = bytes.size.toLong()
+                    bytes
+                }
+            }
+
+        override fun command(kind: Int, requestId: Long, payload: ByteArray?): Int {
+            kinds += kind
+            when (kind) {
+                FfiAbi.COMMAND_API_REQUEST -> {
+                    val dto = Json.decodeFromString(
+                        BridgeApiRequestDto.serializer(),
+                        String(requireNotNull(payload), Charsets.UTF_8),
+                    )
+                    if (rejectRequests) {
+                        enqueue(
+                            frame(
+                                FfiAbi.EVENT_COMMAND_COMPLETED,
+                                Json.encodeToString(
+                                    CommandResultDto.serializer(),
+                                    CommandResultDto(
+                                        requestId = requestId,
+                                        status = BridgeCommandStatus.Rejected,
+                                        errorCode = FfiAbi.PAYLOAD_TOO_LARGE,
+                                        error = "api.response body exceeds FFI_MAX_PAYLOAD",
+                                    ),
+                                ),
+                            ),
+                        )
+                    } else {
+                        lookedUpPath = dto.pathAndQuery
+                        enqueue(
+                            apiResponseFrame(requestId, 200, body),
+                            frame(
+                                FfiAbi.EVENT_COMMAND_COMPLETED,
+                                Json.encodeToString(
+                                    CommandResultDto.serializer(),
+                                    CommandResultDto(
+                                        requestId = requestId,
+                                        status = BridgeCommandStatus.Ok,
+                                        errorCode = null,
+                                        error = null,
+                                    ),
+                                ),
+                            ),
+                        )
+                    }
+                }
+                FfiAbi.COMMAND_API_UPLOAD -> {
+                    val dto = Json.decodeFromString(
+                        BridgeApiUploadRequestDto.serializer(),
+                        String(requireNotNull(payload), Charsets.UTF_8),
+                    )
+                    uploadedPath = dto.pathAndQuery
+                    uploadedBody = requireNotNull(sandbox.files[dto.fileHandle]).readText()
+                    enqueue(
+                        apiResponseFrame(requestId, 201, null),
+                        frame(
+                            FfiAbi.EVENT_COMMAND_COMPLETED,
+                            Json.encodeToString(
+                                CommandResultDto.serializer(),
+                                CommandResultDto(
+                                    requestId = requestId,
+                                    status = BridgeCommandStatus.Ok,
+                                    errorCode = null,
+                                    error = null,
+                                ),
+                            ),
+                        ),
+                    )
+                }
+                FfiAbi.COMMAND_API_DOWNLOAD -> {
+                    val dto = Json.decodeFromString(
+                        BridgeApiDownloadRequestDto.serializer(),
+                        String(requireNotNull(payload), Charsets.UTF_8),
+                    )
+                    downloadedPath = dto.pathAndQuery
+                    requireNotNull(sandbox.files[dto.fileHandle]).writeText(body)
+                    enqueue(
+                        frame(
+                            FfiAbi.EVENT_API_RESPONSE,
+                            Json.encodeToString(
+                                BridgeApiResponseDto.serializer(),
+                                BridgeApiResponseDto(
+                                    body = null,
+                                    headers = BridgeApiResponseHeadersDto(
+                                        cacheControl = null,
+                                        contentType = "application/json",
+                                        etag = null,
+                                        requestId = "req-$requestId",
+                                        retryAfter = null,
+                                    ),
+                                    requestId = requestId,
+                                    status = 200,
+                                ),
+                            ),
+                        ),
+                        frame(
+                            FfiAbi.EVENT_COMMAND_COMPLETED,
+                            Json.encodeToString(
+                                CommandResultDto.serializer(),
+                                CommandResultDto(
+                                    requestId = requestId,
+                                    status = BridgeCommandStatus.Ok,
+                                    errorCode = null,
+                                    error = null,
+                                ),
+                            ),
+                        ),
+                    )
+                }
+                else -> error("unexpected command kind $kind")
+            }
+            FloraClientFfiNative.wakeHandler?.invoke()
+            return FfiAbi.OK
+        }
+
+        override fun cancel(requestId: Long): Int = FfiAbi.OK
+
+        override fun configureStateStore(path: String): Int = FfiAbi.OK
+
+        private fun enqueue(vararg frames: ByteArray) {
+            val combined = frames.reduce { acc, bytes -> acc + bytes }
+            synchronized(pending) { pending.addLast(combined) }
+        }
+
+        private fun apiResponseFrame(requestId: Long, status: Int, body: String?): ByteArray =
+            frame(
+                FfiAbi.EVENT_API_RESPONSE,
+                Json.encodeToString(
+                    BridgeApiResponseDto.serializer(),
+                    BridgeApiResponseDto(
+                        body = body,
+                        headers = BridgeApiResponseHeadersDto(
+                            cacheControl = null,
+                            contentType = "application/json",
+                            etag = null,
+                            requestId = "req-$requestId",
+                            retryAfter = null,
+                        ),
+                        requestId = requestId,
+                        status = status,
+                    ),
+                ),
+            )
+
+        private fun frame(kind: Int, payload: String): ByteArray {
+            val bytes = payload.toByteArray(Charsets.UTF_8)
+            return ByteBuffer.allocate(FfiAbi.ENVELOPE_SIZE + bytes.size)
+                .order(ByteOrder.nativeOrder())
+                .putInt(FfiAbi.ENVELOPE_VERSION)
+                .putInt(kind)
+                .putLong(0L)
+                .putInt(1)
+                .putInt(bytes.size)
+                .put(bytes)
+                .array()
+        }
+    }
+
+    private fun messagesJsonResponse(body: String): ApiResult = ApiResult.Response(
+        status = 200,
+        headers = BridgeApiResponseHeadersDto(
+            cacheControl = null,
+            contentType = "application/json",
+            etag = null,
+            requestId = null,
+            retryAfter = null,
+        ),
+        rawBody = body,
+        body = Json.parseToJsonElement(body),
+    )
+
+    private class FakeMessagesTransport(
+        private val respond: (String) -> ApiResult,
+    ) : MessagesTransport {
+        val paths = mutableListOf<String>()
+
+        override suspend fun get(pathAndQuery: String): ApiResult {
+            paths += pathAndQuery
+            return respond(pathAndQuery)
+        }
+
+        override suspend fun post(pathAndQuery: String, body: JsonElement): ApiResult =
+            error("loaders only issue GET")
+
+        override suspend fun delete(pathAndQuery: String): ApiResult =
+            error("loaders only issue GET")
     }
 }

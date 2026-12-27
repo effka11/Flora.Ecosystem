@@ -1,5 +1,7 @@
 package social.flora.platform.media
 
+import java.io.File
+import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -26,6 +28,53 @@ class MediaLogicTest {
         assertEquals("file:///tmp/a b.jpg", MediaLogic.toFileUri("/tmp/a b.jpg"))
         assertEquals("file:///tmp/x.png", MediaLogic.toFileUri("file:///tmp/x.png"))
         assertNull(MediaLogic.toFileUri(""))
+    }
+
+    @Test
+    fun `confined media paths reject roots siblings and traversal`() {
+        val root = Files.createTempDirectory("flora-media-root").toFile()
+        val cacheRoot = File(root, "cache").also { it.mkdirs() }
+        val inside = File(cacheRoot, "sub/voice.m4a").also {
+            it.parentFile?.mkdirs()
+            it.writeBytes(byteArrayOf(1))
+        }
+        val sibling = File(root, "cache2/voice.m4a").also {
+            it.parentFile?.mkdirs()
+            it.writeBytes(byteArrayOf(1))
+        }
+        val outside = File(root, "secret.txt").apply { writeText("x") }
+        val roots = listOf(cacheRoot)
+
+        assertEquals(
+            inside.canonicalPath,
+            MediaLogic.resolveConfinedPath(inside.absolutePath, roots)?.path,
+        )
+        assertNull(MediaLogic.resolveConfinedPath(cacheRoot.absolutePath, roots))
+        assertNull(MediaLogic.resolveConfinedPath(sibling.absolutePath, roots))
+        assertNull(MediaLogic.resolveConfinedPath(outside.absolutePath, roots))
+        assertNull(
+            MediaLogic.resolveConfinedPath(File(cacheRoot, "../secret.txt").absolutePath, roots),
+        )
+        assertNull(MediaLogic.resolveConfinedPath(inside.absolutePath, emptyList()))
+        assertNull(MediaLogic.resolveConfinedPath("", roots))
+        assertTrue(MediaLogic.isWithinRoots(listOf(cacheRoot.canonicalPath), inside.canonicalPath))
+        assertFalse(MediaLogic.isWithinRoots(listOf(cacheRoot.canonicalPath), cacheRoot.canonicalPath))
+        assertFalse(MediaLogic.isWithinRoots(listOf(cacheRoot.canonicalPath), sibling.canonicalPath))
+    }
+
+    @Test
+    fun `delete confined file only removes files inside the roots`() {
+        val root = Files.createTempDirectory("flora-media-delete").toFile()
+        val cacheRoot = File(root, "cache").also { it.mkdirs() }
+        val inside = File(cacheRoot, "voice.m4a").apply { writeText("x") }
+        val outside = File(root, "secret.txt").apply { writeText("x") }
+
+        assertFalse(MediaLogic.deleteConfinedFile(outside.absolutePath, listOf(cacheRoot)))
+        assertTrue(outside.exists())
+        assertFalse(MediaLogic.deleteConfinedFile(cacheRoot.absolutePath, listOf(cacheRoot)))
+        assertTrue(cacheRoot.isDirectory)
+        assertTrue(MediaLogic.deleteConfinedFile(inside.absolutePath, listOf(cacheRoot)))
+        assertFalse(inside.exists())
     }
 
     @Test

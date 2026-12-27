@@ -903,6 +903,15 @@ class FscpLogicTest {
             fscpSendUiState(FscpSendStep.Failed("x"), "m1"),
         )
         assertEquals(
+            "mobile.chat.send.peer_no_keys",
+            fscpSendFailureMessageKey(FSCP_SEND_CODE_PEER_NO_KEYS),
+        )
+        assertEquals(
+            "mobile.chat.send.retry_failed",
+            fscpSendFailureMessageKey("fscp.v2.bundle:own-bundle"),
+        )
+        assertEquals("mobile.chat.send.retry_failed", fscpSendFailureMessageKey(null))
+        assertEquals(
             FscpSendUiState.RetryWire("m1"),
             fscpSendUiStateFromRetry(retryDto),
         )

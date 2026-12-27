@@ -7,9 +7,9 @@
 //! `recoveredKeyEpochIds` и current primary, watermark/CAS.
 //!
 //! Сервер не расшифровывает backup. Авторизация v2 — криптографическая (обе
-//! половины account identity над §10.3 payload); v1 FSM/challenge-gate не
-//! переносится, потому что §10.3 его не требует, а proof-токены проверяются,
-//! если клиент их прислал.
+//! половины account identity над §10.3 payload) плюс контракт `e2e_security.md`
+//! §Unlock-complete: FSM `recovering`, challenge текущего flow и один из
+//! proof-токенов (`recoveryUnlockToken` / `trustedDeviceApprovalToken`).
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -197,10 +197,45 @@ impl FscpV2UnlockService {
             .map_err(|_| signature_invalid())?;
         }
 
-        // Optional proof-токены v1: если присланы — обязаны пройти проверку и
-        // связывать именно это устройство/epoch; отсутствие не ошибка (§10.3 proof —
-        // обе половины identity над payload).
-        if let Some(token) = non_empty(request.recovery_unlock_token.as_deref()) {
+        // Exact replay: после успеха state/identity/challenge уже изменены, поэтому
+        // идемпотентная запись проверяется до state/challenge/proof-проверок.
+        // Hash покрывает и подписанный §10.3 payload, и canonical `keyBackup`: ciphertext,
+        // KDF/AEAD metadata и временные метки в signed payload не входят, а exact replay
+        // обязан требовать идентичное тело целиком (U3-005).
+        let body_hash = unlock_body_hash(payload.as_bytes(), &backup_canonical);
+        match self
+            .store
+            .idempotency(
+                user_uuid,
+                request.idempotency_key,
+                UNLOCK_V2_IDEMPOTENCY_SCOPE,
+                &body_hash,
+                now,
+            )
+            .await
+            .map_err(lifecycle_internal)?
+        {
+            FscpV2Idempotency::Replay => return Ok(()),
+            FscpV2Idempotency::Conflict => {
+                return Err(FscpV2LifecycleReject::Code(
+                    FscpV2ErrorCode::KeyBackupRevisionConflict,
+                ));
+            }
+            FscpV2Idempotency::NotSeen => {}
+        }
+
+        // §Unlock-complete contract: запрос обязан нести один из proof-токенов;
+        // каждый присланный токен проверяется криптографически (HMAC/TTL/binding).
+        let recovery_token = non_empty(request.recovery_unlock_token.as_deref());
+        let approval_token = non_empty(request.trusted_device_approval_token.as_deref());
+        if recovery_token.is_none() && approval_token.is_none() {
+            return Err(FscpV2LifecycleReject::LegacyCode {
+                code: "messaging.e2e.unlock_complete.proof_token_invalid",
+                status: 403,
+            }
+            .detail("One of recoveryUnlockToken or trustedDeviceApprovalToken is required."));
+        }
+        if let Some(token) = recovery_token {
             self.tokens
                 .verify_recovery_unlock(token, user_uuid)
                 .map_err(|error| {
@@ -211,7 +246,7 @@ impl FscpV2UnlockService {
                     .detail(error)
                 })?;
         }
-        if let Some(token) = non_empty(request.trusted_device_approval_token.as_deref()) {
+        if let Some(token) = approval_token {
             let claims = self
                 .tokens
                 .verify_device_approval_claims(token, user_uuid)
@@ -229,29 +264,6 @@ impl FscpV2UnlockService {
                     "Approval token is bound to another epoch or device.".into(),
                 ));
             }
-        }
-
-        // Exact replay: после успеха state/identity уже изменены, поэтому
-        // идемпотентная запись проверяется до CAS/state-проверок.
-        let body_hash = hex::encode(Sha256::digest(payload.as_bytes()));
-        match self
-            .store
-            .idempotency(
-                user_uuid,
-                request.idempotency_key,
-                UNLOCK_V2_IDEMPOTENCY_SCOPE,
-                &body_hash,
-            )
-            .await
-            .map_err(lifecycle_internal)?
-        {
-            FscpV2Idempotency::Replay => return Ok(()),
-            FscpV2Idempotency::Conflict => {
-                return Err(FscpV2LifecycleReject::Code(
-                    FscpV2ErrorCode::KeyBackupRevisionConflict,
-                ));
-            }
-            FscpV2Idempotency::NotSeen => {}
         }
 
         let epochs = self
@@ -281,7 +293,10 @@ impl FscpV2UnlockService {
                 FscpV2ErrorCode::KeyBackupRevisionBelowWatermark,
             ));
         }
-        let stored_revision = stored.map(|stored| stored.backup_revision).unwrap_or(0);
+        let stored_revision = stored
+            .as_ref()
+            .map(|stored| stored.backup_revision)
+            .unwrap_or(0);
         if key_backup.backup_revision != stored_revision + 1 {
             return Err(FscpV2LifecycleReject::Code(
                 FscpV2ErrorCode::KeyBackupRevisionConflict,
@@ -320,30 +335,48 @@ impl FscpV2UnlockService {
             })
             .collect::<Result<_, FscpV2LifecycleReject>>()?;
 
-        // FSM успешного rewrap (`e2e_security.md` FSM): `recovering`/
-        // `active_new_epoch`/`locked` -> `active`; `None` — первое восстановление
-        // без строки. `Active` — без перехода, `Frozen` не снимается сам.
+        // §Unlock-complete contract: успешное восстановление обязано менять
+        // commitment; cosmetic epochSetRevision bump и его уменьшение запрещены.
+        if let Some(stored) = &stored {
+            if key_backup.epoch_set_hash_base64_url == stored.epoch_set_hash_base64_url {
+                return Err(FscpV2LifecycleReject::LegacyCode {
+                    code: "messaging.e2e.unlock_complete.epoch_set_hash_unchanged",
+                    status: 409,
+                });
+            }
+            if key_backup.epoch_set_revision < stored.epoch_set_revision {
+                return Err(FscpV2LifecycleReject::Code(
+                    FscpV2ErrorCode::KeyBackupManifestMismatch,
+                ));
+            }
+        }
+
+        // FSM (`e2e_security.md` §Unlock-complete / FSM): запрос принимается
+        // только в `recovering`; успешный rewrap переводит `recovering -> active`.
         let account_state = self
             .store
             .account_state(user_uuid)
             .await
             .map_err(lifecycle_internal)?;
-        let state_transition = match account_state.as_ref() {
-            None => Some(FscpV2StateTransition {
-                from: None,
-                to: "Active",
-            }),
-            Some(state) if matches!(state.state.as_str(), "Active" | "Frozen") => None,
-            Some(state) => Some(FscpV2StateTransition {
-                from: Some(state.state.clone()),
-                to: "Active",
-            }),
+        let recovering = account_state
+            .as_ref()
+            .is_some_and(|state| !state.freeze && state.state == "Recovering");
+        if !recovering {
+            return Err(FscpV2LifecycleReject::Forbidden(
+                "unlock-complete is only allowed when account state = recovering.".into(),
+            ));
+        }
+        let state_transition = FscpV2StateTransition {
+            from: Some("Recovering".to_string()),
+            to: "Active",
         };
 
         let outcome = self
             .store
             .unlock_complete(FscpV2UnlockWrite {
                 user_uuid,
+                challenge_id: request.challenge_id,
+                reset_request_id: request.reset_request_id,
                 backup: FscpV2KeyBackupWrite {
                     user_uuid,
                     primary_key_epoch_id: key_backup.primary_key_epoch_id,
@@ -357,7 +390,7 @@ impl FscpV2UnlockService {
                     now,
                 },
                 identities,
-                state_transition,
+                state_transition: Some(state_transition),
                 idempotency_key: request.idempotency_key,
                 idempotency_body_hash: body_hash,
                 now,
@@ -381,6 +414,12 @@ impl FscpV2UnlockService {
             FscpV2UnlockWriteOutcome::StateConflict => Err(FscpV2LifecycleReject::Forbidden(
                 "unlock-complete is not allowed in the current account state.".into(),
             )),
+            FscpV2UnlockWriteOutcome::ChallengeExpiredOrUsed => {
+                Err(FscpV2LifecycleReject::LegacyCode {
+                    code: "messaging.e2e.unlock_complete.challenge_expired_or_used",
+                    status: 400,
+                })
+            }
         }
     }
 }
@@ -406,6 +445,22 @@ fn signature_invalid() -> FscpV2LifecycleReject {
 
 fn non_empty(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|value| !value.is_empty())
+}
+
+/// Idempotency body hash of `unlock-complete` v2: the signed §10.3 payload plus the
+/// canonical `keyBackup` record. The signed payload covers only identity/commitment
+/// fields, while the ciphertext and KDF/AEAD metadata live in the outer record; hashing
+/// the canonical bytes makes exact replay require the identical body end to end (U3-005).
+/// Length-prefixed framing keeps the two parts unambiguous; the domain string separates
+/// this digest from other SHA-256 uses.
+fn unlock_body_hash(payload: &[u8], backup_canonical: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"flora.messaging.unlock-complete.v2.idempotency");
+    hasher.update((payload.len() as u64).to_be_bytes());
+    hasher.update(payload);
+    hasher.update((backup_canonical.len() as u64).to_be_bytes());
+    hasher.update(backup_canonical);
+    hex::encode(hasher.finalize())
 }
 
 fn validate_backup_header(

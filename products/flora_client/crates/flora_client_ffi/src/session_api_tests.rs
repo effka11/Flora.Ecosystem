@@ -18,8 +18,8 @@ use crate::tests::{
     command, completion_for, frames_of, handshake, poll_frames, scoped, wait_for_completion,
 };
 use crate::{
-    FFI_BACKPRESSURE, FFI_HOST_ERROR, FFI_INVALID_ARGUMENT, FFI_NOT_HANDSHAKED, FFI_OK,
-    FFI_PAYLOAD_TOO_LARGE, flora_ffi_cancel,
+    FFI_BACKPRESSURE, FFI_CRITICAL_QUEUE_LIMIT, FFI_HOST_ERROR, FFI_INVALID_ARGUMENT,
+    FFI_NOT_HANDSHAKED, FFI_OK, FFI_PAYLOAD_TOO_LARGE, FFI_UNSUPPORTED_KIND, flora_ffi_cancel,
 };
 
 type Frame = (u32, u64, Value);
@@ -304,6 +304,10 @@ fn auth_result(frames: &[Frame]) -> &Value {
         .first()
         .copied()
         .expect("session.auth event")
+}
+
+fn session_state_json() -> Value {
+    serde_json::to_value(crate::session::state_dto()).expect("session state JSON")
 }
 
 fn body_json(request: &HostHttpRequest) -> Value {
@@ -1179,6 +1183,73 @@ fn refresh_rotates_tokens_and_a_401_clears_the_session() {
         let completion = completion_for(&invalid, 85).expect("completion");
         assert_eq!(completion["status"], "rejected");
         assert_eq!(completion["errorCode"], FFI_INVALID_ARGUMENT);
+    });
+}
+
+#[test]
+fn a_401_refresh_with_a_failed_token_clear_blocks_restore_across_handshakes() {
+    scoped(|| {
+        let host = FakeHost::new();
+        host.install();
+        host.preload_tokens("access-stored", "refresh-stored", EXPIRES_2100_MS);
+        assert_eq!(handshake(1), FFI_OK);
+        let _ = poll_frames();
+        assert_eq!(session_state_json()["status"], "authenticated");
+
+        host.set_fail_clear(true);
+        host.push(401, Some("{}"));
+        let refreshed = send_raw(command_kind::SESSION_REFRESH, 11, b"");
+        assert_eq!(
+            frame_kinds(&refreshed),
+            vec![
+                event_kind::SESSION_STATE,
+                event_kind::SESSION_AUTH,
+                event_kind::COMMAND_COMPLETED
+            ]
+        );
+        assert_eq!(
+            frames_of(&refreshed, event_kind::SESSION_STATE)[0]["status"],
+            "anonymous"
+        );
+        assert_eq!(auth_result(&refreshed)["status"], "rejected");
+        assert_eq!(auth_result(&refreshed)["errorCode"], "unavailable");
+        assert_eq!(
+            completion_for(&refreshed, 11).expect("completion")["status"],
+            "ok"
+        );
+        assert_eq!(
+            host.tokens(),
+            Some((
+                "access-stored".to_owned(),
+                "refresh-stored".to_owned(),
+                EXPIRES_2100_MS
+            ))
+        );
+
+        // While the host store still holds the leftover pair, a handshake must not restore it.
+        assert_eq!(handshake(12), FFI_OK);
+        let frames = poll_frames();
+        let state = frames
+            .iter()
+            .find(|(kind, _, _)| *kind == event_kind::SESSION_STATE)
+            .expect("state event");
+        assert_eq!(state.2["status"], "anonymous");
+        assert_eq!(
+            host.tokens().map(|tokens| tokens.0),
+            Some("access-stored".to_owned())
+        );
+
+        // Once the host store is reachable, the handshake retries the clear and stays anonymous.
+        host.set_fail_clear(false);
+        assert_eq!(handshake(13), FFI_OK);
+        let frames = poll_frames();
+        let state = frames
+            .iter()
+            .find(|(kind, _, _)| *kind == event_kind::SESSION_STATE)
+            .expect("state event");
+        assert_eq!(state.2["status"], "anonymous");
+        assert_eq!(host.tokens(), None);
+        assert_eq!(host.clear_count(), 1);
     });
 }
 
@@ -2347,5 +2418,401 @@ fn sign_out_with_wipe_clears_host_tokens_on_the_worker() {
         );
         assert_eq!(host.tokens(), None);
         assert_eq!(host.clear_count(), 1);
+    });
+}
+
+#[test]
+fn a_duplicate_in_flight_wipe_sign_out_coalesces_without_new_events() {
+    scoped(|| {
+        let host = FakeHost::new();
+        host.install();
+        ready();
+        host.push(
+            200,
+            Some(&login_body("access-1", "refresh-1", EXPIRES_2100, false)),
+        );
+        let release = host.gate();
+        let sign_in =
+            serde_json::to_vec(&json!({"identifier": "user@example.com", "password": "pw"}))
+                .expect("sign-in JSON");
+        assert_eq!(
+            command(command_kind::SESSION_SIGN_IN, 500, &sign_in),
+            FFI_OK
+        );
+        wait_until("the sign_in to reach the host", || {
+            !host.requests().is_empty()
+        });
+
+        let wipe = serde_json::to_vec(&json!({"wipeLocalMaterial": true, "ownerUserUuid": null}))
+            .expect("wipe JSON");
+        assert_eq!(command(command_kind::SESSION_SIGN_OUT, 501, &wipe), FFI_OK);
+        let signed_out = poll_frames();
+        assert_eq!(frame_kinds(&signed_out), vec![event_kind::SESSION_STATE]);
+        assert_eq!(signed_out[0].2["status"], "anonymous");
+
+        // The worker is still gated on the cancelled sign-in, so the wipe logout is in flight:
+        // a duplicate id coalesces and emits nothing.
+        assert_eq!(command(command_kind::SESSION_SIGN_OUT, 501, &wipe), FFI_OK);
+        assert!(
+            poll_frames().is_empty(),
+            "a duplicate in-flight sign-out emits no state or completion"
+        );
+
+        let _ = release.send(());
+        let completed = wait_for_completion(501);
+        assert_eq!(
+            completion_for(&completed, 501).expect("completion")["status"],
+            "ok"
+        );
+        assert_eq!(host.clear_count(), 1);
+        assert_eq!(host.tokens(), None);
+    });
+}
+
+#[test]
+fn a_sign_out_drops_replay_state_and_queued_events_of_the_ended_session() {
+    scoped(|| {
+        let host = FakeHost::new();
+        host.install();
+        ready();
+        host.push(
+            200,
+            Some(&login_body("access-1", "refresh-1", EXPIRES_2100, false)),
+        );
+        let _ = send(
+            command_kind::SESSION_SIGN_IN,
+            100,
+            &json!({"identifier": "user@example.com", "password": "pw"}),
+        );
+        host.push(200, Some(r#"{"secret":"session-secret"}"#));
+        let frames = send(
+            command_kind::API_REQUEST,
+            101,
+            &json!({
+                "requestId": 101,
+                "method": "GET",
+                "pathAndQuery": "/api/auth/me",
+                "body": null,
+            }),
+        );
+        assert_eq!(frames_of(&frames, event_kind::API_RESPONSE).len(), 1);
+        assert_eq!(command(command_kind::BRIDGE_PING, 102, b""), FFI_OK);
+
+        // sign_out must also drop the unpolled ping completion of the ended session.
+        let signed_out = send_raw(command_kind::SESSION_SIGN_OUT, 103, b"");
+        assert_eq!(
+            frame_kinds(&signed_out),
+            vec![event_kind::SESSION_STATE, event_kind::COMMAND_COMPLETED]
+        );
+        assert_no_secrets(&signed_out, &["session-secret", "access-1", "refresh-1"]);
+
+        // The old request id replays nothing after logout, whatever kind is used.
+        assert_eq!(command(999, 101, b""), FFI_UNSUPPORTED_KIND);
+        assert!(poll_frames().is_empty());
+        assert_eq!(command(command_kind::API_REQUEST, 101, b""), FFI_OK);
+        let replay = poll_frames();
+        assert!(frames_of(&replay, event_kind::API_RESPONSE).is_empty());
+        assert_no_secrets(&replay, &["session-secret"]);
+    });
+}
+
+#[test]
+fn a_failed_logout_clear_keeps_the_session_anonymous_across_handshakes() {
+    scoped(|| {
+        let host = FakeHost::new();
+        host.install();
+        host.preload_tokens("access-stored", "refresh-stored", EXPIRES_2100_MS);
+        assert_eq!(handshake(1), FFI_OK);
+        let _ = poll_frames();
+        assert_eq!(session_state_json()["status"], "authenticated");
+
+        host.set_fail_clear(true);
+        let failed = send_raw(command_kind::SESSION_SIGN_OUT, 2, b"");
+        assert_eq!(
+            frames_of(&failed, event_kind::SESSION_STATE)[0]["status"],
+            "anonymous"
+        );
+        assert_eq!(
+            completion_for(&failed, 2).expect("completion")["errorCode"],
+            FFI_HOST_ERROR
+        );
+        assert_eq!(
+            host.tokens().map(|tokens| tokens.0),
+            Some("access-stored".to_owned())
+        );
+
+        // While the clear still fails, a handshake must not restore the leftover pair.
+        assert_eq!(handshake(3), FFI_OK);
+        let frames = poll_frames();
+        let state = frames
+            .iter()
+            .find(|(kind, _, _)| *kind == event_kind::SESSION_STATE)
+            .expect("state event");
+        assert_eq!(state.2["status"], "anonymous");
+        assert_eq!(
+            host.tokens().map(|tokens| tokens.0),
+            Some("access-stored".to_owned())
+        );
+
+        // Once the host store is reachable, the handshake retries the clear and stays anonymous.
+        host.set_fail_clear(false);
+        assert_eq!(handshake(4), FFI_OK);
+        let frames = poll_frames();
+        let state = frames
+            .iter()
+            .find(|(kind, _, _)| *kind == event_kind::SESSION_STATE)
+            .expect("state event");
+        assert_eq!(state.2["status"], "anonymous");
+        assert_eq!(host.tokens(), None);
+        assert_eq!(host.clear_count(), 1);
+
+        assert_eq!(handshake(5), FFI_OK);
+        let frames = poll_frames();
+        let state = frames
+            .iter()
+            .find(|(kind, _, _)| *kind == event_kind::SESSION_STATE)
+            .expect("state event");
+        assert_eq!(state.2["status"], "anonymous");
+        assert_eq!(host.clear_count(), 1);
+    });
+}
+
+#[test]
+fn a_failed_wipe_logout_clear_keeps_the_session_anonymous() {
+    scoped(|| {
+        let host = FakeHost::new();
+        host.install();
+        ready();
+        host.push(
+            200,
+            Some(&login_body("access-1", "refresh-1", EXPIRES_2100, false)),
+        );
+        let _ = send(
+            command_kind::SESSION_SIGN_IN,
+            230,
+            &json!({"identifier": "user@example.com", "password": "pw"}),
+        );
+        host.set_fail_clear(true);
+        let wipe = serde_json::to_vec(&json!({"wipeLocalMaterial": true, "ownerUserUuid": null}))
+            .expect("wipe JSON");
+        assert_eq!(command(command_kind::SESSION_SIGN_OUT, 231, &wipe), FFI_OK);
+        let frames = wait_for_completion(231);
+        assert_eq!(
+            completion_for(&frames, 231).expect("completion")["errorCode"],
+            FFI_HOST_ERROR
+        );
+        assert_eq!(
+            host.tokens().map(|tokens| tokens.0),
+            Some("access-1".to_owned())
+        );
+
+        assert_eq!(handshake(232), FFI_OK);
+        let frames = poll_frames();
+        let state = frames
+            .iter()
+            .find(|(kind, _, _)| *kind == event_kind::SESSION_STATE)
+            .expect("state event");
+        assert_eq!(state.2["status"], "anonymous");
+
+        host.set_fail_clear(false);
+        assert_eq!(handshake(233), FFI_OK);
+        let _ = poll_frames();
+        assert_eq!(host.tokens(), None);
+    });
+}
+
+#[test]
+fn a_sign_out_with_a_busy_request_id_does_not_silently_succeed() {
+    scoped(|| {
+        let host = FakeHost::new();
+        host.install();
+        ready();
+        host.push(
+            200,
+            Some(&login_body("access-1", "refresh-1", EXPIRES_2100, false)),
+        );
+        let release = host.gate();
+        let payload =
+            serde_json::to_vec(&json!({"identifier": "user@example.com", "password": "pw"}))
+                .expect("payload JSON");
+        assert_eq!(
+            command(command_kind::SESSION_SIGN_IN, 300, &payload),
+            FFI_OK
+        );
+        wait_until("the sign_in to reach the host", || {
+            !host.requests().is_empty()
+        });
+        assert_eq!(
+            command(command_kind::SESSION_SIGN_OUT, 300, b""),
+            FFI_INVALID_ARGUMENT,
+            "a busy id must not swallow the logout"
+        );
+        assert_eq!(host.clear_count(), 0);
+        let _ = release.send(());
+        let frames = wait_for_completion(300);
+        assert_eq!(
+            completion_for(&frames, 300).expect("completion")["status"],
+            "ok"
+        );
+        assert_eq!(session_state_json()["status"], "authenticated");
+    });
+}
+
+#[test]
+fn a_cancelled_in_flight_id_stays_reserved_until_the_worker_finishes() {
+    scoped(|| {
+        let host = FakeHost::new();
+        host.install();
+        ready();
+        host.push(
+            200,
+            Some(&login_body("access-1", "refresh-1", EXPIRES_2100, false)),
+        );
+        let release = host.gate();
+        let payload =
+            serde_json::to_vec(&json!({"identifier": "user@example.com", "password": "pw"}))
+                .expect("payload JSON");
+        assert_eq!(
+            command(command_kind::SESSION_SIGN_IN, 310, &payload),
+            FFI_OK
+        );
+        wait_until("the sign_in to reach the host", || {
+            !host.requests().is_empty()
+        });
+        assert_eq!(command(command_kind::SESSION_SIGN_OUT, 311, b""), FFI_OK);
+        let signed_out = wait_for_completion(311);
+        assert_eq!(
+            completion_for(&signed_out, 311).expect("completion")["status"],
+            "ok"
+        );
+        // The cancelled id is still held by the worker: the retry is a duplicate, not a new job.
+        assert_eq!(
+            command(command_kind::SESSION_SIGN_IN, 310, &payload),
+            FFI_OK
+        );
+        let _ = release.send(());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut frames: Vec<Frame> = Vec::new();
+        loop {
+            frames.extend(poll_frames());
+            if let Some(completion) = completion_for(&frames, 310) {
+                assert_eq!(completion["status"], "cancelled");
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the cancelled command did not finish"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(
+            host.requests().len(),
+            1,
+            "the duplicate did not start a second request"
+        );
+    });
+}
+
+#[test]
+fn a_full_queue_sign_out_resets_the_session_instead_of_mutating_under_backpressure() {
+    scoped(|| {
+        let host = FakeHost::new();
+        host.install();
+        host.preload_tokens("access-stored", "refresh-stored", EXPIRES_2100_MS);
+        assert_eq!(handshake(1), FFI_OK);
+        let _ = poll_frames();
+        for id in 2..=(FFI_CRITICAL_QUEUE_LIMIT as u64 + 1) {
+            assert_eq!(command(command_kind::BRIDGE_PING, id, b""), FFI_OK);
+        }
+        assert_eq!(
+            command(command_kind::BRIDGE_PING, 999, b""),
+            FFI_BACKPRESSURE
+        );
+        assert_eq!(command(command_kind::SESSION_SIGN_OUT, 1000, b""), FFI_OK);
+        let frames = poll_frames();
+        assert_eq!(
+            frame_kinds(&frames),
+            vec![event_kind::SESSION_STATE, event_kind::COMMAND_COMPLETED]
+        );
+        assert_eq!(frames[0].2["status"], "anonymous");
+        assert_eq!(
+            completion_for(&frames, 1000).expect("completion")["status"],
+            "ok"
+        );
+        assert_eq!(host.tokens(), None);
+        assert_eq!(host.clear_count(), 1);
+    });
+}
+
+#[test]
+fn a_wipe_sign_out_under_inflight_backpressure_changes_nothing() {
+    scoped(|| {
+        let host = FakeHost::new();
+        host.install();
+        ready();
+        host.push(
+            200,
+            Some(&login_body("access-1", "refresh-1", EXPIRES_2100, false)),
+        );
+        let _ = send(
+            command_kind::SESSION_SIGN_IN,
+            400,
+            &json!({"identifier": "user@example.com", "password": "pw"}),
+        );
+        assert_eq!(
+            host.tokens().map(|tokens| tokens.0),
+            Some("access-1".to_owned())
+        );
+        let release = host.gate();
+        let payload = json!({"identifier": "user@example.com", "password": "pw"}).to_string();
+        for request_id in 401..409 {
+            assert_eq!(
+                command(
+                    command_kind::SESSION_SIGN_IN,
+                    request_id,
+                    payload.as_bytes()
+                ),
+                FFI_OK
+            );
+        }
+        wait_until("the first gated sign_in to reach the host", || {
+            !host.requests().is_empty()
+        });
+        let wipe = serde_json::to_vec(&json!({"wipeLocalMaterial": true, "ownerUserUuid": null}))
+            .expect("wipe JSON");
+        assert_eq!(
+            command(command_kind::SESSION_SIGN_OUT, 409, &wipe),
+            FFI_BACKPRESSURE
+        );
+        assert_eq!(
+            host.tokens().map(|tokens| tokens.0),
+            Some("access-1".to_owned())
+        );
+        assert_eq!(host.clear_count(), 0);
+        assert_eq!(session_state_json()["status"], "authenticated");
+
+        for request_id in 401..409 {
+            assert_eq!(flora_ffi_cancel(request_id), FFI_OK);
+        }
+        let _ = release.send(());
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut frames: Vec<Frame> = Vec::new();
+        loop {
+            frames.extend(poll_frames());
+            if (401..409).all(|request_id| completion_for(&frames, request_id).is_some()) {
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "cancelled sign_in completions did not arrive"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_eq!(frames_of(&frames, event_kind::SESSION_STATE).len(), 0);
+        assert_eq!(host.clear_count(), 0);
+        assert_eq!(
+            host.tokens().map(|tokens| tokens.0),
+            Some("access-1".to_owned())
+        );
     });
 }

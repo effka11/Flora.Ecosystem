@@ -62,8 +62,10 @@ jobs:
     name: baseline
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: .nvmrc
       - name: Self-test the runner
@@ -85,7 +87,7 @@ jobs:
         if: inputs.inp == 'true'
         run: |
           set -eu
-          npm --prefix tools/baseline/vitals install --no-save --no-package-lock playwright
+          npm --prefix tools/baseline/vitals install --no-save --no-package-lock playwright@1.62.1
           (cd tools/baseline/vitals && npx playwright install --with-deps chromium)
       - name: Collect INP trace
         if: inputs.inp == 'true'
@@ -107,14 +109,14 @@ jobs:
           VITALS_PATH: ${{ inputs.vitals_path }}
         run: |
           set -eu
-          args="--profile $PROFILE --url $TARGET_URL --runs $RUNS --commit $GITHUB_SHA --out artifacts/baseline"
-          if [ -n "${SSE_URL:-}" ]; then args="$args --sse-url $SSE_URL"; fi
-          if [ -n "${VITALS_PATH:-}" ]; then args="$args --vitals $VITALS_PATH"; fi
-          if [ -f artifacts/baseline/vitals.json ]; then args="$args --vitals artifacts/baseline/vitals.json"; fi
-          if [ -f artifacts/baseline/inp.json ]; then args="$args --vitals artifacts/baseline/inp.json"; fi
-          node tools/baseline/run_baseline.mjs $args
+          args=(--profile "$PROFILE" --url "$TARGET_URL" --runs "$RUNS" --commit "$GITHUB_SHA" --out artifacts/baseline)
+          if [ -n "${SSE_URL:-}" ]; then args+=(--sse-url "$SSE_URL"); fi
+          if [ -n "${VITALS_PATH:-}" ]; then args+=(--vitals "$VITALS_PATH"); fi
+          if [ -f artifacts/baseline/vitals.json ]; then args+=(--vitals artifacts/baseline/vitals.json); fi
+          if [ -f artifacts/baseline/inp.json ]; then args+=(--vitals artifacts/baseline/inp.json); fi
+          node tools/baseline/run_baseline.mjs "${args[@]}"
       - name: Upload baseline artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: baseline-${{ inputs.profile }}
           path: artifacts/baseline/

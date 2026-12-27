@@ -26,11 +26,13 @@ private data class VideoSourceMetadata(
  * via [VideoTranscodeLogic], reads dimensions/duration with
  * [MediaMetadataRetriever] and runs the FFmpeg H.264/AAC command through the
  * shared [FfmpegRunner] on a background dispatcher with timeout/cancellation.
+ * Input paths must resolve inside [inputRoots] (default: [cacheDir]).
  */
 class VideoTranscoder(
     private val cacheDir: File,
     private val runner: FfmpegRunner = FfmpegKitRunner,
     private val clock: () -> Long = { System.currentTimeMillis() },
+    private val inputRoots: List<File> = listOf(cacheDir),
 ) {
     fun isFfmpegAvailable(): Boolean = runner.isAvailable()
 
@@ -40,9 +42,8 @@ class VideoTranscoder(
         fileName: String? = null,
         timeoutMs: Long = VideoTranscodeLogic.TRANSCODE_TIMEOUT_MS,
     ): VideoTranscodeOutcome {
-        val path = MediaLogic.normalizeFilePath(inputUri)
+        val inputFile = MediaLogic.resolveConfinedPath(inputUri, inputRoots)
             ?: return VideoTranscodeOutcome.Failed(VideoTranscodeLogic.EMPTY_MESSAGE)
-        val inputFile = File(path)
         if (!inputFile.isFile) {
             return VideoTranscodeOutcome.Failed(VideoTranscodeLogic.EMPTY_MESSAGE)
         }

@@ -52,6 +52,7 @@ function resolvedApiBaseUrl(): string | null {
 
 export function configureApiClient(config: ApiClientConfig): void {
   sessionRefreshCoordinator.supersede();
+  lastProactiveRefreshAttemptAt = 0;
   _config = config;
   primeApiBaseUrl(config.apiBaseUrl);
 }
@@ -61,10 +62,27 @@ export function getApiClientConfig(): ApiClientConfig {
   return _config;
 }
 
+function normalizeApiPath(path: string): string {
+  const p = path.startsWith("/") ? path : `/${path}`;
+  if (p.startsWith("//") || p.includes("\\") || /[\u0000-\u001f\u007f]/.test(p)) {
+    throw new Error("apiUrl() requires a safe application path.");
+  }
+  return p;
+}
+
+function safeBaseUrl(raw: string | undefined): string {
+  const base = raw?.trim().replace(/\/+$/, "") ?? "";
+  if (!base) return "";
+  if (!/^https?:\/\//i.test(base) && !(base.startsWith("/") && !base.startsWith("//"))) {
+    throw new Error("API base URL must be an absolute http(s) URL or an application path.");
+  }
+  return base;
+}
+
 export function apiUrl(path: string): string {
   const base = resolvedApiBaseUrl();
   if (base === null) throw new Error("configureApiClient() must be called before API requests.");
-  const p = path.startsWith("/") ? path : `/${path}`;
+  const p = normalizeApiPath(path);
   // Пустая база — same-origin относительные пути (Next.js proxy на Web localhost).
   if (base === "") return p;
   return `${base}${p}`;
@@ -326,10 +344,9 @@ export async function authFetch(
   if (!token) throw new ApiRequestError(401, "Сессия истекла. Войдите снова.");
 
   const resolveUrl = (p: string) => {
-    const base = options?.baseUrl?.trim().replace(/\/+$/, "");
+    const base = safeBaseUrl(options?.baseUrl);
     if (base) {
-      const suffix = p.startsWith("/") ? p : `/${p}`;
-      return `${base}${suffix}`;
+      return `${base}${normalizeApiPath(p)}`;
     }
     return apiUrl(p);
   };

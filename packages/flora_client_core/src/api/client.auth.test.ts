@@ -1543,3 +1543,96 @@ describe("device request proof headers", () => {
     expect(headerOf(throwingFetch)).toBeNull();
   });
 });
+
+describe("session refresh coordinator epoch", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    resetSessionRefreshStateForTests();
+  });
+
+  it("starts a new refresh after supersede instead of reusing the stale in-flight promise", async () => {
+    const session = createSessionStore({
+      accessToken: "old-access",
+      refreshToken: "old-refresh",
+      expiresAt: new Date(Date.now() - 60_000).toISOString(),
+    });
+    const resolvers: Array<(response: Response) => void> = [];
+    const fetchImpl = vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolvers.push(resolve);
+        }),
+    );
+    const ok = (accessToken: string, refreshToken: string) =>
+      new Response(
+        JSON.stringify({
+          accessToken,
+          refreshToken,
+          expiresAt: new Date(Date.now() + 900_000).toISOString(),
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+
+    configureApiClient({
+      apiBaseUrl: "https://api.test",
+      session,
+      clientIdentity: { platform: "web", appVersion: "1.0.0" },
+      fetchImpl,
+    });
+
+    const first = refreshSession();
+    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(1));
+    supersedeSessionRefresh();
+    const second = refreshSession();
+    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(2));
+
+    resolvers[0]?.(ok("late-access", "late-refresh"));
+    expect(await first).toBe("superseded");
+    resolvers[1]?.(ok("new-access", "new-refresh"));
+    expect(await second).toBe("ready");
+    expect(session.state.accessToken).toBe("new-access");
+  });
+
+  it("resets the proactive refresh throttle when the API client is reconfigured", async () => {
+    const expired = new Date(Date.now() - 60_000).toISOString();
+    const firstSession = createSessionStore({
+      accessToken: "old-a",
+      refreshToken: "old-r",
+      expiresAt: expired,
+    });
+    const secondSession = createSessionStore({
+      accessToken: "old-a2",
+      refreshToken: "old-r2",
+      expiresAt: expired,
+    });
+    const fetchImpl = vi.fn(
+      async () =>
+        new Response(
+          JSON.stringify({
+            accessToken: "new-a",
+            refreshToken: "new-r",
+            expiresAt: new Date(Date.now() + 900_000).toISOString(),
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        ),
+    );
+
+    configureApiClient({
+      apiBaseUrl: "https://api.test",
+      session: firstSession,
+      clientIdentity: { platform: "web", appVersion: "1.0.0" },
+      fetchImpl,
+    });
+    await syncStoredSessionTokens();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+
+    configureApiClient({
+      apiBaseUrl: "https://api.test",
+      session: secondSession,
+      clientIdentity: { platform: "web", appVersion: "1.0.0" },
+      fetchImpl,
+    });
+    await syncStoredSessionTokens();
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  });
+});

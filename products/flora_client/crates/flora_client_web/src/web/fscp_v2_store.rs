@@ -71,7 +71,8 @@ use zeroize::Zeroizing;
 
 use flora_client_fscp::normalize_owner;
 use flora_client_fscp::v2::{
-    AccountIdentityPublicV2, FscpV2DeviceStore, FscpV2OutboxStore, FscpV2ReplayStore,
+    AccountIdentityPublicV2, FSCP_V2_MAX_IDENTITY_ANCHORS, FSCP_V2_MAX_RATCHET_POSITIONS,
+    FSCP_V2_MAX_STORED_INBOUND, FscpV2DeviceStore, FscpV2OutboxStore, FscpV2ReplayStore,
     FscpV2SessionRecordV2, FscpV2SessionStore, FscpV2StoredDeviceRecord, MessageReplayKeyV2,
     PersistedOutboundSendV2, RatchetPositionV2, SealedAccountIdentityV2, StoredInboundResultV2,
 };
@@ -159,7 +160,7 @@ pub enum WebFscpV2StoreError {
         /// Version found in the payload.
         found: u8,
     },
-    /// The state could not be serialized for persistence.
+    /// The state could not be serialized for persistence or exceeds a persisted state bound.
     #[error("web FCS-2 store state is not serializable")]
     Serialization,
     /// The state envelope was rejected (format version, kind, nonce or revision).
@@ -385,15 +386,19 @@ impl WebFscpV2Store {
     /// Seal the current state and persist it at the next revision.
     ///
     /// The platform authenticates the stored envelope before bumping the revision, so a foreign or
-    /// corrupt envelope is never overwritten. Only the sealed envelope reaches the vault; the
-    /// serialized payload is zeroized once the write settles.
+    /// corrupt envelope is never overwritten. It also requires the slot to still be at the revision
+    /// this store was loaded at or last wrote: another document that persisted in between makes
+    /// this write fail closed with [`WebFscpV2StoreError::Envelope`] (`StaleRevision`) instead of
+    /// overwriting the newer state. Only the sealed envelope reaches the vault; the serialized
+    /// payload is zeroized once the write settles.
     ///
     /// # Errors
     ///
     /// [`WebFscpV2StoreError::NotDurable`] for a realm-local [`Self::new`] store,
     /// [`WebFscpV2StoreError::Borrowed`] when the state is already borrowed,
-    /// [`WebFscpV2StoreError::Serialization`] when the state cannot be encoded, plus every platform
-    /// error from the vault, the DEK or the AEAD.
+    /// [`WebFscpV2StoreError::Envelope`] when the state envelope was rejected (including a
+    /// `StaleRevision` conflict with another document), [`WebFscpV2StoreError::Serialization`] when
+    /// the state cannot be encoded, plus every platform error from the vault, the DEK or the AEAD.
     pub async fn persist(&self) -> Result<(), WebFscpV2StoreError> {
         let Some(platform) = self.platform.as_ref() else {
             return Err(WebFscpV2StoreError::NotDurable);
@@ -753,9 +758,11 @@ impl WebFscpV2Store {
     /// Record the account identity a sender presented for `(sender_user_uuid, key_epoch_id)`,
     /// replacing any earlier value for the same key.
     ///
-    /// The anchor is part of the sealed state, so the next [`Self::persist`] writes it. Taking
-    /// `&self` follows the store's [`RefCell`] interior-mutability pattern; a taken borrow leaves
-    /// the map unchanged.
+    /// The anchor is part of the sealed state, so the next [`Self::persist`] writes it. Once the
+    /// map holds [`FSCP_V2_MAX_IDENTITY_ANCHORS`] keys, a new key is ignored: existing anchors are
+    /// never evicted because dropping one would weaken D54 rebind detection. Taking `&self`
+    /// follows the store's [`RefCell`] interior-mutability pattern; a taken borrow leaves the map
+    /// unchanged.
     pub fn record_sender_identity(
         &self,
         sender_user_uuid: Uuid,
@@ -765,9 +772,12 @@ impl WebFscpV2Store {
         let Ok(mut state) = self.borrowed_mut() else {
             return;
         };
-        state
-            .identity_anchors
-            .insert((sender_user_uuid, key_epoch_id), identity);
+        let key = (sender_user_uuid, key_epoch_id);
+        if state.identity_anchors.contains_key(&key)
+            || state.identity_anchors.len() < FSCP_V2_MAX_IDENTITY_ANCHORS
+        {
+            state.identity_anchors.insert(key, identity);
+        }
     }
 
     /// Wipe every sender identity anchor this store holds.
@@ -1093,6 +1103,42 @@ impl core::fmt::Debug for WebFscpV2Store {
     }
 }
 
+/// Remember one consumed ratchet position, keeping the set within
+/// [`FSCP_V2_MAX_RATCHET_POSITIONS`]. The ratchet state itself still rejects replayed counters;
+/// the bounded set is the durable duplicate hint.
+fn remember_ratchet_position(state: &mut WebFscpV2State, position: RatchetPositionV2) {
+    state.ratchet_positions.insert(position);
+    while state.ratchet_positions.len() > FSCP_V2_MAX_RATCHET_POSITIONS {
+        if state.ratchet_positions.pop_first().is_none() {
+            break;
+        }
+    }
+}
+
+/// Record one inbound replay result and keep the replay cache within
+/// [`FSCP_V2_MAX_STORED_INBOUND`]: the oldest `(storedAtUnixSeconds, replayKey)` entry is evicted
+/// first together with its ratchet position.
+fn record_stored_inbound(state: &mut WebFscpV2State, result: StoredInboundResultV2) {
+    remember_ratchet_position(state, result.keys.position.clone());
+    state.stored_inbound.insert(result.keys.message, result);
+    while state.stored_inbound.len() > FSCP_V2_MAX_STORED_INBOUND {
+        let oldest = state
+            .stored_inbound
+            .iter()
+            .min_by(|left, right| {
+                (left.1.stored_at_unix_seconds, left.0)
+                    .cmp(&(right.1.stored_at_unix_seconds, right.0))
+            })
+            .map(|(key, _)| *key);
+        let Some(oldest) = oldest else {
+            break;
+        };
+        if let Some(evicted) = state.stored_inbound.remove(&oldest) {
+            state.ratchet_positions.remove(&evicted.keys.position);
+        }
+    }
+}
+
 impl FscpV2ReplayStore for WebFscpV2Store {
     type Error = WebFscpV2StoreError;
 
@@ -1107,12 +1153,7 @@ impl FscpV2ReplayStore for WebFscpV2Store {
         &mut self,
         result: &StoredInboundResultV2,
     ) -> impl Future<Output = Result<(), Self::Error>> {
-        ready(self.write(|state| {
-            state.ratchet_positions.insert(result.keys.position.clone());
-            state
-                .stored_inbound
-                .insert(result.keys.message, result.clone());
-        }))
+        ready(self.write(|state| record_stored_inbound(state, result.clone())))
     }
 
     fn has_ratchet_position(
@@ -1126,9 +1167,7 @@ impl FscpV2ReplayStore for WebFscpV2Store {
         &mut self,
         position: &RatchetPositionV2,
     ) -> impl Future<Output = Result<(), Self::Error>> {
-        ready(self.write(|state| {
-            state.ratchet_positions.insert(position.clone());
-        }))
+        ready(self.write(|state| remember_ratchet_position(state, position.clone())))
     }
 }
 
@@ -1531,12 +1570,7 @@ impl FscpV2ReplayStore for &WebFscpV2Store {
         &mut self,
         result: &StoredInboundResultV2,
     ) -> impl Future<Output = Result<(), Self::Error>> {
-        ready(self.write(|state| {
-            state.ratchet_positions.insert(result.keys.position.clone());
-            state
-                .stored_inbound
-                .insert(result.keys.message, result.clone());
-        }))
+        ready(self.write(|state| record_stored_inbound(state, result.clone())))
     }
 
     fn has_ratchet_position(
@@ -1550,9 +1584,7 @@ impl FscpV2ReplayStore for &WebFscpV2Store {
         &mut self,
         position: &RatchetPositionV2,
     ) -> impl Future<Output = Result<(), Self::Error>> {
-        ready(self.write(|state| {
-            state.ratchet_positions.insert(position.clone());
-        }))
+        ready(self.write(|state| remember_ratchet_position(state, position.clone())))
     }
 }
 
@@ -1684,7 +1716,7 @@ mod tests {
     use std::thread::{self, Thread};
 
     use flora_client_fscp::v2::{
-        FscpV2SessionRecordV2, FscpV2SessionStatus, FscpV2StoredDeviceStatus,
+        FscpV2SessionRecordV2, FscpV2SessionStatus, FscpV2StoredDeviceStatus, InboundReplayKeysV2,
     };
     use flora_client_fscp::v2_backup::{BackupRevisionPinV2, BackupWatermarkV2};
     use flora_client_fscp::v2_bootstrap::{
@@ -2021,6 +2053,163 @@ mod tests {
             store
                 .own_plaintext_record_by_wire_prefix("fscp2:absent")
                 .is_none()
+        );
+    }
+
+    fn replay_result(index: u128, timestamp: i64) -> StoredInboundResultV2 {
+        StoredInboundResultV2 {
+            keys: InboundReplayKeysV2 {
+                message: MessageReplayKeyV2::new(uuid(DEVICE), Uuid::from_u128(index)),
+                position: RatchetPositionV2 {
+                    session_id: "session-bounded".to_owned(),
+                    dh_public: [0x31; 32],
+                    n: index as u32,
+                },
+            },
+            padded_plaintext: "{}".to_owned(),
+            plaintext_json: "{}".to_owned(),
+            stored_at_unix_seconds: timestamp,
+        }
+    }
+
+    #[test]
+    fn stored_inbound_keeps_the_cache_bounded_and_evicts_the_oldest_entry() {
+        let mut store = WebFscpV2Store::new(OWNER).expect("store");
+        let base_timestamp = 1_700_000_000_i64;
+        for index in 0..FSCP_V2_MAX_STORED_INBOUND {
+            let result = replay_result(0x500 + index as u128, base_timestamp + index as i64);
+            block_on(store.put_stored_inbound(&result)).expect("seed stored inbound");
+        }
+        assert_eq!(
+            store.state.borrow().stored_inbound.len(),
+            FSCP_V2_MAX_STORED_INBOUND
+        );
+
+        let newest = replay_result(0x900, base_timestamp + FSCP_V2_MAX_STORED_INBOUND as i64);
+        block_on(store.put_stored_inbound(&newest)).expect("evicting put");
+        {
+            let state = store.state.borrow();
+            assert_eq!(state.stored_inbound.len(), FSCP_V2_MAX_STORED_INBOUND);
+            let oldest = replay_result(0x500, base_timestamp);
+            assert!(!state.stored_inbound.contains_key(&oldest.keys.message));
+            assert!(!state.ratchet_positions.contains(&oldest.keys.position));
+            assert!(state.stored_inbound.contains_key(&newest.keys.message));
+            assert!(state.ratchet_positions.contains(&newest.keys.position));
+            assert!(state.stored_inbound.contains_key(&MessageReplayKeyV2::new(
+                uuid(DEVICE),
+                Uuid::from_u128(0x501)
+            )));
+        }
+
+        // Eviction is by `(storedAtUnixSeconds, replayKey)`, not insertion order: a later write
+        // whose timestamp is the oldest is evicted itself.
+        let stale = replay_result(0xa00, base_timestamp - 1);
+        block_on(store.put_stored_inbound(&stale)).expect("stale put");
+        let state = store.state.borrow();
+        assert_eq!(state.stored_inbound.len(), FSCP_V2_MAX_STORED_INBOUND);
+        assert!(!state.stored_inbound.contains_key(&stale.keys.message));
+        assert!(!state.ratchet_positions.contains(&stale.keys.position));
+        assert!(state.stored_inbound.contains_key(&newest.keys.message));
+    }
+
+    #[test]
+    fn stored_inbound_eviction_breaks_timestamp_ties_by_replay_key() {
+        let mut store = WebFscpV2Store::new(OWNER).expect("store");
+        let timestamp = 1_700_000_000_i64;
+        for index in 0..FSCP_V2_MAX_STORED_INBOUND {
+            let result = replay_result(0x1000 + index as u128, timestamp);
+            block_on(store.put_stored_inbound(&result)).expect("seed stored inbound");
+        }
+
+        // Same timestamp, smaller replay key than every stored entry: the new entry is the lowest
+        // `(storedAtUnixSeconds, replayKey)` pair and is evicted itself.
+        let low_key = replay_result(0x0f, timestamp);
+        block_on(store.put_stored_inbound(&low_key)).expect("low key put");
+        assert!(
+            !store
+                .state
+                .borrow()
+                .stored_inbound
+                .contains_key(&low_key.keys.message)
+        );
+
+        // Same timestamp, larger replay key: the smallest stored key is evicted.
+        let high_key = replay_result(0x1fff, timestamp);
+        block_on(store.put_stored_inbound(&high_key)).expect("high key put");
+        let state = store.state.borrow();
+        assert_eq!(state.stored_inbound.len(), FSCP_V2_MAX_STORED_INBOUND);
+        assert!(state.stored_inbound.contains_key(&high_key.keys.message));
+        assert!(!state.stored_inbound.contains_key(&MessageReplayKeyV2::new(
+            uuid(DEVICE),
+            Uuid::from_u128(0x1000)
+        )));
+    }
+
+    #[test]
+    fn ratchet_positions_keep_the_set_bounded() {
+        let mut store = WebFscpV2Store::new(OWNER).expect("store");
+        for n in 0..=FSCP_V2_MAX_RATCHET_POSITIONS {
+            let position = RatchetPositionV2 {
+                session_id: "session-bounded".to_owned(),
+                dh_public: [0x32; 32],
+                n: n as u32,
+            };
+            block_on(store.put_ratchet_position(&position)).expect("put position");
+        }
+        let state = store.state.borrow();
+        assert_eq!(state.ratchet_positions.len(), FSCP_V2_MAX_RATCHET_POSITIONS);
+        assert!(!state.ratchet_positions.contains(&RatchetPositionV2 {
+            session_id: "session-bounded".to_owned(),
+            dh_public: [0x32; 32],
+            n: 0,
+        }));
+        assert!(state.ratchet_positions.contains(&RatchetPositionV2 {
+            session_id: "session-bounded".to_owned(),
+            dh_public: [0x32; 32],
+            n: FSCP_V2_MAX_RATCHET_POSITIONS as u32,
+        }));
+    }
+
+    #[test]
+    fn sender_identity_anchors_are_capped_without_evicting_existing_keys() {
+        let store = WebFscpV2Store::new(OWNER).expect("store");
+        let epoch = uuid(PREVIOUS_EPOCH);
+        let identity = AccountIdentityPublicV2::from_public_keys([0x71; 32], vec![0x72; 1952])
+            .expect("fixture anchor identity");
+        for index in 0..FSCP_V2_MAX_IDENTITY_ANCHORS {
+            store.record_sender_identity(
+                Uuid::from_u128(1 + index as u128),
+                epoch,
+                identity.clone(),
+            );
+        }
+        assert_eq!(
+            store.state.borrow().identity_anchors.len(),
+            FSCP_V2_MAX_IDENTITY_ANCHORS
+        );
+
+        // An existing key is still replaced in place at the bound.
+        let existing_sender = Uuid::from_u128(1);
+        let replacement = AccountIdentityPublicV2::from_public_keys([0x81; 32], vec![0x82; 1952])
+            .expect("replacement identity");
+        store.record_sender_identity(existing_sender, epoch, replacement.clone());
+        assert_eq!(
+            store.cached_sender_identity(existing_sender, epoch),
+            Some(replacement)
+        );
+
+        // A new key at the bound is ignored: an existing anchor is never evicted.
+        let new_sender = Uuid::from_u128(1 + FSCP_V2_MAX_IDENTITY_ANCHORS as u128);
+        store.record_sender_identity(new_sender, epoch, identity);
+        assert!(store.cached_sender_identity(new_sender, epoch).is_none());
+        assert_eq!(
+            store.state.borrow().identity_anchors.len(),
+            FSCP_V2_MAX_IDENTITY_ANCHORS
+        );
+        assert!(
+            store
+                .cached_sender_identity(existing_sender, epoch)
+                .is_some()
         );
     }
 }

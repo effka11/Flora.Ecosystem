@@ -2,6 +2,7 @@
 
 mod account_block;
 mod byte_range;
+pub mod rate_limit;
 mod uploads;
 
 use std::sync::Arc;
@@ -21,7 +22,11 @@ use crate::application::genres::GenreService;
 use crate::application::playlists::{CreatePlaylistError, DeletePlaylistError, PlaylistService};
 use crate::application::tracks::TrackService;
 use crate::application::upload::UploadService;
+use crate::application::upload_validation::{
+    canonical_audio_content_type, canonical_cover_content_type,
+};
 use crate::http::byte_range::parse_single_bytes_range;
+use crate::http::rate_limit::FixedWindowLimiter;
 use flora_music_contracts::CreateMusicPlaylistBody;
 use flora_users_contracts::AccountSanctionStatus;
 
@@ -36,6 +41,7 @@ pub struct MusicState {
     pub artists: Arc<ArtistService>,
     pub flow: Arc<FlowService>,
     pub uploads: Arc<UploadService>,
+    pub upload_limiter: Arc<FixedWindowLimiter>,
 }
 
 /// Пользователь из JWT (внедряет flora-social middleware).
@@ -305,7 +311,7 @@ async fn get_artist_cover(
     Path(artist_uuid): Path<Uuid>,
 ) -> Response {
     match state.artists.get_cover(artist_uuid).await {
-        Ok(Some(blob)) => media_response(blob.data, &blob.content_type),
+        Ok(Some(blob)) => media_response(blob.data, safe_cover_content_type(&blob.content_type)),
         Ok(None) => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "error": "Обложка не найдена." })),
@@ -481,7 +487,11 @@ async fn get_track_audio(
     headers: HeaderMap,
 ) -> Response {
     match state.tracks.get_audio(user.0, track_uuid).await {
-        Ok(Some(blob)) => ranged_media_response(blob.data, &blob.content_type, &headers),
+        Ok(Some(blob)) => ranged_media_response(
+            blob.data,
+            safe_audio_content_type(&blob.content_type),
+            &headers,
+        ),
         Ok(None) => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "error": "Трек не найден." })),
@@ -497,7 +507,7 @@ async fn get_track_cover(
     Path(track_uuid): Path<Uuid>,
 ) -> Response {
     match state.tracks.get_cover(user.0, track_uuid).await {
-        Ok(Some(blob)) => media_response(blob.data, &blob.content_type),
+        Ok(Some(blob)) => media_response(blob.data, safe_cover_content_type(&blob.content_type)),
         // C#: NotFound() без тела
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(e) => internal(e),
@@ -510,7 +520,22 @@ fn media_response(data: Vec<u8>, content_type: &str) -> Response {
     if let Ok(v) = HeaderValue::from_str(content_type) {
         res.headers_mut().insert(header::CONTENT_TYPE, v);
     }
+    res.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
     res
+}
+
+/// Stored covers may predate the raster allow-list; anything not allow-listed
+/// is served as an opaque download instead of an inline-renderable type.
+fn safe_cover_content_type(raw: &str) -> &'static str {
+    canonical_cover_content_type(raw).unwrap_or("application/octet-stream")
+}
+
+/// Stored audio rows may carry a non-audio/legacy type; serve those opaque.
+fn safe_audio_content_type(raw: &str) -> &'static str {
+    canonical_audio_content_type(raw).unwrap_or("application/octet-stream")
 }
 
 /// Паритет с `File(..., enableRangeProcessing: true)`.
@@ -536,6 +561,10 @@ fn ranged_media_response(data: Vec<u8>, content_type: &str, headers: &HeaderMap)
             }
             res.headers_mut()
                 .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+            res.headers_mut().insert(
+                header::X_CONTENT_TYPE_OPTIONS,
+                HeaderValue::from_static("nosniff"),
+            );
             let content_range = format!("bytes {}-{}/{}", r.start, r.end, total);
             if let Ok(v) = HeaderValue::from_str(&content_range) {
                 res.headers_mut().insert(header::CONTENT_RANGE, v);
@@ -563,4 +592,150 @@ fn internal(err: impl std::fmt::Display) -> Response {
         Json(serde_json::json!({ "error": "Внутренняя ошибка сервера." })),
     )
         .into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::application::audio_search::AudioSearchHost;
+    use crate::http::rate_limit::FixedWindowLimiter;
+    use crate::infrastructure::MusicRepo;
+    use crate::infrastructure::ffmpeg::{FfmpegMusicAudioTranscoder, MusicMediaOptions};
+    use flora_users_contracts::BoxFuture;
+    use std::time::Duration;
+    use tower::ServiceExt;
+
+    struct Unblocked;
+
+    impl AccountSanctionStatus for Unblocked {
+        fn is_blocked(&self, _user_uuid: Uuid) -> BoxFuture<'_, Result<bool, String>> {
+            Box::pin(async { Ok(false) })
+        }
+
+        fn blocked_among(&self, _user_uuids: &[Uuid]) -> BoxFuture<'_, Result<Vec<Uuid>, String>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+    }
+
+    fn test_state(limit: u32) -> MusicState {
+        let pool = sqlx::PgPool::connect_lazy("postgres://unused@127.0.0.1:1/unused").unwrap();
+        let repo = Arc::new(MusicRepo::new(pool));
+        let audio = AudioSearchHost::new();
+        let tracks = Arc::new(TrackService::new(repo.clone(), audio.clone()));
+        let playlists = Arc::new(PlaylistService::new(repo.clone(), tracks.clone()));
+        let genres = Arc::new(GenreService::new(repo.clone(), tracks.clone()));
+        let artists = Arc::new(ArtistService::new(repo.clone(), tracks.clone()));
+        let flow = Arc::new(FlowService::new(repo.clone(), tracks.clone()));
+        let transcoder = Arc::new(FfmpegMusicAudioTranscoder::new(MusicMediaOptions::default()));
+        let uploads = Arc::new(UploadService::new(repo, transcoder, audio));
+        MusicState {
+            tracks,
+            playlists,
+            genres,
+            artists,
+            flow,
+            uploads,
+            upload_limiter: Arc::new(FixedWindowLimiter::new(limit, Duration::from_secs(60))),
+        }
+    }
+
+    fn upload_request(uri: &str, user: Uuid, ip: &str) -> axum::http::Request<Body> {
+        let mut request = axum::http::Request::builder()
+            .method("POST")
+            .uri(uri)
+            .header("content-type", "multipart/form-data; boundary=B")
+            .header("x-forwarded-for", ip)
+            .body(Body::from("--B--\r\n"))
+            .expect("request");
+        request.extensions_mut().insert(CurrentUser(user));
+        request
+    }
+
+    #[test]
+    fn cover_and_audio_types_are_sanitized() {
+        assert_eq!(safe_cover_content_type("image/png"), "image/png");
+        assert_eq!(safe_cover_content_type("IMAGE/JPEG"), "image/jpeg");
+        assert_eq!(safe_cover_content_type("image/webp; x=y"), "image/webp");
+        assert_eq!(
+            safe_cover_content_type("image/svg+xml"),
+            "application/octet-stream"
+        );
+        assert_eq!(
+            safe_cover_content_type("text/html"),
+            "application/octet-stream"
+        );
+
+        assert_eq!(safe_audio_content_type("audio/mpeg"), "audio/mpeg");
+        assert_eq!(safe_audio_content_type("audio/mp4"), "audio/mp4");
+        assert_eq!(
+            safe_audio_content_type("application/octet-stream"),
+            "application/octet-stream"
+        );
+        assert_eq!(
+            safe_audio_content_type("text/html"),
+            "application/octet-stream"
+        );
+    }
+
+    #[test]
+    fn media_responses_forbid_sniffing() {
+        let res = media_response(vec![1, 2, 3], "application/octet-stream");
+        assert_eq!(
+            res.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+            "nosniff"
+        );
+        let mut headers = HeaderMap::new();
+        headers.insert(header::RANGE, HeaderValue::from_static("bytes=0-1"));
+        let res = ranged_media_response(vec![1, 2, 3], "audio/mpeg", &headers);
+        assert_eq!(res.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            res.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
+            "nosniff"
+        );
+    }
+
+    #[tokio::test]
+    async fn music_upload_routes_share_the_upload_rate_limiter() {
+        let router = router(test_state(2), Arc::new(Unblocked));
+        let user = Uuid::now_v7();
+        let routes = [
+            "/api/music/tracks/self",
+            "/api/music/tracks/platform",
+            "/api/music/artists",
+        ];
+
+        let first = router
+            .clone()
+            .oneshot(upload_request(routes[0], user, "192.0.2.1"))
+            .await
+            .unwrap();
+        assert_eq!(first.status(), StatusCode::BAD_REQUEST);
+        let second = router
+            .clone()
+            .oneshot(upload_request(routes[1], user, "192.0.2.1"))
+            .await
+            .unwrap();
+        assert_eq!(second.status(), StatusCode::BAD_REQUEST);
+        let third = router
+            .clone()
+            .oneshot(upload_request(routes[2], user, "192.0.2.1"))
+            .await
+            .unwrap();
+        assert_eq!(third.status(), StatusCode::TOO_MANY_REQUESTS);
+
+        // Different client IP has its own bucket.
+        let other_ip = router
+            .clone()
+            .oneshot(upload_request(routes[0], user, "192.0.2.2"))
+            .await
+            .unwrap();
+        assert_eq!(other_ip.status(), StatusCode::BAD_REQUEST);
+        // Different user has its own bucket.
+        let other_user = router
+            .clone()
+            .oneshot(upload_request(routes[0], Uuid::now_v7(), "192.0.2.1"))
+            .await
+            .unwrap();
+        assert_eq!(other_user.status(), StatusCode::BAD_REQUEST);
+    }
 }

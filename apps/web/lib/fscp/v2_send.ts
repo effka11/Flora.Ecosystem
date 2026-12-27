@@ -8,6 +8,8 @@
  * The session cache is module-local and keyed by the normalized owner plus the recipient
  * `deviceKeyId`. It deliberately keeps a session after a later establish or send failure: the
  * facade store already holds the established state and retrying must not reset the ratchet.
+ * The cache is bounded ({@link FSCP_V2_SEND_SESSION_CACHE_MAX} entries, least recently used
+ * evicted first); an evicted entry costs only a fresh handshake on the next send.
  * `forgetV2SendSessions` clears it on logout and between tests.
  */
 
@@ -62,19 +64,48 @@ export type FscpV2SendParams = Readonly<{
 /** NUL cannot occur in a UUID, so the composed key is unambiguous. */
 const SESSION_CACHE_SEPARATOR = "\u0000";
 
+/** Maximum in-memory directed send sessions; the least recently used entry is evicted first. */
+export const FSCP_V2_SEND_SESSION_CACHE_MAX = 512;
+
 const establishedSessions = new Map<string, string>();
+
+/** Bumped by every {@link forgetV2SendSessions}; an establish in flight across one is not cached. */
+let sessionCacheGeneration = 0;
 
 function sessionCacheKey(owner: string, deviceKeyId: string): string {
   return `${owner}${SESSION_CACHE_SEPARATOR}${deviceKeyId}`;
+}
+
+/** Remember one established session as the newest entry unless the cache was forgotten since. */
+function rememberEstablishedSession(key: string, sessionId: string, generation: number): void {
+  if (generation !== sessionCacheGeneration) return;
+  establishedSessions.delete(key);
+  while (establishedSessions.size >= FSCP_V2_SEND_SESSION_CACHE_MAX) {
+    const oldest = establishedSessions.keys().next();
+    if (oldest.done === true) break;
+    establishedSessions.delete(oldest.value);
+  }
+  establishedSessions.set(key, sessionId);
+}
+
+/** Return the cached session and mark it as the most recently used entry. */
+function takeEstablishedSession(key: string): string | undefined {
+  const sessionId = establishedSessions.get(key);
+  if (sessionId === undefined) return undefined;
+  establishedSessions.delete(key);
+  establishedSessions.set(key, sessionId);
+  return sessionId;
 }
 
 /**
  * Drop the cached directed sessions of one owner, or of every owner when none is given.
  *
  * Logout and account switch pass the owner; the tests call it without an argument. An owner whose
- * normalization is empty holds no cached sessions, so the call is a no-op for it.
+ * normalization is empty holds no cached sessions, so the call is a no-op for it. An establish
+ * that was in flight across the call is not added back to the cache.
  */
 export function forgetV2SendSessions(ownerUserUuid?: string): void {
+  sessionCacheGeneration += 1;
   if (ownerUserUuid === undefined) {
     establishedSessions.clear();
     return;
@@ -148,11 +179,12 @@ async function resolveRecipients(
   facade: FscpV2Facade,
   owner: string,
   plans: readonly FscpV2SendRecipientPlan[],
+  generation: number,
 ): Promise<FscpV2SendRecipient[]> {
   const recipients: FscpV2SendRecipient[] = [];
   for (const plan of plans) {
     const key = sessionCacheKey(owner, plan.deviceKeyId);
-    const known = establishedSessions.get(key);
+    const known = takeEstablishedSession(key);
     if (known !== undefined) {
       recipients.push({
         userUuid: plan.userUuid,
@@ -168,7 +200,7 @@ async function resolveRecipients(
       plan.bundle,
       plan.oneTimePreKeyId ?? null,
     );
-    establishedSessions.set(key, established.sessionId);
+    rememberEstablishedSession(key, established.sessionId, generation);
     recipients.push({
       userUuid: plan.userUuid,
       deviceUuid: plan.deviceUuid,
@@ -195,7 +227,8 @@ export async function sendV2Message(params: FscpV2SendParams): Promise<string> {
   const facade = await getV2Facade(params.ownerUserUuid);
   const owner = normalizeOwnerNorm(params.ownerUserUuid);
   const senderDeviceUuidFromParam = senderDeviceUuidFromParams(params, owner);
-  const recipients = await resolveRecipients(facade, owner, params.recipients);
+  const generation = sessionCacheGeneration;
+  const recipients = await resolveRecipients(facade, owner, params.recipients, generation);
 
   const anyHandshake = recipients.some((recipient) => recipient.handshake != null);
   const bundle = anyHandshake

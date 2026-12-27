@@ -315,6 +315,7 @@ pub fn compose_with_step_up(
                 epochs,
                 epoch_check,
                 franking,
+                upload_limiter: http::rate_limit::default_upload_limiter(),
                 #[cfg(feature = "fcs2")]
                 pre_key_lease: Arc::new(crate::application::fscp_v2::PreKeyLeaseService::new(
                     fscp_v2_store.clone(),
@@ -345,7 +346,7 @@ pub fn compose_with_step_up(
                 fscp_v2_devices: Arc::new(
                     crate::application::fscp_v2::FscpV2DeviceService::new(
                         fscp_v2_store.clone(),
-                        proof_tokens,
+                        proof_tokens.clone(),
                     )
                     .with_device_approval_policy(device_approval_policy)
                     .with_trusted_device_verifier(Some(trusted_device_verifier.clone())),
@@ -355,6 +356,7 @@ pub fn compose_with_step_up(
                 #[cfg(feature = "fcs2")]
                 fscp_v2_d2d: Arc::new(crate::application::fscp_v2::FscpV2D2dService::new(
                     fscp_v2_store,
+                    proof_tokens,
                 )),
             },
             account_status,

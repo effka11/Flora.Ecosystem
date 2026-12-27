@@ -52,4 +52,12 @@ class ClipboardPolicyTest {
         assertEquals(max, ClipboardPolicy.prepare(max, ClipboardKind.LINK)!!.text)
         assertNull(ClipboardPolicy.prepare(max + "a", ClipboardKind.LINK))
     }
+
+    @Test
+    fun `sensitive and empty clips are not readable`() {
+        assertTrue(ClipboardPolicy.allowRead(hasText = true, sensitive = false))
+        assertFalse(ClipboardPolicy.allowRead(hasText = true, sensitive = true))
+        assertFalse(ClipboardPolicy.allowRead(hasText = false, sensitive = false))
+        assertFalse(ClipboardPolicy.allowRead(hasText = false, sensitive = true))
+    }
 }

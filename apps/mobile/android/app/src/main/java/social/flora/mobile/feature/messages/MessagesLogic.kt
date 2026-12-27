@@ -310,6 +310,14 @@ fun visibleChatFolders(
     return ordered
 }
 
+/** RN `chatListFolderPageIds`: the "all" page always leads the pager, then visible folder icons. */
+fun chatListFolderPageIds(visibleFolders: List<MessagesFolder>): List<String> =
+    listOf(MESSAGES_ALL_FOLDER) + visibleFolders.map { it.id }
+
+/** RN `chatListFolderPageIndex`: a vanished folder falls back to the leftmost "all" page. */
+fun chatListFolderPageIndex(pages: List<String>, folder: String): Int =
+    pages.indexOf(folder).let { if (it < 0) 0 else it }
+
 /** RN `maxCustomChatListFolders`. */
 fun maxCustomChatListFolders(
     archivedCount: Int,

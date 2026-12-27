@@ -29,13 +29,18 @@ import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -85,10 +90,16 @@ import social.flora.mobile.app.FloraRuntime
 import social.flora.mobile.app.FloraScreenProvider
 import social.flora.mobile.app.FloraScreenRegistry
 import social.flora.mobile.feature.shell.LocalFloraShellMenu
+import social.flora.mobile.preload.FloraDataCache
+import social.flora.mobile.preload.FloraPreloadKeys
+import social.flora.mobile.preload.FloraPreloadTtl
+import social.flora.mobile.preload.LocalFloraDataCache
 import social.flora.mobile.shell.FloraShellFixture
 import social.flora.mobile.shell.LocalFloraShellFixture
 import social.flora.navigation.FloraRoute
 import social.flora.navigation.FloraSurface
+import social.flora.ui.FloraListScrollActivity
+import social.flora.ui.FloraSearchSwap
 import social.flora.ui.FloraSurfaceScaffold
 import social.flora.ui.FloraTab
 import social.flora.ui.FloraTabBar
@@ -113,22 +124,15 @@ fun NotificationsScreen(runtime: FloraRuntime) {
     val api = remember(runtime) { NotificationsApi(runtime.apiClient) }
     val locale by runtime.locale.collectAsState()
     val fixture = LocalFloraShellFixture.current == FloraShellFixture.Notifications
+    val cache = if (fixture) null else LocalFloraDataCache.current
+    val listState = rememberLazyListState()
+    val scrollOwner = remember { Any() }
+    FloraListScrollActivity(listState, scrollOwner)
 
     var activeTab by rememberSaveable { mutableIntStateOf(0) }
     var search by rememberSaveable { mutableStateOf("") }
     var searchActive by rememberSaveable { mutableStateOf(false) }
     var filterOpen by remember { mutableStateOf(false) }
-    var items by remember { mutableStateOf<List<NotificationItem>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
-    var fetched by remember { mutableStateOf(false) }
-    var failed by remember { mutableStateOf(false) }
-    var clearOpen by remember { mutableStateOf(false) }
-    var clearing by remember { mutableStateOf(false) }
-    var clearError by remember { mutableStateOf<String?>(null) }
-    var markedAll by remember { mutableStateOf(false) }
-    var reloadToken by remember { mutableIntStateOf(0) }
-    var pickerBounds by remember { mutableStateOf<Rect?>(null) }
-
     val categories = listOf(
         strings.get("mobile.notifications.category.all"),
         strings.get("mobile.notifications.category.social"),
@@ -140,33 +144,82 @@ fun NotificationsScreen(runtime: FloraRuntime) {
         else -> "all"
     }
     val searchQuery = search.trim()
+    val cacheKey = FloraPreloadKeys.notifications(categoryParam, searchQuery)
+    val initialCached = cache?.peek<List<NotificationItem>>(cacheKey)
+    var items by remember { mutableStateOf(initialCached.orEmpty()) }
+    var loading by remember { mutableStateOf(initialCached == null) }
+    var fetched by remember { mutableStateOf(initialCached != null) }
+    var failed by remember { mutableStateOf(false) }
+    var refreshing by remember { mutableStateOf(false) }
+    var clearOpen by remember { mutableStateOf(false) }
+    var clearing by remember { mutableStateOf(false) }
+    var clearError by remember { mutableStateOf<String?>(null) }
+    var markedAll by remember { mutableStateOf(false) }
+    var reloadToken by remember { mutableIntStateOf(0) }
+    var lastAppliedReload by remember { mutableIntStateOf(0) }
+    val seenNotificationKeys = remember { linkedSetOf<String>() }
+    var pickerBounds by remember { mutableStateOf<Rect?>(null) }
+
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val bottomInset = maxOf(navBottom, sPx(8).dp)
     val listPaddingBottom = sPx(59).dp + bottomInset + sPx(15).dp
     val nowMs = remember { System.currentTimeMillis() }
 
+    fun notificationCacheKeys(): List<String> = buildList {
+        add(cacheKey)
+        add(FloraPreloadKeys.NOTIFICATIONS_ALL)
+        addAll(seenNotificationKeys)
+    }.distinct()
+
     LaunchedEffect(activeTab, searchQuery, reloadToken, fixture) {
-        loading = true
-        failed = false
         if (fixture) {
+            loading = true
+            failed = false
             items = NotificationsFixture.list(categoryParam, searchQuery)
+            loading = false
+            fetched = true
+            refreshing = false
+            return@LaunchedEffect
+        }
+        val force = reloadToken != lastAppliedReload
+        lastAppliedReload = reloadToken
+        seenNotificationKeys += cacheKey
+        val cached = cache?.peek<List<NotificationItem>>(cacheKey)
+        if (cached != null) {
+            items = cached
+            fetched = true
+        }
+        failed = false
+        val result = if (cache != null) {
+            cache.fetch(
+                key = cacheKey,
+                ttlMs = FloraPreloadTtl.NOTIFICATIONS_MS,
+                force = force,
+                loader = { api.list(categoryParam, searchQuery) },
+            )
         } else {
-            val result = api.list(categoryParam, searchQuery)
-            if (result == null) {
-                failed = true
-            } else {
-                items = result
-            }
+            api.list(categoryParam, searchQuery)
+        }
+        if (result == null) {
+            if (items.isEmpty()) failed = true
+        } else {
+            items = result
+            failed = false
+            cache?.put(cacheKey, result)
         }
         loading = false
         fetched = true
+        refreshing = false
     }
 
     LaunchedEffect(fetched, items.size) {
         if (fetched && !markedAll && items.isNotEmpty() && items.any { !it.isRead }) {
             markedAll = true
             if (api.markAllRead()) {
-                items = items.map { it.copy(isRead = true) }
+                items = notificationsAllRead(items)
+                if (!fixture) {
+                    patchNotificationsCache(cache, notificationCacheKeys(), ::notificationsAllRead)
+                }
             }
         }
     }
@@ -179,7 +232,12 @@ fun NotificationsScreen(runtime: FloraRuntime) {
 
     fun markRead(item: NotificationItem) {
         if (item.isRead) return
-        items = items.map { if (it.uuid == item.uuid) it.copy(isRead = true) else it }
+        items = notificationsMarkRead(items, item.uuid)
+        if (!fixture) {
+            patchNotificationsCache(cache, notificationCacheKeys()) { list ->
+                notificationsMarkRead(list, item.uuid)
+            }
+        }
         scope.launch { api.markRead(item.uuid) }
     }
 
@@ -194,10 +252,48 @@ fun NotificationsScreen(runtime: FloraRuntime) {
                 fetched = true
                 failed = false
                 clearOpen = false
+                if (!fixture) {
+                    clearNotificationsCache(cache, notificationCacheKeys())
+                }
             } else {
                 clearError = strings.get("mobile.notifications.clear_error")
             }
             clearing = false
+        }
+    }
+
+    fun refreshNotifications() {
+        if (fixture || refreshing) return
+        refreshing = true
+        reloadToken++
+    }
+
+    val listContent: @Composable () -> Unit = {
+        when {
+            items.isEmpty() -> {
+                NotificationsEmptyState(
+                    loading = loading && !fetched,
+                    failed = failed,
+                    message = emptyMessage(activeTab, searchQuery.isNotEmpty(), strings),
+                )
+            }
+
+            else -> {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = listPaddingBottom),
+                ) {
+                    items(items, key = { it.uuid }) { item ->
+                        NotificationRow(
+                            item = item,
+                            nowMs = nowMs,
+                            locale = Locale.forLanguageTag(locale.lang),
+                            onClick = { markRead(item) },
+                        )
+                    }
+                }
+            }
         }
     }
 
@@ -207,88 +303,78 @@ fun NotificationsScreen(runtime: FloraRuntime) {
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             Column(modifier = Modifier.fillMaxSize()) {
-                if (searchActive) {
-                    NotificationsSearchHeader(
-                        value = search,
-                        onValueChange = { search = it },
-                        onClose = {
-                            search = ""
-                            searchActive = false
-                        },
-                    )
-                } else {
-                    RnTabScreenHeader(
-                        title = strings.get("mobile.notifications.title"),
-                        onMenu = menu?.let { state -> { state.open() } },
-                        trailing = {
-                            HeaderIconButton(
-                                icon = "search-outline",
-                                iconSize = 22,
-                                label = strings.get("mobile.common.search"),
-                                shiftXDp = -1f / 3f,
-                                shiftYDp = 0f,
-                                onClick = {
-                                    filterOpen = false
-                                    searchActive = true
-                                },
-                            )
-                        },
-                        tabs = {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = sPx(15).dp),
-                                verticalAlignment = Alignment.Bottom,
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                CategoryPicker(
-                                    labels = categories,
-                                    activeTab = activeTab,
-                                    open = filterOpen,
-                                    onOpenChange = { filterOpen = it },
-                                    onAnchor = { pickerBounds = it },
-                                )
-                                ClearButton(
-                                    enabled = fetched && !loading,
+                FloraSearchSwap(
+                    searchActive = searchActive,
+                    modifier = Modifier.fillMaxWidth(),
+                    idle = {
+                        RnTabScreenHeader(
+                            title = strings.get("mobile.notifications.title"),
+                            onMenu = menu?.let { state -> { state.open() } },
+                            trailing = {
+                                HeaderIconButton(
+                                    icon = "search-outline",
+                                    iconSize = 22,
+                                    label = strings.get("mobile.common.search"),
+                                    shiftXDp = -1f / 3f,
+                                    shiftYDp = 0f,
                                     onClick = {
                                         filterOpen = false
-                                        clearError = null
-                                        clearOpen = true
+                                        searchActive = true
                                     },
                                 )
-                            }
-                        },
-                    )
-                }
+                            },
+                            tabs = {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = sPx(15).dp),
+                                    verticalAlignment = Alignment.Bottom,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                ) {
+                                    CategoryPicker(
+                                        labels = categories,
+                                        activeTab = activeTab,
+                                        open = filterOpen,
+                                        onOpenChange = { filterOpen = it },
+                                        onAnchor = { pickerBounds = it },
+                                    )
+                                    ClearButton(
+                                        enabled = fetched && !loading,
+                                        onClick = {
+                                            filterOpen = false
+                                            clearError = null
+                                            clearOpen = true
+                                        },
+                                    )
+                                }
+                            },
+                        )
+                    },
+                    search = {
+                        NotificationsSearchHeader(
+                            value = search,
+                            onValueChange = { search = it },
+                            onClose = {
+                                search = ""
+                                searchActive = false
+                            },
+                        )
+                    },
+                )
 
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f),
                 ) {
-                    when {
-                        items.isEmpty() -> {
-                            NotificationsEmptyState(
-                                loading = loading && !fetched,
-                                failed = failed,
-                                message = emptyMessage(activeTab, searchQuery.isNotEmpty(), strings),
-                            )
-                        }
-
-                        else -> {
-                            LazyColumn(
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(bottom = listPaddingBottom),
-                            ) {
-                                items(items, key = { it.uuid }) { item ->
-                                    NotificationRow(
-                                        item = item,
-                                        nowMs = nowMs,
-                                        locale = Locale.forLanguageTag(locale.lang),
-                                        onClick = { markRead(item) },
-                                    )
-                                }
-                            }
+                    if (fixture) {
+                        listContent()
+                    } else {
+                        NotificationsPullToRefresh(
+                            refreshing = refreshing,
+                            onRefresh = { refreshNotifications() },
+                        ) {
+                            listContent()
                         }
                     }
                 }
@@ -325,6 +411,66 @@ fun NotificationsScreen(runtime: FloraRuntime) {
                 )
             }
         }
+    }
+}
+
+private val NotificationsCachePrefix: String =
+    FloraPreloadKeys.NOTIFICATIONS_ALL.substringBefore(":") + ":"
+
+internal fun notificationsAllRead(items: List<NotificationItem>): List<NotificationItem> =
+    items.map { if (it.isRead) it else it.copy(isRead = true) }
+
+internal fun notificationsMarkRead(
+    items: List<NotificationItem>,
+    uuid: String,
+): List<NotificationItem> =
+    items.map { if (it.uuid == uuid && !it.isRead) it.copy(isRead = true) else it }
+
+internal fun patchNotificationsCache(
+    cache: FloraDataCache?,
+    keys: Collection<String>,
+    transform: (List<NotificationItem>) -> List<NotificationItem>,
+) {
+    if (cache == null) return
+    keys.distinct().forEach { key ->
+        val current = cache.peek<List<NotificationItem>>(key) ?: return@forEach
+        cache.put(key, transform(current))
+    }
+}
+
+internal fun clearNotificationsCache(
+    cache: FloraDataCache?,
+    keys: Collection<String>,
+) {
+    if (cache == null) return
+    cache.invalidatePrefix(NotificationsCachePrefix)
+    keys.distinct().forEach { key -> cache.put(key, emptyList<NotificationItem>()) }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun NotificationsPullToRefresh(
+    refreshing: Boolean,
+    onRefresh: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val palette = LocalFloraPalette.current
+    val state = rememberPullToRefreshState()
+    PullToRefreshBox(
+        isRefreshing = refreshing,
+        onRefresh = onRefresh,
+        modifier = Modifier.fillMaxSize(),
+        state = state,
+        indicator = {
+            PullToRefreshDefaults.Indicator(
+                state = state,
+                isRefreshing = refreshing,
+                modifier = Modifier.align(Alignment.TopCenter),
+                color = palette.greenLight,
+            )
+        },
+    ) {
+        content()
     }
 }
 

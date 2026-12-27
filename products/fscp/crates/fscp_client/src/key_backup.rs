@@ -59,6 +59,17 @@ pub const KEY_BACKUP_KDF_MEMORY_KIB: u64 = 65_536;
 pub const KEY_BACKUP_KDF_ITERATIONS: u64 = 3;
 /// Default Argon2id pass count of a recovery backup (stricter than a password).
 pub const RECOVERY_BACKUP_KDF_ITERATIONS: u64 = 4;
+/// Upper bound of `kdf.memoryKiB` accepted from a backup record (256 MiB).
+pub const KEY_BACKUP_KDF_MAX_MEMORY_KIB: u64 = 262_144;
+/// Upper bound of `kdf.iterations` accepted from a backup record.
+pub const KEY_BACKUP_KDF_MAX_ITERATIONS: u64 = 16;
+/// Minimum Argon2id memory cost of a new v1 backup, in KiB: an entry point exposed to untrusted
+/// overrides must not drop a freshly sealed backup below the production floor.
+pub const KEY_BACKUP_KDF_MIN_MEMORY_KIB: u64 = KEY_BACKUP_KDF_MEMORY_KIB;
+/// Minimum Argon2id pass count of a new v1 password backup.
+pub const KEY_BACKUP_KDF_MIN_ITERATIONS: u64 = KEY_BACKUP_KDF_ITERATIONS;
+/// Minimum Argon2id pass count of a new v1 recovery backup.
+pub const KEY_BACKUP_KDF_MIN_RECOVERY_ITERATIONS: u64 = RECOVERY_BACKUP_KDF_ITERATIONS;
 /// Default `wordlist.id` of a recovery backup, shared with the wordlist module.
 pub const RECOVERY_BACKUP_WORDLIST_ID: &str = crate::recovery_wordlist_en_v1::RECOVERY_WORDLIST_ID;
 /// Default `wordlist.wordsCount` of a recovery backup, shared with the wordlist module.
@@ -252,6 +263,11 @@ pub enum KeyBackupBuildError {
 }
 
 /// Argon2id cost overrides of [`create_key_backup`] / [`create_recovery_backup`].
+///
+/// The create functions pass an override straight to Argon2id so test vectors can run at the
+/// libsodium minimum; an entry point that accepts overrides from callers must enforce the
+/// production floor ([`KEY_BACKUP_KDF_MIN_MEMORY_KIB`], [`KEY_BACKUP_KDF_MIN_ITERATIONS`],
+/// [`KEY_BACKUP_KDF_MIN_RECOVERY_ITERATIONS`]) before building a backup.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct KdfOverrides {
     /// Memory cost in KiB; defaults to [`KEY_BACKUP_KDF_MEMORY_KIB`].

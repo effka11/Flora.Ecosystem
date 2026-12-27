@@ -249,6 +249,20 @@ class FloraShellRoutingTest {
     }
 
     @Test
+    fun `release builds ignore debug-only shell extras`() {
+        assertNull(floraShellDebugExtra("feed", debugBuild = false))
+        assertEquals("feed", floraShellDebugExtra("feed", debugBuild = true))
+        val routeValue = floraShellDebugExtra("feed", debugBuild = false)
+        val fixtureValue = floraShellDebugExtra("feed", debugBuild = false)
+        val themeValue = floraShellDebugExtra("light", debugBuild = false)
+        val deeplinkValue = floraShellDebugExtra("flora://messages", debugBuild = false)
+        assertNull(floraShellRouteFromExtra(routeValue))
+        assertEquals(FloraShellFixture.None, FloraShellFixture.fromExtra(fixtureValue))
+        assertEquals(FloraThemeId.DARK, floraShellThemeFromExtra(themeValue))
+        assertNull(floraShellDeepLinkRaw(intentData = null, extra = deeplinkValue))
+    }
+
+    @Test
     fun `native shell entry link is not a screen route`() {
         assertTrue(isNativeShellDeepLink("flora://native-shell"))
         assertTrue(isNativeShellDeepLink("flora://native-shell?x=1"))

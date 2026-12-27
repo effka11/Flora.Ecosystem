@@ -20,8 +20,9 @@ use flora_client_state::{
 use fscp_client::FscpProfileRecord;
 
 use crate::import::{
-    ImportDecision, LegacyKeyBackupMigration, LegacySessionMigration, ShadowImportError,
-    ShadowImportPlan, ShadowImportStep, existing_import_decision, migration_id_for_profile,
+    FIRST_IMPORT_REVISION, ImportDecision, LegacyKeyBackupMigration, LegacySessionMigration,
+    ShadowImportError, ShadowImportPlan, ShadowImportStep, existing_import_decision,
+    migration_id_for_profile,
 };
 
 /// The single shadow DEK and the AEAD tag the platform uses.
@@ -112,7 +113,17 @@ where
 {
     let mut applied = ShadowImportApplied::default();
 
+    if plan.account_id != options.account_id.trim().to_lowercase() {
+        return Err(ShadowImportError::ForeignOwner.into());
+    }
+    if plan.profile_id != options.profile_id {
+        return Err(ShadowImportError::ProfileMismatch.into());
+    }
+
     for step in &plan.steps {
+        if step.kind != step.payload.kind() || step.revision != FIRST_IMPORT_REVISION {
+            return Err(ShadowImportError::InvalidPlan.into());
+        }
         let stored = store
             .read(step.kind)
             .await

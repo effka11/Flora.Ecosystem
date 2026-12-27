@@ -1,6 +1,8 @@
 package social.flora.mobile.feature.feed
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -35,7 +37,9 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -70,7 +74,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import social.flora.design.FloraEasing
+import social.flora.design.FloraMotion
 import social.flora.design.LocalFloraPalette
 import social.flora.design.sPx
 import social.flora.i18n.FloraStrings
@@ -81,23 +88,39 @@ import social.flora.mobile.app.FloraScreenRegistry
 import social.flora.mobile.feature.shell.LocalFloraShellMenu
 import social.flora.mobile.shell.FloraShellFixture
 import social.flora.mobile.shell.LocalFloraShellFixture
+import social.flora.mobile.preload.FloraPreloadTtl
+import social.flora.mobile.preload.LocalFloraDataCache
 import social.flora.navigation.FloraRoute
 import social.flora.navigation.FloraSurface
+import social.flora.platform.system.connectivity.ConnectivityLogic
 import social.flora.platform.system.share.PlatformShare
 import social.flora.platform.system.share.ShareLogic
+import social.flora.ui.FloraActivity
 import social.flora.ui.FloraConfirmDialog
+import social.flora.ui.FloraListScrollActivity
 import social.flora.ui.FloraPrimaryButton
+import social.flora.ui.FloraSearchSwap
 import social.flora.ui.FloraSurfaceScaffold
 import social.flora.ui.FloraTab
 import social.flora.ui.FloraTabBar
+import social.flora.ui.FloraTabPager
+import social.flora.ui.FloraTabPagerState
 import social.flora.ui.FloraTextStyles
 import social.flora.ui.Ionicon
 import social.flora.ui.RnChipTabs
 import social.flora.ui.RnTabScreenHeader
+import social.flora.ui.rememberFloraTabPagerState
 import social.flora.ui.rnTextStyle
 
 /** Open post ⋮ menu: target post and the trigger bounds in root px. */
 private data class FeedMenuTarget(val postUuid: String, val anchor: Rect)
+
+/** Viewport proximity snapshot driving RN `onEndReached` -> `onApproachingEnd`. */
+private data class FeedEndSignal(
+    val nearEnd: Boolean,
+    val nextCursor: String?,
+    val itemCount: Int,
+)
 
 /**
  * RN `(tabs)/feed/index.tsx` replica: collapsible header («Лента», search and
@@ -131,6 +154,12 @@ fun FeedScreen(runtime: FloraRuntime) {
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
     var activeTab by rememberSaveable { mutableIntStateOf(0) }
+    val initialTab = remember { activeTab }
+    val pager = rememberFloraTabPagerState(
+        pageCount = FeedKind.entries.size,
+        initialIndex = initialTab.coerceIn(0, FeedKind.entries.lastIndex),
+        onCommitIndex = { index -> activeTab = index },
+    )
     var lightbox by remember(fixture) {
         mutableStateOf(
             feedLightboxFixtureTarget(
@@ -158,12 +187,18 @@ fun FeedScreen(runtime: FloraRuntime) {
     val hasSearch = hasSearchQuery(query)
 
     val kind = if (activeTab == 0) FeedKind.RECOMMENDATIONS else FeedKind.SUBSCRIPTIONS
-    val cache = remember { mutableStateMapOf<String, FeedListState>() }
-    var reloadToken by remember { mutableIntStateOf(0) }
-    var failedLoadMoreCursor by remember(fixture) { mutableStateOf<String?>(null) }
+    val dataCache = LocalFloraDataCache.current
+    val stateCache = remember { mutableStateMapOf<String, FeedListState>() }
+    val network by runtime.network.collectAsState()
+    val networkAllowsPrefetch = ConnectivityLogic.canWarmNetwork(network)
+    var staging by remember(fixture) { mutableStateOf(FeedStagingState()) }
 
     val initialOffsetDp = FeedFixture.initialScrollOffsetDp(fixture)
     val isFixture = initialOffsetDp != null
+    suspend fun loadFirstFeedPage(targetKind: FeedKind): FeedPage? = when (targetKind) {
+        FeedKind.RECOMMENDATIONS -> api.recommendations()
+        FeedKind.SUBSCRIPTIONS -> api.subscriptions()
+    }
     LaunchedEffect(fixture, isFixture) {
         viewerUsername = if (isFixture) {
             FeedFixture.viewerUsernameFor(fixture)
@@ -172,21 +207,25 @@ fun FeedScreen(runtime: FloraRuntime) {
         }
     }
     val initialOffsetPx = with(density) { (initialOffsetDp ?: 0f).dp.roundToPx() }
-    val listState = remember(activeTab, fixture) {
-        if (isFixture && activeTab == 0) {
-            LazyListState(
-                firstVisibleItemIndex = 1,
-                firstVisibleItemScrollOffset = initialOffsetPx,
-            )
-        } else {
-            LazyListState()
-        }
+    val listStates = remember(fixture) {
+        arrayOf(
+            if (isFixture) {
+                LazyListState(
+                    firstVisibleItemIndex = 1,
+                    firstVisibleItemScrollOffset = initialOffsetPx,
+                )
+            } else {
+                LazyListState()
+            },
+            LazyListState(),
+        )
     }
+    val activeListState = listStates[activeTab.coerceIn(0, listStates.lastIndex)]
     val searchListState = remember(fixture) { LazyListState() }
     var pendingFeedScroll by remember(fixture) { mutableStateOf<Pair<Int, Int>?>(null) }
 
     fun closeSearch() {
-        pendingFeedScroll = listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
+        pendingFeedScroll = activeListState.firstVisibleItemIndex to activeListState.firstVisibleItemScrollOffset
         focusManager.clearFocus(force = true)
         searchOpen = false
         query = ""
@@ -198,7 +237,7 @@ fun FeedScreen(runtime: FloraRuntime) {
         withFrameNanos { }
         focusManager.clearFocus(force = true)
         if (!searchOpen && !hasSearch) {
-            listState.scrollToItem(saved.first, saved.second)
+            activeListState.scrollToItem(saved.first, saved.second)
         }
         pendingFeedScroll = null
     }
@@ -210,38 +249,157 @@ fun FeedScreen(runtime: FloraRuntime) {
     BackHandler(enabled = deleteTarget != null) { deleteTarget = null }
     BackHandler(enabled = deleteError) { deleteError = false }
 
-    LaunchedEffect(activeTab, reloadToken, fixture) {
-        val key = kind.key
+    suspend fun loadFeedKind(targetKind: FeedKind) {
+        val key = targetKind.key
         if (isFixture) {
-            cache[key] = FeedListState(
-                items = FeedFixture.list(kind, fixture),
+            stateCache[key] = FeedListState(
+                items = FeedFixture.list(targetKind, fixture),
                 loading = false,
                 error = false,
             )
-            return@LaunchedEffect
+            return
         }
-        val cached = cache[key]
+        val cachedKey = feedCacheKey(targetKind)
+        val cached = stateCache[key] ?: dataCache?.peek<FeedListState>(cachedKey)
         val showLoading = cached == null || cached.items.isEmpty()
-        cache[key] = (cached ?: FeedListState()).copy(
+        stateCache[key] = (cached ?: FeedListState()).copy(
             loading = showLoading,
             error = false,
             loadingMore = false,
             refreshing = false,
         )
-        val page = when (kind) {
-            FeedKind.RECOMMENDATIONS -> api.recommendations()
-            FeedKind.SUBSCRIPTIONS -> api.subscriptions()
-        }
-        cache[key] = if (page == null) {
-            (cache[key] ?: FeedListState()).copy(loading = false, error = true)
+        val loaded = if (dataCache != null) {
+            dataCache.fetch(cachedKey, FloraPreloadTtl.DEFAULT_MS) {
+                loadFirstFeedPage(targetKind)?.let { page -> applyFeedPage(page) }
+            }
         } else {
-            applyFeedPage(page)
+            loadFirstFeedPage(targetKind)?.let { page -> applyFeedPage(page) }
+        }
+        if (loaded == null) {
+            val current = stateCache[key] ?: cached ?: FeedListState()
+            if (!current.refreshing) {
+                stateCache[key] = current.copy(loading = false, error = true)
+            }
+        } else {
+            stateCache[key] = loaded
+        }
+    }
+    LaunchedEffect(activeTab, fixture, dataCache) {
+        loadFeedKind(kind)
+    }
+    // Both pager panes stay mounted in RN (two feed queries), so warm the
+    // neighbour kind once to avoid an empty page while swiping.
+    LaunchedEffect(fixture, dataCache) {
+        val neighbour = if (initialTab == 0) FeedKind.SUBSCRIPTIONS else FeedKind.RECOMMENDATIONS
+        loadFeedKind(neighbour)
+    }
+
+    fun feedStateFor(targetKind: FeedKind): FeedListState = stateCache[targetKind.key] ?: if (isFixture) {
+        FeedListState()
+    } else {
+        dataCache?.peek<FeedListState>(feedCacheKey(targetKind)) ?: FeedListState()
+    }
+    val state = feedStateFor(kind)
+    val posts = state.items
+    val nowMs = remember { System.currentTimeMillis() }
+
+    fun persistFeedState(kindKey: String, updated: FeedListState) {
+        stateCache[kindKey] = updated
+        if (!isFixture) dataCache?.put(feedCacheKey(kindKey), updated)
+    }
+
+    fun updateAllFeedStates(transform: (FeedListState) -> FeedListState) {
+        for (feedKind in FeedKind.entries) {
+            val stored = stateCache[feedKind.key] ?: (
+                if (isFixture) null else dataCache?.peek<FeedListState>(feedCacheKey(feedKind))
+            ) ?: continue
+            val updated = transform(stored)
+            if (updated != stored) persistFeedState(feedKind.key, updated)
         }
     }
 
-    val state = cache[kind.key] ?: FeedListState()
-    val posts = state.items
-    val nowMs = remember { System.currentTimeMillis() }
+    fun attachStagedFeed(force: Boolean) {
+        if (isFixture) return
+        val staged = staging
+        if (!staged.hasStagedPage) return
+        val targetKind = staged.kind ?: return
+        val list = stateCache[targetKind.key] ?: return
+        val outcome = attachFeedStagedPage(
+            list = list,
+            staging = staged,
+            settled = FloraActivity.isSettled(),
+            force = force,
+        )
+        staging = outcome.staging
+        if (outcome.attached) persistFeedState(targetKind.key, outcome.list)
+    }
+
+    fun maybeStartStagedPrefetch() {
+        if (isFixture) return
+        val current = stateCache[kind.key] ?: return
+        val plan = planFeedPrefetch(
+            state = current,
+            staging = staging,
+            kind = kind,
+            isActivePane = true,
+            isSearching = hasSearch,
+            networkAllowsPrefetch = networkAllowsPrefetch,
+        ) ?: return
+        staging = plan.staging
+        val requestKind = plan.kind
+        val requestCursor = plan.cursor
+        scope.launch {
+            val page = when (requestKind) {
+                FeedKind.RECOMMENDATIONS -> api.recommendations(requestCursor)
+                FeedKind.SUBSCRIPTIONS -> api.subscriptions(requestCursor)
+            }
+            if (page == null) {
+                staging = failFeedStagedRequest(staging, requestKind, requestCursor)
+                return@launch
+            }
+            if (!staging.acceptsStagedPage(requestKind, requestCursor)) return@launch
+            val currentList = stateCache[requestKind.key] ?: return@launch
+            val outcome = onFeedStagedPageLoaded(
+                list = currentList,
+                staging = staging,
+                kind = requestKind,
+                requestCursor = requestCursor,
+                page = page,
+                settled = FloraActivity.isSettled(),
+            )
+            staging = outcome.staging
+            if (outcome.attached) persistFeedState(requestKind.key, outcome.list)
+        }
+    }
+
+    fun onFeedApproachingEnd() {
+        if (isFixture) return
+        attachStagedFeed(force = true)
+        maybeStartStagedPrefetch()
+    }
+
+    // RN `useEffect([generatedAt, kind])`: drop staged work tied to the old tail.
+    LaunchedEffect(kind, state.generatedAt, fixture) {
+        staging = FeedStagingState()
+    }
+
+    var feedActivitySettled by remember { mutableStateOf(FloraActivity.isSettled()) }
+    DisposableEffect(isFixture) {
+        if (isFixture) {
+            onDispose { }
+        } else {
+            feedActivitySettled = FloraActivity.isSettled()
+            val unsubscribe = FloraActivity.subscribeSettled { settledValue ->
+                scope.launch { feedActivitySettled = settledValue }
+            }
+            onDispose { unsubscribe() }
+        }
+    }
+    LaunchedEffect(feedActivitySettled, fixture, dataCache) {
+        if (!isFixture && feedActivitySettled) {
+            attachStagedFeed(force = false)
+        }
+    }
 
     LaunchedEffect(hasSearch, trimmedQuery, searchReloadToken, fixture, activeTab) {
         if (!hasSearch) {
@@ -272,9 +430,9 @@ fun FeedScreen(runtime: FloraRuntime) {
         searchRefreshing = false
     }
 
-    val recommendationsGeneratedAt = if (activeTab == 0) state.generatedAt else null
-    LaunchedEffect(activeTab, fixture, isFixture, recommendationsGeneratedAt) {
-        if (isFixture || activeTab != 0 || recommendationsGeneratedAt == null) {
+    val recommendationsGeneratedAt = feedStateFor(FeedKind.RECOMMENDATIONS).generatedAt
+    LaunchedEffect(fixture, isFixture, recommendationsGeneratedAt) {
+        if (isFixture || recommendationsGeneratedAt == null) {
             hasNew = false
             return@LaunchedEffect
         }
@@ -287,45 +445,55 @@ fun FeedScreen(runtime: FloraRuntime) {
         }
     }
 
-    LaunchedEffect(activeTab, fixture, isFixture, hasSearch, listState, reloadToken) {
+    LaunchedEffect(
+        activeTab,
+        fixture,
+        isFixture,
+        hasSearch,
+        activeListState,
+        networkAllowsPrefetch,
+        dataCache,
+    ) {
         if (isFixture || hasSearch) return@LaunchedEffect
         val key = kind.key
         snapshotFlow {
-            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index
-            val lastPostIndex = if (lastVisible == null) -1 else lastVisible - 1
-            lastPostIndex to cache[key]
-        }.collect { (lastPostIndex, current) ->
-            if (current == null) return@collect
-            if (!shouldLoadMore(lastPostIndex, current.items.size, current.nextCursor != null)) {
-                return@collect
+            val info = activeListState.layoutInfo
+            val visible = info.visibleItemsInfo
+            val last = visible.lastOrNull()
+            val current = stateCache[key]
+            val nearEnd = if (last == null || current == null) {
+                false
+            } else {
+                val rows = if (visible.size > 1) visible.filter { it.index != 0 } else visible
+                val sample = rows.ifEmpty { visible }
+                val averageHeight = sample.sumOf { it.size }.toFloat() / sample.size
+                val distance = feedDistanceToEndPx(
+                    lastVisibleIndex = last.index,
+                    lastVisibleBottomPx = last.offset + last.size,
+                    viewportEndOffsetPx = info.viewportEndOffset,
+                    totalItemCount = info.totalItemsCount,
+                    averageItemHeightPx = averageHeight,
+                )
+                isFeedNearEnd(
+                    distanceToEndPx = distance,
+                    viewportSizePx = info.viewportEndOffset - info.viewportStartOffset,
+                )
             }
-            if (!current.canLoadMore()) return@collect
-            val cursor = current.nextCursor ?: return@collect
-            if (failedLoadMoreCursor == cursor) return@collect
-            cache[key] = current.startLoadMore()
-            scope.launch {
-                val page = when (kind) {
-                    FeedKind.RECOMMENDATIONS -> api.recommendations(cursor)
-                    FeedKind.SUBSCRIPTIONS -> api.subscriptions(cursor)
-                }
-                val latest = cache[key] ?: FeedListState()
-                if (latest.nextCursor != cursor) return@launch
-                if (page == null) {
-                    failedLoadMoreCursor = cursor
-                    cache[key] = latest.failLoadMore()
-                } else {
-                    val updated = appendFeedPage(latest, page)
-                    cache[key] = updated
-                    if (updated.nextCursor == cursor) failedLoadMoreCursor = cursor
-                }
-            }
+            FeedEndSignal(
+                nearEnd = nearEnd,
+                nextCursor = current?.nextCursor,
+                itemCount = current?.items?.size ?: 0,
+            )
         }
+            .distinctUntilChanged()
+            .collect { signal ->
+                if (signal.nearEnd) onFeedApproachingEnd()
+            }
     }
 
     fun removePostFromCache(postUuid: String) {
-        for (key in cache.keys.toList()) {
-            val entry = cache[key] ?: continue
-            cache[key] = entry.copy(items = entry.items.filterNot { it.postUuid == postUuid })
+        updateAllFeedStates { entry ->
+            entry.copy(items = entry.items.filterNot { it.postUuid == postUuid })
         }
         searchState = searchState.copy(
             items = searchState.items.filterNot { it.postUuid == postUuid },
@@ -333,9 +501,8 @@ fun FeedScreen(runtime: FloraRuntime) {
     }
 
     fun updatePostText(postUuid: String, content: String) {
-        for (key in cache.keys.toList()) {
-            val entry = cache[key] ?: continue
-            cache[key] = entry.copy(
+        updateAllFeedStates { entry ->
+            entry.copy(
                 items = entry.items.map { post ->
                     if (post.postUuid == postUuid) post.copy(text = content) else post
                 },
@@ -349,12 +516,18 @@ fun FeedScreen(runtime: FloraRuntime) {
     }
 
     fun incrementCommentCount(postUuid: String) {
-        for (key in cache.keys.toList()) {
-            val entry = cache[key] ?: continue
-            cache[key] = entry.copy(items = bumpCommentCount(entry.items, postUuid))
+        updateAllFeedStates { entry ->
+            entry.copy(items = bumpCommentCount(entry.items, postUuid))
         }
         if (searchState.items.isNotEmpty()) {
             searchState = searchState.copy(items = bumpCommentCount(searchState.items, postUuid))
+        }
+    }
+
+    fun applyEngagementToFeeds(postUuid: String, snapshot: FeedEngagementSnapshot) {
+        if (isFixture) return
+        updateAllFeedStates { entry ->
+            entry.copy(items = applyFeedEngagement(entry.items, postUuid, snapshot))
         }
     }
 
@@ -365,6 +538,7 @@ fun FeedScreen(runtime: FloraRuntime) {
             return
         }
         engagement = transition.optimisticState
+        applyEngagementToFeeds(post.postUuid, engagement.snapshotFor(post))
         scope.launch {
             val result = if (transition.nextLiked) {
                 api.like(post.postUuid)
@@ -372,6 +546,7 @@ fun FeedScreen(runtime: FloraRuntime) {
                 api.unlike(post.postUuid)
             }
             engagement = engagement.completeLike(transition, result)
+            applyEngagementToFeeds(post.postUuid, engagement.snapshotFor(post))
         }
     }
 
@@ -382,6 +557,7 @@ fun FeedScreen(runtime: FloraRuntime) {
             return
         }
         engagement = transition.optimisticState
+        applyEngagementToFeeds(post.postUuid, engagement.snapshotFor(post))
         scope.launch {
             val result = if (transition.nextReposted) {
                 api.repost(post.postUuid)
@@ -389,6 +565,7 @@ fun FeedScreen(runtime: FloraRuntime) {
                 api.unrepost(post.postUuid)
             }
             engagement = engagement.completeRepost(transition, result)
+            applyEngagementToFeeds(post.postUuid, engagement.snapshotFor(post))
         }
     }
 
@@ -407,27 +584,36 @@ fun FeedScreen(runtime: FloraRuntime) {
         }
     }
 
-    fun refreshActive() {
+    fun refreshFeedKind(refreshingKind: FeedKind) {
         if (isFixture) return
-        val key = kind.key
-        val current = cache[key] ?: FeedListState(loading = false)
+        val key = refreshingKind.key
+        val current = stateCache[key] ?: FeedListState(loading = false)
         if (current.refreshing) return
-        failedLoadMoreCursor = null
-        cache[key] = current.beginRefresh()
-        val targetListState = listState
-        val refreshingTab = activeTab
-        val refreshingKind = kind
+        staging = FeedStagingState()
+        dataCache?.invalidate(feedCacheKey(refreshingKind))
+        stateCache[key] = current.beginRefresh()
+        val refreshingTab = FeedKind.entries.indexOf(refreshingKind)
+        val targetListState = listStates[refreshingTab.coerceIn(0, listStates.lastIndex)]
         scope.launch {
-            val page = when (refreshingKind) {
-                FeedKind.RECOMMENDATIONS -> api.recommendations()
-                FeedKind.SUBSCRIPTIONS -> api.subscriptions()
+            val loader: suspend () -> FeedListState? = {
+                loadFirstFeedPage(refreshingKind)?.let { page -> applyFeedPage(page) }
             }
-            val latest = cache[key] ?: FeedListState(loading = false)
-            if (page == null) {
-                val failed = latest.failRefresh()
-                cache[key] = if (failed.items.isEmpty()) failed.copy(error = true) else failed
+            val refreshed = if (dataCache != null) {
+                dataCache.fetch(
+                    feedCacheKey(refreshingKind),
+                    FloraPreloadTtl.DEFAULT_MS,
+                    force = true,
+                    loader = loader,
+                )
             } else {
-                cache[key] = latest.applyRefresh(page)
+                loader()
+            }
+            val latest = stateCache[key] ?: FeedListState(loading = false)
+            if (refreshed == null) {
+                val failed = latest.failRefresh()
+                stateCache[key] = if (failed.items.isEmpty()) failed.copy(error = true) else failed
+            } else {
+                stateCache[key] = refreshed
                 if (activeTab == refreshingTab) {
                     targetListState.scrollToItem(0)
                 }
@@ -436,9 +622,15 @@ fun FeedScreen(runtime: FloraRuntime) {
         }
     }
 
+    fun refreshActive() {
+        refreshFeedKind(kind)
+    }
+
     fun refreshFeeds() {
         if (isFixture) return
-        cache.remove(FeedKind.SUBSCRIPTIONS.key)
+        stateCache.remove(FeedKind.SUBSCRIPTIONS.key)
+        dataCache?.invalidate(feedCacheKey(FeedKind.SUBSCRIPTIONS))
+        staging = FeedStagingState()
         hasNew = false
         refreshActive()
     }
@@ -460,7 +652,7 @@ fun FeedScreen(runtime: FloraRuntime) {
         strings.get("mobile.common.recommendations"),
         strings.get("mobile.common.subscriptions"),
     )
-    val collapsePx by remember(listState, headerHeightPx, fixture) {
+    val collapsePx by remember(activeListState, headerHeightPx, fixture) {
         derivedStateOf {
             when (fixture) {
                 FloraShellFixture.Feed,
@@ -470,7 +662,7 @@ fun FeedScreen(runtime: FloraRuntime) {
                 FloraShellFixture.FeedLightbox,
                 -> headerHeightPx
                 else -> {
-                    val first = listState.layoutInfo.visibleItemsInfo.firstOrNull()
+                    val first = activeListState.layoutInfo.visibleItemsInfo.firstOrNull()
                     when {
                         first == null -> 0
                         first.index == 0 -> (-first.offset).coerceIn(0, headerHeightPx)
@@ -482,22 +674,16 @@ fun FeedScreen(runtime: FloraRuntime) {
     }
     val headerCollapsePx = if (searchOpen || hasSearch) 0 else collapsePx
     val searchQueryPending = hasSearch && searchState.query != trimmedQuery
-    val displayedPosts = when {
+    val searchDisplayedPosts = when {
         hasSearch && !searchQueryPending -> searchState.items
-        hasSearch -> emptyList()
-        else -> posts
+        else -> emptyList()
     }
-    val displayedLoading = if (hasSearch) {
-        searchState.loading || searchQueryPending
-    } else {
-        state.loading
-    }
-    val displayedFailed = if (hasSearch) {
-        !searchQueryPending && searchState.error && !searchState.loading
-    } else {
-        state.error && !state.loading
-    }
-    val activeListState = if (hasSearch) searchListState else listState
+    val searchDisplayedLoading = searchState.loading || searchQueryPending
+    val searchDisplayedFailed = !searchQueryPending && searchState.error && !searchState.loading
+    val scrollActivityState = if (hasSearch) searchListState else activeListState
+    // The active pane state is the reporter owner so staged pages attach only
+    // after scroll settles; each pager pane keeps its own LazyListState.
+    FloraListScrollActivity(state = scrollActivityState, owner = scrollActivityState)
     val showNewPostsBanner = !isFixture && shouldShowNewPostsBanner(kind, hasSearch, hasNew)
 
     val postCardContent: @Composable (FeedPost) -> Unit = { post ->
@@ -548,86 +734,157 @@ fun FeedScreen(runtime: FloraRuntime) {
         modifier = Modifier.fillMaxSize(),
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            val feedBodyContent: @Composable () -> Unit = {
-                if (displayedPosts.isEmpty()) {
-                    FeedEmptyState(
-                        loading = displayedLoading,
-                        failed = displayedFailed,
-                        activeTab = activeTab,
-                        searching = hasSearch,
-                        headerHeightDp = headerHeightDp,
-                        strings = strings,
-                    )
-                } else {
-                    LazyColumn(
-                        state = activeListState,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(bottom = listPaddingBottom),
-                    ) {
-                        item(key = "feed_chrome_spacer") {
-                            Spacer(Modifier.height(headerHeightDp))
-                        }
-                        items(displayedPosts, key = { it.postUuid }) { post ->
-                            postCardContent(post)
-                        }
-                        if (!isFixture && !hasSearch && state.loadingMore && posts.isNotEmpty()) {
-                            item(key = "feed_loading_more") {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = sPx(20).dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    CircularProgressIndicator(
-                                        color = palette.greenLight,
-                                        strokeWidth = 2.dp,
-                                        modifier = Modifier.size(sPx(20).dp),
-                                    )
+            val feedPageBody: @Composable (FeedKind, Int) -> Unit = { pageKind, pageIndex ->
+                val pageState = feedStateFor(pageKind)
+                val pagePosts = pageState.items
+                val body: @Composable () -> Unit = {
+                    if (pagePosts.isEmpty()) {
+                        FeedEmptyState(
+                            loading = pageState.loading,
+                            failed = pageState.error && !pageState.loading,
+                            activeTab = pageIndex,
+                            searching = false,
+                            headerHeightDp = headerHeightDp,
+                            strings = strings,
+                        )
+                    } else {
+                        LazyColumn(
+                            state = listStates[pageIndex.coerceIn(0, listStates.lastIndex)],
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(bottom = listPaddingBottom),
+                        ) {
+                            item(key = "feed_chrome_spacer") {
+                                Spacer(Modifier.height(headerHeightDp))
+                            }
+                            items(pagePosts, key = { it.postUuid }) { post ->
+                                postCardContent(post)
+                            }
+                            if (!isFixture && pageState.loadingMore && pagePosts.isNotEmpty()) {
+                                item(key = "feed_loading_more") {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = sPx(20).dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        CircularProgressIndicator(
+                                            color = palette.greenLight,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(sPx(20).dp),
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
+                if (isFixture) {
+                    body()
+                } else {
+                    FeedPullToRefresh(
+                        refreshing = pageState.refreshing,
+                        onRefresh = { refreshFeedKind(pageKind) },
+                    ) {
+                        body()
+                    }
+                }
             }
-            if (isFixture) {
-                feedBodyContent()
+            val searchBody: @Composable () -> Unit = {
+                val body: @Composable () -> Unit = {
+                    if (searchDisplayedPosts.isEmpty()) {
+                        FeedEmptyState(
+                            loading = searchDisplayedLoading,
+                            failed = searchDisplayedFailed,
+                            activeTab = activeTab,
+                            searching = true,
+                            headerHeightDp = headerHeightDp,
+                            strings = strings,
+                        )
+                    } else {
+                        LazyColumn(
+                            state = searchListState,
+                            modifier = Modifier.fillMaxSize(),
+                            contentPadding = PaddingValues(bottom = listPaddingBottom),
+                        ) {
+                            item(key = "feed_chrome_spacer") {
+                                Spacer(Modifier.height(headerHeightDp))
+                            }
+                            items(searchDisplayedPosts, key = { it.postUuid }) { post ->
+                                postCardContent(post)
+                            }
+                        }
+                    }
+                }
+                if (isFixture) {
+                    body()
+                } else {
+                    FeedPullToRefresh(
+                        refreshing = searchRefreshing,
+                        onRefresh = { refreshSearch() },
+                    ) {
+                        body()
+                    }
+                }
+            }
+            if (hasSearch) {
+                searchBody()
             } else {
-                FeedPullToRefresh(
-                    refreshing = if (hasSearch) searchRefreshing else state.refreshing,
-                    onRefresh = {
-                        if (hasSearch) refreshSearch() else refreshActive()
-                    },
-                ) {
-                    feedBodyContent()
+                FloraTabPager(
+                    state = pager,
+                    enabled = !searchOpen && !hasSearch,
+                    modifier = Modifier.fillMaxSize(),
+                ) { index ->
+                    val pageKind = FeedKind.entries.getOrNull(index) ?: FeedKind.RECOMMENDATIONS
+                    feedPageBody(pageKind, index)
                 }
             }
 
             if (searchOpen || headerCollapsePx < headerHeightPx) {
-                if (searchOpen) {
-                    FeedSearchHeader(
-                        value = query,
-                        placeholder = strings.get("mobile.feed.search_placeholder"),
-                        clearLabel = strings.get("mobile.feed.search_clear"),
-                        onValueChange = { value ->
-                            query = value
-                            searchRefreshing = false
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(headerHeightDp)
+                        .graphicsLayer { translationY = -headerCollapsePx.toFloat() },
+                ) {
+                    FloraSearchSwap(
+                        searchActive = searchOpen,
+                        modifier = Modifier.fillMaxSize(),
+                        idle = {
+                            FeedHeader(
+                                title = strings.get("mobile.shell.tab.feed"),
+                                tabLabels = tabLabels,
+                                selectedTab = activeTab,
+                                onSelectTab = { index ->
+                                    if (!searchOpen && index != activeTab) pager.selectIndex(index)
+                                },
+                                pager = pager,
+                                strings = strings,
+                                onMenu = menu?.let { state ->
+                                    { if (!searchOpen) state.open() }
+                                },
+                                onSearch = { if (!searchOpen) searchOpen = true },
+                                onCreate = {
+                                    if (!searchOpen) {
+                                        runtime.navigator.navigate(FloraRoute(FloraSurface.FEED_COMPOSE))
+                                    }
+                                },
+                                modifier = Modifier.fillMaxSize(),
+                            )
                         },
-                        onClose = { closeSearch() },
-                        modifier = Modifier.align(Alignment.TopCenter),
-                    )
-                } else {
-                    FeedHeader(
-                        title = strings.get("mobile.shell.tab.feed"),
-                        tabLabels = tabLabels,
-                        selectedTab = activeTab,
-                        onSelectTab = { index -> if (index != activeTab) activeTab = index },
-                        strings = strings,
-                        onMenu = menu?.let { state -> { state.open() } },
-                        onSearch = { searchOpen = true },
-                        onCreate = { runtime.navigator.navigate(FloraRoute(FloraSurface.FEED_COMPOSE)) },
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .graphicsLayer { translationY = -headerCollapsePx.toFloat() },
+                        search = {
+                            FeedSearchHeader(
+                                value = query,
+                                placeholder = strings.get("mobile.feed.search_placeholder"),
+                                clearLabel = strings.get("mobile.feed.search_clear"),
+                                onValueChange = { value ->
+                                    query = value
+                                    searchRefreshing = false
+                                },
+                                onClose = { closeSearch() },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        },
                     )
                 }
             }
@@ -672,7 +929,7 @@ fun FeedScreen(runtime: FloraRuntime) {
 
             val menuTarget = openMenu
             val menuPost = menuTarget?.let { target ->
-                displayedPosts.firstOrNull { it.postUuid == target.postUuid }
+                searchDisplayedPosts.firstOrNull { it.postUuid == target.postUuid }
                     ?: posts.firstOrNull { it.postUuid == target.postUuid }
             }
             if (menuTarget != null && menuPost != null) {
@@ -778,6 +1035,7 @@ private fun FeedHeader(
     onSearch: () -> Unit,
     onCreate: () -> Unit,
     modifier: Modifier = Modifier,
+    pager: FloraTabPagerState? = null,
 ) {
     val palette = LocalFloraPalette.current
     RnTabScreenHeader(
@@ -811,6 +1069,7 @@ private fun FeedHeader(
                 labels = tabLabels,
                 selectedIndex = selectedTab,
                 onSelect = onSelectTab,
+                pager = pager,
             )
         },
     )
@@ -1037,8 +1296,9 @@ private fun FeedHeaderButton(
 
 /**
  * RN `FeedLightboxLayer`: full-screen 0.85 black backdrop closing on tap,
- * with a padded contain frame (16 dp sides, inset + 16 dp top/bottom). The
- * real FRC decode is outside this scope; the frame is the D7 placeholder.
+ * with a padded contain frame (16 dp sides, inset + 16 dp top/bottom). Fades in
+ * over `LIGHTBOX_FADE_MS` with Reanimated's default timing. The real FRC decode
+ * is outside this scope; the frame is the D7 placeholder.
  */
 @Composable
 internal fun FeedLightboxOverlay(
@@ -1049,9 +1309,20 @@ internal fun FeedLightboxOverlay(
 ) {
     val palette = LocalFloraPalette.current
     val closeLabel = strings.get("mobile.feed.lightbox_close")
+    val fade = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        fade.animateTo(
+            targetValue = 1f,
+            animationSpec = tween(
+                durationMillis = FloraMotion.LIGHTBOX_FADE_MS,
+                easing = FloraEasing.ReanimatedDefault,
+            ),
+        )
+    }
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .graphicsLayer { alpha = fade.value }
             .background(FeedLightboxScrim)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },

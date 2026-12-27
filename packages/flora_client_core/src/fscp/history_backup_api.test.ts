@@ -4,8 +4,10 @@ import { beforeAll, describe, expect, it } from "vitest";
 import {
   buildHistoryBackupEntryV2,
   configureSodiumLoader,
+  FSCP_V2_MAX_HISTORY_BACKUP_BYTES,
   type SodiumModule,
 } from "@flora/fscp";
+import { MAX_API_ERROR_CODE_CHARS } from "../api/errors.js";
 import {
   createHistoryBackupKeyMaterialV2,
   fetchHistoryBackupRecordV2,
@@ -278,5 +280,47 @@ describe("history backup client API", () => {
     await expect(
       fetchHistoryBackupRecordV2({ deviceUuid: DEVICE, fetchImpl: denied }),
     ).rejects.toBeInstanceOf(V2HistoryBackupHttpError);
+  });
+
+  it("rejects a success body over the history-backup response bound without parsing it", async () => {
+    const oversized: V2HistoryBackupFetch = async () =>
+      new Response("x".repeat(FSCP_V2_MAX_HISTORY_BACKUP_BYTES + 64 * 1024 + 1), { status: 200 });
+    await expect(
+      fetchHistoryBackupRecordV2({ deviceUuid: DEVICE, fetchImpl: oversized }),
+    ).rejects.toThrow("history-backup: response body exceeds the size limit.");
+  });
+
+  it("bounds server error bodies and drops an oversized error code", async () => {
+    const small: V2HistoryBackupFetch = async () =>
+      jsonResponse({ code: "messaging.e2e.history_backup.revision_conflict" }, 409);
+    await expect(
+      fetchHistoryBackupRecordV2({ deviceUuid: DEVICE, fetchImpl: small }),
+    ).rejects.toMatchObject({
+      name: "V2HistoryBackupHttpError",
+      status: 409,
+      code: "messaging.e2e.history_backup.revision_conflict",
+    });
+
+    const longCode: V2HistoryBackupFetch = async () =>
+      jsonResponse({ code: "c".repeat(MAX_API_ERROR_CODE_CHARS + 1) }, 409);
+    await expect(
+      fetchHistoryBackupRecordV2({ deviceUuid: DEVICE, fetchImpl: longCode }),
+    ).rejects.toMatchObject({
+      name: "V2HistoryBackupHttpError",
+      status: 409,
+      code: null,
+      message: "history-backup failed: 409",
+    });
+
+    const huge: V2HistoryBackupFetch = async () =>
+      new Response(JSON.stringify({ code: "x", pad: "p".repeat(20_000) }), { status: 500 });
+    await expect(
+      fetchHistoryBackupRecordV2({ deviceUuid: DEVICE, fetchImpl: huge }),
+    ).rejects.toMatchObject({
+      name: "V2HistoryBackupHttpError",
+      status: 500,
+      code: null,
+      message: "history-backup failed: 500",
+    });
   });
 });

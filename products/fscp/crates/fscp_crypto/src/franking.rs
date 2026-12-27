@@ -33,7 +33,7 @@ pub use fscp_core::{
 };
 
 use crate::aad::javascript_trim;
-use crate::aead::{AeadKey, AeadNonce, decrypt, encrypt};
+use crate::aead::{AeadKey, AeadNonce, XCHACHA20_POLY1305_TAG_BYTES, decrypt, encrypt};
 use crate::base64url;
 use crate::ed25519::{Ed25519PublicKey, Ed25519Signature};
 use crate::error::CryptoError;
@@ -59,6 +59,33 @@ pub const FSCP_FRANKING_WRAP_SALT_BYTES: usize = 32;
 pub const FSCP_FRANKING_WRAP_NONCE_BYTES: usize = 24;
 /// Cap on one complaint bundle (`FSCP_FRANKING_BUNDLE_MAX_MESSAGES`).
 pub const FSCP_FRANKING_BUNDLE_MAX_MESSAGES: usize = 20;
+/// Cap on one decoded packed report-key wrap (matches the server `wrappedKey` limit).
+pub const FSCP_FRANKING_WRAP_MAX_BYTES: usize = 8_192;
+/// Cap on one decoded sealed disclosure (`nonce ‖ ciphertext`), matching the server
+/// `disclosureCiphertext` limit.
+pub const FSCP_FRANKING_DISCLOSURE_MAX_BYTES: usize = 262_144;
+/// Longest canonical unpadded base64url string that decodes to at most `bytes` bytes.
+#[must_use]
+pub const fn fscp_franking_base64url_max_chars(bytes: usize) -> usize {
+    (bytes / 3) * 4
+        + match bytes % 3 {
+            0 => 0,
+            1 => 2,
+            _ => 3,
+        }
+}
+/// Longest accepted `wrappedKey` string (base64url form of [`FSCP_FRANKING_WRAP_MAX_BYTES`]).
+pub const FSCP_FRANKING_WRAP_MAX_BASE64URL_CHARS: usize =
+    fscp_franking_base64url_max_chars(FSCP_FRANKING_WRAP_MAX_BYTES);
+/// Longest accepted `disclosureCiphertext` string (base64url form of
+/// [`FSCP_FRANKING_DISCLOSURE_MAX_BYTES`]).
+pub const FSCP_FRANKING_DISCLOSURE_MAX_BASE64URL_CHARS: usize =
+    fscp_franking_base64url_max_chars(FSCP_FRANKING_DISCLOSURE_MAX_BYTES);
+/// Cap on the plaintext a sealed disclosure carries: the seal adds the nonce and the AEAD tag
+/// around it.
+pub const FSCP_FRANKING_DISCLOSURE_MAX_PLAINTEXT_BYTES: usize = FSCP_FRANKING_DISCLOSURE_MAX_BYTES
+    - FSCP_FRANKING_DISCLOSURE_NONCE_BYTES
+    - XCHACHA20_POLY1305_TAG_BYTES;
 /// Disclosure record version.
 pub const FSCP_FRANKING_DISCLOSURE_VERSION_V1: u8 = 1;
 /// Complaint bundle version.
@@ -105,6 +132,16 @@ pub enum FrankingError {
         field: &'static str,
         /// Smallest accepted length in bytes.
         minimum: usize,
+        /// Observed length in bytes.
+        actual: usize,
+    },
+    /// A packed/opaque blob is longer than its size cap.
+    #[error("franking: {field} is too long: {actual} bytes, maximum {maximum}")]
+    TooLong {
+        /// Logical field name.
+        field: &'static str,
+        /// Largest accepted length in bytes.
+        maximum: usize,
         /// Observed length in bytes.
         actual: usize,
     },
@@ -434,8 +471,9 @@ pub struct FrankingComplaintBundleReviewV2 {
 ///
 /// # Errors
 ///
-/// [`FrankingError::Crypto`] when the host entropy source fails or the AEAD
-/// rejects the plaintext size.
+/// [`FrankingError::TooLong`] when the plaintext exceeds
+/// [`FSCP_FRANKING_DISCLOSURE_MAX_PLAINTEXT_BYTES`], and [`FrankingError::Crypto`] when the
+/// host entropy source fails or the AEAD rejects the plaintext size.
 pub fn seal_franking_disclosure_v1<R>(
     random: &mut R,
     plaintext: &[u8],
@@ -443,6 +481,13 @@ pub fn seal_franking_disclosure_v1<R>(
 where
     R: SecureRandom + ?Sized,
 {
+    if plaintext.len() > FSCP_FRANKING_DISCLOSURE_MAX_PLAINTEXT_BYTES {
+        return Err(FrankingError::TooLong {
+            field: "franking disclosure plaintext",
+            maximum: FSCP_FRANKING_DISCLOSURE_MAX_PLAINTEXT_BYTES,
+            actual: plaintext.len(),
+        });
+    }
     let report_content_key = AeadKey::from_bytes(random_bytes::<
         FSCP_FRANKING_REPORT_CONTENT_KEY_BYTES,
         R,
@@ -469,6 +514,7 @@ where
 ///
 /// # Errors
 ///
+/// [`FrankingError::TooLong`] when `sealed` exceeds [`FSCP_FRANKING_DISCLOSURE_MAX_BYTES`],
 /// [`FrankingError::TooShort`] when `sealed` has no room for ciphertext, and
 /// [`FrankingError::Crypto`] with [`CryptoError::AeadAuthentication`] for a
 /// wrong key or a tampered/corrupted blob.
@@ -476,6 +522,13 @@ pub fn open_franking_disclosure_v1(
     sealed: &[u8],
     report_content_key: &AeadKey,
 ) -> Result<Zeroizing<Vec<u8>>, FrankingError> {
+    if sealed.len() > FSCP_FRANKING_DISCLOSURE_MAX_BYTES {
+        return Err(FrankingError::TooLong {
+            field: "franking disclosure",
+            maximum: FSCP_FRANKING_DISCLOSURE_MAX_BYTES,
+            actual: sealed.len(),
+        });
+    }
     if sealed.len() <= FSCP_FRANKING_DISCLOSURE_NONCE_BYTES {
         return Err(FrankingError::TooShort {
             field: "franking disclosure",
@@ -506,13 +559,21 @@ pub fn encode_franking_complaint_disclosure_v1(
 ///
 /// # Errors
 ///
-/// [`FrankingError::Disclosure`] for any schema deviation: non-JSON bytes,
+/// [`FrankingError::Disclosure`] for any schema deviation: bytes over
+/// [`FSCP_FRANKING_DISCLOSURE_MAX_PLAINTEXT_BYTES`], non-JSON bytes,
 /// non-object root, wrong/missing version, extra or missing field, a non-UUID
 /// id, or a value outside unpadded base64url.
 pub fn decode_franking_complaint_disclosure_v1(
     bytes: &[u8],
 ) -> Result<FrankingComplaintDisclosureV1, FrankingError> {
     let scope = DecodeScope::Disclosure;
+    if bytes.len() > FSCP_FRANKING_DISCLOSURE_MAX_PLAINTEXT_BYTES {
+        return Err(scope.error(format!(
+            "bytes exceed the {} byte cap; got {}",
+            FSCP_FRANKING_DISCLOSURE_MAX_PLAINTEXT_BYTES,
+            bytes.len()
+        )));
+    }
     let parsed: Value = serde_json::from_slice(bytes).map_err(|_| {
         scope.error("bytes do not parse as JSON (truncated or corrupted disclosure)")
     })?;
@@ -572,6 +633,13 @@ pub fn decode_franking_complaint_bundle_v2(
     bytes: &[u8],
 ) -> Result<FrankingComplaintBundleV2, FrankingError> {
     let scope = DecodeScope::Bundle;
+    if bytes.len() > FSCP_FRANKING_DISCLOSURE_MAX_PLAINTEXT_BYTES {
+        return Err(scope.error(format!(
+            "bytes exceed the {} byte cap; got {}",
+            FSCP_FRANKING_DISCLOSURE_MAX_PLAINTEXT_BYTES,
+            bytes.len()
+        )));
+    }
     let parsed: Value = serde_json::from_slice(bytes)
         .map_err(|_| scope.error("bytes do not parse as JSON (truncated or corrupted bundle)"))?;
     let Value::Object(object) = parsed else {
@@ -712,6 +780,7 @@ where
 ///
 /// # Errors
 ///
+/// [`FrankingError::TooLong`] for a wrap over [`FSCP_FRANKING_WRAP_MAX_BASE64URL_CHARS`],
 /// [`FrankingError::TooShort`] for a truncated packed blob and
 /// [`FrankingError::Crypto`] for malformed base64url/lengths, a low-order
 /// ephemeral point or a failed AEAD tag (wrong device, scope or metadata).
@@ -770,6 +839,7 @@ where
 ///
 /// # Errors
 ///
+/// [`FrankingError::TooLong`] for a wrap over [`FSCP_FRANKING_WRAP_MAX_BASE64URL_CHARS`],
 /// [`FrankingError::TooShort`] for a truncated packed blob and
 /// [`FrankingError::Crypto`] for malformed base64url/lengths, a low-order
 /// ephemeral point or a failed AEAD tag (wrong bundle scope or device).
@@ -1355,6 +1425,13 @@ fn unwrap_packed_report_content_key(
     aad_utf8_line: &str,
     agreement_private_key: &X25519SecretKey,
 ) -> Result<AeadKey, FrankingError> {
+    if wrapped_key.len() > FSCP_FRANKING_WRAP_MAX_BASE64URL_CHARS {
+        return Err(FrankingError::TooLong {
+            field: "franking wrap base64url",
+            maximum: FSCP_FRANKING_WRAP_MAX_BASE64URL_CHARS,
+            actual: wrapped_key.len(),
+        });
+    }
     let packed = base64url::decode(wrapped_key)?;
     if packed.len() <= FRANKING_WRAP_HEADER_BYTES {
         return Err(FrankingError::TooShort {
@@ -2074,5 +2151,94 @@ mod tests {
             FrankingComplaintVerdictV1::CommitMismatch
         );
         assert!(review.tuple.is_none());
+    }
+
+    #[test]
+    fn wrap_and_disclosure_size_caps_reject_oversized_inputs() {
+        let key = AeadKey::from_bytes([0x11_u8; 32]);
+        let oversized_wrap = "A".repeat(FSCP_FRANKING_WRAP_MAX_BASE64URL_CHARS + 1);
+        let error = unwrap_report_content_key_v1(
+            &oversized_wrap,
+            "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+            &X25519SecretKey::from_bytes([0x22_u8; 32]),
+        )
+        .expect_err("an oversized wrap must be rejected");
+        assert_eq!(
+            error,
+            FrankingError::TooLong {
+                field: "franking wrap base64url",
+                maximum: FSCP_FRANKING_WRAP_MAX_BASE64URL_CHARS,
+                actual: oversized_wrap.len(),
+            }
+        );
+
+        let boundary_wrap = "A".repeat(FSCP_FRANKING_WRAP_MAX_BASE64URL_CHARS);
+        let error = unwrap_report_content_key_v1(
+            &boundary_wrap,
+            "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+            &X25519SecretKey::from_bytes([0x22_u8; 32]),
+        )
+        .expect_err("a max-size wrap must still reach the RKE check");
+        assert!(
+            !matches!(error, FrankingError::TooLong { .. }),
+            "the max-size wrap must pass the size cap: {error}"
+        );
+
+        let oversized_sealed = vec![0_u8; FSCP_FRANKING_DISCLOSURE_MAX_BYTES + 1];
+        let error = match open_franking_disclosure_v1(&oversized_sealed, &key) {
+            Ok(_) => panic!("an oversized disclosure must be rejected"),
+            Err(error) => error,
+        };
+        assert_eq!(
+            error,
+            FrankingError::TooLong {
+                field: "franking disclosure",
+                maximum: FSCP_FRANKING_DISCLOSURE_MAX_BYTES,
+                actual: oversized_sealed.len(),
+            }
+        );
+
+        let oversized_plaintext = vec![0x5a_u8; FSCP_FRANKING_DISCLOSURE_MAX_PLAINTEXT_BYTES + 1];
+        let mut rng = sequence_random(vec![vec![0x31_u8; 32], vec![0x32_u8; 24]]);
+        let error = seal_franking_disclosure_v1(&mut rng, &oversized_plaintext)
+            .expect_err("an oversized plaintext must be rejected before sealing");
+        assert_eq!(
+            error,
+            FrankingError::TooLong {
+                field: "franking disclosure plaintext",
+                maximum: FSCP_FRANKING_DISCLOSURE_MAX_PLAINTEXT_BYTES,
+                actual: oversized_plaintext.len(),
+            }
+        );
+
+        let max_plaintext = vec![0x5a_u8; FSCP_FRANKING_DISCLOSURE_MAX_PLAINTEXT_BYTES];
+        let mut rng = sequence_random(vec![vec![0x41_u8; 32], vec![0x42_u8; 24]]);
+        let sealed =
+            seal_franking_disclosure_v1(&mut rng, &max_plaintext).expect("max plaintext seals");
+        assert_eq!(sealed.sealed.len(), FSCP_FRANKING_DISCLOSURE_MAX_BYTES);
+        let opened = open_franking_disclosure_v1(&sealed.sealed, &sealed.report_content_key)
+            .expect("the max-size disclosure opens");
+        assert_eq!(opened.as_slice(), max_plaintext.as_slice());
+    }
+
+    #[test]
+    fn disclosure_and_bundle_decoders_reject_oversized_records() {
+        let oversized = vec![b' '; FSCP_FRANKING_DISCLOSURE_MAX_PLAINTEXT_BYTES + 1];
+        let error = decode_franking_complaint_disclosure_v1(&oversized)
+            .expect_err("an oversized record must be rejected");
+        assert!(
+            matches!(error, FrankingError::Disclosure(ref message) if message.contains("byte cap")),
+            "unexpected error: {error}"
+        );
+        let error = decode_franking_complaint_bundle_v2(&oversized)
+            .expect_err("an oversized bundle must be rejected");
+        assert!(
+            matches!(error, FrankingError::Bundle(ref message) if message.contains("byte cap")),
+            "unexpected error: {error}"
+        );
     }
 }

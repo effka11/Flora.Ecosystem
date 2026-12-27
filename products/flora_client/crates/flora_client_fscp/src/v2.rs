@@ -92,6 +92,37 @@ pub use fscp_crypto::v2::{
 use serde_json::Value;
 use uuid::Uuid;
 
+// ---------------------------------------------------------------------------
+// Persisted store bounds
+// ---------------------------------------------------------------------------
+//
+// Shared by the web and native v2 codecs and stores so no persisted document can grow without a
+// ceiling. Decoding and encoding reject a state outside these bounds instead of allocating an
+// unbounded payload; the two replay collections are additionally pruned at write time so normal
+// use always stays within them.
+
+/// Maximum stored inbound replay results; the oldest entry is evicted first at write time.
+pub const FSCP_V2_MAX_STORED_INBOUND: usize = 512;
+/// Maximum consumed ratchet positions kept in a store.
+pub const FSCP_V2_MAX_RATCHET_POSITIONS: usize = 16_384;
+/// Maximum pending outbound sends kept in the outbox.
+pub const FSCP_V2_MAX_OUTBOX_SENDS: usize = 1_024;
+/// Maximum directed sessions kept in a store.
+pub const FSCP_V2_MAX_STORED_SESSIONS: usize = 4_096;
+/// Maximum session metadata records kept in a store.
+pub const FSCP_V2_MAX_SESSION_METADATA: usize = 4_096;
+/// Maximum device bundle records kept in a store.
+pub const FSCP_V2_MAX_DEVICE_RECORDS: usize = 2_048;
+/// Maximum host-sealed account identity blobs kept in a store.
+pub const FSCP_V2_MAX_SEALED_IDENTITIES: usize = 256;
+/// Maximum applied epoch materials kept in a store.
+pub const FSCP_V2_MAX_APPLIED_EPOCHS: usize = 256;
+/// Maximum D54 sender identity anchors kept by one store (never evicted: a dropped anchor
+/// would weaken rebind detection).
+pub const FSCP_V2_MAX_IDENTITY_ANCHORS: usize = 8_192;
+/// Maximum size in bytes of one persisted v2 state document.
+pub const FSCP_V2_MAX_STATE_BYTES: usize = 32 * 1024 * 1024;
+
 use crate::keys::normalize_owner;
 use crate::v2_material::{FscpV2DeviceMaterialV2, FscpV2MaterialSessionError};
 
@@ -1081,6 +1112,21 @@ where
 // Directed DM receive orchestration (FCS2-5b)
 // ---------------------------------------------------------------------------
 
+/// Sender pair an inbound `fscp2:` wire must name, pinned by the caller.
+///
+/// The pair is compared with the wire's validated `senderUserUuid`/`senderDeviceUuid`
+/// (authenticated by `senderSignature`) before the replay gate, so a rendered row
+/// can only open a wire that names its expected sender, even when the wire is
+/// otherwise valid for this device. `None` in [`FscpV2ReceiveDmInputV2`] leaves the
+/// sender unpinned for hosts without a sender expectation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExpectedInboundSenderV2 {
+    /// Expected `senderUserUuid`.
+    pub user_uuid: Uuid,
+    /// Expected `senderDeviceUuid`.
+    pub device_uuid: Uuid,
+}
+
 /// Everything needed to receive one DM over a persisted directed session.
 #[derive(Debug)]
 pub struct FscpV2ReceiveDmInputV2<'a> {
@@ -1092,6 +1138,8 @@ pub struct FscpV2ReceiveDmInputV2<'a> {
     pub own: &'a OwnEnvelopeRecipientV2,
     /// Sender-device facts read from the registry cache (D37 gate input).
     pub sender: &'a SenderInboundStateV2,
+    /// Sender pair the wire must name, or `None` to leave the wire sender unpinned.
+    pub expected_sender: Option<ExpectedInboundSenderV2>,
     /// Local acceptance time recorded on the stored replay result.
     pub received_at_unix_seconds: i64,
 }
@@ -1151,6 +1199,9 @@ pub enum FscpV2ReceiveError<E: Error + 'static> {
     /// Envelope verification, session binding or decryption failed.
     #[error(transparent)]
     Envelope(#[from] EnvelopeError),
+    /// The wire names another sender than the pair the caller pinned.
+    #[error("FSCP v2 receive: the wire sender does not match the expected sender")]
+    SenderMismatch,
 }
 
 /// Cached and registry account-identity anchors for one sender epoch (D54).
@@ -1241,15 +1292,19 @@ pub enum FscpV2CheckedReceiveError<E: Error + 'static> {
 ///
 /// 1. the owner id is normalized; an empty owner is refused before any store
 ///    access;
-/// 2. the replay gate and sender-credential gate run **before** signature
+/// 2. a pinned expected sender (when present) is compared with the wire's
+///    `senderUserUuid`/`senderDeviceUuid` before any replay lookup: a wire that
+///    names another sender is [`FscpV2ReceiveError::SenderMismatch`], even when
+///    it would be an exact stored replay of another row;
+/// 3. the replay gate and sender-credential gate run **before** signature
 ///    verification and unwrap (D37/§6.5): an exact stored replay returns its
 ///    stored result with no session access, a position-only duplicate is
 ///    dropped silently, and only a fresh wire continues;
-/// 3. the wire is verified (bundle, `senderSigningPublicKey`, both signatures),
+/// 4. the wire is verified (bundle, `senderSigningPublicKey`, both signatures),
 ///    this device's recipient entry is located, and the session is loaded from
 ///    the store; a compromised record is never restored;
-/// 4. the envelope is opened through the session ratchet;
-/// 5. on success the advanced session is persisted **before** the replay record
+/// 5. the envelope is opened through the session ratchet;
+/// 6. on success the advanced session is persisted **before** the replay record
 ///    (see below), then the stored result is written.
 ///
 /// The session write precedes the replay record on purpose: the ratchet has
@@ -1272,6 +1327,8 @@ pub enum FscpV2CheckedReceiveError<E: Error + 'static> {
 ///
 /// - [`FscpV2ReceiveError::EmptyOwner`] for an owner id that normalizes to an
 ///   empty string; checked before any store access;
+/// - [`FscpV2ReceiveError::SenderMismatch`] when the wire parses and names a
+///   sender other than the pinned `expected_sender`;
 /// - [`FscpV2ReceiveError::Inbound`] for a malformed wire, a stored
 ///   `messageUuid` conflict, a rejected sender, or a replay-store failure;
 /// - [`FscpV2ReceiveError::Envelope`] when sender verification, recipient
@@ -1294,6 +1351,9 @@ where
     if owner_norm.is_empty() {
         return Err(FscpV2ReceiveError::EmptyOwner);
     }
+    if !inbound_sender_matches_pins(input.wire, input.expected_sender) {
+        return Err(FscpV2ReceiveError::SenderMismatch);
+    }
 
     // D37/D42: the replay store and the sender gate run before any signature
     // work, unwrap or session access. Both duplicate verdicts are terminal and
@@ -1314,6 +1374,23 @@ where
     let verified = verify_dm_envelope_v2(input.wire)?;
     let opened = open_fresh_dm_v2(store, &owner_norm, input, verified, rng).await?;
     Ok(FscpV2ReceiveOutcomeV2::Opened(opened))
+}
+
+/// Whether an inbound wire satisfies the caller's expected sender pins.
+///
+/// A wire that does not parse is admitted here and refused by the replay gate
+/// with its usual envelope error; a parseable wire must name exactly the pinned
+/// `senderUserUuid`/`senderDeviceUuid` (both are part of the signed envelope
+/// preimage, so the verified envelope carries the same pair).
+fn inbound_sender_matches_pins(wire: &str, expected: Option<ExpectedInboundSenderV2>) -> bool {
+    let Some(expected) = expected else {
+        return true;
+    };
+    let Ok(envelope) = MessageEnvelopeV2::from_wire(wire) else {
+        return true;
+    };
+    envelope.sender_user_uuid == expected.user_uuid
+        && envelope.sender_device_uuid == expected.device_uuid
 }
 
 /// Load, open and record a fresh verified envelope.
@@ -1381,13 +1458,16 @@ where
 ///
 /// 1. the owner id is normalized; an empty owner is refused before any store
 ///    access;
-/// 2. the replay and sender-credential gate runs **before** signature
+/// 2. a pinned expected sender (when present) is compared with the wire's
+///    `senderUserUuid`/`senderDeviceUuid` before any replay lookup: a wire that
+///    names another sender is [`FscpV2ReceiveError::SenderMismatch`];
+/// 3. the replay and sender-credential gate runs **before** signature
 ///    verification and unwrap (D37/§6.5); both terminal outcomes are returned
 ///    with `identity: None`, ignoring the anchors (a replay is decided before
 ///    anchors, D37/D42);
-/// 3. the fresh wire is verified (bundle, `senderSigningPublicKey`, both
+/// 4. the fresh wire is verified (bundle, `senderSigningPublicKey`, both
 ///    signatures);
-/// 4. when the envelope carries `senderDeviceKeyBundle`, the cached and
+/// 5. when the envelope carries `senderDeviceKeyBundle`, the cached and
 ///    registry anchors are resolved through
 ///    [`FscpV2IdentityAnchorSourceV2`] with the verified envelope's
 ///    `senderUserUuid` and `keyEpochId`, and the bundle is checked against
@@ -1399,7 +1479,7 @@ where
 ///    account identity extracted from the already verified bundle (no second
 ///    wire parse) in [`FscpV2CheckedDmV2::account_identity`]; a bundle-less
 ///    wire leaves both `None`;
-/// 5. the rest is exactly [`receive_dm_v2`]: session load, unwrap, session
+/// 6. the rest is exactly [`receive_dm_v2`]: session load, unwrap, session
 ///    persist, replay record.
 ///
 /// Both ports must report one store error type, as a single host vault does.
@@ -1423,6 +1503,9 @@ where
     let owner_norm = normalize_owner(input.owner_user_uuid);
     if owner_norm.is_empty() {
         return Err(FscpV2ReceiveError::EmptyOwner.into());
+    }
+    if !inbound_sender_matches_pins(input.wire, input.expected_sender) {
+        return Err(FscpV2ReceiveError::SenderMismatch.into());
     }
 
     // D37/D42: the gate decides replays before verification and before the
@@ -1985,6 +2068,17 @@ where
     S: FscpV2DeviceStore,
 {
     let active = ActiveDeviceBundleV2::verify(bundle)?;
+    let owner_norm = normalize_owner(owner_user_uuid);
+    if owner_norm.is_empty() {
+        return Err(FscpV2DeviceError::Identity(
+            fscp_client::v2::DeviceIdentityError::Malformed("owner"),
+        ));
+    }
+    if active.user_uuid().to_string() != owner_norm {
+        return Err(FscpV2DeviceError::Identity(
+            fscp_client::v2::DeviceIdentityError::Malformed("userUuid"),
+        ));
+    }
     let record = FscpV2StoredDeviceRecord {
         device_uuid: active.device_uuid(),
         key_epoch_id: active.key_epoch_id(),
@@ -2011,6 +2105,17 @@ where
     S: FscpV2DeviceStore,
 {
     let pending = PendingDeviceBundleV2::verify(bundle)?;
+    let owner_norm = normalize_owner(owner_user_uuid);
+    if owner_norm.is_empty() {
+        return Err(FscpV2DeviceError::Identity(
+            fscp_client::v2::DeviceIdentityError::Malformed("owner"),
+        ));
+    }
+    if pending.facts().user_uuid.to_string() != owner_norm {
+        return Err(FscpV2DeviceError::Identity(
+            fscp_client::v2::DeviceIdentityError::Malformed("userUuid"),
+        ));
+    }
     let record = FscpV2StoredDeviceRecord {
         device_uuid: pending.facts().device_uuid,
         key_epoch_id: pending.facts().key_epoch_id,

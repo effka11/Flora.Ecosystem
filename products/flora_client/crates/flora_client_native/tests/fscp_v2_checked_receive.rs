@@ -346,6 +346,50 @@ fn assert_opened(outcome: FscpV2ReceiveOutcomeV2) -> FscpV2OpenedDmV2 {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn a_pinned_sender_mismatch_is_refused_before_any_write() {
+    let mut endpoints = Endpoints::new();
+    let fresh = fresh_wire(&mut endpoints, message_uuid(1));
+
+    let mut wrong_user = receive_request(&fresh.wire);
+    wrong_user.sender_user_uuid = b_user();
+    let error = block_on(endpoints.store_b.receive_dm(wrong_user))
+        .expect_err("a wire naming another sender is refused");
+    assert!(
+        matches!(
+            error,
+            NativeV2SessionError::Receive(
+                flora_client_fscp::v2::FscpV2ReceiveError::SenderMismatch
+            )
+        ),
+        "got {error:?}"
+    );
+    let mut wrong_device = receive_request(&fresh.wire);
+    wrong_device.sender_device_uuid = b_device();
+    let error = block_on(endpoints.store_b.receive_dm(wrong_device))
+        .expect_err("a wire naming another device is refused");
+    assert!(
+        matches!(
+            error,
+            NativeV2SessionError::Receive(
+                flora_client_fscp::v2::FscpV2ReceiveError::SenderMismatch
+            )
+        ),
+        "got {error:?}"
+    );
+    assert!(
+        endpoints
+            .store_b
+            .cached_sender_identity(a_user(), a_epoch())
+            .is_none(),
+        "a refused pin mismatch records no identity anchor"
+    );
+
+    let outcome = block_on(endpoints.store_b.receive_dm(receive_request(&fresh.wire)))
+        .expect("matching pins open the same wire");
+    assert_opened(outcome);
+}
+
+#[test]
 fn first_contact_receive_records_the_sender_identity_anchor() {
     let mut endpoints = Endpoints::new();
     let fresh = fresh_wire(&mut endpoints, message_uuid(1));

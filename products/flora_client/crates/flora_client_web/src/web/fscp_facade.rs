@@ -152,11 +152,15 @@ use fscp_client::{
     BuildFscpGroupWireEnvelopeParams, BuildFscpOrganizerWireEnvelopeParams,
     BuildFscpWireEnvelopeParams, CreateKeyBackupParams, CreateRecoveryBackupParams,
     DecryptFscpGroupWireEnvelopeParams, DecryptFscpOrganizerWireEnvelopeParams,
-    DecryptFscpWireEnvelopeParams, EnvelopeBuildError, FrankingComplaintMissingFieldV1,
-    FrankingReviewError, FrankingReviewOwnItem, FrankingReviewParams, FrankingReviewResult,
-    FrankingReviewVerdict, FrankingReviewWrapRef, FscpBackupError, FscpBackupErrorKind,
-    FscpDecryptFailureCategory, FscpGroupRecipientInput, FscpOrganizerNormalizeFallback,
-    FscpWireClock, GroupEnvelopeBuildError, KdfOverrides, OrganizerEnvelopeBuildError,
+    DecryptFscpWireEnvelopeParams, EnvelopeBuildError, FSCP_FRANKING_MAX_OWN_ITEM_ROWS,
+    FSCP_FRANKING_MAX_PUBLIC_KEY_BASE64URL_CHARS, FSCP_FRANKING_MAX_UUID_CHARS,
+    FSCP_FRANKING_MAX_WRAP_ROWS, FrankingComplaintMissingFieldV1, FrankingReviewError,
+    FrankingReviewOwnItem, FrankingReviewParams, FrankingReviewResult, FrankingReviewVerdict,
+    FrankingReviewWrapRef, FscpBackupError, FscpBackupErrorKind, FscpDecryptFailureCategory,
+    FscpGroupRecipientInput, FscpOrganizerNormalizeFallback, FscpWireClock,
+    GroupEnvelopeBuildError, KEY_BACKUP_KDF_MAX_ITERATIONS, KEY_BACKUP_KDF_MAX_MEMORY_KIB,
+    KEY_BACKUP_KDF_MIN_ITERATIONS, KEY_BACKUP_KDF_MIN_MEMORY_KIB,
+    KEY_BACKUP_KDF_MIN_RECOVERY_ITERATIONS, KdfOverrides, OrganizerEnvelopeBuildError,
     RecoveryBackupPayload, SafetyNumberInputV1, agreement_public_key_base64_url,
     build_fscp_group_wire_envelope, build_fscp_organizer_wire_envelope, build_fscp_wire_envelope,
     compute_safety_number_v1, create_key_backup, create_recovery_backup,
@@ -171,6 +175,9 @@ use fscp_client::{
 use fscp_crypto::BOOTSTRAP_KEY_EPOCH_ID;
 use fscp_crypto::base64url;
 use fscp_crypto::ed25519::Ed25519Keypair;
+use fscp_crypto::franking::{
+    FSCP_FRANKING_DISCLOSURE_MAX_BASE64URL_CHARS, FSCP_FRANKING_WRAP_MAX_BASE64URL_CHARS,
+};
 use fscp_crypto::random::SecureRandom;
 use serde_json::{Map, Value};
 use uuid::Uuid;
@@ -301,8 +308,8 @@ pub enum FscpFacadeErrorCode {
     /// No `ownItems` entry matches this profile's agreement key, or no disclosure wrap is addressed
     /// to the matched device: the report cannot be reviewed on this device.
     FrankingNoDeviceWrap = 36,
-    /// The franking review params are not the expected camelCase object, or the server franking
-    /// public key is not 32 bytes of canonical base64url.
+    /// The franking review params are not the expected camelCase object, exceed the review
+    /// input caps, or the server franking public key is not 32 bytes of canonical base64url.
     InvalidFrankingInput = 37,
     /// The own disclosure wrap did not unwrap for this profile, or the disclosure did not open for
     /// the recovered report key.
@@ -1593,14 +1600,37 @@ where
 }
 
 /// KDF override object of a backup payload (`{ memoryKiB?, iterations? }`).
+///
+/// Production floor for a password backup: an explicit `memoryKiB` below
+/// [`KEY_BACKUP_KDF_MIN_MEMORY_KIB`] or `iterations` below [`KEY_BACKUP_KDF_MIN_ITERATIONS`] is
+/// refused, so a JS caller cannot seal a new backup weaker than the defaults. Absent fields keep
+/// the defaults and [`KEY_BACKUP_KDF_MAX_MEMORY_KIB`] / [`KEY_BACKUP_KDF_MAX_ITERATIONS`] bound
+/// the work.
 fn parse_kdf(map: &Map<String, Value>) -> Result<Option<KdfOverrides>, FscpFacadeErrorCode> {
+    parse_kdf_with_min_iterations(map, KEY_BACKUP_KDF_MIN_ITERATIONS)
+}
+
+/// [`parse_kdf`] with the minimum pass count of the backup kind being sealed.
+fn parse_kdf_with_min_iterations(
+    map: &Map<String, Value>,
+    min_iterations: u64,
+) -> Result<Option<KdfOverrides>, FscpFacadeErrorCode> {
     match map.get("kdf") {
         None | Some(Value::Null) => Ok(None),
         Some(Value::Object(kdf)) => {
             reject_unknown_fields(kdf, &["memoryKiB", "iterations"])?;
+            let memory_kib = optional_u64(kdf, "memoryKiB")?;
+            let iterations = optional_u64(kdf, "iterations")?;
+            if memory_kib.is_some_and(|value| {
+                !(KEY_BACKUP_KDF_MIN_MEMORY_KIB..=KEY_BACKUP_KDF_MAX_MEMORY_KIB).contains(&value)
+            }) || iterations.is_some_and(|value| {
+                !(min_iterations..=KEY_BACKUP_KDF_MAX_ITERATIONS).contains(&value)
+            }) {
+                return Err(FscpFacadeErrorCode::InvalidParams);
+            }
             Ok(Some(KdfOverrides {
-                memory_kib: optional_u64(kdf, "memoryKiB")?,
-                iterations: optional_u64(kdf, "iterations")?,
+                memory_kib,
+                iterations,
             }))
         }
         Some(_) => Err(FscpFacadeErrorCode::InvalidParams),
@@ -1702,7 +1732,7 @@ fn parse_recovery_backup_params<'a>(
         recovery_key_id: required_str(map, "recoveryKeyId")?,
         wordlist_id: optional_str(map, "wordlistId")?,
         words_count: optional_u64(map, "wordsCount")?,
-        kdf: parse_kdf(map)?,
+        kdf: parse_kdf_with_min_iterations(map, KEY_BACKUP_KDF_MIN_RECOVERY_ITERATIONS)?,
     })
 }
 
@@ -2277,6 +2307,15 @@ async fn profile_clear_params(raw: &str) -> Result<(), FscpFacadeErrorCode> {
 /// to its owner: after an account switch the new account cannot read the previous one's document.
 /// The record is never exported back, so the client drops the document and migrates its own vault
 /// record again. The previous account keeps its copy in the per-owner legacy vault.
+///
+/// # Trust boundary
+///
+/// Any script of the same origin can call this export and can already delete the state database
+/// or its `CryptoKey` handles directly, so this is not an authorization gate; a caller-supplied
+/// owner could not authenticate the call either. The host calls it on account switch after
+/// `profileLoad` failed with `ForeignSealedState` (or on an explicit sign-out reset); the
+/// owner-bound wipe is [`fscp_profile_clear`] (`documents/known/security.md`
+/// `fscp-web-clear-exports`).
 ///
 /// # Errors
 ///
@@ -3348,24 +3387,40 @@ struct FrankingReviewInput {
     server_franking_public_key_base64_url: String,
 }
 
-fn franking_row_str(object: &Map<String, Value>, key: &str) -> Result<String, FscpFacadeErrorCode> {
-    required_str(object, key)
-        .map(str::to_owned)
-        .map_err(|_| FscpFacadeErrorCode::InvalidFrankingInput)
+/// Cap on the franking reviewer input. `profileId` is a short origin namespace id.
+const FRANKING_PROFILE_ID_MAX_CHARS: usize = 128;
+
+fn franking_row_str(
+    object: &Map<String, Value>,
+    key: &str,
+    max_len: usize,
+) -> Result<String, FscpFacadeErrorCode> {
+    let value = required_str(object, key).map_err(|_| FscpFacadeErrorCode::InvalidFrankingInput)?;
+    if value.len() > max_len {
+        return Err(FscpFacadeErrorCode::InvalidFrankingInput);
+    }
+    Ok(value.to_owned())
 }
 
 fn franking_wrap_rows(value: Option<&Value>) -> Result<Vec<FrankingWrapRow>, FscpFacadeErrorCode> {
     let rows = value
         .and_then(Value::as_array)
         .ok_or(FscpFacadeErrorCode::InvalidFrankingInput)?;
+    if rows.len() > FSCP_FRANKING_MAX_WRAP_ROWS {
+        return Err(FscpFacadeErrorCode::InvalidFrankingInput);
+    }
     rows.iter()
         .map(|row| {
             let object = row
                 .as_object()
                 .ok_or(FscpFacadeErrorCode::InvalidFrankingInput)?;
             Ok(FrankingWrapRow {
-                device_uuid: franking_row_str(object, "deviceUuid")?,
-                wrapped_key: franking_row_str(object, "wrappedKey")?,
+                device_uuid: franking_row_str(object, "deviceUuid", FSCP_FRANKING_MAX_UUID_CHARS)?,
+                wrapped_key: franking_row_str(
+                    object,
+                    "wrappedKey",
+                    FSCP_FRANKING_WRAP_MAX_BASE64URL_CHARS,
+                )?,
             })
         })
         .collect()
@@ -3377,16 +3432,20 @@ fn franking_own_item_rows(
     let rows = value
         .and_then(Value::as_array)
         .ok_or(FscpFacadeErrorCode::InvalidFrankingInput)?;
+    if rows.len() > FSCP_FRANKING_MAX_OWN_ITEM_ROWS {
+        return Err(FscpFacadeErrorCode::InvalidFrankingInput);
+    }
     rows.iter()
         .map(|row| {
             let object = row
                 .as_object()
                 .ok_or(FscpFacadeErrorCode::InvalidFrankingInput)?;
             Ok(FrankingOwnItemRow {
-                device_uuid: franking_row_str(object, "deviceUuid")?,
+                device_uuid: franking_row_str(object, "deviceUuid", FSCP_FRANKING_MAX_UUID_CHARS)?,
                 agreement_public_key_base64_url: franking_row_str(
                     object,
                     "agreementPublicKeyBase64Url",
+                    FSCP_FRANKING_MAX_PUBLIC_KEY_BASE64URL_CHARS,
                 )?,
             })
         })
@@ -3410,17 +3469,31 @@ fn parse_franking_review_input(raw: &str) -> Result<FrankingReviewInput, FscpFac
     )
     .map_err(|_| FscpFacadeErrorCode::InvalidFrankingInput)?;
     let store = parse_store_params(&map).map_err(|_| FscpFacadeErrorCode::InvalidFrankingInput)?;
+    if store.owner_user_uuid.len() > FSCP_FRANKING_MAX_UUID_CHARS
+        || store.profile_id.len() > FRANKING_PROFILE_ID_MAX_CHARS
+    {
+        return Err(FscpFacadeErrorCode::InvalidFrankingInput);
+    }
     Ok(FrankingReviewInput {
         owner_user_uuid: store.owner_user_uuid.to_owned(),
         profile_id: store.profile_id.to_owned(),
-        persisted_message_uuid: franking_row_str(&map, "persistedMessageUuid")?,
-        viewer_user_uuid: franking_row_str(&map, "viewerUserUuid")?,
-        disclosure_ciphertext: franking_row_str(&map, "disclosureCiphertext")?,
+        persisted_message_uuid: franking_row_str(
+            &map,
+            "persistedMessageUuid",
+            FSCP_FRANKING_MAX_UUID_CHARS,
+        )?,
+        viewer_user_uuid: franking_row_str(&map, "viewerUserUuid", FSCP_FRANKING_MAX_UUID_CHARS)?,
+        disclosure_ciphertext: franking_row_str(
+            &map,
+            "disclosureCiphertext",
+            FSCP_FRANKING_DISCLOSURE_MAX_BASE64URL_CHARS,
+        )?,
         wraps: franking_wrap_rows(map.get("wraps"))?,
         own_items: franking_own_item_rows(map.get("ownItems"))?,
         server_franking_public_key_base64_url: franking_row_str(
             &map,
             "serverFrankingPublicKeyBase64Url",
+            FSCP_FRANKING_MAX_PUBLIC_KEY_BASE64URL_CHARS,
         )?,
     })
 }
@@ -3428,7 +3501,9 @@ fn parse_franking_review_input(raw: &str) -> Result<FrankingReviewInput, FscpFac
 fn franking_review_code(error: FrankingReviewError) -> FscpFacadeErrorCode {
     match error {
         FrankingReviewError::NoDeviceWrap => FscpFacadeErrorCode::FrankingNoDeviceWrap,
-        FrankingReviewError::InvalidServerKey => FscpFacadeErrorCode::InvalidFrankingInput,
+        FrankingReviewError::InvalidServerKey | FrankingReviewError::InputTooLarge => {
+            FscpFacadeErrorCode::InvalidFrankingInput
+        }
         FrankingReviewError::WrapRejected | FrankingReviewError::InvalidDisclosure => {
             FscpFacadeErrorCode::FrankingReviewFailed
         }
@@ -3481,8 +3556,8 @@ fn franking_review_json(reviewed: &FrankingReviewResult) -> String {
 ///
 /// Throws [`FscpFacadeErrorCode::FrankingNoDeviceWrap`] when the roster carries no entry for this
 /// profile or no wrap matches its device, [`FscpFacadeErrorCode::InvalidFrankingInput`] for a
-/// malformed params object or server key, [`FscpFacadeErrorCode::FrankingReviewFailed`] when the
-/// own wrap or the disclosure does not open, [`FscpFacadeErrorCode::ProfileNotStored`],
+/// malformed or oversized params object or server key, [`FscpFacadeErrorCode::FrankingReviewFailed`]
+/// when the own wrap or the disclosure does not open, [`FscpFacadeErrorCode::ProfileNotStored`],
 /// [`FscpFacadeErrorCode::InvalidSessionState`] and the sealed-store codes.
 #[cfg_attr(feature = "bindings", wasm_bindgen::prelude::wasm_bindgen)]
 pub async fn fscp_review_franking_disclosure(params_json: String) -> Result<String, JsValue> {
@@ -3981,6 +4056,109 @@ mod tests {
                 "{raw}"
             );
         }
+    }
+
+    #[test]
+    fn the_franking_review_input_parser_caps_rows_and_strings() {
+        let valid = format!(
+            "{{\"ownerUserUuid\":\"{SENDER}\",\"profileId\":\"{PROFILE_ID}\",\
+             \"persistedMessageUuid\":\"{MESSAGE}\",\"viewerUserUuid\":\"{RECEIVER}\",\
+             \"disclosureCiphertext\":\"sealed\",\"wraps\":[],\"ownItems\":[],\
+             \"serverFrankingPublicKeyBase64Url\":\"key\"}}"
+        );
+        let long_uuid = "a".repeat(FSCP_FRANKING_MAX_UUID_CHARS + 1);
+        let long_public_key = "A".repeat(FSCP_FRANKING_MAX_PUBLIC_KEY_BASE64URL_CHARS + 1);
+        let long_wrap = "A".repeat(FSCP_FRANKING_WRAP_MAX_BASE64URL_CHARS + 1);
+        let long_disclosure = "A".repeat(FSCP_FRANKING_DISCLOSURE_MAX_BASE64URL_CHARS + 1);
+        let wrap_row = "{\"deviceUuid\":\"d\",\"wrappedKey\":\"wk\"}";
+        let too_many_wraps = vec![wrap_row; FSCP_FRANKING_MAX_WRAP_ROWS + 1].join(",");
+        let own_row = "{\"deviceUuid\":\"d\",\"agreementPublicKeyBase64Url\":\"pk\"}";
+        let too_many_own_items = vec![own_row; FSCP_FRANKING_MAX_OWN_ITEM_ROWS + 1].join(",");
+        let oversized = [
+            valid.replace("\"sealed\"", &format!("\"{long_disclosure}\"")),
+            valid.replace(
+                "\"wraps\":[]",
+                &format!(
+                    "\"wraps\":[{{\"deviceUuid\":\"{long_uuid}\",\"wrappedKey\":\"wk\"}}]"
+                ),
+            ),
+            valid.replace(
+                "\"wraps\":[]",
+                &format!(
+                    "\"wraps\":[{{\"deviceUuid\":\"d\",\"wrappedKey\":\"{long_wrap}\"}}]"
+                ),
+            ),
+            valid.replace("\"wraps\":[]", &format!("\"wraps\":[{too_many_wraps}]")),
+            valid.replace(
+                "\"ownItems\":[]",
+                &format!(
+                    "\"ownItems\":[{{\"deviceUuid\":\"{long_uuid}\",\"agreementPublicKeyBase64Url\":\"pk\"}}]"
+                ),
+            ),
+            valid.replace(
+                "\"ownItems\":[]",
+                &format!(
+                    "\"ownItems\":[{{\"deviceUuid\":\"d\",\"agreementPublicKeyBase64Url\":\"{long_public_key}\"}}]"
+                ),
+            ),
+            valid.replace("\"ownItems\":[]", &format!("\"ownItems\":[{too_many_own_items}]")),
+            valid.replace(&format!("\"{SENDER}\""), &format!("\"{long_uuid}\"")),
+            valid.replace(&format!("\"{MESSAGE}\""), &format!("\"{long_uuid}\"")),
+            valid.replace(&format!("\"{RECEIVER}\""), &format!("\"{long_uuid}\"")),
+            valid.replace(PROFILE_ID, &"p".repeat(FRANKING_PROFILE_ID_MAX_CHARS + 1)),
+            valid.replace("\"key\"", &format!("\"{long_public_key}\"")),
+        ];
+        for raw in oversized {
+            assert_eq!(
+                parse_franking_review_input(&raw).err(),
+                Some(FscpFacadeErrorCode::InvalidFrankingInput),
+                "the oversized input must map to InvalidFrankingInput"
+            );
+        }
+
+        let boundary = valid.replace(
+            "\"wraps\":[]",
+            &format!(
+                "\"wraps\":[{}]",
+                vec![wrap_row; FSCP_FRANKING_MAX_WRAP_ROWS].join(",")
+            ),
+        );
+        let input = parse_franking_review_input(&boundary).expect("the row cap itself is accepted");
+        assert_eq!(input.wraps.len(), FSCP_FRANKING_MAX_WRAP_ROWS);
+
+        let max_input = format!(
+            "{{\"ownerUserUuid\":\"{}\",\"profileId\":\"{}\",\
+             \"persistedMessageUuid\":\"{}\",\"viewerUserUuid\":\"{}\",\
+             \"disclosureCiphertext\":\"{}\",
+             \"wraps\":[{{\"deviceUuid\":\"{}\",\"wrappedKey\":\"{}\"}}],
+             \"ownItems\":[{{\"deviceUuid\":\"{}\",\"agreementPublicKeyBase64Url\":\"{}\"}}],
+             \"serverFrankingPublicKeyBase64Url\":\"{}\"}}",
+            "o".repeat(FSCP_FRANKING_MAX_UUID_CHARS),
+            "p".repeat(FRANKING_PROFILE_ID_MAX_CHARS),
+            "u".repeat(FSCP_FRANKING_MAX_UUID_CHARS),
+            "v".repeat(FSCP_FRANKING_MAX_UUID_CHARS),
+            "A".repeat(FSCP_FRANKING_DISCLOSURE_MAX_BASE64URL_CHARS),
+            "d".repeat(FSCP_FRANKING_MAX_UUID_CHARS),
+            "A".repeat(FSCP_FRANKING_WRAP_MAX_BASE64URL_CHARS),
+            "e".repeat(FSCP_FRANKING_MAX_UUID_CHARS),
+            "A".repeat(FSCP_FRANKING_MAX_PUBLIC_KEY_BASE64URL_CHARS),
+            "A".repeat(FSCP_FRANKING_MAX_PUBLIC_KEY_BASE64URL_CHARS),
+        );
+        let input = parse_franking_review_input(&max_input).expect("max-size fields are accepted");
+        assert_eq!(
+            input.disclosure_ciphertext.len(),
+            FSCP_FRANKING_DISCLOSURE_MAX_BASE64URL_CHARS
+        );
+        assert_eq!(input.wraps.len(), 1);
+        assert_eq!(input.own_items.len(), 1);
+    }
+
+    #[test]
+    fn franking_input_too_large_maps_to_invalid_franking_input() {
+        assert_eq!(
+            franking_review_code(FrankingReviewError::InputTooLarge),
+            FscpFacadeErrorCode::InvalidFrankingInput
+        );
     }
 
     #[test]
@@ -6147,14 +6325,26 @@ mod tests {
             Some(FscpFacadeErrorCode::InvalidEnvelopeInput)
         );
 
-        // KDF overrides are read strictly: an unknown key is a shape error.
-        let kdf = params_object("{\"kdf\":{\"memoryKiB\":1024,\"iterations\":1}}").expect("params");
+        // KDF overrides are read strictly: an unknown key is a shape error, explicit costs must
+        // stay inside the production window, and recovery needs its stricter pass floor.
+        let kdf =
+            params_object("{\"kdf\":{\"memoryKiB\":65536,\"iterations\":3}}").expect("params");
         let overrides = parse_kdf(&kdf).expect("kdf").expect("present");
-        assert_eq!(overrides.memory_kib, Some(1024));
-        assert_eq!(overrides.iterations, Some(1));
+        assert_eq!(overrides.memory_kib, Some(65536));
+        assert_eq!(overrides.iterations, Some(3));
         let bad_kdf = params_object("{\"kdf\":{\"memory\":1}}").expect("params");
         assert_eq!(
             parse_kdf(&bad_kdf).err(),
+            Some(FscpFacadeErrorCode::InvalidParams)
+        );
+        let huge_memory = params_object("{\"kdf\":{\"memoryKiB\":262145}}").expect("params");
+        assert_eq!(
+            parse_kdf(&huge_memory).err(),
+            Some(FscpFacadeErrorCode::InvalidParams)
+        );
+        let huge_iterations = params_object("{\"kdf\":{\"iterations\":17}}").expect("params");
+        assert_eq!(
+            parse_kdf(&huge_iterations).err(),
             Some(FscpFacadeErrorCode::InvalidParams)
         );
 
@@ -7170,6 +7360,78 @@ mod tests {
         assert_eq!(
             block_on(check_epoch_json(&garbage, &serde_json::json!({}))).err(),
             Some(FscpFacadeErrorCode::TransportResponseInvalid)
+        );
+    }
+
+    #[test]
+    fn a_v1_backup_kdf_override_cannot_drop_below_the_production_floor() {
+        // Defaults remain optional: an absent kdf keeps the built-in production costs.
+        let absent = params_object("{}").expect("params");
+        assert_eq!(parse_kdf(&absent).expect("kdf"), None);
+        let null = params_object("{\"kdf\":null}").expect("params");
+        assert_eq!(parse_kdf(&null).expect("kdf"), None);
+
+        // At the floor both overrides are accepted; below it the parser refuses the request.
+        let at_floor =
+            params_object("{\"kdf\":{\"memoryKiB\":65536,\"iterations\":3}}").expect("params");
+        let parsed = parse_kdf(&at_floor).expect("kdf").expect("present");
+        assert_eq!(parsed.memory_kib, Some(65536));
+        assert_eq!(parsed.iterations, Some(3));
+        for weak in [
+            "{\"kdf\":{\"memoryKiB\":8,\"iterations\":1}}",
+            "{\"kdf\":{\"memoryKiB\":65535}}",
+            "{\"kdf\":{\"iterations\":2}}",
+            "{\"kdf\":{\"memoryKiB\":0}}",
+            "{\"kdf\":{\"iterations\":0}}",
+        ] {
+            let map = params_object(weak).expect("params");
+            assert_eq!(
+                parse_kdf(&map).err(),
+                Some(FscpFacadeErrorCode::InvalidParams),
+                "weak password kdf override must be refused: {weak}"
+            );
+        }
+
+        // Recovery backups keep their stricter pass floor: 3 passes pass the password parser but
+        // are refused for a recovery backup, and the full recovery params parser enforces it too.
+        let recovery_short = params_object("{\"kdf\":{\"iterations\":3}}").expect("params");
+        assert!(parse_kdf(&recovery_short).is_ok());
+        assert_eq!(
+            parse_kdf_with_min_iterations(&recovery_short, KEY_BACKUP_KDF_MIN_RECOVERY_ITERATIONS)
+                .err(),
+            Some(FscpFacadeErrorCode::InvalidParams)
+        );
+        let recovery = params_object(&format!(
+            "{{\"ownerUserUuid\":\"{SENDER}\",\"profileId\":\"{PROFILE_ID}\",\
+             \"recoveryPhrase\":\"abandon able\",\"recoveryRevision\":2,\
+             \"epochSetRevision\":3,\"recoveryKeyId\":\"recovery-key\",\
+             \"kdf\":{{\"iterations\":3}}}}"
+        ))
+        .expect("params");
+        assert_eq!(
+            parse_recovery_backup_params(&recovery).err(),
+            Some(FscpFacadeErrorCode::InvalidParams)
+        );
+        let recovery_ok = params_object(&format!(
+            "{{\"ownerUserUuid\":\"{SENDER}\",\"profileId\":\"{PROFILE_ID}\",\
+             \"recoveryPhrase\":\"abandon able\",\"recoveryRevision\":2,\
+             \"epochSetRevision\":3,\"recoveryKeyId\":\"recovery-key\",\
+             \"kdf\":{{\"iterations\":4}}}}"
+        ))
+        .expect("params");
+        let parsed = parse_recovery_backup_params(&recovery_ok).expect("recovery params");
+        assert_eq!(parsed.kdf.and_then(|kdf| kdf.iterations), Some(4));
+
+        // The password backup params parser refuses a weak override end to end.
+        let weak_backup = params_object(&format!(
+            "{{\"ownerUserUuid\":\"{SENDER}\",\"profileId\":\"{PROFILE_ID}\",\
+             \"password\":\"pw\",\"backupRevision\":7,\"epochSetRevision\":3,\
+             \"backupKeyId\":\"backup-key\",\"kdf\":{{\"memoryKiB\":8,\"iterations\":1}}}}"
+        ))
+        .expect("params");
+        assert_eq!(
+            parse_key_backup_params(&weak_backup).err(),
+            Some(FscpFacadeErrorCode::InvalidParams)
         );
     }
 }

@@ -202,6 +202,17 @@ fn wrap_targets_from_identity_rows(rows: Vec<WrapTargetRow>) -> Vec<FrankingWrap
         .collect()
 }
 
+/// Cap a merged target list to the SQL `LIMIT` budget: each source query is bounded to
+/// `max_rows`, but merging device and identity rows can still produce up to `2 * max_rows`.
+fn truncate_wrap_targets(
+    mut targets: Vec<FrankingWrapTargetDto>,
+    max_rows: i64,
+) -> Vec<FrankingWrapTargetDto> {
+    let cap = usize::try_from(max_rows).unwrap_or(0);
+    targets.truncate(cap);
+    targets
+}
+
 /// Active `user_device_keys` first; published identity (`user_e2e_keys`) fills bootstrap v1
 /// accounts that never enrolled a device row. Same `(user, device)` keeps the device row when
 /// the pubkeys match; a different identity pubkey replaces it so backup restore can unwrap.
@@ -291,6 +302,7 @@ impl FrankingRepo {
     pub async fn active_reviewer_wrap_targets(
         &self,
         exclude_user: Uuid,
+        max_rows: i64,
     ) -> Result<Vec<FrankingWrapTargetDto>, String> {
         let device_rows: Vec<WrapTargetRow> = sqlx::query_as(
             r#"
@@ -301,9 +313,11 @@ impl FrankingRepo {
             WHERE udk.status = 'Active'
               AND udk.user_uuid <> $1
             ORDER BY udk.user_uuid, udk.created_at
+            LIMIT $2
             "#,
         )
         .bind(exclude_user)
+        .bind(max_rows)
         .fetch_all(&self.pool)
         .await
         .map_err(|e| e.to_string())?;
@@ -316,21 +330,27 @@ impl FrankingRepo {
             WHERE ek.device_uuid IS NOT NULL
               AND ek.user_uuid <> $1
             ORDER BY ek.user_uuid, ek.updated_at
+            LIMIT $2
             "#,
         )
         .bind(exclude_user)
+        .bind(max_rows)
         .fetch_all(&self.pool)
         .await
         .map_err(|e| e.to_string())?;
-        Ok(merge_wrap_targets(
-            wrap_targets_from_rows(device_rows),
-            wrap_targets_from_identity_rows(identity_rows),
+        Ok(truncate_wrap_targets(
+            merge_wrap_targets(
+                wrap_targets_from_rows(device_rows),
+                wrap_targets_from_identity_rows(identity_rows),
+            ),
+            max_rows,
         ))
     }
 
     pub async fn active_own_wrap_targets(
         &self,
         user_uuid: Uuid,
+        max_rows: i64,
     ) -> Result<Vec<FrankingWrapTargetDto>, String> {
         let device_rows: Vec<WrapTargetRow> = sqlx::query_as(
             r#"
@@ -338,9 +358,11 @@ impl FrankingRepo {
             FROM flora_core.user_device_keys
             WHERE user_uuid = $1 AND status = 'Active'
             ORDER BY created_at
+            LIMIT $2
             "#,
         )
         .bind(user_uuid)
+        .bind(max_rows)
         .fetch_all(&self.pool)
         .await
         .map_err(|e| e.to_string())?;
@@ -350,15 +372,20 @@ impl FrankingRepo {
             FROM flora_core.user_e2e_keys
             WHERE user_uuid = $1 AND device_uuid IS NOT NULL
             ORDER BY updated_at
+            LIMIT $2
             "#,
         )
         .bind(user_uuid)
+        .bind(max_rows)
         .fetch_all(&self.pool)
         .await
         .map_err(|e| e.to_string())?;
-        Ok(merge_wrap_targets(
-            wrap_targets_from_rows(device_rows),
-            wrap_targets_from_identity_rows(identity_rows),
+        Ok(truncate_wrap_targets(
+            merge_wrap_targets(
+                wrap_targets_from_rows(device_rows),
+                wrap_targets_from_identity_rows(identity_rows),
+            ),
+            max_rows,
         ))
     }
 
@@ -1116,16 +1143,22 @@ impl FrankingRepo {
         Ok(true)
     }
 
-    pub async fn list_audit(&self, report_uuid: Uuid) -> Result<Vec<AuditRow>, String> {
+    pub async fn list_audit(
+        &self,
+        report_uuid: Uuid,
+        max_rows: i64,
+    ) -> Result<Vec<AuditRow>, String> {
         sqlx::query_as(
             r#"
             SELECT audit_uuid, event, actor_user_uuid, subject_user_uuid, created_at
             FROM flora_core.franking_report_audit
             WHERE report_uuid = $1
             ORDER BY created_at ASC
+            LIMIT $2
             "#,
         )
         .bind(report_uuid)
+        .bind(max_rows)
         .fetch_all(&self.pool)
         .await
         .map_err(|e| e.to_string())
@@ -1180,7 +1213,7 @@ async fn insert_audit_tx(
 
 #[cfg(test)]
 mod wrap_target_encoding_tests {
-    use super::{agreement_key_to_base64url, merge_wrap_targets};
+    use super::{agreement_key_to_base64url, merge_wrap_targets, truncate_wrap_targets};
     use base64::Engine as _;
     use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
     use flora_messaging_contracts::FrankingWrapTargetDto;
@@ -1247,5 +1280,21 @@ mod wrap_target_encoding_tests {
         let merged = merge_wrap_targets(device_targets, identity_targets);
         assert_eq!(merged.len(), 1);
         assert_eq!(merged[0].agreement_public_key_base64_url, "identity-key");
+    }
+
+    #[test]
+    fn merged_targets_are_capped_to_max_rows() {
+        let targets: Vec<FrankingWrapTargetDto> = (0..5u128)
+            .map(|i| FrankingWrapTargetDto {
+                user_uuid: Uuid::from_u128(1),
+                device_uuid: Uuid::from_u128(i + 2),
+                agreement_public_key_base64_url: format!("key-{i}"),
+            })
+            .collect();
+        assert_eq!(truncate_wrap_targets(targets.clone(), 3).len(), 3);
+        assert_eq!(truncate_wrap_targets(targets.clone(), 5).len(), 5);
+        assert_eq!(truncate_wrap_targets(targets.clone(), 10).len(), 5);
+        assert!(truncate_wrap_targets(targets.clone(), 0).is_empty());
+        assert!(truncate_wrap_targets(targets, -1).is_empty());
     }
 }

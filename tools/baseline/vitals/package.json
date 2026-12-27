@@ -7,5 +7,5 @@
     "self-test": "node collect_vitals.mjs --self-test",
     "dry-run": "node collect_vitals.mjs --dry-run --profile web-ci --scenario feed"
   },
-  "comment": "No dependency versions are pinned on purpose: Lighthouse runs through npx (see README), so there is no lockfile churn and no invented version range."
+  "comment": "No dependency versions are pinned in this package on purpose: Lighthouse runs through npx (see README); the baseline workflow pins Playwright to the apps/web lockfile version."
 }

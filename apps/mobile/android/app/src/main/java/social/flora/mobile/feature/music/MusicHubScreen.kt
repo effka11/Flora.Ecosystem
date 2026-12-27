@@ -58,17 +58,25 @@ import social.flora.design.sPx
 import social.flora.i18n.LocalFloraStrings
 import social.flora.mobile.app.FloraRuntime
 import social.flora.mobile.feature.shell.LocalFloraShellMenu
+import social.flora.mobile.preload.FloraDataCache
+import social.flora.mobile.preload.FloraPreloadKeys
+import social.flora.mobile.preload.FloraPreloadTtl
+import social.flora.mobile.preload.LocalFloraDataCache
 import social.flora.mobile.shell.LocalFloraShellFixture
 import social.flora.navigation.FloraDeepLinks
 import social.flora.navigation.FloraRoute
 import social.flora.navigation.FloraSurface
 import social.flora.ui.FloraConfirmDialog
+import social.flora.ui.FloraScrollActivity
+import social.flora.ui.FloraSearchSwap
 import social.flora.ui.FloraSurfaceScaffold
 import social.flora.ui.FloraTab
 import social.flora.ui.FloraTabBar
+import social.flora.ui.FloraTabPager
 import social.flora.ui.Ionicon
 import social.flora.ui.RnChipTabs
 import social.flora.ui.RnTabScreenHeader
+import social.flora.ui.rememberFloraTabPagerState
 import social.flora.ui.rnTextStyle
 
 private data class MusicSearchState(
@@ -91,6 +99,10 @@ fun MusicHubScreen(runtime: FloraRuntime) {
     val fixture = LocalFloraShellFixture.current
     val fixtureMode = MusicFixture.isFixtureMode(fixture)
     val api = remember(runtime) { MusicApi(runtime.apiClient) }
+    val dataCache = if (fixtureMode) null else LocalFloraDataCache.current
+    val cachedLibrary = dataCache?.peek<List<MusicTrack>>(FloraPreloadKeys.MUSIC_LIBRARY)
+    val cachedPlaylists = dataCache?.peek<List<MusicPlaylist>>(FloraPreloadKeys.MUSIC_PLAYLISTS)
+    val hasSeededMusic = cachedLibrary != null || cachedPlaylists != null
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
     val density = LocalDensity.current
@@ -99,24 +111,47 @@ fun MusicHubScreen(runtime: FloraRuntime) {
     val focusRequester = remember { FocusRequester() }
     val titleShiftPx = with(density) { (-1).dp.toPx() }
 
-    var activeTab by remember(fixture) { mutableStateOf(MusicFixture.initialTab(fixture)) }
+    val initialTab = remember(fixture) { MusicFixture.initialTab(fixture) }
+    var activeTab by remember(fixture) { mutableStateOf(initialTab) }
+    val pager = rememberFloraTabPagerState(
+        pageCount = MusicBrowseTab.entries.size,
+        initialIndex = MusicBrowseTab.entries.indexOf(initialTab).coerceAtLeast(0),
+        onCommitIndex = { index ->
+            MusicBrowseTab.entries.getOrNull(index)?.let { tab -> activeTab = tab }
+        },
+    )
     var search by remember(fixture) { mutableStateOf("") }
     var searchActive by remember(fixture) { mutableStateOf(false) }
     var searchTagIndex by remember { mutableIntStateOf(0) }
     var focusToken by remember { mutableIntStateOf(0) }
-    var loading by remember(fixture) { mutableStateOf(!fixtureMode) }
+    var loading by remember(fixture) { mutableStateOf(!fixtureMode && !hasSeededMusic) }
     var tracks by remember(fixture) {
-        mutableStateOf(if (fixtureMode) MusicFixture.hubTracks(fixture) else emptyList())
+        mutableStateOf(
+            if (fixtureMode) MusicFixture.hubTracks(fixture) else cachedLibrary.orEmpty(),
+        )
     }
     var playlists by remember(fixture) {
-        mutableStateOf(if (fixtureMode) MusicFixture.hubPlaylists(fixture) else emptyList())
+        mutableStateOf(
+            if (fixtureMode) MusicFixture.hubPlaylists(fixture) else cachedPlaylists.orEmpty(),
+        )
     }
     var reloadToken by remember { mutableIntStateOf(0) }
+    var lastAppliedReload by remember { mutableIntStateOf(0) }
     var searchState by remember { mutableStateOf(MusicSearchState()) }
     var pendingDeleteTrack by remember { mutableStateOf<MusicTrack?>(null) }
 
     val queryText = search.trim()
     val hasSearch = queryText.isNotEmpty()
+
+    suspend fun refreshPlaylists() {
+        val refreshed = api.playlists()
+        if (refreshed == null) {
+            dataCache?.invalidate(FloraPreloadKeys.MUSIC_PLAYLISTS)
+            return
+        }
+        playlists = refreshed
+        dataCache?.put(FloraPreloadKeys.MUSIC_PLAYLISTS, refreshed)
+    }
 
     LaunchedEffect(fixture, fixtureMode, reloadToken) {
         if (fixtureMode) {
@@ -125,14 +160,42 @@ fun MusicHubScreen(runtime: FloraRuntime) {
             loading = false
             return@LaunchedEffect
         }
-        loading = tracks.isEmpty() && playlists.isEmpty()
+        val force = reloadToken != lastAppliedReload
+        lastAppliedReload = reloadToken
+        val cache = dataCache
         coroutineScope {
-            val libraryDeferred = async { api.library() }
-            val playlistsDeferred = async { api.playlists() }
+            val libraryDeferred = async {
+                if (cache != null) {
+                    cache.fetch(
+                        key = FloraPreloadKeys.MUSIC_LIBRARY,
+                        ttlMs = FloraPreloadTtl.DEFAULT_MS,
+                        force = force,
+                    ) { api.library() }
+                } else {
+                    api.library()
+                }
+            }
+            val playlistsDeferred = async {
+                if (cache != null) {
+                    cache.fetch(
+                        key = FloraPreloadKeys.MUSIC_PLAYLISTS,
+                        ttlMs = FloraPreloadTtl.DEFAULT_MS,
+                        force = force,
+                    ) { api.playlists() }
+                } else {
+                    api.playlists()
+                }
+            }
             val library = libraryDeferred.await()
             val playlistRows = playlistsDeferred.await()
-            if (library != null) tracks = library
-            if (playlistRows != null) playlists = playlistRows
+            if (library != null) {
+                tracks = library
+                cache?.put(FloraPreloadKeys.MUSIC_LIBRARY, library)
+            }
+            if (playlistRows != null) {
+                playlists = playlistRows
+                cache?.put(FloraPreloadKeys.MUSIC_PLAYLISTS, playlistRows)
+            }
         }
         loading = false
     }
@@ -175,8 +238,8 @@ fun MusicHubScreen(runtime: FloraRuntime) {
 
     fun selectTab(tab: MusicBrowseTab) {
         if (tab == activeTab) return
-        activeTab = tab
         closeSearch()
+        pager.selectIndex(MusicBrowseTab.entries.indexOf(tab))
     }
 
     fun openGenre(genre: MusicGenreOption) {
@@ -200,12 +263,14 @@ fun MusicHubScreen(runtime: FloraRuntime) {
     fun confirmDeleteTrack(track: MusicTrack) {
         pendingDeleteTrack = null
         if (fixtureMode) {
-            tracks = tracks.filterNot { it.id == track.id }
+            tracks = musicLibraryAfterTrackDelete(tracks, track.id)
             return
         }
         scope.launch {
             if (api.deleteTrack(track.id)) {
-                tracks = tracks.filterNot { it.id == track.id }
+                tracks = musicLibraryAfterTrackDelete(tracks, track.id)
+                patchMusicCacheAfterTrackDelete(dataCache, track.id)
+                refreshPlaylists()
             }
         }
     }
@@ -222,153 +287,171 @@ fun MusicHubScreen(runtime: FloraRuntime) {
                 .background(palette.bg),
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                if (searchActive) {
-                    MusicSearchHeader(
-                        value = search,
-                        onValueChange = { search = it },
-                        onClose = { closeSearch() },
-                        searchTagIndex = searchTagIndex,
-                        onSearchTagSelect = { searchTagIndex = it },
-                        titleShiftPx = titleShiftPx,
-                        focusRequester = focusRequester,
-                    )
-                } else {
-                    val tabLabels = listOf(
-                        strings.get("mobile.music.tab.recommendations"),
-                        strings.get("mobile.music.tab.my_music"),
-                    )
-                    RnTabScreenHeader(
-                        title = strings.get("mobile.music.title"),
-                        onMenu = menu?.let { state -> { state.open() } },
-                        trailing = {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(sPx(4).dp),
+                val tabLabels = listOf(
+                    strings.get("mobile.music.tab.recommendations"),
+                    strings.get("mobile.music.tab.my_music"),
+                )
+                FloraSearchSwap(
+                    searchActive = searchActive,
+                    modifier = Modifier.fillMaxWidth(),
+                    idle = {
+                        RnTabScreenHeader(
+                            title = strings.get("mobile.music.title"),
+                            onMenu = menu?.let { state -> { state.open() } },
+                            trailing = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(sPx(4).dp),
+                                ) {
+                                    MusicHeaderIconButton(
+                                        icon = "search-outline",
+                                        iconSize = 22,
+                                        color = palette.gray,
+                                        label = strings.get("mobile.common.search"),
+                                        shiftXDp = -1f / 3f,
+                                        shiftYDp = 0f,
+                                        onClick = { openSearch() },
+                                    )
+                                    MusicHeaderIconButton(
+                                        icon = "add",
+                                        iconSize = 24,
+                                        color = palette.greenLight,
+                                        label = strings.get("mobile.music.add_track"),
+                                        shiftXDp = -1f / 3f,
+                                        shiftYDp = -1f / 3f,
+                                        onClick = {},
+                                    )
+                                }
+                            },
+                            tabs = {
+                                RnChipTabs(
+                                    labels = tabLabels,
+                                    selectedIndex = if (activeTab == MusicBrowseTab.RECOMMENDATIONS) 0 else 1,
+                                    onSelect = { index ->
+                                        selectTab(
+                                            if (index == 0) MusicBrowseTab.RECOMMENDATIONS else MusicBrowseTab.MY_MUSIC,
+                                        )
+                                    },
+                                    pager = pager,
+                                )
+                            },
+                        )
+                    },
+                    search = {
+                        MusicSearchHeader(
+                            value = search,
+                            onValueChange = { search = it },
+                            onClose = { closeSearch() },
+                            searchTagIndex = searchTagIndex,
+                            onSearchTagSelect = { searchTagIndex = it },
+                            titleShiftPx = titleShiftPx,
+                            focusRequester = focusRequester,
+                        )
+                    },
+                )
+
+                if (loading || hasSearch) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .padding(bottom = listPaddingBottom),
+                    ) {
+                        if (loading) {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center,
                             ) {
-                                MusicHeaderIconButton(
-                                    icon = "search-outline",
-                                    iconSize = 22,
-                                    color = palette.gray,
-                                    label = strings.get("mobile.common.search"),
-                                    shiftXDp = -1f / 3f,
-                                    shiftYDp = 0f,
-                                    onClick = { openSearch() },
-                                )
-                                MusicHeaderIconButton(
-                                    icon = "add",
-                                    iconSize = 24,
-                                    color = palette.greenLight,
-                                    label = strings.get("mobile.music.add_track"),
-                                    shiftXDp = -1f / 3f,
-                                    shiftYDp = -1f / 3f,
-                                    onClick = {},
-                                )
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(sPx(15).dp),
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = palette.greenLight,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(sPx(20).dp),
+                                    )
+                                    Text(
+                                        text = strings.get("mobile.shell.loading_music"),
+                                        style = rnTextStyle(
+                                            fontSize = 15,
+                                            weight = FontWeight.Light,
+                                            color = palette.gray,
+                                            letterSpacing = 0.45,
+                                        ),
+                                    )
+                                }
                             }
-                        },
-                        tabs = {
-                            RnChipTabs(
-                                labels = tabLabels,
-                                selectedIndex = if (activeTab == MusicBrowseTab.RECOMMENDATIONS) 0 else 1,
-                                onSelect = { index ->
-                                    selectTab(
-                                        if (index == 0) MusicBrowseTab.RECOMMENDATIONS else MusicBrowseTab.MY_MUSIC,
+                        } else {
+                            MusicSearchResults(
+                                state = searchState,
+                                strings = strings,
+                                onPlayIndex = { index ->
+                                    MusicPlayback.playQueue(
+                                        tracks = musicTracksToPlayerTracks(searchState.items),
+                                        startIndex = index,
+                                        sourceId = "search",
                                     )
                                 },
                             )
-                        },
-                    )
-                }
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
-                        .padding(bottom = listPaddingBottom),
-                ) {
-                    when {
-                        loading -> Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(sPx(15).dp),
-                            ) {
-                                CircularProgressIndicator(
-                                    color = palette.greenLight,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(sPx(20).dp),
-                                )
-                                Text(
-                                    text = strings.get("mobile.shell.loading_music"),
-                                    style = rnTextStyle(
-                                        fontSize = 15,
-                                        weight = FontWeight.Light,
-                                        color = palette.gray,
-                                        letterSpacing = 0.45,
-                                    ),
-                                )
-                            }
                         }
-
-                        hasSearch -> MusicSearchResults(
-                            state = searchState,
-                            strings = strings,
-                            onPlayIndex = { index ->
-                                MusicPlayback.playQueue(
-                                    tracks = musicTracksToPlayerTracks(searchState.items),
-                                    startIndex = index,
-                                    sourceId = "search",
-                                )
-                            },
-                        )
-
-                        activeTab == MusicBrowseTab.RECOMMENDATIONS -> MusicRecommendationsPane(
-                            strings = strings,
-                            fixtureMode = fixtureMode,
-                            api = api,
-                            onOpenGenre = { openGenre(it) },
-                        )
-
-                        else -> MusicMyMusicPane(
-                            strings = strings,
-                            fixtureMode = fixtureMode,
-                            tracks = tracks,
-                            playlists = playlists,
-                            api = api,
-                            onCreatePlaylist = { title ->
-                                if (fixtureMode) {
-                                    playlists = playlists + MusicPlaylist(
-                                        id = "local-${playlists.size + 1}",
-                                        title = title,
-                                        trackCount = 0,
-                                        kind = "user",
-                                        variant = "grid",
-                                        canDelete = true,
-                                        coverColorId = MusicCatalog.DEFAULT_COVER_ID,
-                                    )
-                                    true
-                                } else {
-                                    val id = api.createPlaylist(title)
-                                    if (id != null) {
-                                        val refreshed = api.playlists()
-                                        if (refreshed != null) playlists = refreshed
+                    }
+                } else {
+                    FloraTabPager(
+                        state = pager,
+                        enabled = !searchActive,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .padding(bottom = listPaddingBottom),
+                    ) { index ->
+                        if (index == 0) {
+                            MusicRecommendationsPane(
+                                strings = strings,
+                                fixtureMode = fixtureMode,
+                                api = api,
+                                onOpenGenre = { openGenre(it) },
+                            )
+                        } else {
+                            MusicMyMusicPane(
+                                strings = strings,
+                                fixtureMode = fixtureMode,
+                                tracks = tracks,
+                                playlists = playlists,
+                                api = api,
+                                onCreatePlaylist = { title ->
+                                    if (fixtureMode) {
+                                        playlists = playlists + MusicPlaylist(
+                                            id = "local-${playlists.size + 1}",
+                                            title = title,
+                                            trackCount = 0,
+                                            kind = "user",
+                                            variant = "grid",
+                                            canDelete = true,
+                                            coverColorId = MusicCatalog.DEFAULT_COVER_ID,
+                                        )
                                         true
                                     } else {
-                                        false
+                                        val id = api.createPlaylist(title)
+                                        if (id != null) {
+                                            refreshPlaylists()
+                                            true
+                                        } else {
+                                            false
+                                        }
                                     }
-                                }
-                            },
-                            onOpenPlaylist = { openPlaylist(it) },
-                            onPlayTrack = { index ->
-                                MusicPlayback.playQueue(
-                                    tracks = musicTracksToPlayerTracks(tracks),
-                                    startIndex = index,
-                                    sourceId = "library",
-                                )
-                            },
-                            onDeleteTrack = { pendingDeleteTrack = it },
-                        )
+                                },
+                                onOpenPlaylist = { openPlaylist(it) },
+                                onPlayTrack = { index ->
+                                    MusicPlayback.playQueue(
+                                        tracks = musicTracksToPlayerTracks(tracks),
+                                        startIndex = index,
+                                        sourceId = "library",
+                                    )
+                                },
+                                onDeleteTrack = { pendingDeleteTrack = it },
+                            )
+                        }
                     }
                 }
             }
@@ -540,6 +623,7 @@ private fun MusicRecommendationsPane(
     onOpenGenre: (MusicGenreOption) -> Unit,
 ) {
     val scroll = rememberScrollState()
+    FloraScrollActivity(state = scroll, owner = scroll)
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -581,6 +665,7 @@ private fun MusicMyMusicPane(
     onDeleteTrack: (MusicTrack) -> Unit,
 ) {
     val scroll = rememberScrollState()
+    FloraScrollActivity(state = scroll, owner = scroll)
     val playback = MusicPlayback.state
     Column(
         modifier = Modifier
@@ -615,6 +700,7 @@ private fun MusicSearchResults(
 ) {
     val palette = LocalFloraPalette.current
     val scroll = rememberScrollState()
+    FloraScrollActivity(state = scroll, owner = scroll)
     val playback = MusicPlayback.state
     when {
         state.loading -> Column(
@@ -655,4 +741,21 @@ private fun MusicSearchResults(
             }
         }
     }
+}
+
+internal fun musicLibraryAfterTrackDelete(
+    tracks: List<MusicTrack>,
+    trackId: String,
+): List<MusicTrack> = tracks.filterNot { it.id == trackId }
+
+internal fun patchMusicCacheAfterTrackDelete(
+    cache: FloraDataCache?,
+    trackId: String,
+) {
+    if (cache == null) return
+    val library = cache.peek<List<MusicTrack>>(FloraPreloadKeys.MUSIC_LIBRARY)
+    if (library != null) {
+        cache.put(FloraPreloadKeys.MUSIC_LIBRARY, musicLibraryAfterTrackDelete(library, trackId))
+    }
+    cache.invalidate(FloraPreloadKeys.MUSIC_PLAYLISTS)
 }

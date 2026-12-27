@@ -13,8 +13,8 @@ export function normalizeTrustedSha256(value: unknown): string | null {
   return value.toLowerCase();
 }
 
-export function isSafeReleaseVersion(value: string): boolean {
-  return RELEASE_VERSION.test(value);
+export function isSafeReleaseVersion(value: unknown): boolean {
+  return typeof value === "string" && RELEASE_VERSION.test(value);
 }
 
 function trustedVersionFromUrl(

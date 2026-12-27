@@ -1,6 +1,8 @@
 package social.flora.platform.apk
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -59,5 +61,38 @@ class UpdateUrlAllowlistTest {
     fun `trims surrounding whitespace`() {
         assertTrue(UpdateUrlAllowlist.isAllowed("  https://social.flora-s.net/apk/flora-v1.2.3.apk  \n"))
         assertFalse(UpdateUrlAllowlist.isAllowed("\nhttp://social.flora-s.net/apk/flora-v1.2.3.apk "))
+    }
+
+    @Test
+    fun `redirect targets must stay on the canonical https channel`() {
+        val current = "https://social.flora-s.net/apk/flora.social-android-update.json"
+        assertEquals(
+            "https://social.flora-s.net/apk/releases.json",
+            UpdateUrlAllowlist.resolveAllowedRedirect(current, "https://social.flora-s.net/apk/releases.json"),
+        )
+        assertEquals(
+            "https://social.flora-s.net/apk/flora-v1.2.3.apk?v=1",
+            UpdateUrlAllowlist.resolveAllowedRedirect(current, "/apk/flora-v1.2.3.apk?v=1"),
+        )
+        assertNull(UpdateUrlAllowlist.resolveAllowedRedirect(current, null))
+        assertNull(UpdateUrlAllowlist.resolveAllowedRedirect(current, ""))
+        assertNull(UpdateUrlAllowlist.resolveAllowedRedirect(current, "http://social.flora-s.net/apk/releases.json"))
+        assertNull(UpdateUrlAllowlist.resolveAllowedRedirect(current, "https://evil.example/apk/releases.json"))
+        assertNull(UpdateUrlAllowlist.resolveAllowedRedirect(current, "//evil.example/apk/releases.json"))
+        assertNull(UpdateUrlAllowlist.resolveAllowedRedirect(current, "https://social.flora-s.net:8443/apk/releases.json"))
+        assertNull(UpdateUrlAllowlist.resolveAllowedRedirect(current, "https://user@social.flora-s.net/apk/releases.json"))
+        assertNull(UpdateUrlAllowlist.resolveAllowedRedirect(current, "https://social.flora-s.net/other/releases.json"))
+        assertNull(UpdateUrlAllowlist.resolveAllowedRedirect(current, "https://social.flora-s.net/apk/../admin/releases.json"))
+        assertNull(UpdateUrlAllowlist.resolveAllowedRedirect(current, "https://social.flora-s.net/apk/%2e%2e/admin/releases.json"))
+        assertNull(UpdateUrlAllowlist.resolveAllowedRedirect(current, "/apk/../admin/releases.json"))
+        assertNull(UpdateUrlAllowlist.resolveAllowedRedirect(current, "/apk/..%2fadmin/releases.json"))
+        assertNull(UpdateUrlAllowlist.resolveAllowedRedirect(current, "https://social.flora-s.net/apk/./releases.json"))
+        assertNull(UpdateUrlAllowlist.resolveAllowedRedirect(current, "https://social.flora-s.net/apk/releases.json#frag"))
+        assertNull(
+            UpdateUrlAllowlist.resolveAllowedRedirect(
+                current,
+                "https://social.flora-s.net/apk/releases.json?" + "a".repeat(600),
+            ),
+        )
     }
 }

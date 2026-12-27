@@ -56,7 +56,7 @@ export type ChatListFolderDef = {
   kind?: "folder" | "group";
   /** Ionicon name для папки. */
   icon?: string;
-  /** Локальный URI аватара группы (пока без серверного ассета). */
+  /** URI аватара группы; серверные значения — только https, локальный cache shape сохраняется. */
   avatarUri?: string | null;
 };
 
@@ -574,6 +574,20 @@ function parseCustomEntity(raw: unknown): ChatListCustomEntity | null {
   };
 }
 
+function safeApiAvatarUri(raw: string): string | undefined {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed.length > 512) return undefined;
+  try {
+    const url = new URL(trimmed);
+    if (url.protocol !== "https:" || url.hostname.length === 0) return undefined;
+    if (url.username !== "" || url.password !== "") return undefined;
+    if (url.port !== "" && url.port !== "443") return undefined;
+    return trimmed;
+  } catch {
+    return undefined;
+  }
+}
+
 function parseApiEntity(raw: unknown): ChatListCustomEntity | null {
   if (!raw || typeof raw !== "object") return null;
   const o = raw as Record<string, unknown>;
@@ -602,19 +616,23 @@ function parseApiEntity(raw: unknown): ChatListCustomEntity | null {
         ? o.created_at
         : "";
   const createdAtMs = createdAt ? Date.parse(createdAt) : NaN;
+  const rawAvatarUri =
+    typeof o.avatarUri === "string"
+      ? o.avatarUri
+      : typeof o.avatar_uri === "string"
+        ? o.avatar_uri
+        : null;
   return {
     id,
     kind,
     label: o.label.trim().slice(0, CHAT_LIST_FOLDER_LABEL_MAX),
     icon: typeof o.icon === "string" ? o.icon : undefined,
     avatarUri:
-      typeof o.avatarUri === "string"
-        ? o.avatarUri
-        : typeof o.avatar_uri === "string"
-          ? o.avatar_uri
-          : o.avatarUri === null || o.avatar_uri === null
-            ? null
-            : undefined,
+      rawAvatarUri !== null
+        ? safeApiAvatarUri(rawAvatarUri)
+        : o.avatarUri === null || o.avatar_uri === null
+          ? null
+          : undefined,
     memberPeerUuids: members,
     createdAtMs: Number.isFinite(createdAtMs) ? createdAtMs : Date.now(),
   };

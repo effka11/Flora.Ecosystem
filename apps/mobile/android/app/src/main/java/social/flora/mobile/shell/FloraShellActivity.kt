@@ -14,6 +14,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.launch
 import social.flora.ffi.FloraSessionState
+import social.flora.mobile.BuildConfig
 import social.flora.mobile.app.FloraRootApp
 import social.flora.mobile.app.FloraRuntime
 import social.flora.mobile.push.FloraPushNotifications
@@ -26,6 +27,9 @@ import social.flora.navigation.FloraRoute
  * [FLORA_SHELL_SCREEN_EXTRA] accepts any of the 30 surface ids and bypasses
  * the session gate for deterministic measurements; an absent extra keeps the
  * normal session gate and an unknown value lands on `not_found`.
+ *
+ * All `flora_shell_*` extras are debug-build only: release builds ignore them
+ * (they cannot force a surface, fixture, theme or deep-link fallback).
  *
  * Inbound links (`intent.data` or [FLORA_SHELL_DEEPLINK_EXTRA]) are validated
  * through [resolveValidShellDeepLink]; invalid or foreign links are rejected
@@ -44,9 +48,26 @@ class FloraShellActivity : ComponentActivity() {
         FloraPushRuntime.attach(applicationContext)
         runtime = FloraRuntime.application(applicationContext)
         val shellIntent = intent
-        forcedRoute = floraShellRouteFromExtra(shellIntent?.getStringExtra(FLORA_SHELL_SCREEN_EXTRA))
-        fixture = FloraShellFixture.fromExtra(shellIntent?.getStringExtra(FLORA_SHELL_FIXTURE_EXTRA))
-        runtime.setTheme(floraShellThemeFromExtra(shellIntent?.getStringExtra(FLORA_SHELL_THEME_EXTRA)))
+        forcedRoute = floraShellRouteFromExtra(
+            floraShellDebugExtra(
+                shellIntent?.getStringExtra(FLORA_SHELL_SCREEN_EXTRA),
+                BuildConfig.DEBUG,
+            ),
+        )
+        fixture = FloraShellFixture.fromExtra(
+            floraShellDebugExtra(
+                shellIntent?.getStringExtra(FLORA_SHELL_FIXTURE_EXTRA),
+                BuildConfig.DEBUG,
+            ),
+        )
+        runtime.setTheme(
+            floraShellThemeFromExtra(
+                floraShellDebugExtra(
+                    shellIntent?.getStringExtra(FLORA_SHELL_THEME_EXTRA),
+                    BuildConfig.DEBUG,
+                ),
+            ),
+        )
         if (forcedRoute == null) {
             applyDeepLink(intent)
         }
@@ -120,9 +141,24 @@ class FloraShellActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        fixture = FloraShellFixture.fromExtra(intent.getStringExtra(FLORA_SHELL_FIXTURE_EXTRA))
-        runtime.setTheme(floraShellThemeFromExtra(intent.getStringExtra(FLORA_SHELL_THEME_EXTRA)))
-        val extra = intent.getStringExtra(FLORA_SHELL_SCREEN_EXTRA)
+        fixture = FloraShellFixture.fromExtra(
+            floraShellDebugExtra(
+                intent.getStringExtra(FLORA_SHELL_FIXTURE_EXTRA),
+                BuildConfig.DEBUG,
+            ),
+        )
+        runtime.setTheme(
+            floraShellThemeFromExtra(
+                floraShellDebugExtra(
+                    intent.getStringExtra(FLORA_SHELL_THEME_EXTRA),
+                    BuildConfig.DEBUG,
+                ),
+            ),
+        )
+        val extra = floraShellDebugExtra(
+            intent.getStringExtra(FLORA_SHELL_SCREEN_EXTRA),
+            BuildConfig.DEBUG,
+        )
         if (extra != null) {
             forcedRoute = floraShellRouteFromExtra(extra)
             return
@@ -133,7 +169,10 @@ class FloraShellActivity : ComponentActivity() {
     private fun applyDeepLink(intent: Intent?) {
         val raw = floraShellDeepLinkRaw(
             intentData = intent?.data?.toString(),
-            extra = intent?.getStringExtra(FLORA_SHELL_DEEPLINK_EXTRA),
+            extra = floraShellDebugExtra(
+                intent?.getStringExtra(FLORA_SHELL_DEEPLINK_EXTRA),
+                BuildConfig.DEBUG,
+            ),
         )
         val route = resolveValidShellDeepLink(raw) ?: return
         if (fixture != FloraShellFixture.None) {

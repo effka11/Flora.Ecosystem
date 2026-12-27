@@ -149,6 +149,30 @@ export function verifyFrankedMessageV1(params: {
 export const FSCP_FRANKING_DISCLOSURE_AAD_V1 = "flora.fscp.franking-disclosure.v1";
 export const FSCP_FRANKING_DISCLOSURE_NONCE_BYTES = 24;
 export const FSCP_FRANKING_REPORT_CONTENT_KEY_BYTES = 32;
+/** Decoded `wrappedKey` cap, matching the server `decode_wrap_key` limit (8192 bytes). */
+export const FSCP_FRANKING_WRAP_MAX_BYTES = 8_192;
+/** Decoded `disclosureCiphertext` cap, matching the server `decode_b64u_limited` limit. */
+export const FSCP_FRANKING_DISCLOSURE_MAX_BYTES = 262_144;
+const FSCP_FRANKING_DISCLOSURE_TAG_BYTES = 16;
+/** Largest plaintext whose seal (nonce + ciphertext + tag) fits the server cap. */
+export const FSCP_FRANKING_DISCLOSURE_MAX_PLAINTEXT_BYTES =
+  FSCP_FRANKING_DISCLOSURE_MAX_BYTES -
+  FSCP_FRANKING_DISCLOSURE_NONCE_BYTES -
+  FSCP_FRANKING_DISCLOSURE_TAG_BYTES;
+
+function frankingBase64UrlMaxChars(bytes: number): number {
+  const remainder = bytes % 3;
+  return Math.floor(bytes / 3) * 4 + (remainder === 0 ? 0 : remainder === 1 ? 2 : 3);
+}
+
+/** Longest canonical unpadded base64url `wrappedKey`. */
+export const FSCP_FRANKING_WRAP_MAX_BASE64URL_CHARS = frankingBase64UrlMaxChars(
+  FSCP_FRANKING_WRAP_MAX_BYTES,
+);
+/** Longest canonical unpadded base64url `disclosureCiphertext`. */
+export const FSCP_FRANKING_DISCLOSURE_MAX_BASE64URL_CHARS = frankingBase64UrlMaxChars(
+  FSCP_FRANKING_DISCLOSURE_MAX_BYTES,
+);
 
 export type FrankingDisclosureSealV1 = {
   reportContentKey: Uint8Array;
@@ -181,6 +205,9 @@ export function sealFrankingDisclosureV1(
   sodium: FrankingDisclosureSodium,
   plaintext: Uint8Array,
 ): FrankingDisclosureSealV1 {
+  if (plaintext.length > FSCP_FRANKING_DISCLOSURE_MAX_PLAINTEXT_BYTES) {
+    throw new Error("franking disclosure plaintext слишком длинный.");
+  }
   const reportContentKey = sodium.randombytes_buf(FSCP_FRANKING_REPORT_CONTENT_KEY_BYTES);
   const nonce = sodium.randombytes_buf(FSCP_FRANKING_DISCLOSURE_NONCE_BYTES);
   const ciphertext = sodium.crypto_aead_xchacha20poly1305_ietf_encrypt(
@@ -203,6 +230,9 @@ export function openFrankingDisclosureV1(
 ): Uint8Array {
   if (sealed.length <= FSCP_FRANKING_DISCLOSURE_NONCE_BYTES) {
     throw new Error("franking disclosure слишком короткий.");
+  }
+  if (sealed.length > FSCP_FRANKING_DISCLOSURE_MAX_BYTES) {
+    throw new Error("franking disclosure слишком длинный.");
   }
   if (reportContentKey.length !== FSCP_FRANKING_REPORT_CONTENT_KEY_BYTES) {
     throw new Error("reportContentKey должен быть 32 байта.");
@@ -484,6 +514,11 @@ export function encodeFrankingComplaintBundleV2(
 }
 
 export function decodeFrankingComplaintBundleV2(bytes: Uint8Array): FrankingComplaintBundleV2 {
+  if (bytes.length > FSCP_FRANKING_DISCLOSURE_MAX_PLAINTEXT_BYTES) {
+    throw bundleError(
+      `байты bundle превышают предел ${FSCP_FRANKING_DISCLOSURE_MAX_PLAINTEXT_BYTES} байт.`,
+    );
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(new TextDecoder().decode(bytes));
@@ -629,6 +664,12 @@ export function wrapReportContentKeyV1(
   };
 }
 
+function assertFrankingWrapStringWithinCap(wrappedKey: string): void {
+  if (wrappedKey.trim().length > FSCP_FRANKING_WRAP_MAX_BASE64URL_CHARS) {
+    throw new Error("franking wrap слишком длинный.");
+  }
+}
+
 export function unwrapReportContentKeyV1(
   sodium: FrankingWrapSodium,
   params: {
@@ -639,6 +680,7 @@ export function unwrapReportContentKeyV1(
     agreementPrivateKey: Uint8Array;
   },
 ): Uint8Array {
+  assertFrankingWrapStringWithinCap(params.wrappedKey);
   const packed = decodeFscpBase64Url(sodium, params.wrappedKey);
   const header =
     FSCP_FRANKING_WRAP_EPH_BYTES + FSCP_FRANKING_WRAP_SALT_BYTES + FSCP_FRANKING_WRAP_NONCE_BYTES;
@@ -729,6 +771,7 @@ export function unwrapReportContentKeyV2(
     agreementPrivateKey: Uint8Array;
   },
 ): Uint8Array {
+  assertFrankingWrapStringWithinCap(params.wrappedKey);
   const packed = decodeFscpBase64Url(sodium, params.wrappedKey);
   const header =
     FSCP_FRANKING_WRAP_EPH_BYTES + FSCP_FRANKING_WRAP_SALT_BYTES + FSCP_FRANKING_WRAP_NONCE_BYTES;

@@ -131,6 +131,7 @@ internal fun ThreadHeader(
                 Spacer(Modifier.width(sPx(15).dp))
                 Box(modifier = Modifier.size(sPx(45).dp)) {
                     FeedAvatar(initials = initials, avatarSizeDp = sPx(45))
+                    MessagesOnlineDot(online = peer.isOnline, identityKey = peer.userUuid)
                 }
                 Spacer(Modifier.width(sPx(15).dp))
                 Column(

@@ -15,6 +15,15 @@ function randomBytes(length: number): Uint8Array {
   return bytes;
 }
 
+const SAFE_BLOB_TYPE = /^(?:audio|video|image)\/[a-z0-9][a-z0-9.+-]*$/;
+
+/** Keep decrypted media from becoming an active document (HTML/SVG/XML) in a viewer. */
+function safeBlobContentType(value: string): string {
+  const base = (value.split(";")[0] ?? "").trim().toLowerCase();
+  if (!SAFE_BLOB_TYPE.test(base) || base === "image/svg+xml") return "application/octet-stream";
+  return base;
+}
+
 export async function encryptAesGcmBlob(
   subtle: AesGcmSubtle,
   blob: Blob,
@@ -28,7 +37,7 @@ export async function encryptAesGcmBlob(
     encryptedBlob: new Blob([cipher], { type: "application/octet-stream" }),
     keyBase64Url: toBase64Url(keyBytes),
     nonceBase64Url: toBase64Url(nonce),
-    contentType,
+    contentType: safeBlobContentType(contentType),
   };
 }
 
@@ -49,5 +58,5 @@ export async function decryptAesGcmBlob(
     key,
     await params.encryptedBlob.arrayBuffer(),
   );
-  return new Blob([plain], { type: params.contentType || "application/octet-stream" });
+  return new Blob([plain], { type: safeBlobContentType(params.contentType) });
 }

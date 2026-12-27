@@ -7,6 +7,12 @@ export const FLORA_GRID_FINE_PX = 5;
 export const FLORA_GRID_PRIMARY_PX = 15;
 export const FLORA_GRID_WEB_COLS = 128;
 export const FLORA_GRID_WEB_ROWS = 63;
+/**
+ * Web camera: centered side crop allowed per edge, in primary cells.
+ * Columns 0..16 and 124..127 stay empty in the shell and music dock,
+ * so a narrow window keeps the next scale instead of dropping one step.
+ */
+export const FLORA_WEB_GRID_SIDE_CROP_COLS = 4;
 
 /** Design canvas at s=1 (browser content measure on 1080p). */
 export const FLORA_GRID_WEB_BASE_WIDTH = FLORA_GRID_WEB_COLS * FLORA_GRID_PRIMARY_PX;
@@ -108,7 +114,9 @@ export function gridCanvasSize(template: GridTemplate): GridCanvasSize {
 }
 
 function webFits(s: number, width: number, height: number): boolean {
-  return FLORA_GRID_WEB_BASE_WIDTH * s <= width && FLORA_GRID_WEB_BASE_HEIGHT * s <= height;
+  const step = FLORA_GRID_PRIMARY_PX * s;
+  const fitWidth = FLORA_GRID_WEB_BASE_WIDTH * s - 2 * FLORA_WEB_GRID_SIDE_CROP_COLS * step;
+  return fitWidth <= width && FLORA_GRID_WEB_BASE_HEIGHT * s <= height;
 }
 
 function findTemplate(family: GridFamily, id: string | undefined): GridTemplate | undefined {

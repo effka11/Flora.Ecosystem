@@ -14,7 +14,10 @@
         <exclude domain="sharedpref" path="flora_push_sync_state_v1.xml" />
         <exclude domain="sharedpref" path="flora_apk_update.xml" />
         <exclude domain="sharedpref" path="flora_apk_update_sync.xml" />
+        <exclude domain="sharedpref" path="flora_fscp_v2_history_backup.xml" />
+        <exclude domain="sharedpref" path="flora_fscp_v2_device.xml" />
         <exclude domain="file" path="flora_sandbox" />
+        <exclude domain="file" path="flora-update" />
         <exclude domain="external" path="flora-update" />
     </cloud-backup>
     <device-transfer>
@@ -24,7 +27,10 @@
         <exclude domain="sharedpref" path="flora_push_sync_state_v1.xml" />
         <exclude domain="sharedpref" path="flora_apk_update.xml" />
         <exclude domain="sharedpref" path="flora_apk_update_sync.xml" />
+        <exclude domain="sharedpref" path="flora_fscp_v2_history_backup.xml" />
+        <exclude domain="sharedpref" path="flora_fscp_v2_device.xml" />
         <exclude domain="file" path="flora_sandbox" />
+        <exclude domain="file" path="flora-update" />
         <exclude domain="external" path="flora-update" />
     </device-transfer>
 </data-extraction-rules>

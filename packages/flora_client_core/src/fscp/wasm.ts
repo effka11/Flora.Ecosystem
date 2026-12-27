@@ -80,11 +80,12 @@
  * surface here (D28/D39); `plaintextPreview` only renders the text of a plaintext it is given.
  */
 
-import type {
-  FrankingReviewedBlock,
-  FrankingReviewerMissingField,
-  FrankingReviewerResult,
-  FrankingReviewerVerdict,
+import {
+  FRANKING_REVIEW_MAX_BLOCKS,
+  type FrankingReviewedBlock,
+  type FrankingReviewerMissingField,
+  type FrankingReviewerResult,
+  type FrankingReviewerVerdict,
 } from "../contracts/franking.js";
 import { FSCP_DECRYPT_ERROR_TEXT } from "./decrypt_text.js";
 
@@ -1018,7 +1019,8 @@ export type FscpFacade = {
    *
    * The namespace is per origin while a sealed profile is AAD-bound to its owner: after an account
    * switch the previous document is unreadable, so the client clears it and migrates its own vault
-   * record again.
+   * record again. Same-origin only: the sealed store is in the origin's IndexedDB, so this is not
+   * an authorization gate (`documents/known/security.md` `fscp-web-clear-exports`).
    */
   profileClearAll(params: Readonly<{ profileId: string }>): Promise<void>;
   /** Seal the stored profile into a password backup; Rust reads the material. */
@@ -1229,7 +1231,8 @@ export type FscpWasmGlue = {
   ): string;
   /**
    * Remove the durable `fscp.v2` envelope of the origin namespace. Used after a durable open for
-   * another account failed; present only in the `fscp,fcs2` artifact.
+   * another account failed; present only in the `fscp,fcs2` artifact. Same-origin only, not an
+   * authorization gate (`documents/known/security.md` `fscp-web-clear-exports`).
    */
   fscp_v2_store_clear(profileId: string): Promise<void>;
   /** Fresh replay/freshness store for the gated read. */
@@ -1311,7 +1314,7 @@ export async function initFscpFacade(options: InitFscpFacadeOptions = {}): Promi
   const modulePath = options.modulePath ?? FSCP_WASM_MODULE_PATH;
   const loaded: unknown = await (options.loadModule ?? loadFscpWasm)(modulePath);
   const glue = assertFscpWasmGlue(loaded);
-  const abi = glue.fscp_abi_version();
+  const abi = guarded(() => glue.fscp_abi_version());
   if (abi !== FSCP_FACADE_ABI_VERSION) {
     throw new FscpFacadeError(
       `flora-client-web: unsupported FSCP facade ABI ${abi}; expected ${FSCP_FACADE_ABI_VERSION}`,
@@ -1372,14 +1375,14 @@ function createGate(raw: FscpWasmReplayGate): FscpReplayGate {
     },
     recordRatchetPosition: (identity) =>
       guarded(() => raw.recordRatchetPosition(JSON.stringify(identity))),
-    version: () => raw.version(),
-    free: () => raw.free(),
+    version: () => guarded(() => raw.version()),
+    free: () => guarded(() => raw.free()),
   };
 }
 
 function createFacade(glue: FscpWasmGlue): FscpFacade {
   return {
-    fscpAbiVersion: () => glue.fscp_abi_version(),
+    fscpAbiVersion: () => guarded(() => glue.fscp_abi_version()),
     importSessionState: (serialized) =>
       guarded(() => glue.fscp_import_session_state(serialized)),
     openDmEnvelope: (params) =>
@@ -1505,11 +1508,13 @@ function createFacade(glue: FscpWasmGlue): FscpFacade {
         ),
       ),
     recoveryPhraseGenerate: () => guarded(() => glue.fscp_recovery_phrase_generate()),
-    recoveryPhraseNormalize: (input) => glue.fscp_recovery_phrase_normalize(input),
-    recoveryPhraseValidate: (input) => {
-      const verdict = glue.fscp_recovery_phrase_validate(input);
-      return verdict === null || verdict === undefined ? null : verdict;
-    },
+    recoveryPhraseNormalize: (input) =>
+      guarded(() => glue.fscp_recovery_phrase_normalize(input)),
+    recoveryPhraseValidate: (input) =>
+      guarded(() => {
+        const verdict = glue.fscp_recovery_phrase_validate(input);
+        return verdict === null || verdict === undefined ? null : verdict;
+      }),
     buildDmWire: (params) =>
       guardedAsync(async () => {
         const wire = await glue.fscp_build_dm_envelope(JSON.stringify(params));
@@ -1538,7 +1543,7 @@ function createFacade(glue: FscpWasmGlue): FscpFacade {
       }),
     openGroupWire: (params) =>
       guardedAsync(async () => parseGroupOpened(await glue.fscp_open_group_envelope(JSON.stringify(params)))),
-    isGroupWire: (payload) => glue.fscp_is_group_wire(payload ?? null),
+    isGroupWire: (payload) => guarded(() => glue.fscp_is_group_wire(payload ?? null)),
     buildOrganizerWire: (params) =>
       guardedAsync(async () => {
         const wire = await glue.fscp_build_organizer_envelope(JSON.stringify(params));
@@ -1554,13 +1559,13 @@ function createFacade(glue: FscpWasmGlue): FscpFacade {
       guardedAsync(async () =>
         parseOrganizerOpened(await glue.fscp_open_organizer_envelope(JSON.stringify(params))),
       ),
-    isOrganizerWire: (payload) => glue.fscp_is_organizer_wire(payload ?? null),
+    isOrganizerWire: (payload) => guarded(() => glue.fscp_is_organizer_wire(payload ?? null)),
     plaintextPreview: (plaintext) =>
       guarded(() => glue.fscp_plaintext_preview(JSON.stringify(plaintext))),
     dmConversationUuid: (ownerUserUuid, peerUserUuid) =>
       guarded(() => glue.fscp_dm_conversation_uuid(ownerUserUuid, peerUserUuid)),
-    isDmWire: (payload) => glue.fscp_is_dm_wire(payload ?? null),
-    setTransport: (handler) => installFscpTransport(glue, handler),
+    isDmWire: (payload) => guarded(() => glue.fscp_is_dm_wire(payload ?? null)),
+    setTransport: (handler) => guarded(() => installFscpTransport(glue, handler)),
     resolveMaterial: (params) =>
       guardedAsync(async () =>
         parseBootstrapProjection(
@@ -1632,8 +1637,8 @@ function toFacadeError(error: unknown): FscpFacadeError {
   if (typeof error === "number" && Number.isInteger(error) && error > 0) {
     return new FscpFacadeError(`FSCP facade failed (code ${error})`, error);
   }
-  const message = error instanceof Error ? error.message : "FSCP facade call failed";
-  return new FscpFacadeError(message, null);
+  // Raw wasm-bindgen/JS exception text is outside the frozen boundary: never forward it.
+  return new FscpFacadeError("FSCP facade call failed", null);
 }
 
 /** Narrow a numeric replay verdict onto the frozen vocabulary. */
@@ -2082,6 +2087,22 @@ function parseTransportRequest(raw: string): FscpTransportRequest {
   }
 }
 
+type FscpTransportFailure = Extract<FscpTransportResponse, { ok: false }>;
+
+/** One host-classified transport failure, or null when it is outside the frozen vocabulary. */
+function parseTransportFailure(error: unknown): FscpTransportFailure | null {
+  if (error === "network" || error === "deadline" || error === "protocol") {
+    return { ok: false, error };
+  }
+  if (typeof error === "object" && error !== null && !Array.isArray(error)) {
+    const status = (error as { status?: unknown }).status;
+    if (typeof status === "number" && Number.isInteger(status) && status >= 0 && status <= 65_535) {
+      return { ok: false, error: { status } };
+    }
+  }
+  return null;
+}
+
 /**
  * Check an answer before it reaches Rust: the facade rejects anything outside the frozen envelope
  * with `transportResponseInvalid`, and an unclassified handler result must not be reported as a
@@ -2098,17 +2119,7 @@ function normalizeTransportResponse(response: unknown): FscpTransportResponse {
   if (candidate.ok !== false) {
     return { ok: false, error: "protocol" };
   }
-  const error = candidate.error;
-  if (error === "network" || error === "deadline" || error === "protocol") {
-    return { ok: false, error };
-  }
-  if (typeof error === "object" && error !== null) {
-    const status = (error as { status?: unknown }).status;
-    if (typeof status === "number" && Number.isInteger(status) && status >= 0 && status <= 65_535) {
-      return { ok: false, error: { status } };
-    }
-  }
-  return { ok: false, error: "protocol" };
+  return parseTransportFailure(candidate.error) ?? { ok: false, error: "protocol" };
 }
 
 /**
@@ -2241,19 +2252,15 @@ function parseEpochCheckResponse(raw: string): FscpEpochCheckResponse {
   const what = "epoch check answer";
   const record = parseJsonRecord(raw, what);
   if (record.ok === true) {
-    return { ok: true, body: "body" in record ? record.body : null };
+    const body = record.body;
+    if (typeof body !== "object" || body === null || Array.isArray(body)) {
+      throw new FscpFacadeError(`FSCP facade returned an unexpected ${what}`, null);
+    }
+    return { ok: true, body };
   }
   if (record.ok === false) {
-    const error = record.error;
-    if (error === "network" || error === "deadline" || error === "protocol") {
-      return { ok: false, error };
-    }
-    if (typeof error === "object" && error !== null) {
-      const status = (error as { status?: unknown }).status;
-      if (typeof status === "number" && Number.isInteger(status)) {
-        return { ok: false, error: { status } };
-      }
-    }
+    const failure = parseTransportFailure(record.error);
+    if (failure !== null) return failure;
   }
   throw new FscpFacadeError(`FSCP facade returned an unexpected ${what}`, null);
 }
@@ -2271,6 +2278,22 @@ function parseFrankingReviewResult(raw: string): FrankingReviewerResult {
   const blocks = record.blocks;
   if (blocks !== null && !Array.isArray(blocks)) {
     throw new FscpFacadeError(`FSCP facade returned ${what} without blocks`, null);
+  }
+  if (blocks !== null) {
+    if (blocks.length > FRANKING_REVIEW_MAX_BLOCKS) {
+      throw new FscpFacadeError(`FSCP facade returned ${what} with too many blocks`, null);
+    }
+    if (
+      blocks.some(
+        (block) =>
+          typeof block !== "object" ||
+          block === null ||
+          Array.isArray(block) ||
+          typeof (block as { kind?: unknown }).kind !== "string",
+      )
+    ) {
+      throw new FscpFacadeError(`FSCP facade returned ${what} with a malformed block`, null);
+    }
   }
   return {
     // Block shapes are the FSCP plaintext model owned by the protocol, not by this wrapper.
@@ -2290,7 +2313,14 @@ function parseFrankingReviewVerdict(
     return { ok: false, reason: verdict.reason };
   }
   if (verdict.reason === "unverifiable") {
-    const missing = requiredArray(verdict, "missing", "franking verdict").map((field) => {
+    const rawMissing = requiredArray(verdict, "missing", "franking verdict");
+    if (rawMissing.length > FRANKING_REVIEW_MISSING_FIELDS.length) {
+      throw new FscpFacadeError(
+        "FSCP facade returned too many franking missing fields",
+        null,
+      );
+    }
+    const missing = rawMissing.map((field) => {
       if (
         typeof field === "string" &&
         (FRANKING_REVIEW_MISSING_FIELDS as readonly string[]).includes(field)
@@ -2302,6 +2332,12 @@ function parseFrankingReviewVerdict(
         null,
       );
     });
+    if (new Set(missing).size !== missing.length) {
+      throw new FscpFacadeError(
+        "FSCP facade returned duplicate franking missing fields",
+        null,
+      );
+    }
     return { ok: false, reason: "unverifiable", missing };
   }
   throw new FscpFacadeError("FSCP facade returned an unexpected franking reason", null);

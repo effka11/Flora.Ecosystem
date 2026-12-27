@@ -477,6 +477,19 @@ recipientInstallationUuid | previewKeyId | issuedAt | expiresAt
 - Native проверяет self-contained подпись, но без основного wire не усиливает
   аутентичность сверх текущей FSCP v1 active-server threat model; обязательное
   сравнение sender key с message wire выполняет Messaging до маршрутизации.
+- **Trust model ключа preview (v1):** `previewPublicKeyBase64Url` вместе с `installationUuid`
+  и `previewKeyId` регистрируется устройством как push capability (`POST /api/auth/push-token`)
+  и отдаётся отправителю сервером как `publicKeyBase64Url`
+  (`GET /api/messaging/push-preview-targets/{recipient_uuid}`); криптографической привязки или
+  аттестации ключа к устройству получателя в v1 нет. Как и весь v1-конверт, этот ключ
+  подменяем активным сервером (§Signature authenticity (v1)): сервер может подменить
+  `publicKeyBase64Url` на свой ключ, и отправитель зашифрует preview под него. Это не
+  слабее общей модели v1, где активный сервер может подменить ключи и конверт основного
+  wire. Получатель проверяет `recipientUserUuid`/`recipientInstallationUuid`/`previewKeyId`
+  и расшифровку (AAD + self-contained подпись); при несовпадении показывается generic
+  push. Закрытие подмены ключа preview требует v2 preview (`fscp_v2.md` §14: `previewKey`
+  из подписанного `UserDeviceKey` bundle, `recipientPreviewKeyId` — active
+  `previewKey.keyId`) и/или key transparency.
 - `wireSha256Base64Url = b64u(SHA-256(exact UTF-8 fscp1 wire))`; сервер сверяет digest,
   `wireMessageUuid`, conversation, users и sender signing public key с основным wire.
 - Максимальный TTL — 24 часа; максимальный `fscpnp1` wire — 2700 UTF-8 bytes.

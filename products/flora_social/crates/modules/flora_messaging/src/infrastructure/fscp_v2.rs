@@ -1175,16 +1175,18 @@ impl FscpV2Store for FscpV2PgStore {
         idempotency_key: Uuid,
         operation: &'a str,
         body_hash: &'a str,
+        now: OffsetDateTime,
     ) -> BoxFuture<'a, Result<FscpV2Idempotency, String>> {
         Box::pin(async move {
             let row = sqlx::query(
                 r#"
                 SELECT user_uuid, operation, request_body_hash
                 FROM flora_core.user_e2e_idempotency_records
-                WHERE idempotency_key = $1
+                WHERE idempotency_key = $1 AND expires_at > $2
                 "#,
             )
             .bind(idempotency_key)
+            .bind(now)
             .fetch_optional(&self.pool)
             .await
             .map_err(|e| e.to_string())?;
@@ -1220,6 +1222,7 @@ impl FscpV2Store for FscpV2PgStore {
                 write.idempotency_key,
                 EPOCHS_V2_IDEMPOTENCY_SCOPE,
                 &write.idempotency_body_hash,
+                write.now,
             )
             .await?
             {
@@ -1401,6 +1404,7 @@ impl FscpV2Store for FscpV2PgStore {
                 write.idempotency_key,
                 UNLOCK_V2_IDEMPOTENCY_SCOPE,
                 &write.idempotency_body_hash,
+                write.now,
             )
             .await?
             {
@@ -1409,6 +1413,29 @@ impl FscpV2Store for FscpV2PgStore {
                     return Ok(FscpV2UnlockWriteOutcome::RevisionConflict);
                 }
                 FscpV2Idempotency::NotSeen => {}
+            }
+
+            // `e2e_security.md` §Unlock-complete: challenge выдан текущему flow,
+            // не истёк, не использован и привязан к resetRequestId; потребляется
+            // в той же транзакции, что backup/identities/state.
+            let challenge: Option<(Uuid, OffsetDateTime, bool)> = sqlx::query_as(
+                r#"
+                SELECT reset_request_id, expires_at, is_used
+                FROM flora_core.user_e2e_unlock_challenges
+                WHERE challenge_id = $1 AND user_uuid = $2
+                FOR UPDATE
+                "#,
+            )
+            .bind(write.challenge_id)
+            .bind(write.user_uuid)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+            let Some((reset_request_id, expires_at, is_used)) = challenge else {
+                return Ok(FscpV2UnlockWriteOutcome::ChallengeExpiredOrUsed);
+            };
+            if is_used || write.now > expires_at || reset_request_id != write.reset_request_id {
+                return Ok(FscpV2UnlockWriteOutcome::ChallengeExpiredOrUsed);
             }
 
             let primary = sqlx::query(
@@ -1474,6 +1501,22 @@ impl FscpV2Store for FscpV2PgStore {
                 write.now,
             )
             .await?;
+            let consumed = sqlx::query(
+                r#"
+                UPDATE flora_core.user_e2e_unlock_challenges
+                SET is_used = true
+                WHERE challenge_id = $1 AND user_uuid = $2
+                "#,
+            )
+            .bind(write.challenge_id)
+            .bind(write.user_uuid)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?
+            .rows_affected();
+            if consumed != 1 {
+                return Ok(FscpV2UnlockWriteOutcome::ChallengeExpiredOrUsed);
+            }
             tx.commit().await.map_err(|e| e.to_string())?;
             Ok(FscpV2UnlockWriteOutcome::Written)
         })
@@ -1961,7 +2004,7 @@ impl FscpV2Store for FscpV2PgStore {
                 write.recovery_request_id,
                 &write.transferred_key_epoch_ids,
                 &write.envelope_canonical_json,
-                None,
+                write.trusted_device_approval_token.as_deref(),
             )
             .await
             .map_err(|error| match error {
@@ -1991,6 +2034,7 @@ impl FscpV2Store for FscpV2PgStore {
                 recovery_request_id: row.recovery_request_id,
                 transferred_key_epoch_ids: row.transferred_key_epoch_ids,
                 envelope_canonical_json: row.envelope_canonical_json,
+                trusted_device_approval_token: row.trusted_device_approval_token,
                 created_at: row.created_at,
                 expires_at: row.expires_at,
             }))
@@ -2260,15 +2304,17 @@ async fn idempotency_in_tx(
     idempotency_key: Uuid,
     operation: &'static str,
     body_hash: &str,
+    now: OffsetDateTime,
 ) -> Result<FscpV2Idempotency, String> {
     let row = sqlx::query(
         r#"
         SELECT user_uuid, operation, request_body_hash
         FROM flora_core.user_e2e_idempotency_records
-        WHERE idempotency_key = $1
+        WHERE idempotency_key = $1 AND expires_at > $2
         "#,
     )
     .bind(idempotency_key)
+    .bind(now)
     .fetch_optional(&mut **tx)
     .await
     .map_err(|e| e.to_string())?;
@@ -2302,7 +2348,13 @@ async fn record_idempotency_in_tx(
         INSERT INTO flora_core.user_e2e_idempotency_records
             (idempotency_key, user_uuid, operation, request_body_hash, created_at, expires_at)
         VALUES ($1, $2, $3, $4, $5, $6)
-        ON CONFLICT (idempotency_key) DO NOTHING
+        ON CONFLICT (idempotency_key) DO UPDATE
+            SET user_uuid = EXCLUDED.user_uuid,
+                operation = EXCLUDED.operation,
+                request_body_hash = EXCLUDED.request_body_hash,
+                created_at = EXCLUDED.created_at,
+                expires_at = EXCLUDED.expires_at
+            WHERE flora_core.user_e2e_idempotency_records.expires_at <= $5
         "#,
     )
     .bind(idempotency_key)

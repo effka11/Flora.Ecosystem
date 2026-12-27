@@ -1,12 +1,14 @@
 # Security audit — scheduled и ручной запуск. НЕ merge gate.
 #
-# Эти джобы сейчас КРАСНЫЕ из-за уже существующих CVE в Next.js (на момент wiring:
-# apps/web — 5 уязвимостей, включая critical; apps/gov — 1 critical). Поэтому workflow
-# не входит в required status checks (scripts/setup_github_protection.ps1) и не блокирует PR.
+# Аудит prod-зависимостей (`--omit=dev --audit-level=high`) для apps/web, apps/gov и
+# root workspaces. На 2026-12-27 (U9-R2) Next.js обновлён до 16.5.3 в apps/web и
+# apps/gov: prod-аудит apps/web и apps/gov зелёный (0 vulnerabilities).
+# workspaces-audit (root mobile/Expo-цепочка) остаётся красным вне U9-R2.
+# Workflow остаётся вне required status checks (scripts/setup_github_protection.ps1)
+# и не блокирует PR.
 #
-# Owner: web + security. Разблокировка — обновление Next.js в apps/web и apps/gov
-# (SLA — P0-D6 / отдельная security-задача). `continue-on-error` и понижение
-# `--audit-level` запрещены: красный результат здесь — сигнал, а не шум.
+# Owner: web + security. `continue-on-error` и понижение `--audit-level` запрещены:
+# красный результат здесь — сигнал, а не шум.
 
 name: security-audit
 
@@ -28,8 +30,10 @@ jobs:
     name: web-audit
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: .nvmrc
       # `npm audit` читает package-lock.json — install не нужен.
@@ -40,9 +44,25 @@ jobs:
     name: gov-audit
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: .nvmrc
       - name: Audit apps/gov
         run: npm --prefix apps/gov audit --audit-level=high --omit=dev
+
+  workspaces-audit:
+    name: workspaces-audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+      # Root workspaces: @flora/mobile, packages/*, products/fscp, products/frc.
+      - name: Audit root workspaces
+        run: npm audit --audit-level=high --omit=dev

@@ -3,8 +3,9 @@ package social.flora.mobile.feature.settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -21,7 +22,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentHeight
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -30,7 +30,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
@@ -41,12 +41,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
@@ -63,17 +65,21 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlin.math.floor
 import kotlin.math.roundToInt
 import social.flora.design.LocalFloraPalette
 import social.flora.design.sPx
 import social.flora.i18n.FloraStrings
 import social.flora.i18n.LocalFloraStrings
+import social.flora.ui.FloraChipTabBounds
 import social.flora.ui.Ionicon
 import social.flora.ui.RnTabScreenHeader
+import social.flora.ui.floraChipIndicatorRect
+import social.flora.ui.floraChipIndicatorTransform
+import social.flora.ui.floraChipLabelActiveAlpha
 import social.flora.ui.rnTextStyle
 import social.flora.ui.rnTrimTrailingTrackingPx
 
@@ -185,40 +191,62 @@ private fun SettingsHeaderAction(
 }
 
 /**
- * RN settings section chips strip: 35 dp pills with 24 dp horizontal padding,
- * 15/15 light labels with gray → greenLight cross state, a 2 dp capsule
- * indicator and the `overlay(0.08)` 1 dp bottom divider. The track follows the
- * selected chip (centered and clamped, as `buildTabsChromeMotion`).
+ * RN settings section chips strip (`buildTabsChromeMotion` + `FloraTabChipStrip`):
+ * 35 dp pills with 24 dp horizontal padding, 15/15 light labels with gray →
+ * greenLight progress crossfade, a 2 dp capsule indicator interpolated across
+ * measured chips and the `overlay(0.08)` 1 dp bottom divider. In follow mode
+ * the track mirrors the pager offset through typical chip offsets; a horizontal
+ * pan switches to free mode and runs `withDecay` (≥ 320 dp/s) inside the strip
+ * range. Follow handoff resumes only after pager and strip settles finish.
  */
 @Composable
 internal fun SettingsSectionStrip(
     strings: FloraStrings,
     selected: SettingsSectionId,
     onSelect: (SettingsSectionId) -> Unit,
+    controller: SettingsPagerController,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalFloraPalette.current
     val density = LocalDensity.current
-    val scrollState = rememberScrollState()
+    val densityScale = density.density
     val chipRects = remember { mutableStateMapOf<SettingsSectionId, IntRect>() }
     var stripWidthPx by remember { mutableIntStateOf(0) }
+    var contentWidthPx by remember { mutableIntStateOf(0) }
     val padPx = with(density) { sPx(15).dp.roundToPx() }
+    val baseIndicatorPx = with(density) { TAB_INDICATOR_BASE_WIDTH_DP.dp.toPx() }
 
-    fun targetScrollRaw(section: SettingsSectionId): Float? {
-        val rect = chipRects[section] ?: return null
-        val focus = padPx + rect.left + rect.width / 2f
-        return focus - stripWidthPx / 2f
+    val chipBounds = SettingsSectionId.ALL.map { section ->
+        chipRects[section]?.let { rect ->
+            FloraChipTabBounds(left = rect.left.toFloat(), width = rect.width.toFloat())
+        }
     }
-    var stripFractionPx by remember { mutableStateOf(0f) }
+    val maxStripOffset = SettingsPagerMotion.maxStripOffset(
+        contentWidthPx = contentWidthPx.toFloat(),
+        viewportWidthPx = stripWidthPx.toFloat(),
+    )
+    val typicalOffsets = SettingsPagerMotion.typicalStripOffsets(
+        bounds = chipBounds,
+        viewportWidth = stripWidthPx.toFloat(),
+        maxOffset = maxStripOffset,
+        padX = padPx.toFloat(),
+    )
+    SideEffect {
+        if (typicalOffsets != null) {
+            controller.updateStripMetrics(typicalOffsets, maxStripOffset)
+        }
+    }
 
-    LaunchedEffect(selected, chipRects[selected], stripWidthPx, scrollState.maxValue) {
-        if (stripWidthPx <= 0) return@LaunchedEffect
-        val raw = targetScrollRaw(selected) ?: return@LaunchedEffect
-        val clamped = raw.coerceIn(0f, scrollState.maxValue.toFloat())
-        val base = floor(clamped).toInt()
-        stripFractionPx = clamped - base
-        scrollState.scrollTo(base)
-    }
+    fun displayStripOffset(): Float =
+        if (controller.stripFree) {
+            controller.stripOffsetValue
+        } else {
+            SettingsPagerMotion.followStripOffset(
+                scrollXPx = controller.pagerOffsetValue,
+                pageWidthPx = controller.pageWidthPx,
+                typicalOffsets = controller.typicalOffsets,
+            )
+        }
 
     Column(modifier = modifier.fillMaxWidth().background(palette.bg)) {
         Box(
@@ -226,151 +254,265 @@ internal fun SettingsSectionStrip(
                 .fillMaxWidth()
                 .height(sPx(35).dp)
                 .clipToBounds()
-                .onSizeChanged { stripWidthPx = it.width },
+                .onSizeChanged { stripWidthPx = it.width }
+                .pointerInput(controller, densityScale) {
+                    val axisPx = SettingsPagerMotion.dpToPx(
+                        SettingsPagerMotion.CHIP_PAN_AXIS_DP,
+                        densityScale,
+                    )
+                    awaitEachGesture {
+                        val down = awaitFirstDown(
+                            requireUnconsumed = false,
+                            pass = PointerEventPass.Initial,
+                        )
+                        controller.stripTouchBegin()
+                        val velocityTracker = VelocityTracker()
+                        velocityTracker.addPosition(down.uptimeMillis, down.position)
+                        val pointerId = down.id
+                        var decision = SettingsPagerMotion.PanDecision.PENDING
+                        var dragStartOffset = 0f
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                val change = event.changes.firstOrNull { it.id == pointerId }
+                                    ?: break
+                                if (!change.pressed) break
+                                velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                val dx = change.position.x - down.position.x
+                                val dy = change.position.y - down.position.y
+                                if (decision == SettingsPagerMotion.PanDecision.PENDING) {
+                                    when (
+                                        SettingsPagerMotion.panDecision(
+                                            translationX = dx,
+                                            translationY = dy,
+                                            activeOffsetPx = axisPx,
+                                            failOffsetPx = axisPx,
+                                        )
+                                    ) {
+                                        SettingsPagerMotion.PanDecision.ACTIVE -> {
+                                            decision = SettingsPagerMotion.PanDecision.ACTIVE
+                                            dragStartOffset = controller.onStripPanStart()
+                                        }
+
+                                        SettingsPagerMotion.PanDecision.FAILED -> break
+                                        SettingsPagerMotion.PanDecision.PENDING -> Unit
+                                    }
+                                }
+                                if (decision == SettingsPagerMotion.PanDecision.ACTIVE) {
+                                    controller.dragStripTo(
+                                        SettingsPagerMotion.stripDragOffset(
+                                            dragStartOffset = dragStartOffset,
+                                            fingerTranslationX = dx,
+                                            maxOffset = controller.maxStripOffset,
+                                        ),
+                                    )
+                                    change.consume()
+                                }
+                            }
+                            if (decision == SettingsPagerMotion.PanDecision.ACTIVE) {
+                                controller.onStripPanEnd(velocityTracker.calculateVelocity().x)
+                            }
+                        } finally {
+                            controller.touchFinalize()
+                        }
+                    }
+                },
         ) {
-            Row(
+            Layout(
                 modifier = Modifier
-                    .horizontalScroll(scrollState)
-                    .height(sPx(35).dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Spacer(Modifier.width(sPx(15).dp))
-                Box(
-                    modifier = Modifier
-                        .height(sPx(35).dp)
-                        .graphicsLayer { translationX = -stripFractionPx },
-                ) {
+                    .graphicsLayer { translationX = -displayStripOffset() }
+                    .onSizeChanged { contentWidthPx = it.width },
+                content = {
                     Row(
                         modifier = Modifier.height(sPx(35).dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        SettingsSectionId.ALL.forEach { section ->
-                            val selectedChip = section == selected
-                            Box(
-                                modifier = Modifier
-                                    .height(sPx(35).dp)
-                                    .onGloballyPositioned { coordinates ->
-                                        val position = coordinates.positionInParent()
-                                        val left = position.x.roundToInt()
-                                        val width = coordinates.size.width
-                                        val previous = chipRects[section]
-                                        if (previous == null ||
-                                            previous.left != left ||
-                                            previous.width != width
-                                        ) {
-                                            chipRects[section] = IntRect(
-                                                left = left,
-                                                top = 0,
-                                                right = left + width,
-                                                bottom = coordinates.size.height,
-                                            )
-                                        }
-                                    }
-                                    .selectable(
-                                        selected = selectedChip,
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null,
-                                        role = Role.Tab,
-                                        onClick = { onSelect(section) },
-                                    ),
-                                contentAlignment = Alignment.Center,
+                        Spacer(Modifier.width(sPx(15).dp))
+                        Box(modifier = Modifier.height(sPx(35).dp)) {
+                            Row(
+                                modifier = Modifier.height(sPx(35).dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Box(
-                                    modifier = Modifier
-                                        .padding(horizontal = sPx(24).dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
+                                SettingsSectionId.ALL.forEachIndexed { index, section ->
+                                    val selectedChip = section == selected
                                     Box(
                                         modifier = Modifier
-                                            .height(sPx(15).dp)
-                                            .clipToBounds(),
+                                            .height(sPx(35).dp)
+                                            .onGloballyPositioned { coordinates ->
+                                                val position = coordinates.positionInParent()
+                                                val left = position.x.roundToInt()
+                                                val width = coordinates.size.width
+                                                val previous = chipRects[section]
+                                                if (previous == null ||
+                                                    previous.left != left ||
+                                                    previous.width != width
+                                                ) {
+                                                    chipRects[section] = IntRect(
+                                                        left = left,
+                                                        top = 0,
+                                                        right = left + width,
+                                                        bottom = coordinates.size.height,
+                                                    )
+                                                }
+                                            }
+                                            .selectable(
+                                                selected = selectedChip,
+                                                interactionSource = remember {
+                                                    MutableInteractionSource()
+                                                },
+                                                indication = null,
+                                                role = Role.Tab,
+                                                onClick = { onSelect(section) },
+                                            ),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        val label = strings.get(section.labelKey)
-                                        val labelModifier = Modifier
-                                            .wrapContentHeight(
-                                                unbounded = true,
-                                                align = Alignment.CenterVertically,
-                                            )
-                                            .rnTrimTrailingTrackingPx()
-                                        Text(
-                                            text = label,
-                                            modifier = labelModifier,
-                                            style = rnTextStyle(
-                                                fontSize = 15,
-                                                weight = FontWeight.Light,
-                                                color = palette.gray,
-                                                letterSpacing = 0.45,
-                                                lineHeight = 15,
-                                                includeFontPadding = false,
-                                            ),
-                                            maxLines = 1,
-                                        )
-                                        if (selectedChip) {
-                                            Text(
-                                                text = label,
-                                                modifier = labelModifier,
-                                                style = rnTextStyle(
-                                                    fontSize = 15,
-                                                    weight = FontWeight.Light,
-                                                    color = palette.greenLight,
-                                                    letterSpacing = 0.45,
-                                                    lineHeight = 15,
-                                                    includeFontPadding = false,
-                                                ),
-                                                maxLines = 1,
-                                            )
+                                        Box(
+                                            modifier = Modifier
+                                                .padding(horizontal = sPx(24).dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .height(sPx(15).dp)
+                                                    .clipToBounds(),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                val label = strings.get(section.labelKey)
+                                                val labelModifier = Modifier
+                                                    .wrapContentHeight(
+                                                        unbounded = true,
+                                                        align = Alignment.CenterVertically,
+                                                    )
+                                                    .rnTrimTrailingTrackingPx()
+                                                Text(
+                                                    text = label,
+                                                    modifier = labelModifier,
+                                                    style = rnTextStyle(
+                                                        fontSize = 15,
+                                                        weight = FontWeight.Light,
+                                                        color = palette.gray,
+                                                        letterSpacing = 0.45,
+                                                        lineHeight = 15,
+                                                        includeFontPadding = false,
+                                                    ),
+                                                    maxLines = 1,
+                                                )
+                                                Text(
+                                                    text = label,
+                                                    modifier = labelModifier.graphicsLayer {
+                                                        val progress =
+                                                            SettingsPagerMotion.pagerProgress(
+                                                                scrollXPx =
+                                                                    controller.pagerOffsetValue,
+                                                                pageWidthPx =
+                                                                    controller.pageWidthPx,
+                                                            )
+                                                        alpha = floraChipLabelActiveAlpha(
+                                                            progress,
+                                                            index,
+                                                        )
+                                                    },
+                                                    style = rnTextStyle(
+                                                        fontSize = 15,
+                                                        weight = FontWeight.Light,
+                                                        color = palette.greenLight,
+                                                        letterSpacing = 0.45,
+                                                        lineHeight = 15,
+                                                        includeFontPadding = false,
+                                                    ),
+                                                    maxLines = 1,
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .width(TAB_INDICATOR_BASE_WIDTH_DP.dp)
+                                    .height(sPx(2).dp)
+                                    .graphicsLayer {
+                                        val progress = SettingsPagerMotion.pagerProgress(
+                                            scrollXPx = controller.pagerOffsetValue,
+                                            pageWidthPx = controller.pageWidthPx,
+                                        )
+                                        val bounds = SettingsSectionId.ALL.map { section ->
+                                            chipRects[section]?.let { rect ->
+                                                FloraChipTabBounds(
+                                                    left = rect.left.toFloat(),
+                                                    width = rect.width.toFloat(),
+                                                )
+                                            }
+                                        }
+                                        val rect = floraChipIndicatorRect(progress, bounds)
+                                        if (rect == null) {
+                                            alpha = 0f
+                                            scaleX = 0f
+                                        } else {
+                                            alpha = 1f
+                                            val transform = floraChipIndicatorTransform(
+                                                left = rect.left,
+                                                width = rect.width,
+                                                baseWidth = baseIndicatorPx,
+                                            )
+                                            translationX = transform.translationX
+                                            scaleX = transform.scaleX
+                                        }
+                                    }
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(palette.greenLight),
+                            )
                         }
+                        Spacer(Modifier.width(sPx(15).dp))
                     }
-                    val rect = chipRects[selected]
-                    if (rect != null) {
-                        val basePx = with(density) { TAB_INDICATOR_BASE_WIDTH_DP.dp.toPx() }
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomStart)
-                                .width(TAB_INDICATOR_BASE_WIDTH_DP.dp)
-                                .height(sPx(2).dp)
-                                .graphicsLayer {
-                                    translationX = rect.left + rect.width / 2f - basePx / 2f
-                                    scaleX = rect.width / basePx
-                                }
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(palette.greenLight),
-                        )
-                    }
+                },
+            ) { measurables, constraints ->
+                val unbounded = Constraints(
+                    minWidth = 0,
+                    maxWidth = Constraints.Infinity,
+                    minHeight = 0,
+                    maxHeight = constraints.maxHeight,
+                )
+                val placeables = measurables.map { measurable ->
+                    measurable.measure(unbounded)
                 }
-                Spacer(Modifier.width(sPx(15).dp))
+                val width = placeables.maxOfOrNull { placeable -> placeable.width } ?: 0
+                val height = placeables.maxOfOrNull { placeable -> placeable.height } ?: 0
+                layout(width, height) {
+                    placeables.forEach { placeable -> placeable.placeRelative(0, 0) }
+                }
             }
-            if (scrollState.maxValue > 1 && scrollState.value > 1) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterStart)
-                        .width(sPx(15).dp)
-                        .fillMaxHeight()
-                        .background(
-                            Brush.horizontalGradient(
-                                listOf(palette.bg, palette.bg.copy(alpha = 0f)),
-                            ),
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .width(sPx(15).dp)
+                    .fillMaxHeight()
+                    .graphicsLayer {
+                        alpha = if (displayStripOffset() > 1f) 1f else 0f
+                    }
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(palette.bg, palette.bg.copy(alpha = 0f)),
                         ),
-                )
-            }
-            if (scrollState.maxValue > 1 && scrollState.value < scrollState.maxValue - 1) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .width(sPx(15).dp)
-                        .fillMaxHeight()
-                        .background(
-                            Brush.horizontalGradient(
-                                listOf(palette.bg.copy(alpha = 0f), palette.bg),
-                            ),
+                    ),
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .width(sPx(15).dp)
+                    .fillMaxHeight()
+                    .graphicsLayer {
+                        val max = controller.maxStripOffset
+                        val offset = displayStripOffset()
+                        alpha = if (max > 1f && offset < max - 1f) 1f else 0f
+                    }
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(palette.bg.copy(alpha = 0f), palette.bg),
                         ),
-                )
-            }
+                    ),
+            )
         }
         Box(
             modifier = Modifier

@@ -20,7 +20,7 @@ import { parseProfilePostsList } from "../contracts/profile.js";
 import { parsePublicProfile, type PublicProfileDto } from "../contracts/profile.js";
 import { parseNotificationsList, parseUnreadCount } from "../contracts/notifications.js";
 import { apiMarkAllNotificationsRead } from "./notifications.js";
-import { ApiRequestError } from "./errors.js";
+import { ApiRequestError, readBoundedErrorText } from "./errors.js";
 import type { PostCommentDto } from "../contracts/comments.js";
 import type { ProfilePostDto } from "../contracts/profile.js";
 
@@ -209,7 +209,7 @@ export async function apiDeleteCommunity(communityId: string): Promise<void> {
 
 export async function apiLeaveCommunity(id: string): Promise<void> {
   const r = await authFetch(`/api/auth/communities/${encodeURIComponent(id)}/join`, { method: "DELETE" });
-  if (!r.ok) throw new ApiRequestError(r.status, await r.text());
+  if (!r.ok) throw new ApiRequestError(r.status, await readBoundedErrorText(r));
 }
 
 export async function apiRepostPost(
@@ -225,7 +225,7 @@ export async function apiUnrepostPost(
 ): Promise<{ reposted: boolean; repostsCount: number }> {
   const id = encodeURIComponent(postUuid.trim());
   const r = await authFetch(`/api/auth/posts/${id}/repost`, { method: "DELETE" });
-  if (!r.ok) throw new ApiRequestError(r.status, await r.text());
+  if (!r.ok) throw new ApiRequestError(r.status, await readBoundedErrorText(r));
   const raw = await r.json().catch(() => ({}));
   return parseRepostMutation(raw);
 }
@@ -291,7 +291,7 @@ export async function apiUnlikeComment(
     `/api/auth/posts/${encodeURIComponent(postId)}/comments/${encodeURIComponent(commentId)}/like`,
     { method: "DELETE" },
   );
-  if (!r.ok) throw new ApiRequestError(r.status, await r.text());
+  if (!r.ok) throw new ApiRequestError(r.status, await readBoundedErrorText(r));
   const raw = await r.json().catch(() => ({}));
   return parseLikeMutation(raw);
 }
@@ -369,5 +369,5 @@ export async function apiUnblockUser(username: string): Promise<void> {
   const enc = encodeURIComponent(username.trim().replace(/^@+/, ""));
   if (!enc) throw new ApiRequestError(400, "Укажите юзернейм.");
   const r = await authFetch(`/api/auth/me/blocks/${enc}`, { method: "DELETE" });
-  if (!r.ok) throw new ApiRequestError(r.status, await r.text());
+  if (!r.ok) throw new ApiRequestError(r.status, await readBoundedErrorText(r));
 }

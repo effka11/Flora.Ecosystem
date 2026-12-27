@@ -13,6 +13,7 @@ mod e2e_v2;
 mod franking;
 mod fscp_epoch_check;
 mod legacy;
+pub mod rate_limit;
 
 use std::sync::Arc;
 
@@ -38,6 +39,7 @@ use crate::application::{
     E2eKeyBackupService, FrankingService, FscpEpochCheckService, GroupSendError, GroupService,
     SendMessageError, signing_unavailable_body,
 };
+use crate::http::rate_limit::FixedWindowLimiter;
 
 /// JWT user (тот же тип, что внедряет flora-social).
 #[derive(Clone, Copy, Debug)]
@@ -56,6 +58,7 @@ pub struct MessagingState {
     pub epochs: Arc<E2eEpochService>,
     pub epoch_check: Arc<FscpEpochCheckService>,
     pub franking: Arc<FrankingService>,
+    pub upload_limiter: Arc<FixedWindowLimiter>,
     #[cfg(feature = "fcs2")]
     pub pre_key_lease: Arc<crate::application::fscp_v2::PreKeyLeaseService>,
     #[cfg(feature = "fcs2")]
@@ -1230,6 +1233,7 @@ mod route_tests {
             epochs,
             epoch_check,
             franking,
+            upload_limiter: crate::http::rate_limit::default_upload_limiter(),
             #[cfg(feature = "fcs2")]
             pre_key_lease,
             #[cfg(feature = "fcs2")]
@@ -1250,7 +1254,7 @@ mod route_tests {
             #[cfg(feature = "fcs2")]
             fscp_v2_unlock: Arc::new(crate::application::fscp_v2::FscpV2UnlockService::new(
                 fscp_v2_store.clone(),
-                tokens,
+                tokens.clone(),
             )),
             #[cfg(feature = "fcs2")]
             fscp_v2_devices: Arc::new(crate::application::fscp_v2::FscpV2DeviceService::new(
@@ -1266,6 +1270,7 @@ mod route_tests {
             #[cfg(feature = "fcs2")]
             fscp_v2_d2d: Arc::new(crate::application::fscp_v2::FscpV2D2dService::new(
                 fscp_v2_store,
+                tokens,
             )),
         }
     }
@@ -1732,6 +1737,76 @@ mod route_tests {
         )
         .await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    }
+
+    #[tokio::test]
+    async fn messaging_upload_routes_are_rate_limited_before_body_parsing() {
+        use super::CurrentUser;
+
+        let user = Uuid::from_u128(0x0f1ce);
+        let other = Uuid::from_u128(0x0f1cf);
+        #[cfg_attr(not(feature = "fcs2"), allow(unused_mut))]
+        let mut routes = vec![
+            "/api/messaging/image-assets".to_string(),
+            "/api/messaging/voice-assets".to_string(),
+            "/api/messaging/video-assets".to_string(),
+            format!("/api/messaging/groups/{user}/image-assets"),
+            format!("/api/messaging/groups/{user}/voice-assets"),
+        ];
+        #[cfg(feature = "fcs2")]
+        routes.push("/api/messaging/media-assets".to_string());
+
+        for uri in routes {
+            let mut state = test_state();
+            state.upload_limiter = Arc::new(crate::http::rate_limit::FixedWindowLimiter::new(
+                1,
+                std::time::Duration::from_secs(60),
+            ));
+            let router = protected_router(state, Arc::new(StubSanctionStatus));
+            let request = |owner: Uuid| {
+                let mut request = Request::builder()
+                    .method(Method::POST)
+                    .uri(&uri)
+                    .header("content-type", "multipart/form-data; boundary=x")
+                    .body(Body::from("--x--\r\n"))
+                    .expect("request");
+                request.extensions_mut().insert(CurrentUser(owner));
+                request
+            };
+            let first = router
+                .clone()
+                .oneshot(request(user))
+                .await
+                .expect("response")
+                .status();
+            assert_eq!(
+                first,
+                StatusCode::BAD_REQUEST,
+                "{uri}: the first upload passes the limiter and reaches multipart validation"
+            );
+            let second = router
+                .clone()
+                .oneshot(request(user))
+                .await
+                .expect("response")
+                .status();
+            assert_eq!(
+                second,
+                StatusCode::TOO_MANY_REQUESTS,
+                "{uri}: the next upload from the same user/ip is rate limited"
+            );
+            let other_user = router
+                .clone()
+                .oneshot(request(other))
+                .await
+                .expect("response")
+                .status();
+            assert_eq!(
+                other_user,
+                StatusCode::BAD_REQUEST,
+                "{uri}: the limiter bucket is scoped per user/ip"
+            );
+        }
     }
 
     /// Default profile (no `fcs2`): the v2 media route does not exist.

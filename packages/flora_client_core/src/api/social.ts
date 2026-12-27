@@ -21,7 +21,7 @@ import {
   type FeedSettingsDto,
   type HiddenFeedAuthorDto,
 } from "../contracts/feed.js";
-import { ApiRequestError } from "./errors.js";
+import { ApiRequestError, readBoundedErrorText } from "./errors.js";
 
 declare const __DEV__: boolean | undefined;
 
@@ -279,7 +279,7 @@ export async function apiUnlikePost(
 ): Promise<{ liked: boolean; likesCount: number }> {
   const id = encodeURIComponent(postUuid.trim());
   const r = await authFetch(`/api/auth/posts/${id}/like`, { method: "DELETE" });
-  if (!r.ok) throw new ApiRequestError(r.status, await r.text());
+  if (!r.ok) throw new ApiRequestError(r.status, await readBoundedErrorText(r));
   const raw = await r.json().catch(() => ({}));
   return parseLikeMutation(raw);
 }

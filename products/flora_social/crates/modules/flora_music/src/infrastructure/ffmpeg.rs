@@ -12,6 +12,8 @@ use tokio::time::timeout;
 use tracing::{debug, warn};
 use uuid::Uuid;
 
+use crate::application::upload_validation::canonical_audio_content_type;
+
 const TARGET_MUSIC_BITRATE_BPS: i32 = 256_000;
 const OUTPUT_CONTENT_TYPE: &str = "audio/mp4";
 const DEFAULT_PROCESS_TIMEOUT_SECS: u64 = 60;
@@ -387,9 +389,10 @@ fn resolve_original_content_type(
     file_name_hint: &str,
     codec_name: &str,
 ) -> String {
-    let normalized = normalize_content_type(content_type_hint);
-    if !normalized.is_empty() {
-        return normalized;
+    // Only allow-listed audio MIME types may be stored verbatim; anything else
+    // (`application/octet-stream`, `text/html`, …) falls back to the codec type.
+    if let Some(canonical) = canonical_audio_content_type(content_type_hint) {
+        return canonical.into();
     }
     let name = file_name_hint.trim();
     if !name.is_empty() && name.to_ascii_lowercase().ends_with(".mp3") {
@@ -649,6 +652,18 @@ mod tests {
         );
         assert_eq!(resolve_original_content_type("", "", "aac"), "audio/mp4");
         assert_eq!(resolve_original_content_type("", "", "mp3"), "audio/mpeg");
+        assert_eq!(
+            resolve_original_content_type("application/octet-stream", "x.mp3", "mp3"),
+            "audio/mpeg"
+        );
+        assert_eq!(
+            resolve_original_content_type("text/html", "x.m4a", "aac"),
+            "audio/mp4"
+        );
+        assert_eq!(
+            resolve_original_content_type("AUDIO/MP3", "", "mp3"),
+            "audio/mp3"
+        );
     }
 
     #[test]

@@ -28,6 +28,7 @@ import {
   type FscpWasmGlue,
   type FscpWasmReplayGate,
 } from "./wasm.js";
+import { FRANKING_REVIEW_MAX_BLOCKS } from "../contracts/franking.js";
 
 /**
  * Frozen v1 DM wire produced by the Rust facade builder
@@ -1997,6 +1998,56 @@ describe("orchestration entries", () => {
     expect(answer).toEqual({ ok: true, body: { currentEpoch: 2, currentSequence: 5 } });
   });
 
+  it("checkEpoch rejects an out-of-range status and a shapeless body", async () => {
+    const bodies = [
+      JSON.stringify({ ok: true }),
+      JSON.stringify({ ok: true, body: null }),
+      JSON.stringify({ ok: true, body: "text" }),
+      JSON.stringify({ ok: true, body: [1, 2] }),
+      JSON.stringify({ ok: false, error: { status: -1 } }),
+      JSON.stringify({ ok: false, error: { status: 65_536 } }),
+      JSON.stringify({ ok: false, error: { status: 1.5 } }),
+      JSON.stringify({ ok: false, error: { status: "200" } }),
+      JSON.stringify({ ok: false, error: ["200"] }),
+    ];
+    for (const body of bodies) {
+      const facade = await initFscpFacade({
+        loadModule: async () => glue({ fscp_check_epoch: async () => body }),
+      });
+
+      await expect(
+        facade.checkEpoch({
+          ownerUserUuid: PROFILE_REF.ownerUserUuid,
+          profileId: PROFILE_REF.profileId,
+          payload: { lastEpoch: 1 },
+        }),
+      ).rejects.toMatchObject({ name: "FscpFacadeError", code: null });
+    }
+  });
+
+  it("checkEpoch accepts the status range boundaries and every failure name", async () => {
+    const answers = [
+      { ok: false, error: "network" },
+      { ok: false, error: "deadline" },
+      { ok: false, error: "protocol" },
+      { ok: false, error: { status: 0 } },
+      { ok: false, error: { status: 65_535 } },
+    ] as const;
+    for (const answer of answers) {
+      const facade = await initFscpFacade({
+        loadModule: async () => glue({ fscp_check_epoch: async () => JSON.stringify(answer) }),
+      });
+
+      await expect(
+        facade.checkEpoch({
+          ownerUserUuid: PROFILE_REF.ownerUserUuid,
+          profileId: PROFILE_REF.profileId,
+          payload: {},
+        }),
+      ).resolves.toEqual(answer);
+    }
+  });
+
   it("maps the transport seam codes onto FscpFacadeError", async () => {
     for (const name of ["transportNotConfigured", "transportResponseInvalid"] as const) {
       const facade = await initFscpFacade({
@@ -2082,6 +2133,36 @@ describe("reviewFrankingDisclosure", () => {
       JSON.stringify({ verified: { ok: true } }),
       JSON.stringify({ blocks: [], verified: { ok: "yes" } }),
       JSON.stringify({ blocks: null, verified: { ok: false, reason: "unverifiable", missing: ["x"] } }),
+      JSON.stringify({
+        blocks: Array.from({ length: FRANKING_REVIEW_MAX_BLOCKS + 1 }, () => ({
+          kind: "text",
+          body: "x",
+        })),
+        verified: { ok: true },
+      }),
+      JSON.stringify({ blocks: ["text"], verified: { ok: true } }),
+      JSON.stringify({ blocks: [null], verified: { ok: true } }),
+      JSON.stringify({
+        blocks: null,
+        verified: {
+          ok: false,
+          reason: "unverifiable",
+          missing: ["frankTagBase64Url", "frankTagBase64Url"],
+        },
+      }),
+      JSON.stringify({
+        blocks: null,
+        verified: {
+          ok: false,
+          reason: "unverifiable",
+          missing: [
+            "frankingKeyBase64Url",
+            "frankTagBase64Url",
+            "serverFrankReceipt",
+            "frankTagBase64Url",
+          ],
+        },
+      }),
     ];
     for (const body of bodies) {
       const facade = await initFscpFacade({
@@ -2094,6 +2175,25 @@ describe("reviewFrankingDisclosure", () => {
         code: null,
       });
     }
+  });
+
+  it("accepts the maximum block count", async () => {
+    const blocks = Array.from({ length: FRANKING_REVIEW_MAX_BLOCKS }, (_, index) => ({
+      kind: "text",
+      body: `block-${index}`,
+    }));
+    const facade = await initFscpFacade({
+      loadModule: async () =>
+        glue({
+          fscp_review_franking_disclosure: async () =>
+            JSON.stringify({ blocks, verified: { ok: true } }),
+        }),
+    });
+
+    await expect(facade.reviewFrankingDisclosure(params)).resolves.toEqual({
+      blocks,
+      verified: { ok: true },
+    });
   });
 
   it("maps the three review codes onto FscpFacadeError", async () => {
@@ -2182,5 +2282,99 @@ describe("the checked-in artifact matches this wrapper", () => {
       expect(glue).not.toContain(removed);
       expect(binary.includes(Buffer.from(removed))).toBe(false);
     }
+  });
+});
+
+describe("wasm boundary error normalization", () => {
+  it("wraps every helper export and does not forward raw exception text", async () => {
+    const secret = "/internal/path: raw wasm detail";
+    const throwRaw = (): never => {
+      throw new Error(secret);
+    };
+    const module = glue({
+      fscp_recovery_phrase_normalize: throwRaw,
+      fscp_recovery_phrase_validate: throwRaw,
+      fscp_is_group_wire: throwRaw,
+      fscp_is_organizer_wire: throwRaw,
+      fscp_is_dm_wire: throwRaw,
+      fscp_transport_set: throwRaw,
+    });
+    const facade = await initFscpFacade({ loadModule: async () => module });
+    module.fscp_abi_version = throwRaw;
+
+    const calls: Array<() => unknown> = [
+      () => facade.fscpAbiVersion(),
+      () => facade.recoveryPhraseNormalize("phrase"),
+      () => facade.recoveryPhraseValidate("phrase"),
+      () => facade.isGroupWire("fscpg1:wire"),
+      () => facade.isOrganizerWire("fscporg1:wire"),
+      () => facade.isDmWire("fscp1:wire"),
+      () => facade.setTransport(async () => ({ ok: true, body: null })),
+    ];
+    for (const call of calls) {
+      let failure: unknown;
+      try {
+        call();
+      } catch (error) {
+        failure = error;
+      }
+      expect(failure).toBeInstanceOf(FscpFacadeError);
+      expect(failure).toMatchObject({ code: null, message: "FSCP facade call failed" });
+      expect((failure as Error).message).not.toContain(secret);
+    }
+
+    await expect(
+      initFscpFacade({
+        loadModule: async () => glue({ fscp_abi_version: throwRaw }),
+      }),
+    ).rejects.toMatchObject({ name: "FscpFacadeError", code: null, message: "FSCP facade call failed" });
+  });
+
+  it("normalizes raw throws from the replay gate and non-Error wasm values", async () => {
+    const gate = fakeGate();
+    gate.gate.version = () => {
+      throw new Error("raw gate detail");
+    };
+    gate.gate.free = () => {
+      throw "raw free detail";
+    };
+    const facade = await initFscpFacade({
+      loadModule: async () => glue({ fscp_replay_gate_new: () => gate.gate }),
+    });
+    const handle = facade.createReplayGate();
+
+    for (const call of [() => handle.version(), () => handle.free()]) {
+      let failure: unknown;
+      try {
+        call();
+      } catch (error) {
+        failure = error;
+      }
+      expect(failure).toBeInstanceOf(FscpFacadeError);
+      expect(failure).toMatchObject({ code: null, message: "FSCP facade call failed" });
+    }
+  });
+
+  it("keeps numeric wasm codes stable for the wrapped helpers", async () => {
+    const facade = await initFscpFacade({
+      loadModule: async () =>
+        glue({
+          fscp_is_dm_wire: () => {
+            throw FSCP_FACADE_ERROR_CODES.invalidParams;
+          },
+        }),
+    });
+
+    let failure: unknown;
+    try {
+      facade.isDmWire("fscp1:wire");
+    } catch (error) {
+      failure = error;
+    }
+    expect(failure).toBeInstanceOf(FscpFacadeError);
+    expect(failure).toMatchObject({
+      code: FSCP_FACADE_ERROR_CODES.invalidParams,
+      message: `FSCP facade failed (code ${FSCP_FACADE_ERROR_CODES.invalidParams})`,
+    });
   });
 });

@@ -5,6 +5,7 @@ import {
   canCreateChatListFolder,
   chatListFolderPageIds,
   chatListFolderPageIndex,
+  chatListEntityFromApi,
   chatListOverlayFromApi,
   countArchivedForFolderIcon,
   countArchivedPeers,
@@ -200,6 +201,35 @@ describe("chatListFolders", () => {
     expect(withA).toEqual({ a: true });
     expect(setPeerArchivedFlag(withA, "a", true)).toBe(withA);
     expect(setPeerArchivedFlag(withA, "a", false)).toEqual({});
+  });
+
+  it("keeps only https avatar uris from server entities", () => {
+    const base = {
+      id: "grp_1",
+      kind: "group",
+      label: "Команда",
+      memberPeerUuids: ["u1"],
+    };
+    expect(
+      chatListEntityFromApi({ ...base, avatarUri: "https://social.flora-s.net/api/media/avatar.jpg" })
+        ?.avatarUri,
+    ).toBe("https://social.flora-s.net/api/media/avatar.jpg");
+    for (const avatarUri of [
+      "file:///data/user/0/social.flora.mobile/files/secret",
+      "content://media/external/images/1",
+      "javascript:alert(1)",
+      "data:image/svg+xml,<svg/>",
+      "http://social.flora-s.net/avatar.jpg",
+      "https://user:pass@social.flora-s.net/avatar.jpg",
+      "https://social.flora-s.net:8443/avatar.jpg",
+      "not a url",
+    ]) {
+      expect(
+        chatListEntityFromApi({ ...base, avatarUri })?.avatarUri,
+        avatarUri,
+      ).toBeUndefined();
+    }
+    expect(chatListEntityFromApi({ ...base, avatarUri: null })?.avatarUri).toBeNull();
   });
 
   it("maps server overlay DTO into local state", () => {

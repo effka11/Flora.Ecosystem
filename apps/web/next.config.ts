@@ -69,16 +69,18 @@ function resolveConnectSrcExtraOrigins(): string[] {
  * Content Security Policy. Tuned for this app's runtime: WASM crypto (libsodium) and ffmpeg.wasm
  * (web workers + blob URLs), AVIF media served same-origin, and the same-origin /api/* proxy.
  *
- * Known follow-up (documented in security.md): script-src still allows 'unsafe-inline'/'unsafe-eval'
- * because Next.js App Router emits inline bootstrap scripts and the Emscripten-built media stack needs
- * eval. Migrating to a per-request nonce (strict-dynamic) is a post-release hardening step. The
- * high-value directives below (frame-ancestors, object-src, base-uri, form-action) are already strict.
+ * Known follow-up (documented in security.md): script-src still allows 'unsafe-inline' because
+ * Next.js App Router emits inline bootstrap scripts. 'unsafe-eval' is restricted to dev (Next dev
+ * server / React Refresh): production needs only 'wasm-unsafe-eval' for WASM, and the bundled
+ * ffmpeg-core/worker scripts contain no eval/new Function. Migrating to a per-request nonce
+ * (strict-dynamic) is a post-release hardening step. The high-value directives below
+ * (frame-ancestors, object-src, base-uri, form-action) are already strict.
  */
 const crossOriginApiOrigins = resolveConnectSrcExtraOrigins();
 const crossOriginApiOriginsCsp = crossOriginApiOrigins.join(" ");
 const contentSecurityPolicy = [
   "default-src 'self'",
-  "script-src 'self' 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' blob:",
+  `script-src 'self' 'unsafe-inline'${isProd ? "" : " 'unsafe-eval'"} 'wasm-unsafe-eval' blob:`,
   "style-src 'self' 'unsafe-inline'",
   `img-src 'self' data: blob:${crossOriginApiOriginsCsp ? ` ${crossOriginApiOriginsCsp}` : ""}`,
   `media-src 'self' blob:${crossOriginApiOriginsCsp ? ` ${crossOriginApiOriginsCsp}` : ""}`,
@@ -126,13 +128,6 @@ const nextConfig: NextConfig = {
       ".cjs": [".cts", ".cjs"],
     };
     return config;
-  },
-  /**
-   * Middleware/proxy буферизует тело запроса (по умолчанию 10 МБ).
-   * Видео в сообщениях ≤ 36 МиБ, в постах ≤ 200 МБ — иначе multipart обрезается и прокси даёт 502.
-   */
-  experimental: {
-    proxyClientMaxBodySize: "210mb",
   },
   /** Метаданные в <head> синхронно — без streaming `<div hidden>` (гидратация /login, React 19). */
   htmlLimitedBots: /.*/,

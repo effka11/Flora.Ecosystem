@@ -41,5 +41,13 @@ object ClipboardPolicy {
     fun isCopyable(raw: String?): Boolean =
         raw != null && raw.isNotEmpty() && raw.length <= MAX_TEXT_LENGTH
 
+    /**
+     * Whether a primary clip may be read back into the app.
+     *
+     * A clip whose description carries `EXTRA_IS_SENSITIVE` (Android 13+, including private
+     * texts copied by Flora itself) is refused, and an empty clip has nothing to read.
+     */
+    fun allowRead(hasText: Boolean, sensitive: Boolean): Boolean = hasText && !sensitive
+
     fun shouldMarkSensitive(kind: ClipboardKind): Boolean = kind.sensitive
 }

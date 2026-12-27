@@ -31,6 +31,10 @@ pub const PWHASH_BYTES_MIN: usize = 16;
 pub const PWHASH_OPSLIMIT_MIN: u64 = 1;
 /// libsodium `crypto_pwhash_argon2id_MEMLIMIT_MIN`, in bytes.
 pub const PWHASH_MEMLIMIT_MIN: u64 = 8 * 1024;
+/// Upper bound of `opslimit` accepted from a backup record (16 passes).
+pub const PWHASH_OPSLIMIT_MAX: u64 = 16;
+/// Upper bound of `memlimit` accepted from a backup record (256 MiB).
+pub const PWHASH_MEMLIMIT_MAX: u64 = 262_144 * 1024;
 /// The only lane count FSCP backups are sealed with (`kdf.ts`).
 pub const PWHASH_PARALLELISM: u32 = 1;
 
@@ -65,6 +69,8 @@ pub fn crypto_pwhash(
     if output_len < PWHASH_BYTES_MIN
         || ops_limit < PWHASH_OPSLIMIT_MIN
         || mem_limit_bytes < PWHASH_MEMLIMIT_MIN
+        || ops_limit > PWHASH_OPSLIMIT_MAX
+        || mem_limit_bytes > PWHASH_MEMLIMIT_MAX
     {
         return Err(CryptoError::PwhashParameters);
     }

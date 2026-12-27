@@ -45,6 +45,22 @@ use crate::async_engine::{self, AsyncJob};
 /// Payload schema version of every event kind in this ABI revision.
 const EVENT_PAYLOAD_VERSION: u32 = 1;
 
+/// Maximum number of owner-scoped FCS-2 stores kept in memory at once.
+#[cfg(feature = "fcs2")]
+const FFI_MAX_V2_OWNER_STORES: usize = 8;
+
+/// Canonical owner key of the FCS-2 store table: the hyphenated lower-case UUID form.
+///
+/// `Uuid::parse_str` accepts braced, simple-hex and `urn:uuid:` spellings; every spelling of the
+/// same owner must map to the one key `NativeV2Stores` compares against.
+#[cfg(feature = "fcs2")]
+fn canonical_owner(owner_user_uuid: &str) -> Option<String> {
+    let owner_norm = normalize_owner(owner_user_uuid);
+    uuid::Uuid::parse_str(&owner_norm)
+        .ok()
+        .map(|id| id.to_string())
+}
+
 /// One queued frame: the kind, the critical-state generation and the JSON body.
 #[derive(Debug, Clone)]
 struct QueuedEvent {
@@ -89,6 +105,8 @@ pub(crate) struct Runtime {
     completed: HashMap<u64, Completed>,
     completed_order: VecDeque<u64>,
     async_in_flight: HashSet<u64>,
+    /// The ids of in-flight `session.sign_out` wipe jobs (a duplicate sign-out coalesces).
+    in_flight_sign_out: HashSet<u64>,
     /// FCS-2 stores keyed by normalized owner, created on the first v2 command of that owner.
     ///
     /// Each store sits behind its own mutex so the worker executes a v2 job without holding the
@@ -112,6 +130,7 @@ impl Runtime {
             completed: HashMap::new(),
             completed_order: VecDeque::new(),
             async_in_flight: HashSet::new(),
+            in_flight_sign_out: HashSet::new(),
             #[cfg(feature = "fcs2")]
             v2_stores: BTreeMap::new(),
         }
@@ -123,12 +142,12 @@ impl Runtime {
     /// long establishment never blocks `ffi_command` or `ffi_poll_events`.
     #[cfg(feature = "fcs2")]
     pub(crate) fn v2_store(&mut self, owner_user_uuid: &str) -> Option<Arc<V2StoreSlot>> {
-        let owner_norm = normalize_owner(owner_user_uuid);
-        if owner_norm.is_empty() {
-            return None;
-        }
+        let owner_norm = canonical_owner(owner_user_uuid)?;
         if let Some(store) = self.v2_stores.get(&owner_norm) {
             return Some(Arc::clone(store));
+        }
+        if self.v2_stores.len() >= FFI_MAX_V2_OWNER_STORES {
+            return None;
         }
         let store = NativeV2Stores::new(&owner_norm).ok()?;
         let slot = Arc::new(V2StoreSlot::new(owner_norm.clone(), store));
@@ -140,7 +159,7 @@ impl Runtime {
     #[cfg(feature = "fcs2")]
     pub(crate) fn v2_store_existing(&self, owner_user_uuid: &str) -> Option<Arc<V2StoreSlot>> {
         self.v2_stores
-            .get(&normalize_owner(owner_user_uuid))
+            .get(&canonical_owner(owner_user_uuid)?)
             .cloned()
     }
 
@@ -155,7 +174,7 @@ impl Runtime {
     fn wipe_v2_stores(&mut self, owner: Option<&str>) {
         match owner {
             Some(owner) => {
-                let key = normalize_owner(owner);
+                let key = canonical_owner(owner).unwrap_or_else(|| normalize_owner(owner));
                 if let Some(slot) = self.v2_stores.remove(&key) {
                     slot.mark_wiped();
                 }
@@ -248,23 +267,18 @@ impl Runtime {
                     }
                 }
                 Completed::Async { events, completion } => {
-                    let mut queued = true;
-                    for (event_kind, event_payload) in events {
-                        if !self.enqueue_worker_event(event_kind, event_payload) {
-                            queued = false;
-                            break;
-                        }
+                    if !self.has_room_for(&events, true) {
+                        return FFI_BACKPRESSURE;
                     }
                     let payload = match serde_json::to_string(&completion) {
                         Ok(payload) => payload,
                         Err(_) => return FFI_PANIC,
                     };
-                    let completion_queued = self.enqueue(event_kind::COMMAND_COMPLETED, payload);
-                    if queued && completion_queued {
-                        FFI_OK
-                    } else {
-                        FFI_BACKPRESSURE
+                    for (event_kind, event_payload) in events {
+                        self.enqueue_worker_event(event_kind, event_payload);
                     }
+                    self.enqueue(event_kind::COMMAND_COMPLETED, payload);
+                    FFI_OK
                 }
                 Completed::Snapshot => {
                     if self.emit_snapshot(Some(request_id)) {
@@ -432,9 +446,6 @@ impl Runtime {
     /// `session.sign_out`: cancel in-flight work, clear the session and tokens and, when the
     /// optional payload asks for it, erase local material on the worker before the completion.
     fn sign_out(&mut self, request_id: u64, text: &str) -> i32 {
-        if self.async_in_flight.contains(&request_id) {
-            return FFI_OK;
-        }
         let request = if text.trim().is_empty() {
             None
         } else {
@@ -459,6 +470,14 @@ impl Runtime {
                 .then(|| request.owner_user_uuid.map(String::from))
         });
         let has_wipe = wipe.is_some();
+        // A duplicate of the in-flight sign-out coalesces; an id already held by another command
+        // is a caller contract violation and must not silently swallow the logout.
+        if self.in_flight_sign_out.contains(&request_id) {
+            return FFI_OK;
+        }
+        if self.async_in_flight.contains(&request_id) {
+            return FFI_INVALID_ARGUMENT;
+        }
         // The FCS-2 stores are erased on this side, so the copy is taken before the v1 job moves
         // the owner into the worker queue.
         #[cfg(feature = "fcs2")]
@@ -477,6 +496,7 @@ impl Runtime {
             if status != FFI_OK {
                 return status;
             }
+            self.in_flight_sign_out.insert(request_id);
         }
         // The FCS-2 stores are erased here, before the completion: nothing else queues them and the
         // ack must cover the erase.
@@ -485,7 +505,8 @@ impl Runtime {
             self.wipe_v2_stores(owner.as_deref());
         }
         // Cancel the other in-flight commands: a running resolve must not persist material after
-        // the wipe, and the wipe itself keeps its own request id.
+        // the wipe, and the wipe itself keeps its own request id. The cancelled ids stay in
+        // `async_in_flight` until their worker finishes, so a new command cannot reuse them early.
         let cancelled = self
             .async_in_flight
             .iter()
@@ -493,18 +514,35 @@ impl Runtime {
             .filter(|in_flight| *in_flight != request_id)
             .collect::<Vec<_>>();
         for in_flight in cancelled {
-            self.async_in_flight.remove(&in_flight);
             async_engine::cancel(in_flight);
         }
         crate::session::sign_out_local();
+        if has_wipe {
+            // The worker clears the host TokenStore as part of the same job; a handshake in the
+            // meantime must not restore the pair that is about to be erased.
+            crate::session::mark_restore_blocked();
+        }
         self.generation = self.generation.saturating_add(1);
+        // Logout ends the session's delivery state: queued and replayable outcomes of the ended
+        // session must not reach the bridge or the next session after sign_out.
+        self.queue.clear();
+        self.completed.clear();
+        self.completed_order.clear();
         let token_clear = if has_wipe {
             Ok(())
         } else {
             crate::host_services::tokens_clear()
         };
-        if !self.emit_session_state() {
-            return FFI_BACKPRESSURE;
+        if !has_wipe && token_clear.is_err() {
+            crate::session::mark_restore_blocked();
+        }
+        let emitted = self.emit_session_state();
+        debug_assert!(
+            emitted,
+            "session.state must fit the queue after the logout reset"
+        );
+        if !emitted {
+            return FFI_PANIC;
         }
         if has_wipe {
             FFI_OK
@@ -658,18 +696,86 @@ impl Runtime {
     }
 
     /// Record the outcome of one async command for replay; the worker emits the events.
-    pub(crate) fn complete_async(
+    fn complete_async(
         &mut self,
         request_id: u64,
         events: Vec<(u32, String)>,
         completion: CommandResultDto,
     ) {
         self.async_in_flight.remove(&request_id);
+        self.in_flight_sign_out.remove(&request_id);
         if events.is_empty() {
             self.record(request_id, Completed::Result(completion));
         } else {
             self.record(request_id, Completed::Async { events, completion });
         }
+    }
+
+    /// Atomically record and queue one async completion under the runtime lock; returns `false`
+    /// (without touching anything) when the critical queue cannot hold the whole batch.
+    pub(crate) fn try_finish_async(
+        &mut self,
+        request_id: u64,
+        events: Vec<(u32, String)>,
+        completion: CommandResultDto,
+    ) -> bool {
+        if !self.has_room_for(&events, true) {
+            return false;
+        }
+        let payload = match serde_json::to_string(&completion) {
+            Ok(payload) => payload,
+            Err(_) => return false,
+        };
+        self.complete_async(request_id, events.clone(), completion);
+        for (kind, event_payload) in events {
+            self.enqueue_worker_event(kind, event_payload);
+        }
+        self.enqueue(event_kind::COMMAND_COMPLETED, payload);
+        true
+    }
+
+    /// Record one async completion for replay only; used when the queue stayed full past the
+    /// bounded wait, so an idempotent retry still replays the outcome.
+    pub(crate) fn record_async_only(
+        &mut self,
+        request_id: u64,
+        events: Vec<(u32, String)>,
+        completion: CommandResultDto,
+    ) {
+        self.complete_async(request_id, events, completion);
+    }
+
+    fn is_coalescing_kind(kind: u32) -> bool {
+        matches!(
+            kind,
+            event_kind::SESSION_STATE
+                | event_kind::STATE_SNAPSHOT
+                | event_kind::BRIDGE_READY
+                | event_kind::METRICS_DROPPED
+        )
+    }
+
+    /// Whether `events` plus the trailing `command.completed` fit into the critical queue.
+    fn has_room_for(&self, events: &[(u32, String)], with_completion: bool) -> bool {
+        let mut needed = usize::from(with_completion);
+        let mut coalesced: Vec<u32> = Vec::new();
+        for (kind, _) in events {
+            if Self::is_coalescing_kind(*kind) {
+                if self.queue.iter().any(|event| event.kind == *kind) || coalesced.contains(kind) {
+                    continue;
+                }
+                coalesced.push(*kind);
+            }
+            needed += 1;
+        }
+        self.queue.len() + needed <= FFI_CRITICAL_QUEUE_LIMIT
+    }
+
+    /// The subscription bits of every event currently queued for delivery.
+    pub(crate) fn queued_kind_mask(&self) -> u32 {
+        self.queue.iter().fold(0_u32, |mask, event| {
+            mask | crate::abi::event_mask(event.kind)
+        })
     }
 
     /// Queue one critical event from the worker; a session state change bumps the generation.
@@ -964,7 +1070,7 @@ impl Runtime {
         owner_user_uuid: &str,
     ) -> Option<Arc<Mutex<NativeV2Stores>>> {
         self.v2_stores
-            .get(&normalize_owner(owner_user_uuid))
+            .get(&canonical_owner(owner_user_uuid)?)
             .map(|slot| slot.store_arc())
     }
 }
@@ -1327,4 +1433,79 @@ fn parse_v2_send_d2d_recovery(payload: &[u8]) -> Option<AsyncJob> {
         return None;
     }
     Some(AsyncJob::V2SendD2dRecovery(request))
+}
+
+#[cfg(all(test, feature = "fcs2"))]
+mod tests {
+    use super::*;
+
+    fn owner(index: u64) -> String {
+        format!("{index:08x}-1111-4111-8111-{index:012x}")
+    }
+
+    #[test]
+    fn a_v2_store_requires_a_uuid_owner() {
+        let mut runtime = Runtime::new();
+        assert!(runtime.v2_store("not-a-uuid").is_none());
+        assert!(runtime.v2_store("rk3:not-an-owner").is_none());
+        assert!(runtime.v2_store("   ").is_none());
+        assert!(runtime.v2_store_for_test("not-a-uuid").is_none());
+        assert!(runtime.v2_store(&owner(1)).is_some());
+        assert!(
+            runtime
+                .v2_store_for_test(&owner(1).to_uppercase())
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn uuid_owner_spellings_share_one_v2_store_slot() {
+        let mut runtime = Runtime::new();
+        let canonical = owner(1);
+        let slot = runtime.v2_store(&canonical).expect("canonical owner slot");
+        let spellings = [
+            canonical.to_uppercase(),
+            format!("{{{canonical}}}"),
+            format!("{{{}}}", canonical.to_uppercase()),
+            canonical.replace('-', ""),
+            format!("urn:uuid:{canonical}"),
+        ];
+        for spelling in &spellings {
+            let alias = runtime
+                .v2_store(spelling)
+                .unwrap_or_else(|| panic!("owner spelling {spelling} must resolve"));
+            assert!(
+                Arc::ptr_eq(&slot, &alias),
+                "owner spelling {spelling} must share the canonical slot"
+            );
+        }
+        assert_eq!(
+            runtime.v2_stores.len(),
+            1,
+            "alias spellings do not grow the owner-store table"
+        );
+        assert!(runtime.v2_store_existing(&spellings[1]).is_some());
+        assert!(runtime.v2_store_for_test(&spellings[2]).is_some());
+        assert!(runtime.v2_store("not-a-uuid").is_none());
+        assert!(runtime.v2_store_existing("not-a-uuid").is_none());
+        assert!(runtime.v2_store_for_test("not-a-uuid").is_none());
+    }
+
+    #[test]
+    fn the_v2_store_table_is_bounded() {
+        let mut runtime = Runtime::new();
+        for index in 0..FFI_MAX_V2_OWNER_STORES as u64 {
+            assert!(runtime.v2_store(&owner(index)).is_some());
+        }
+        assert!(
+            runtime
+                .v2_store(&owner(FFI_MAX_V2_OWNER_STORES as u64))
+                .is_none(),
+            "a new owner store past the cap is refused"
+        );
+        assert!(
+            runtime.v2_store(&owner(0)).is_some(),
+            "an existing owner store stays reachable"
+        );
+    }
 }

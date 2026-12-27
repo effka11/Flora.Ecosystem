@@ -8,6 +8,7 @@ import {
   type PreKeyLeaseRequestV2,
   type PreKeyLeaseResponseV2,
   type UserDevicesV2,
+  USER_DEVICES_V2_MAX_ACTIVE,
 } from "../messaging_e2e_v2_api.js";
 import type { FscpV2SendRecipientPlan } from "./v2_send.js";
 import {
@@ -34,6 +35,8 @@ const LEASE = "00000000-0000-4000-8000-000000000002";
 const PRE_KEY = "00000000-0000-4000-8000-000000000003";
 const FUTURE = "2999-01-01T00:00:00.000Z";
 const PAST = "2000-01-01T00:00:00.000Z";
+const IDEM_1 = "00000000-0000-4000-8000-000000000101";
+const IDEM_2 = "00000000-0000-4000-8000-000000000102";
 
 type PrepareParams = Parameters<typeof prepareV2SendRecipients>[0];
 
@@ -119,7 +122,7 @@ test("builds one verified plan per device, in order, with unique idempotency key
   });
 
   const result = await prepareV2SendRecipients(
-    prepareParams({ newIdempotencyKey: () => `idem-${++counter}` }),
+    prepareParams({ newIdempotencyKey: () => (++counter === 1 ? IDEM_1 : IDEM_2) }),
     api,
   );
 
@@ -131,7 +134,7 @@ test("builds one verified plan per device, in order, with unique idempotency key
       recipientUserUuid: RECIPIENT_USER,
       recipientDeviceUuid: RECIPIENT_DEVICE_A,
       recipientDeviceKeyId: RECIPIENT_KEY_A,
-      idempotencyKey: "idem-1",
+      idempotencyKey: IDEM_1,
     },
     {
       keyEpochId: SENDER_EPOCH,
@@ -139,7 +142,7 @@ test("builds one verified plan per device, in order, with unique idempotency key
       recipientUserUuid: RECIPIENT_USER,
       recipientDeviceUuid: RECIPIENT_DEVICE_B,
       recipientDeviceKeyId: RECIPIENT_KEY_B,
-      idempotencyKey: "idem-2",
+      idempotencyKey: IDEM_2,
     },
   ]);
 
@@ -341,6 +344,113 @@ test("propagates a lease failure unchanged", async () => {
     assert.equal(error, sentinel);
     return true;
   });
+});
+
+// ── device list cap and UUID validation before lease ─────────────────────────
+
+function deviceList(count: number): UserDevicesV2["devices"] {
+  return Array.from({ length: count }, (_, index) => ({
+    deviceUuid: `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
+    deviceKeyId: `11111111-1111-4111-8111-${String(index + 1).padStart(12, "0")}`,
+  }));
+}
+
+test("accepts exactly 16 devices and leases each once", async () => {
+  const { api, leaseCalls } = makeApi({
+    devices: {
+      primaryKeyEpochId: EPOCH,
+      devices: deviceList(USER_DEVICES_V2_MAX_ACTIVE),
+    },
+    lease: async (request) => matchingLease(request),
+  });
+
+  const result = await prepareV2SendRecipients(prepareParams(), api);
+
+  assert.equal(result.plans.length, USER_DEVICES_V2_MAX_ACTIVE);
+  assert.equal(result.receiverDevices.length, USER_DEVICES_V2_MAX_ACTIVE);
+  assert.equal(leaseCalls.length, USER_DEVICES_V2_MAX_ACTIVE);
+});
+
+test("aborts with a bundle error before any lease when the device list exceeds 16", async () => {
+  const { api, leaseCalls } = makeApi({
+    devices: {
+      primaryKeyEpochId: EPOCH,
+      devices: deviceList(USER_DEVICES_V2_MAX_ACTIVE + 1),
+    },
+    lease: async (request) => matchingLease(request),
+  });
+
+  await assert.rejects(prepareV2SendRecipients(prepareParams(), api), isBundleError);
+  assert.deepEqual(leaseCalls, []);
+});
+
+test("aborts with a bundle error before any lease when an injected entry is not a string", async () => {
+  const { api, leaseCalls } = makeApi({
+    devices: {
+      primaryKeyEpochId: EPOCH,
+      devices: [{ deviceUuid: 42 as unknown as string, deviceKeyId: RECIPIENT_KEY_A }],
+    },
+    lease: async (request) => matchingLease(request),
+  });
+
+  await assert.rejects(prepareV2SendRecipients(prepareParams(), api), isBundleError);
+  assert.deepEqual(leaseCalls, []);
+});
+
+test("aborts before any lease when a later device entry is not a UUID", async () => {
+  const { api, leaseCalls } = makeApi({
+    devices: {
+      primaryKeyEpochId: EPOCH,
+      devices: [
+        { deviceUuid: RECIPIENT_DEVICE_A, deviceKeyId: RECIPIENT_KEY_A },
+        { deviceUuid: "not-a-uuid", deviceKeyId: RECIPIENT_KEY_B },
+      ],
+    },
+    lease: async (request) => matchingLease(request),
+  });
+
+  await assert.rejects(prepareV2SendRecipients(prepareParams(), api), isBundleError);
+  assert.deepEqual(leaseCalls, []);
+});
+
+test("aborts with a bundle error before the device read when a sender id is not a UUID", async () => {
+  const { api, deviceCalls, leaseCalls } = makeApi({
+    devices: TWO_DEVICES,
+    lease: async (request) => matchingLease(request),
+  });
+
+  for (const overrides of [
+    { recipientUserUuid: "not-a-uuid" },
+    { senderDeviceUuid: "not-a-uuid" },
+    { senderKeyEpochId: "not-a-uuid" },
+  ]) {
+    await assert.rejects(prepareV2SendRecipients(prepareParams(overrides), api), isBundleError);
+  }
+  assert.deepEqual(deviceCalls, []);
+  assert.deepEqual(leaseCalls, []);
+});
+
+test("aborts with a bundle error when the recipient primary epoch is not a UUID", async () => {
+  const { api, leaseCalls } = makeApi({
+    devices: { primaryKeyEpochId: "epoch-1", devices: ONE_DEVICE.devices },
+    lease: async (request) => matchingLease(request),
+  });
+
+  await assert.rejects(prepareV2SendRecipients(prepareParams(), api), isBundleError);
+  assert.deepEqual(leaseCalls, []);
+});
+
+test("aborts with a bundle error before the lease when the idempotency key is not a UUID", async () => {
+  const { api, leaseCalls } = makeApi({
+    devices: ONE_DEVICE,
+    lease: async (request) => matchingLease(request),
+  });
+
+  await assert.rejects(
+    prepareV2SendRecipients(prepareParams({ newIdempotencyKey: () => "idem-1" }), api),
+    isBundleError,
+  );
+  assert.deepEqual(leaseCalls, []);
 });
 
 // ── normalization ────────────────────────────────────────────────────────────

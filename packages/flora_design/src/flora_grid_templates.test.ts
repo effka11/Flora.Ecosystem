@@ -50,8 +50,20 @@ describe("pickGridTemplate web", () => {
     expect(place.top).toBe(Math.round((1080 - 945) / 2));
   });
 
-  it("selects s=1.2 at 2560×1440", () => {
-    expect(pickGridTemplate({ family: "web", width: 2560, height: 1440 }).s).toBe(1.2);
+  it("selects s=1.2 at 2304×1134", () => {
+    expect(pickGridTemplate({ family: "web", width: 2304, height: 1134 }).s).toBe(1.2);
+  });
+
+  it("selects s=1.4 at 2560×1440 with side crop", () => {
+    const t = pickGridTemplate({ family: "web", width: 2560, height: 1440 });
+    expect(t.s).toBe(1.4);
+    const place = placeGridCanvas({
+      viewportW: 2560,
+      viewportH: 1440,
+      canvas: gridCanvasSize(t)
+    });
+    expect(place.cropX).toBe((2688 - 2560) / 2);
+    expect(place.cropY).toBe(0);
   });
 
   it("selects s=2 at 3840×2160", () => {
@@ -71,23 +83,60 @@ describe("pickGridTemplate web", () => {
     expect(place.cropY).toBe(0);
   });
 
-  it("holds s=1.2 with hysteresis at 2304−17, drops at 2304−18", () => {
+  it("keeps s=0.8 with side crop down to 1440×756", () => {
+    const min = pickGridTemplate({ family: "web", width: 1440, height: 756 });
+    expect(min.s).toBe(0.8);
+    const place = placeGridCanvas({
+      viewportW: 1440,
+      viewportH: 800,
+      canvas: gridCanvasSize(min)
+    });
+    expect(place.cropX).toBe(48);
+    expect(place.cropY).toBe(0);
+  });
+
+  it("holds s=0.8 with a 17px scrollbar at 1519×800", () => {
+    const t = pickGridTemplate({ family: "web", width: 1519, height: 800 });
+    expect(t.s).toBe(0.8);
+    const place = placeGridCanvas({
+      viewportW: 1519,
+      viewportH: 800,
+      canvas: gridCanvasSize(t)
+    });
+    expect(place.cropX).toBe(8.5);
+    expect(place.cropY).toBe(0);
+  });
+
+  it("drops to s=0.6 below the side crop limit and never crops vertically", () => {
+    expect(pickGridTemplate({ family: "web", width: 1439, height: 800 }).s).toBe(0.6);
+    expect(pickGridTemplate({ family: "web", width: 1536, height: 755 }).s).toBe(0.6);
+  });
+
+  it("holds s=1.2 by height at 1134−17, drops at 1134−18", () => {
     const prev = pickGridTemplate({ family: "web", width: 2304, height: 1134 });
     expect(prev.s).toBe(1.2);
     const hold = pickGridTemplate({
       family: "web",
-      width: 2304 - 17,
-      height: 1134,
+      width: 2304,
+      height: 1134 - 17,
       previousId: prev.id
     });
     expect(hold.s).toBe(1.2);
     const drop = pickGridTemplate({
       family: "web",
-      width: 2304 - 18,
-      height: 1134,
+      width: 2304,
+      height: 1134 - 18,
       previousId: prev.id
     });
     expect(drop.s).toBe(1);
+  });
+
+  it("drops s=1.2 below the side crop limit at 2160−1", () => {
+    const prev = pickGridTemplate({ family: "web", width: 2304, height: 1134 });
+    expect(pickGridTemplate({ family: "web", width: 2160, height: 1134 }).s).toBe(1.2);
+    expect(
+      pickGridTemplate({ family: "web", width: 2159, height: 1134, previousId: prev.id }).s
+    ).toBe(1);
   });
 
   it("crops when below min template", () => {
@@ -199,7 +248,7 @@ describe("applyWebGridFrameCssVars", () => {
 
     vars.clear();
     applyWebGridFrameCssVars(host, resolveWebGridFrame(2560, 1440));
-    expect(vars.get("--flora-grid-s")).toBe("1.2");
-    expect(vars.get("--flora-sPx-15")).toBe("18px");
+    expect(vars.get("--flora-grid-s")).toBe("1.4");
+    expect(vars.get("--flora-sPx-15")).toBe("21px");
   });
 });

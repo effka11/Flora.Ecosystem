@@ -25,6 +25,7 @@
 #include <string.h>
 
 #include "flora_client_ffi.h"
+#include "flora_wake_state.h"
 
 #define FLORA_FFI_NATIVE_CLASS "social/flora/ffi/FloraClientFfiNative"
 #define FLORA_FFI_LIBRARY "libflora_client_ffi.so"
@@ -62,7 +63,7 @@ static char g_load_error[256];
 static pthread_mutex_t g_symbols_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /* One live subscription per process: the module subscribes once and unsubscribes on destroy. */
-static flora_wake_state *g_wake = NULL;
+static flora_wake_slot g_wake_slot = {NULL, 0};
 static pthread_mutex_t g_wake_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static jmethodID g_on_wake = NULL;
@@ -157,7 +158,7 @@ static void flora_ffi_wake(void *user_data) {
   JNIEnv *env = NULL;
 
   pthread_mutex_lock(&g_wake_lock);
-  if (g_wake == wake &&
+  if (flora_wake_slot_is_current(&g_wake_slot, wake) &&
       (*wake->vm)->AttachCurrentThreadAsDaemon(wake->vm, &env, NULL) == JNI_OK) {
     (*env)->CallVoidMethod(env, wake->target, wake->on_wake);
     /* A Kotlin exception must not unwind through Rust; the queue still holds the events. */
@@ -181,7 +182,9 @@ static jlong JNICALL flora_native_subscribe(JNIEnv *env, jobject self, jint kind
   const flora_ffi_symbols *symbols = flora_symbols(env);
   flora_wake_state *wake = NULL;
   flora_wake_state *previous = NULL;
+  uint64_t previous_id = 0;
   uint64_t id = 0;
+  void *previous_raw = NULL;
 
   if (symbols == NULL) {
     return 0;
@@ -216,12 +219,14 @@ static jlong JNICALL flora_native_subscribe(JNIEnv *env, jobject self, jint kind
   }
 
   pthread_mutex_lock(&g_wake_lock);
-  previous = g_wake;
-  g_wake = wake;
+  flora_wake_slot_install(&g_wake_slot, wake, id, &previous_raw, &previous_id);
   pthread_mutex_unlock(&g_wake_lock);
+  previous = (flora_wake_state *)previous_raw;
   if (previous != NULL) {
-    /* The previous Rust subscription keeps its callback, which now sees g_wake != itself and
-     * returns without touching this released state. */
+    /* Retire the previous Rust subscription so it never fires into released state. */
+    if (previous_id != 0) {
+      (void)symbols->unsubscribe(previous_id);
+    }
     (*env)->DeleteGlobalRef(env, previous->target);
     free(previous);
   }
@@ -237,11 +242,20 @@ static jint JNICALL flora_native_unsubscribe(JNIEnv *env, jobject self, jlong su
   if (symbols == NULL) {
     return FLORA_FFI_INVALID_ARGUMENT;
   }
+  if (subscription_id <= 0) {
+    return FLORA_FFI_INVALID_ARGUMENT;
+  }
   status = symbols->unsubscribe((uint64_t)subscription_id);
+  if (status != FLORA_FFI_OK) {
+    /* Unknown/stale id must not release the wake state of another live subscription. */
+    return (jint)status;
+  }
 
   pthread_mutex_lock(&g_wake_lock);
-  wake = g_wake;
-  g_wake = NULL;
+  if (flora_wake_slot_should_release(&g_wake_slot, (uint64_t)subscription_id,
+                                     status == FLORA_FFI_OK)) {
+    wake = (flora_wake_state *)flora_wake_slot_release(&g_wake_slot, (uint64_t)subscription_id);
+  }
   pthread_mutex_unlock(&g_wake_lock);
   if (wake != NULL) {
     (*env)->DeleteGlobalRef(env, wake->target);

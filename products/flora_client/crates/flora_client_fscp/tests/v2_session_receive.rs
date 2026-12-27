@@ -23,11 +23,11 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
 
 use flora_client_fscp::v2::{
-    EnvelopeRecipientPolicyV2, FscpV2OutboxStore, FscpV2ReceiveDmInputV2, FscpV2ReceiveError,
-    FscpV2ReceiveOutcomeV2, FscpV2ReplayStore, FscpV2SendDmInputV2, FscpV2SendRecipientV2,
-    FscpV2SessionRecordV2, FscpV2SessionStatus, FscpV2SessionStore, MessageReplayKeyV2,
-    OwnEnvelopeRecipientV2, PersistedOutboundSendV2, RatchetPositionV2, SecureRandom,
-    SenderInboundStateV2, StoredInboundResultV2, receive_dm_v2,
+    EnvelopeRecipientPolicyV2, ExpectedInboundSenderV2, FscpV2OutboxStore, FscpV2ReceiveDmInputV2,
+    FscpV2ReceiveError, FscpV2ReceiveOutcomeV2, FscpV2ReplayStore, FscpV2SendDmInputV2,
+    FscpV2SendRecipientV2, FscpV2SessionRecordV2, FscpV2SessionStatus, FscpV2SessionStore,
+    MessageReplayKeyV2, OwnEnvelopeRecipientV2, PersistedOutboundSendV2, RatchetPositionV2,
+    SecureRandom, SenderInboundStateV2, StoredInboundResultV2, receive_dm_v2,
     restore_session_from_ratchet_state_v2, send_dm_v2,
 };
 use fscp_client::v2::{
@@ -481,6 +481,7 @@ impl Fixture {
             owner_user_uuid: &self.owner_receiver,
             own: &self.own,
             sender: &self.sender_state,
+            expected_sender: None,
             received_at_unix_seconds: RECEIVED_AT,
         }
     }
@@ -600,6 +601,78 @@ fn a_roundtrip_opens_the_dm_and_records_both_keys() {
     assert_eq!(store.positions.len(), 1);
     assert_eq!(opened.stored.keys.message, key);
     assert_eq!(store.stored_writes.get(), 1, "one stored replay result");
+}
+
+#[test]
+fn a_pinned_expected_sender_is_enforced_before_any_store_access() {
+    let fixture = Fixture::new();
+    let established = fixture.established(message_uuid(1));
+    let sid = established.receiver_record.session_id.clone();
+    let mut store = MemoryStore::default();
+    store
+        .sessions
+        .insert(sid.clone(), established.receiver_record.clone());
+
+    let pins = |user_uuid: Uuid, device_uuid: Uuid| {
+        let mut input = fixture.receive_input(&established.wire);
+        input.expected_sender = Some(ExpectedInboundSenderV2 {
+            user_uuid,
+            device_uuid,
+        });
+        input
+    };
+
+    for (other_user, other_device) in [
+        (uuid(RECIPIENT_USER), uuid(SENDER_DEVICE)),
+        (uuid(OWNER), uuid(RECIPIENT_DEVICE)),
+    ] {
+        let input = pins(other_user, other_device);
+        let error = block_on(receive_dm_v2(
+            &mut store,
+            &input,
+            &mut SequentialRng::new(0x80),
+        ))
+        .expect_err("a wire naming another sender is refused");
+        assert!(
+            matches!(error, FscpV2ReceiveError::SenderMismatch),
+            "got {error:?}"
+        );
+    }
+    assert_eq!(store.replay_reads.get(), 0, "no replay-store read");
+    assert_eq!(store.session_reads.get(), 0, "no session read");
+    assert_eq!(store.stored_writes.get(), 0, "no replay record");
+
+    let matching = pins(uuid(OWNER), uuid(SENDER_DEVICE));
+    block_on(receive_dm_v2(
+        &mut store,
+        &matching,
+        &mut SequentialRng::new(0x80),
+    ))
+    .expect("matching pins open the wire");
+
+    // A mismatching pin is refused before the exact-replay lookup too: another row cannot read
+    // the stored plaintext by naming a different expected sender.
+    let wrong = pins(uuid(RECIPIENT_USER), uuid(SENDER_DEVICE));
+    let error = block_on(receive_dm_v2(
+        &mut store,
+        &wrong,
+        &mut SequentialRng::new(0x80),
+    ))
+    .expect_err("a replay with mismatching pins is refused");
+    assert!(
+        matches!(error, FscpV2ReceiveError::SenderMismatch),
+        "got {error:?}"
+    );
+    let replay = block_on(receive_dm_v2(
+        &mut store,
+        &matching,
+        &mut SequentialRng::new(0x80),
+    ))
+    .expect("matching pins reach the stored replay");
+    assert!(
+        matches!(replay, FscpV2ReceiveOutcomeV2::Stored(_)),
+        "got {replay:?}"
+    );
 }
 
 #[test]
@@ -966,6 +1039,7 @@ fn an_empty_owner_is_refused_without_store_access() {
         owner_user_uuid: "   ",
         own: &fixture.own,
         sender: &fixture.sender_state,
+        expected_sender: None,
         received_at_unix_seconds: RECEIVED_AT,
     };
     let error = block_on(receive_dm_v2(&mut store, &input, &mut rng)).expect_err("empty owner");

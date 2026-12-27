@@ -141,6 +141,16 @@ internal class FfiFscpCommandGateway(private val client: FfiClient) : FscpComman
     ) = client.fscpV2SignDeviceApproval(request)
 }
 
+/** Outcome of one plain-text send plan: the prepared request or a closed failure code. */
+sealed interface FscpSendPlanOutcome {
+    data class Ready(val request: FscpV2SendDmRequest) : FscpSendPlanOutcome
+
+    data class Failed(val code: String, val detail: String? = null) : FscpSendPlanOutcome {
+        /** Stable state code: `<code>:<detail>` when a detail is present. */
+        fun stateCode(): String = if (detail.isNullOrBlank()) code else "$code:$detail"
+    }
+}
+
 /** Optional planner that turns plain text into a prepared `fscp.v2.sendDm` request. */
 fun interface FscpSendRequestPlanner {
     suspend fun plan(
@@ -151,7 +161,7 @@ fun interface FscpSendRequestPlanner {
         messageUuid: String,
         messageKeyId: String,
         clientCreatedAt: String,
-    ): FscpV2SendDmRequest?
+    ): FscpSendPlanOutcome
 }
 
 /**
@@ -183,6 +193,16 @@ class FscpController private constructor(
     private var activePeerUserUuid: String? = null
     private val pendingWireByMessage = mutableMapOf<String, String>()
     private val sendPlaintextByMessage = mutableMapOf<String, Pair<JsonObject, String>>()
+    private val sendAttemptByMessage = mutableMapOf<String, SendAttempt>()
+
+    private data class SendAttempt(
+        val conversationUuid: String,
+        val recipientUserUuid: String,
+        val text: String,
+        val messageUuid: String,
+        val messageKeyId: String,
+        val clientCreatedAt: String,
+    )
 
     /** Starts collecting decoded FSCP events; idempotent and a no-op for fixtures. */
     fun start() {
@@ -288,10 +308,15 @@ class FscpController private constructor(
 
     private suspend fun resolveOwner(): String? {
         cachedOwner?.let { return it }
-        val value = ownerProvider?.invoke()?.trim().orEmpty()
-        if (value.isEmpty()) return null
-        cachedOwner = value
-        return value
+        repeat(OWNER_RESOLVE_ATTEMPTS) { attempt ->
+            val value = ownerProvider?.invoke()?.trim().orEmpty()
+            if (value.isNotEmpty()) {
+                cachedOwner = value
+                return value
+            }
+            if (attempt < OWNER_RESOLVE_ATTEMPTS - 1) sleep(OWNER_RESOLVE_RETRY_MS)
+        }
+        return null
     }
 
     /**
@@ -1253,8 +1278,7 @@ class FscpController private constructor(
             _state.update { it.copy(send = next) }
             return next
         }
-        val request = sendPlanner?.plan(
-            ownerUserUuid = owner,
+        val attempt = SendAttempt(
             conversationUuid = conversationUuid,
             recipientUserUuid = recipientUserUuid,
             text = text,
@@ -1262,16 +1286,43 @@ class FscpController private constructor(
             messageKeyId = messageKeyId,
             clientCreatedAt = clientCreatedAt,
         )
-        if (request == null) {
-            val next = FscpSendUiState.Failed(
+        sendAttemptByMessage[messageUuid] = attempt
+        return planAndSend(attempt, owner, uploadWire, regeneratedMessageUuid)
+    }
+
+    /** Plans one stored send attempt and hands a ready request to [sendDm]. */
+    private suspend fun planAndSend(
+        attempt: SendAttempt,
+        owner: String,
+        uploadWire: suspend (String) -> FscpSendAttemptOutcome,
+        regeneratedMessageUuid: String,
+    ): FscpSendUiState {
+        val messageUuid = attempt.messageUuid
+        val planner = sendPlanner ?: return failSend(messageUuid, "fscp.v2.unavailable")
+        return when (
+            val outcome = planner.plan(
+                ownerUserUuid = owner,
+                conversationUuid = attempt.conversationUuid,
+                recipientUserUuid = attempt.recipientUserUuid,
+                text = attempt.text,
                 messageUuid = messageUuid,
-                code = "fscp.v2.unavailable",
-                messageKey = "mobile.chat.send.retry_failed",
+                messageKeyId = attempt.messageKeyId,
+                clientCreatedAt = attempt.clientCreatedAt,
             )
-            _state.update { it.copy(send = next) }
-            return next
+        ) {
+            is FscpSendPlanOutcome.Ready -> sendDm(outcome.request, uploadWire, regeneratedMessageUuid)
+            is FscpSendPlanOutcome.Failed -> failSend(messageUuid, outcome.stateCode())
         }
-        return sendDm(request, uploadWire, regeneratedMessageUuid)
+    }
+
+    private fun failSend(messageUuid: String, code: String): FscpSendUiState {
+        val next = FscpSendUiState.Failed(
+            messageUuid = messageUuid,
+            code = code,
+            messageKey = fscpSendFailureMessageKey(code),
+        )
+        _state.update { it.copy(send = next) }
+        return next
     }
 
     /** Uploads a previously stored wire again (exact-wire retry) and reports the outcome. */
@@ -1287,7 +1338,8 @@ class FscpController private constructor(
             return next
         }
         val wire = pendingWireByMessage[messageUuid]
-        if (wire == null) {
+        val attempt = sendAttemptByMessage[messageUuid]
+        if (wire == null && attempt == null) {
             val next = FscpSendUiState.Failed(messageUuid, "no_wire", "mobile.chat.send.retry_failed")
             _state.update { it.copy(send = next) }
             return next
@@ -1295,6 +1347,12 @@ class FscpController private constructor(
         val owner = ownerUserUuid?.trim()?.takeIf { it.isNotEmpty() }
             ?: resolveOwner()
             ?: return FscpSendUiState.Failed(messageUuid, "no_user", "mobile.chat.send.retry_failed")
+        if (wire == null) {
+            // A pre-wire failure has nothing persisted in the kernel: plan again with the same
+            // message identity so the retry button can succeed once the host is available.
+            _state.update { it.copy(send = FscpSendUiState.Sending(messageUuid)) }
+            return planAndSend(attempt!!, owner, uploadWire, regeneratedMessageUuid)
+        }
         val next = FscpSendUiState.RetryWire(messageUuid)
         _state.update { it.copy(send = next) }
         val meta = sendPlaintextByMessage[messageUuid]
@@ -1382,6 +1440,7 @@ class FscpController private constructor(
                 FscpSendStep.Sent -> {
                     pendingWireByMessage.remove(messageUuid)
                     sendPlaintextByMessage.remove(messageUuid)
+                    sendAttemptByMessage.remove(messageUuid)
                     recordOwnSend(ownerUserUuid, messageUuid, wire, plaintext, createdAt)
                     val next = FscpSendUiState.Sent(messageUuid)
                     _state.update { it.copy(send = next) }
@@ -1570,6 +1629,10 @@ class FscpController private constructor(
         )
     }
 }
+
+/** Bounded retry of a transiently missing owner on the cold-start bootstrap check. */
+private const val OWNER_RESOLVE_ATTEMPTS: Int = 3
+private const val OWNER_RESOLVE_RETRY_MS: Long = 200L
 
 /**
  * Initial view state of every live controller ([FscpController.real] and [FscpController.forTest]).

@@ -16,6 +16,13 @@ internal fun floraShellRouteFromExtra(value: String?): FloraRoute? = when (value
     else -> FloraRoute(FloraSurface.fromId(value) ?: FloraSurface.NOT_FOUND)
 }
 
+/**
+ * Debug-only intent extras (`flora_shell_*`) are honoured only in debug builds; release
+ * builds ignore them so an external intent cannot force a surface, fixture or theme.
+ */
+internal fun floraShellDebugExtra(value: String?, debugBuild: Boolean): String? =
+    if (debugBuild) value else null
+
 /** Debug extra that selects the theme of deterministic captures (dark/light/flora). */
 internal const val FLORA_SHELL_THEME_EXTRA = "flora_shell_theme"
 

@@ -110,12 +110,7 @@ object UpdateTrayNotifier {
     fun showInstallConfirm(context: Context, confirmIntent: Intent, version: String) {
         ensureChannel(context)
         confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        val flags = PendingIntent.FLAG_UPDATE_CURRENT or
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                PendingIntent.FLAG_MUTABLE
-            } else {
-                0
-            }
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         val contentPi = PendingIntent.getActivity(context, NOTIF_ID_CONFIRM, confirmIntent, flags)
         val notification = NotificationCompat.Builder(context, CHANNEL_UPDATE_ID)
             .setSmallIcon(smallIcon(context))

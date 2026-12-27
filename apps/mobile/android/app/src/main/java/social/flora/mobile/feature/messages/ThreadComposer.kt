@@ -1,5 +1,7 @@
 package social.flora.mobile.feature.messages
 
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,6 +17,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -22,11 +25,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -44,6 +49,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import social.flora.design.FloraEasing
+import social.flora.design.FloraMotion
 import social.flora.design.LocalFloraPalette
 import social.flora.i18n.LocalFloraStrings
 import social.flora.ui.Ionicon
@@ -51,6 +58,14 @@ import social.flora.ui.rnTextStyle
 
 /** RN cursor color of Android EditText in the light-teal palette (`#80cbc4`). */
 private val ThreadCursorColor = Color(0xFF80CBC4)
+
+/** RN `onMirrorTextLayout`: laid-out rows clamped to the composer line cap (min one). */
+internal fun threadComposerRows(lineCount: Int): Int =
+    lineCount.coerceIn(1, THREAD_COMPOSE_MAX_LINES)
+
+/** RN `composeInputHeight(rows)` target of the animated input zone. */
+internal fun threadComposerTargetHeightDp(lineCount: Int): Float =
+    threadComposerInputHeightDp(threadComposerRows(lineCount))
 
 /**
  * RN `ChatComposeField`: divider, bordered 45 dp pill with emoji, multiline
@@ -90,6 +105,23 @@ internal fun ThreadComposer(
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
     var focused by remember { mutableStateOf(false) }
+    var inputRows by remember { mutableIntStateOf(1) }
+    var inputContentHeightPx by remember { mutableIntStateOf(0) }
+    val inputVerticalPaddingPx = with(density) {
+        (THREAD_COMPOSE_INPUT_PADDING_V_DP * 2f).dp.roundToPx()
+    }
+    val targetInputHeightPx = maxOf(
+        with(density) { threadComposerTargetHeightDp(inputRows).dp.roundToPx() },
+        inputContentHeightPx,
+    )
+    val inputZoneHeight by animateDpAsState(
+        targetValue = with(density) { targetInputHeightPx.toDp() },
+        animationSpec = tween(
+            durationMillis = FloraMotion.COMPOSE_GROW_MS,
+            easing = FloraEasing.Open,
+        ),
+        label = "threadComposerInputZoneHeight",
+    )
     val state = resolveThreadComposer(
         draft = draft,
         sending = sending,
@@ -198,13 +230,15 @@ internal fun ThreadComposer(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = threadComposerInputHeightDp(1).dp),
+                        .height(inputZoneHeight)
+                        .clipToBounds(),
                 ) {
                     BasicTextField(
                         value = draft,
                         onValueChange = { onDraftChange(clampThreadDraft(it)) },
                         modifier = Modifier
                             .fillMaxWidth()
+                            .wrapContentHeight(align = Alignment.Top, unbounded = true)
                             .padding(vertical = THREAD_COMPOSE_INPUT_PADDING_V_DP.dp)
                             .focusRequester(focusRequester)
                             .onFocusChanged { focused = it.isFocused },
@@ -219,6 +253,14 @@ internal fun ThreadComposer(
                             SolidColor(palette.greenLight)
                         },
                         keyboardOptions = KeyboardOptions(showKeyboardOnFocus = !suppressIme),
+                        onTextLayout = { result ->
+                            val rows = threadComposerRows(result.lineCount)
+                            if (rows != inputRows) inputRows = rows
+                            val contentHeight = result.size.height + inputVerticalPaddingPx
+                            if (contentHeight != inputContentHeightPx) {
+                                inputContentHeightPx = contentHeight
+                            }
+                        },
                     )
                     if (draft.isEmpty()) {
                         Text(

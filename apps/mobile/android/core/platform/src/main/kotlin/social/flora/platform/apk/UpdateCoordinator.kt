@@ -8,7 +8,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageInstaller
+import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
+import android.content.pm.Signature
 import android.database.Cursor
 import android.net.Uri
 import android.os.Build
@@ -289,6 +291,17 @@ object UpdateCoordinator {
         val phase = store.getPhase()
         val apk = pendingApk(application)
         val manifest = store.getManifest()
+        val staging = downloadStagingApk(application)
+        if (manifest != null && !apk.exists() && staging != null) {
+            val status = downloadStatus(application, store.getDownloadId())
+            if (ApkUpdateLogic.shouldPromoteStaging(status) &&
+                staging.exists() &&
+                staging.length() > 0L &&
+                promoteStagingToPending(application, manifest, apk, staging)
+            ) {
+                Log.i(TAG, "recover: promoted verified staging APK → pending.apk")
+            }
+        }
         Log.i(
             TAG,
             "recover phase=$phase apkExists=${apk.exists()} apkBytes=${apk.length()} " +
@@ -359,6 +372,58 @@ object UpdateCoordinator {
         maybeScheduleSilentInstall(application)
     }
 
+    /**
+     * Staging is written by DownloadManager; only promote it when no Transfer owns it anymore
+     * and never delete it until the verified internal copy exists.
+     */
+    private fun promoteStagingToPending(
+        context: Context,
+        manifest: UpdateManifest,
+        apk: File,
+        staging: File,
+    ): Boolean {
+        val dir = apk.parentFile ?: return false
+        if (!dir.isDirectory && !dir.mkdirs()) return false
+        val temp = File(dir, ".${apk.name}.${java.util.UUID.randomUUID()}.tmp")
+        try {
+            staging.inputStream().use { input ->
+                temp.outputStream().use { output -> input.copyTo(output) }
+            }
+        } catch (_: Exception) {
+            temp.delete()
+            return false
+        }
+        if (ApkUpdateLogic.isIncompleteDownload(temp.length(), manifest) ||
+            !pendingMatchesChannel(context, temp, manifest)
+        ) {
+            temp.delete()
+            return false
+        }
+        if (!temp.renameTo(apk)) {
+            temp.delete()
+            return false
+        }
+        staging.delete()
+        return true
+    }
+
+    /** `null` means no DownloadManager row; query errors fail closed as an active download. */
+    private fun downloadStatus(context: Context, downloadId: Long): Int? {
+        if (downloadId < 0L) return null
+        return try {
+            val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+            dm.query(DownloadManager.Query().setFilterById(downloadId))?.use { cursor ->
+                if (!cursor.moveToFirst()) {
+                    null
+                } else {
+                    cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+                }
+            }
+        } catch (_: Exception) {
+            DownloadManager.STATUS_RUNNING
+        }
+    }
+
     fun isInteractiveInstall(): Boolean = interactiveInstall
 
     fun canRequestPackageInstalls(context: Context): Boolean {
@@ -387,11 +452,26 @@ object UpdateCoordinator {
     }
 
     fun updateDir(context: Context): File {
-        val base = context.getExternalFilesDir(null) ?: context.filesDir
-        val dir = File(base, "flora-update")
+        val dir = File(context.filesDir, "flora-update")
         if (!dir.exists()) dir.mkdirs()
         return dir
     }
+
+    /**
+     * DownloadManager cannot write into app-private storage, so it stages the APK in the
+     * app-specific external directory. Every staged file is copied into [pendingApk] (internal
+     * storage) and verified there before it can become READY or be installed.
+     * Returns `null` when external storage is unavailable (fail-closed, no internal fallback).
+     */
+    fun downloadStagingDir(context: Context): File? {
+        val base = context.getExternalFilesDir(null) ?: return null
+        val dir = File(base, "flora-update")
+        if (!dir.exists() && !dir.mkdirs()) return null
+        return dir
+    }
+
+    fun downloadStagingApk(context: Context): File? =
+        downloadStagingDir(context)?.let { File(it, "pending.apk") }
 
     fun pendingApk(context: Context): File = File(updateDir(context), "pending.apk")
 
@@ -427,6 +507,10 @@ object UpdateCoordinator {
         }
         if (!UpdateUrlAllowlist.isAllowed(manifest.apkUrl)) {
             fail(app, "APK URL not allowlisted")
+            return
+        }
+        if (ApkManifestSecurity.trustedApkVersionFromUrl(manifest.apkUrl) != manifest.version) {
+            fail(app, "APK URL version mismatch")
             return
         }
         if (ApkManifestSecurity.normalizeTrustedSha256(manifest.sha256) == null) {
@@ -571,6 +655,7 @@ object UpdateCoordinator {
         }
         cancelScheduledInstalls(app)
         pendingApk(app).delete()
+        downloadStagingApk(app)?.delete()
         setUiOwnsPending(false)
         store.resetToIdle()
     }
@@ -579,11 +664,17 @@ object UpdateCoordinator {
     fun enqueueDownload(context: Context, manifest: UpdateManifest) {
         val app = context.applicationContext
         val store = UpdateStateStore(app)
-        val dest = pendingApk(app)
+        val dest = downloadStagingApk(app)
+        if (dest == null) {
+            fail(app, "External storage unavailable")
+            return
+        }
         dest.parentFile?.mkdirs()
         if (dest.exists()) dest.delete()
+        pendingApk(app).delete()
 
-        // Exact path — avoid setDestinationInExternalFilesDir(subdir) drift vs pendingApk().
+        // Exact staging path in app-specific external storage; DownloadManager cannot write
+        // into app-private filesDir. onDownloadComplete adopts the file into pendingApk().
         val request = DownloadManager.Request(Uri.parse(manifest.apkUrl))
             .setTitle("Flora")
             .setDescription("Загрузка обновления")
@@ -652,24 +743,26 @@ object UpdateCoordinator {
         }
 
         val dest = pendingApk(app)
+        val staging = downloadStagingApk(app)
         val adopted = adoptDownloadManagerFile(app, dest, localUri)
         val file = if (adopted != null && adopted.exists() && adopted.length() > 0L) {
             adopted
-        } else {
-            val expected = File(app.getExternalFilesDir(null), "flora-update/pending.apk")
-            if (expected.exists() && expected.length() > 0L) {
-                if (expected.absolutePath != dest.absolutePath) {
-                    dest.parentFile?.mkdirs()
-                    expected.copyTo(dest, overwrite = true)
-                }
-                dest
-            } else {
-                null
+        } else if (staging != null && staging.exists() && staging.length() > 0L) {
+            if (staging.absolutePath != dest.absolutePath) {
+                dest.parentFile?.mkdirs()
+                staging.copyTo(dest, overwrite = true)
             }
+            dest
+        } else {
+            null
         }
         if (file == null || !file.exists() || file.length() == 0L) {
             fail(app, "Download finished but APK missing")
             return
+        }
+        // Verification and install run only on the app-private copy.
+        if (staging != null && staging.exists() && staging.absolutePath != file.absolutePath) {
+            staging.delete()
         }
 
         if (ApkUpdateLogic.isIncompleteDownload(file.length(), manifest)) {
@@ -952,15 +1045,16 @@ object UpdateCoordinator {
     }
 
     private fun validateUpdateApk(context: Context, apk: File): String? {
+        val flags = signingFlags()
         val archive = try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 context.packageManager.getPackageArchiveInfo(
                     apk.absolutePath,
-                    PackageManager.PackageInfoFlags.of(0),
+                    PackageManager.PackageInfoFlags.of(flags.toLong()),
                 )
             } else {
                 @Suppress("DEPRECATION")
-                context.packageManager.getPackageArchiveInfo(apk.absolutePath, 0)
+                context.packageManager.getPackageArchiveInfo(apk.absolutePath, flags)
             }
         } catch (_: Exception) {
             null
@@ -980,7 +1074,48 @@ object UpdateCoordinator {
         if (installedVersion > 0 && archiveVersion <= installedVersion) {
             return "APK versionCode must be greater than the installed version"
         }
+
+        val installed = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.getPackageInfo(
+                    context.packageName,
+                    PackageManager.PackageInfoFlags.of(flags.toLong()),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.getPackageInfo(context.packageName, flags)
+            }
+        } catch (_: Exception) {
+            null
+        } ?: return "Installed package metadata is unavailable"
+
+        if (!ApkUpdateLogic.signersMatch(signerDigests(installed), signerDigests(archive))) {
+            return "APK signing certificate does not match the installed app"
+        }
         return null
+    }
+
+    private fun signingFlags(): Int = ApkUpdateLogic.signingFlagForApi(Build.VERSION.SDK_INT)
+
+    @Suppress("DEPRECATION")
+    private fun signerDigests(info: PackageInfo): Set<String> {
+        val signatures: List<Signature> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val signing = info.signingInfo ?: return emptySet()
+            ApkUpdateLogic.chooseSignerSource(
+                signing.hasMultipleSigners(),
+                signing.apkContentsSigners?.toList() ?: emptyList(),
+                signing.signingCertificateHistory?.toList() ?: emptyList(),
+            )
+        } else {
+            info.signatures?.toList() ?: emptyList()
+        }
+        if (signatures.isEmpty()) return emptySet()
+        return signatures.map { signature -> sha256Hex(signature.toByteArray()) }.toSet()
+    }
+
+    private fun sha256Hex(bytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        return digest.digest(bytes).joinToString("") { "%02x".format(it) }
     }
 
     fun onInstallResult(context: Context, status: Int, message: String?, confirmIntent: Intent?) {
@@ -989,6 +1124,7 @@ object UpdateCoordinator {
         when (status) {
             PackageInstaller.STATUS_SUCCESS -> {
                 pendingApk(app).delete()
+                downloadStagingApk(app)?.delete()
                 store.resetToIdle()
                 setUiOwnsPending(false)
                 ApkInstallBridge.complete("success", message, confirmIntent)
@@ -1052,6 +1188,7 @@ object UpdateCoordinator {
         val app = context.applicationContext
         runCatching { cancelScheduledInstalls(app) }
         pendingApk(app).delete()
+        downloadStagingApk(app)?.delete()
         UpdateStateStore(app).resetToIdle()
         setUiOwnsPending(false)
     }

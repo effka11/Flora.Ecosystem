@@ -1,5 +1,7 @@
 package social.flora.mobile.feature.profile
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -19,8 +21,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -33,6 +38,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import social.flora.design.FloraEasing
+import social.flora.design.FloraMotion
 import social.flora.design.LocalFloraGrid
 import social.flora.design.LocalFloraPalette
 import social.flora.design.sPx
@@ -40,8 +49,10 @@ import social.flora.i18n.FloraStrings
 import social.flora.mobile.feature.feed.FeedAvatar
 import social.flora.mobile.feature.feed.feedProfileInitials
 import social.flora.ui.Ionicon
+import social.flora.ui.LocalFloraReduceMotion
 import social.flora.ui.rnTextStyle
 import social.flora.ui.rnTrimTrailingTrackingPx
+import social.flora.ui.shouldSkipFloraMotion
 
 /** Action variant of the profile header (RN `actionVariant`). */
 internal enum class ProfileActionVariant { OWN, OTHER, NONE }
@@ -133,6 +144,7 @@ internal fun ProfileHeader(
                             isOwn = actionVariant == ProfileActionVariant.OWN,
                             isOnline = profile.isOnline,
                         ),
+                        identityKey = profile.userUuid.ifEmpty { profile.username },
                         outerDp = avatarOuter,
                         innerDp = avatarInner,
                         onAvatarClick = onAvatarClick,
@@ -221,10 +233,30 @@ internal fun ProfileHeader(
     }
 }
 
+/** RN `OnlineStatusDot` resting opacity and scale of the profile badge. */
+internal data class ProfileOnlineDotValues(
+    val opacity: Float,
+    val scale: Float,
+)
+
+internal const val PROFILE_ONLINE_DOT_SCALE_FROM: Float = 0.55f
+
+internal fun profileOnlineDotValues(online: Boolean): ProfileOnlineDotValues =
+    if (online) {
+        ProfileOnlineDotValues(opacity = 1f, scale = 1f)
+    } else {
+        ProfileOnlineDotValues(opacity = 0f, scale = PROFILE_ONLINE_DOT_SCALE_FROM)
+    }
+
+/** RN `OnlineStatusDot`: identity switch and reduce motion snap to the new state. */
+internal fun profileOnlineDotShouldSnap(identityChanged: Boolean, reduceMotion: Boolean?): Boolean =
+    identityChanged || shouldSkipFloraMotion(reduceMotion)
+
 @Composable
 private fun ProfileAvatar(
     initials: String,
     isOnline: Boolean,
+    identityKey: String,
     outerDp: androidx.compose.ui.unit.Dp,
     innerDp: androidx.compose.ui.unit.Dp,
     onAvatarClick: (() -> Unit)?,
@@ -232,8 +264,44 @@ private fun ProfileAvatar(
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalFloraPalette.current
+    val reduceMotion = LocalFloraReduceMotion.current
     val borderWidth = sPx(4).dp
     val layout = profileOnlineDotLayout(outerDp.value)
+    val opacity = remember { Animatable(profileOnlineDotValues(isOnline).opacity) }
+    val scale = remember { Animatable(profileOnlineDotValues(isOnline).scale) }
+    var lastIdentity by remember { mutableStateOf(identityKey) }
+    var initialized by remember { mutableStateOf(false) }
+    LaunchedEffect(isOnline, identityKey, reduceMotion) {
+        val identityChanged = lastIdentity != identityKey
+        lastIdentity = identityKey
+        val target = profileOnlineDotValues(isOnline)
+        if (!initialized || profileOnlineDotShouldSnap(identityChanged, reduceMotion)) {
+            opacity.snapTo(target.opacity)
+            scale.snapTo(target.scale)
+        } else {
+            coroutineScope {
+                launch {
+                    opacity.animateTo(
+                        targetValue = target.opacity,
+                        animationSpec = tween(
+                            durationMillis = FloraMotion.ONLINE_DOT_FADE_MS,
+                            easing = FloraEasing.AnimatedDefault,
+                        ),
+                    )
+                }
+                launch {
+                    scale.animateTo(
+                        targetValue = target.scale,
+                        animationSpec = tween(
+                            durationMillis = FloraMotion.ONLINE_DOT_FADE_MS,
+                            easing = FloraEasing.AnimatedDefault,
+                        ),
+                    )
+                }
+            }
+        }
+        initialized = true
+    }
     Box(modifier = modifier.size(outerDp)) {
         val interaction = remember { MutableInteractionSource() }
         var shellModifier = Modifier
@@ -256,17 +324,20 @@ private fun ProfileAvatar(
         ) {
             FeedAvatar(initials = initials, avatarSizeDp = innerDp.value.toInt())
         }
-        if (isOnline) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .offset(x = (-layout.rightDp).dp, y = (-layout.bottomDp).dp)
-                    .size(layout.sizeDp.dp)
-                    .clip(CircleShape)
-                    .background(palette.greenLight)
-                    .border(layout.borderDp.dp, palette.bg, CircleShape),
-            )
-        }
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .offset(x = (-layout.rightDp).dp, y = (-layout.bottomDp).dp)
+                .size(layout.sizeDp.dp)
+                .graphicsLayer {
+                    alpha = opacity.value
+                    scaleX = scale.value
+                    scaleY = scale.value
+                }
+                .clip(CircleShape)
+                .background(palette.greenLight)
+                .border(layout.borderDp.dp, palette.bg, CircleShape),
+        )
     }
 }
 

@@ -10,13 +10,16 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.util.UUID
+import social.flora.platform.media.MediaLogic
 
 /** Android adapter for the `flora_camera` cache import and asset metadata. */
 class PlatformCameraAssets(context: Context) {
     private val appContext: Context = context.applicationContext ?: context
 
+    private fun cacheRoot(): File = File(appContext.cacheDir, CameraLogic.CACHE_DIRECTORY)
+
     fun cacheDirectory(): File {
-        val directory = File(appContext.cacheDir, CameraLogic.CACHE_DIRECTORY)
+        val directory = cacheRoot()
         if (!directory.isDirectory && !directory.mkdirs()) {
             throw FloraCameraException(
                 CameraLogic.ERROR_ASSET_COPY_FAILED,
@@ -56,30 +59,34 @@ class PlatformCameraAssets(context: Context) {
     }
 
     fun copyCapturedFile(capture: File): CameraAsset {
-        val fileName = CameraLogic.sanitizeFileName(capture.name, "image/jpeg")
+        val confined = MediaLogic.resolveConfinedPath(capture.path, listOf(cacheRoot()))
+            ?: throw FloraCameraException(
+                CameraLogic.ERROR_ASSET_COPY_FAILED,
+                "The captured photo path is outside the camera cache.",
+            )
+        val fileName = CameraLogic.sanitizeFileName(confined.name, "image/jpeg")
         val target = File(cacheDirectory(), "${UUID.randomUUID()}_$fileName")
         try {
-            capture.inputStream().use { copyWithLimit(it, target) }
+            confined.inputStream().use { copyWithLimit(it, target) }
         } catch (error: FloraCameraException) {
             target.delete()
-            capture.delete()
+            confined.delete()
             throw error
         } catch (error: Exception) {
             target.delete()
-            capture.delete()
+            confined.delete()
             throw FloraCameraException(
                 CameraLogic.ERROR_ASSET_COPY_FAILED,
                 "The captured photo could not be copied.",
                 error,
             )
         }
-        capture.delete()
+        confined.delete()
         return buildAsset(target, "image/jpeg", fileName)
     }
 
     fun deleteAssetFile(asset: CameraAsset) {
-        val path = Uri.parse(asset.uri).path ?: return
-        File(path).delete()
+        MediaLogic.deleteConfinedFile(asset.uri, listOf(cacheRoot()))
     }
 
     private fun copyWithLimit(input: InputStream, target: File) {

@@ -134,6 +134,10 @@ object ApkUpdater {
             val dest = resolveApkFile(app, filePath)
             dest.parentFile?.mkdirs()
             if (dest.exists()) dest.delete()
+            val staging = UpdateCoordinator.downloadStagingApk(app)
+                ?: return ApkDownloadResult.Failure("E_DOWNLOAD", "External storage unavailable")
+            staging.parentFile?.mkdirs()
+            if (staging.exists()) staging.delete()
 
             val dm = app.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
             val request = DownloadManager.Request(Uri.parse(url))
@@ -143,7 +147,7 @@ object ApkUpdater {
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE)
                 .setAllowedOverMetered(true)
                 .setAllowedOverRoaming(true)
-                .setDestinationUri(Uri.fromFile(dest))
+                .setDestinationUri(Uri.fromFile(staging))
             applyFloraDownloadHeaders(request)
 
             downloadId = dm.enqueue(request)
@@ -190,6 +194,7 @@ object ApkUpdater {
                             val localUri = if (localUriIdx >= 0) cursor.getString(localUriIdx) else null
 
                             var outFile = when {
+                                staging.exists() && staging.length() > 0L -> staging
                                 dest.exists() && dest.length() > 0L -> dest
                                 else -> null
                             }
@@ -206,6 +211,9 @@ object ApkUpdater {
                                 dest.parentFile?.mkdirs()
                                 outFile.copyTo(dest, overwrite = true)
                                 outFile = dest
+                            }
+                            if (staging.exists() && staging.absolutePath != outFile.absolutePath) {
+                                staging.delete()
                             }
                             emitProgress(outFile.length(), outFile.length())
                             return ApkDownloadResult.Success(
@@ -235,6 +243,7 @@ object ApkUpdater {
                 }
                 activeDownloadId.set(-1)
             }
+            runCatching { UpdateCoordinator.downloadStagingApk(app)?.delete() }
             if (downloadCancel.get()) {
                 ApkDownloadResult.Cancelled
             } else {

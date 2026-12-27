@@ -1,6 +1,8 @@
 package social.flora.mobile.feature.messages
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,9 +35,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,6 +48,7 @@ import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -57,6 +62,9 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
+import social.flora.design.FloraEasing
+import social.flora.design.FloraMotion
 import social.flora.design.LocalFloraPalette
 import social.flora.design.sPx
 import social.flora.i18n.FloraStrings
@@ -64,7 +72,9 @@ import social.flora.i18n.format
 import social.flora.mobile.feature.feed.FeedAvatar
 import social.flora.mobile.feature.feed.feedProfileInitials
 import social.flora.ui.Ionicon
+import social.flora.ui.LocalFloraReduceMotion
 import social.flora.ui.rnTextStyle
+import social.flora.ui.shouldSkipFloraMotion
 
 internal const val THREAD_GROUP_MAX_MEMBERS: Int = 128
 
@@ -354,6 +364,43 @@ private fun ThreadChatSubmenuRow(
 // RN `message_bubble_more_menu.tsx`
 // ---------------------------------------------------------------------------
 
+/** RN `MENU_PANEL_EMERGE_X_PX` (0.5 × fine grid) in the panel's dp units. */
+internal const val THREAD_MENU_EMERGE_X_DP: Float = THREAD_MENU_GAP_DP * 0.5f
+
+/** RN `MENU_PANEL_EMERGE_Y_PX` (fine grid + 3) in the panel's dp units. */
+internal const val THREAD_MENU_EMERGE_Y_DP: Float = THREAD_MENU_GAP_DP + 3f
+
+/** RN `resolveMenuPanelMotion` entry offset and normalized transform origin. */
+data class ThreadBubbleMenuMotion(
+    val emergeXDp: Float,
+    val emergeYDp: Float,
+    val originX: Float,
+    val originY: Float,
+)
+
+fun threadBubbleMenuMotion(
+    placement: ThreadMenuPlacement,
+    isFromMe: Boolean,
+): ThreadBubbleMenuMotion {
+    val emergeX = if (isFromMe) THREAD_MENU_EMERGE_X_DP else -THREAD_MENU_EMERGE_X_DP
+    val emergeY = if (placement == ThreadMenuPlacement.BELOW) {
+        -THREAD_MENU_EMERGE_Y_DP
+    } else {
+        THREAD_MENU_EMERGE_Y_DP
+    }
+    return ThreadBubbleMenuMotion(
+        emergeXDp = emergeX,
+        emergeYDp = emergeY,
+        originX = if (isFromMe) 1f else 0f,
+        originY = if (placement == ThreadMenuPlacement.BELOW) 0f else 1f,
+    )
+}
+
+/** RN panel scale `MENU_SCALE_FROM + (1 − MENU_SCALE_FROM) × progress`. */
+fun threadBubbleMenuScale(progress: Float): Float =
+    FloraMotion.MENU_SCALE_FROM +
+        (1f - FloraMotion.MENU_SCALE_FROM) * progress.coerceIn(0f, 1f)
+
 @Composable
 internal fun ThreadBubbleMenuOverlay(
     target: ThreadMessage?,
@@ -366,17 +413,55 @@ internal fun ThreadBubbleMenuOverlay(
     onClose: () -> Unit,
     onAction: (ThreadBubbleMenuId, ThreadMessage) -> Unit,
 ) {
-    if (target == null) return
+    val message = target ?: return
     val palette = LocalFloraPalette.current
     val density = LocalDensity.current.density
-    val entries = remember(target, copy) {
+    val skipMotion = shouldSkipFloraMotion(LocalFloraReduceMotion.current)
+    val scope = rememberCoroutineScope()
+    var closing by remember { mutableStateOf(false) }
+    val progress = remember { Animatable(if (skipMotion) 1f else 0f) }
+    LaunchedEffect(Unit) {
+        if (skipMotion) {
+            progress.snapTo(1f)
+        } else {
+            progress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(
+                    durationMillis = FloraMotion.MENU_MOTION_MS,
+                    easing = FloraEasing.AuthEnter,
+                ),
+            )
+        }
+    }
+    val entries = remember(message, copy) {
         threadBubbleMenuEntries(
-            isFromMe = target.isFromMe,
-            canReplyCopy = threadCanCopy(target, copy),
-            canReply = threadCanReply(target, copy),
-            canDelete = threadCanDelete(target),
-            canReport = threadCanReport(target),
+            isFromMe = message.isFromMe,
+            canReplyCopy = threadCanCopy(message, copy),
+            canReply = threadCanReply(message, copy),
+            canDelete = threadCanDelete(message),
+            canReport = threadCanReport(message),
         )
+    }
+    // Keep the panel mounted through the exit animation: callbacks that close the
+    // menu are delivered once progress reaches zero (instant under reduce motion).
+    fun dismiss(action: ThreadBubbleMenuId? = null) {
+        if (closing) return
+        closing = true
+        scope.launch {
+            if (skipMotion) {
+                progress.snapTo(0f)
+            } else {
+                progress.animateTo(
+                    targetValue = 0f,
+                    animationSpec = tween(
+                        durationMillis = FloraMotion.MENU_MOTION_MS,
+                        easing = FloraEasing.Close,
+                    ),
+                )
+            }
+            if (action != null) onAction(action, message)
+            onClose()
+        }
     }
     Box(modifier = Modifier.fillMaxSize()) {
         Box(
@@ -386,7 +471,7 @@ internal fun ThreadBubbleMenuOverlay(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     role = Role.Button,
-                    onClick = onClose,
+                    onClick = { dismiss() },
                 )
                 .semantics { contentDescription = strings.get("mobile.chat.menu.close") },
         )
@@ -397,12 +482,18 @@ internal fun ThreadBubbleMenuOverlay(
                 bubbleRightDp = anchor.right / density,
                 bubbleTopDp = anchor.top / density,
                 bubbleBottomDp = anchor.bottom / density,
-                isFromMe = target.isFromMe,
+                isFromMe = message.isFromMe,
                 panelHeightDp = panelHeightDp,
                 feedTopDp = feedTopPx / density,
                 feedBottomDp = feedBottomPx / density,
                 screenWidthDp = screenWidthPx / density,
             )
+            val placement = threadBubbleMenuPlacement(
+                bubbleMidYDp = (anchor.top + anchor.bottom) / (2f * density),
+                feedTopDp = feedTopPx / density,
+                feedBottomDp = feedBottomPx / density,
+            )
+            val motion = threadBubbleMenuMotion(placement, message.isFromMe)
             Column(
                 modifier = Modifier
                     .offset {
@@ -412,6 +503,17 @@ internal fun ThreadBubbleMenuOverlay(
                         )
                     }
                     .width(THREAD_MENU_PANEL_WIDTH_DP.dp)
+                    .graphicsLayer {
+                        val p = progress.value
+                        val remaining = 1f - p
+                        transformOrigin = TransformOrigin(motion.originX, motion.originY)
+                        translationX = motion.emergeXDp.dp.toPx() * remaining
+                        translationY = motion.emergeYDp.dp.toPx() * remaining
+                        val animatedScale = threadBubbleMenuScale(p)
+                        scaleX = animatedScale
+                        scaleY = animatedScale
+                        alpha = p
+                    }
                     .clip(RoundedCornerShape(sPx(12).dp))
                     .background(palette.bg)
                     .border(1.dp, palette.overlay(0.06f), RoundedCornerShape(sPx(12).dp))
@@ -427,7 +529,7 @@ internal fun ThreadBubbleMenuOverlay(
                         entry = entry,
                         strings = strings,
                         onClick = {
-                            if (entry.enabled) onAction(entry.id, target)
+                            if (entry.enabled) dismiss(entry.id)
                         },
                     )
                 }

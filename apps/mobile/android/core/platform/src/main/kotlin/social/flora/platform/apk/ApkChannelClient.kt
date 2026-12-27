@@ -18,23 +18,38 @@ class HttpUrlConnectionApkFetcher(
     private val timeoutMs: Int = DEFAULT_TIMEOUT_MS,
 ) : ApkHttpFetcher {
     override fun fetch(url: String, headers: Map<String, String>): ApkHttpResponse {
-        val connection = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = timeoutMs
-            readTimeout = timeoutMs
-            instanceFollowRedirects = true
-            for ((name, value) in headers) setRequestProperty(name, value)
-        }
-        return try {
-            val status = connection.responseCode
-            if (status !in 200..299) {
-                ApkHttpResponse(status, null)
-            } else {
-                val body = connection.inputStream.use(::readBounded)
-                ApkHttpResponse(status, body)
+        var currentUrl = url
+        var hops = 0
+        while (true) {
+            val connection = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = timeoutMs
+                readTimeout = timeoutMs
+                instanceFollowRedirects = false
+                for ((name, value) in headers) setRequestProperty(name, value)
             }
-        } finally {
-            connection.disconnect()
+            val status: Int
+            val location: String?
+            try {
+                status = connection.responseCode
+                if (status !in 300..399) {
+                    if (status !in 200..299) {
+                        return ApkHttpResponse(status, null)
+                    }
+                    val body = connection.inputStream.use(::readBounded)
+                    return ApkHttpResponse(status, body)
+                }
+                location = connection.getHeaderField("Location")
+            } finally {
+                connection.disconnect()
+            }
+            if (hops >= MAX_REDIRECTS) {
+                return ApkHttpResponse(status, null)
+            }
+            val next = UpdateUrlAllowlist.resolveAllowedRedirect(currentUrl, location)
+                ?: return ApkHttpResponse(status, null)
+            currentUrl = next
+            hops += 1
         }
     }
 
@@ -55,6 +70,7 @@ class HttpUrlConnectionApkFetcher(
     private companion object {
         const val DEFAULT_TIMEOUT_MS = 20_000
         const val MAX_BODY_BYTES = 2 * 1024 * 1024
+        const val MAX_REDIRECTS = 3
     }
 }
 

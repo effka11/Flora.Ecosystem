@@ -21,8 +21,12 @@ export async function runMigrations(
   versionKey = "flora.storage.version",
 ): Promise<void> {
   const raw = await store.getString(versionKey);
-  let current = raw ? Number.parseInt(raw, 10) : 0;
-  if (!Number.isFinite(current)) current = 0;
+  const trimmed = raw?.trim() ?? "";
+  const maxVersion = migrations.reduce((max, m) => Math.max(max, m.version), 0);
+  const parsed = /^\d+$/.test(trimmed) ? Number(trimmed) : 0;
+  let current = Number.isSafeInteger(parsed)
+    ? Math.min(parsed, maxVersion)
+    : 0;
   const pending = migrations.filter((m) => m.version > current).sort((a, b) => a.version - b.version);
   for (const m of pending) {
     await m.up();

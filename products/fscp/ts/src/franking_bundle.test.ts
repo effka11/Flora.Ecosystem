@@ -11,6 +11,8 @@ import {
   frankReceiptPayloadV1,
   frankingWrapAadV2,
   FSCP_FRANKING_BUNDLE_MAX_MESSAGES,
+  FSCP_FRANKING_DISCLOSURE_MAX_PLAINTEXT_BYTES,
+  FSCP_FRANKING_WRAP_MAX_BASE64URL_CHARS,
   unwrapReportContentKeyV2,
   type FrankingComplaintDisclosureInputV1,
 } from "./franking.js";
@@ -286,5 +288,31 @@ describe("reviewFrankingComplaintBundleV2 — поэлементные верд�
       [{ kind: "text", body: "сообщение 3" }],
     ]);
     expect("verification" in result).toBe(false);
+  });
+});
+
+describe("wrap v2 size cap — Rust parity", () => {
+  it("rejects an oversized wrappedKey before base64url decode", () => {
+    const reviewer = sodium.crypto_box_keypair();
+    const oversized = "A".repeat(FSCP_FRANKING_WRAP_MAX_BASE64URL_CHARS + 1);
+    expect(() =>
+      unwrapReportContentKeyV2(sodium, {
+        wrappedKey: oversized,
+        bundleUuid: BUNDLE_UUID,
+        userUuid: REVIEWER_USER_UUID,
+        deviceUuid: REVIEWER_DEVICE_UUID,
+        agreementPrivateKey: reviewer.privateKey.subarray(0, 32),
+      }),
+    ).toThrow(/слишком длинный/);
+  });
+});
+
+describe("decodeFrankingComplaintBundleV2 byte cap — Rust parity", () => {
+  it("rejects oversized bundle bytes before JSON.parse and accepts the boundary", () => {
+    const oversized = new Uint8Array(FSCP_FRANKING_DISCLOSURE_MAX_PLAINTEXT_BYTES + 1);
+    expect(() => decodeFrankingComplaintBundleV2(oversized)).toThrow(/превышают предел/);
+
+    const boundary = new Uint8Array(FSCP_FRANKING_DISCLOSURE_MAX_PLAINTEXT_BYTES);
+    expect(() => decodeFrankingComplaintBundleV2(boundary)).toThrow(/не разбираются как JSON/);
   });
 });

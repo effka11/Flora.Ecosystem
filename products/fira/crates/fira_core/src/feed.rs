@@ -9,6 +9,8 @@
 //! Трансцендентные функции (ln/exp/tanh) сверяются с относительным допуском 1e-12;
 //! порядок ранжирования и позиционная постобработка — точно.
 
+use std::collections::VecDeque;
+
 use fira_contracts::{AuthorDiversity, ExplorationLevel, FeedFreshness, FeedPreferences};
 use flora_shared::dotnet_time::{ticks_between, total_hours};
 use time::OffsetDateTime;
@@ -287,19 +289,24 @@ pub fn rank(
 /// Гарантирует, что автор не занимает более `max_consecutive` позиций подряд
 /// (§Шаг 4 fira_f.md). Первый проход вытесняет лишние посты; второй дописывает
 /// вытесненные, продолжая соблюдать лимит серий; неизбежные серии — в конце.
+/// Хвостовая серия `result` отслеживается инкрементально: второй проход не
+/// пересканирует хвост на каждой проверке (O(n²) вместо O(n³) на длинных
+/// пулах одного автора).
 pub fn apply_author_diversity(
     sorted: &[FeedCandidate],
     max_consecutive: i32,
 ) -> Vec<FeedCandidate> {
     let mut result: Vec<FeedCandidate> = Vec::with_capacity(sorted.len());
-    let mut deferred: Vec<FeedCandidate> = Vec::new();
+    let mut deferred: VecDeque<FeedCandidate> = VecDeque::new();
     let mut streak: i32 = 0;
     let mut last_author: Option<Uuid> = None;
+    let mut tail_author: Option<Uuid> = None;
+    let mut tail_len: usize = 0;
 
     for c in sorted {
         if Some(c.author_user_uuid) == last_author {
             if streak >= max_consecutive {
-                deferred.push(*c);
+                deferred.push_back(*c);
                 continue;
             }
             streak += 1;
@@ -307,28 +314,42 @@ pub fn apply_author_diversity(
             last_author = Some(c.author_user_uuid);
             streak = 1;
         }
+        if tail_author == Some(c.author_user_uuid) {
+            tail_len += 1;
+        } else {
+            tail_author = Some(c.author_user_uuid);
+            tail_len = 1;
+        }
         result.push(*c);
     }
 
     // Второй проход: среди допустимых берётся первый по исходному рангу.
+    let limit = max_consecutive.max(0) as usize;
     while !deferred.is_empty() {
         let pick = deferred
             .iter()
-            .position(|d| !would_exceed_tail_streak(&result, d.author_user_uuid, max_consecutive))
+            .position(|d| {
+                let tail_streak = if tail_author == Some(d.author_user_uuid) {
+                    tail_len
+                } else {
+                    0
+                };
+                tail_streak < limit
+            })
             .unwrap_or(0); // остались посты одного автора — серия неизбежна
-        result.push(deferred.remove(pick));
+        let Some(chosen) = deferred.remove(pick) else {
+            break;
+        };
+        if tail_author == Some(chosen.author_user_uuid) {
+            tail_len += 1;
+        } else {
+            tail_author = Some(chosen.author_user_uuid);
+            tail_len = 1;
+        }
+        result.push(chosen);
     }
 
     result
-}
-
-fn would_exceed_tail_streak(result: &[FeedCandidate], author: Uuid, max_consecutive: i32) -> bool {
-    let streak = result
-        .iter()
-        .rev()
-        .take_while(|c| c.author_user_uuid == author)
-        .count();
-    streak >= max_consecutive.max(0) as usize
 }
 
 /// Равномерно перемежает exploration-посты с основным списком (§Шаг 4 fira_f.md):
@@ -579,5 +600,101 @@ mod tests {
                 Uuid::from_u128(4)
             ]
         );
+    }
+
+    /// Эталон второго прохода — исходный алгоритм с пересканированием хвоста.
+    fn naive_author_diversity(sorted: &[FeedCandidate], max_consecutive: i32) -> Vec<Uuid> {
+        let mut result: Vec<FeedCandidate> = Vec::with_capacity(sorted.len());
+        let mut deferred: Vec<FeedCandidate> = Vec::new();
+        let mut streak: i32 = 0;
+        let mut last_author: Option<Uuid> = None;
+        for c in sorted {
+            if Some(c.author_user_uuid) == last_author {
+                if streak >= max_consecutive {
+                    deferred.push(*c);
+                    continue;
+                }
+                streak += 1;
+            } else {
+                last_author = Some(c.author_user_uuid);
+                streak = 1;
+            }
+            result.push(*c);
+        }
+        while !deferred.is_empty() {
+            let pick = deferred
+                .iter()
+                .position(|d| {
+                    let tail = result
+                        .iter()
+                        .rev()
+                        .take_while(|c| c.author_user_uuid == d.author_user_uuid)
+                        .count();
+                    tail < max_consecutive.max(0) as usize
+                })
+                .unwrap_or(0);
+            result.push(deferred.remove(pick));
+        }
+        result.into_iter().map(|c| c.post_uuid).collect()
+    }
+
+    #[test]
+    fn author_diversity_matches_naive_reference_across_shapes() {
+        let authors = [
+            Uuid::from_u128(10),
+            Uuid::from_u128(20),
+            Uuid::from_u128(30),
+        ];
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for max_consecutive in [1, 2, 3, 0, -1, i32::MAX] {
+            for shape in 0..8 {
+                let items: Vec<FeedCandidate> = (0..96usize)
+                    .map(|i| {
+                        let author = match shape {
+                            0 => authors[0],
+                            1 => authors[i % 2],
+                            2 => authors[i % 3],
+                            _ => authors[(next() % 3) as usize],
+                        };
+                        FeedCandidate {
+                            post_uuid: Uuid::from_u128(1000 + i as u128),
+                            author_user_uuid: author,
+                            ..candidate()
+                        }
+                    })
+                    .collect();
+                let actual: Vec<Uuid> = apply_author_diversity(&items, max_consecutive)
+                    .iter()
+                    .map(|c| c.post_uuid)
+                    .collect();
+                assert_eq!(
+                    actual,
+                    naive_author_diversity(&items, max_consecutive),
+                    "shape={shape} max_consecutive={max_consecutive}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn author_diversity_single_author_pool_keeps_order() {
+        let a = Uuid::from_u128(1);
+        let items: Vec<FeedCandidate> = (0..500usize)
+            .map(|i| FeedCandidate {
+                post_uuid: Uuid::from_u128(100 + i as u128),
+                author_user_uuid: a,
+                ..candidate()
+            })
+            .collect();
+        let out = apply_author_diversity(&items, 2);
+        let ids: Vec<u128> = out.iter().map(|c| c.post_uuid.as_u128()).collect();
+        let expected: Vec<u128> = (0..500u128).map(|i| 100 + i).collect();
+        assert_eq!(ids, expected);
     }
 }

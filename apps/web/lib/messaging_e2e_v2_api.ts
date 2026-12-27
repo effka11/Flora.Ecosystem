@@ -67,6 +67,33 @@ function requireNonEmptyString(value: unknown, field: string): string {
   return value;
 }
 
+/** Canonical lowercase hyphenated UUID shape of the v2 device/lease contract. */
+const V2_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/** Protocol cap of active devices per epoch (`FSCP_V2_MAX_ACTIVE_DEVICES_PER_EPOCH`). */
+export const USER_DEVICES_V2_MAX_ACTIVE = 16;
+
+/**
+ * Normalize one v2 id (trim + lowercase) and validate its UUID shape; `null` when invalid.
+ *
+ * Every id on the devices/lease contract is a lowercase UUID (`fscp_v2.md` §3.3/D63).
+ */
+export function normalizeV2Uuid(raw: string): string | null {
+  const value = raw.trim().toLowerCase();
+  return V2_UUID_RE.test(value) ? value : null;
+}
+
+function requireV2Uuid(value: unknown, field: string): string {
+  if (typeof value !== "string") {
+    throw new Error(`FCS2 v2 devices API: ${field} must be a UUID.`);
+  }
+  const normalized = normalizeV2Uuid(value);
+  if (normalized === null) {
+    throw new Error(`FCS2 v2 devices API: ${field} must be a UUID.`);
+  }
+  return normalized;
+}
+
 async function readJson(response: Response): Promise<unknown> {
   try {
     return await response.json();
@@ -79,21 +106,30 @@ function parseUserDevicesV2(raw: unknown): UserDevicesV2 {
   if (!isRecord(raw)) {
     throw new Error("FCS2 v2 devices API: response must be a JSON object.");
   }
-  const primaryKeyEpochId = raw.primaryKeyEpochId;
-  if (primaryKeyEpochId !== null && typeof primaryKeyEpochId !== "string") {
+  const primaryKeyEpochIdRaw = raw.primaryKeyEpochId;
+  if (primaryKeyEpochIdRaw !== null && typeof primaryKeyEpochIdRaw !== "string") {
     throw new Error("FCS2 v2 devices API: primaryKeyEpochId must be a string or null.");
   }
   const devicesRaw = raw.devices;
   if (!Array.isArray(devicesRaw)) {
     throw new Error("FCS2 v2 devices API: devices must be an array.");
   }
+  if (devicesRaw.length > USER_DEVICES_V2_MAX_ACTIVE) {
+    throw new Error(
+      `FCS2 v2 devices API: devices must not exceed ${USER_DEVICES_V2_MAX_ACTIVE} entries.`,
+    );
+  }
+  const primaryKeyEpochId =
+    primaryKeyEpochIdRaw === null
+      ? null
+      : requireV2Uuid(primaryKeyEpochIdRaw, "primaryKeyEpochId");
   const devices = devicesRaw.map((entry) => {
     if (!isRecord(entry)) {
       throw new Error("FCS2 v2 devices API: each devices entry must be an object.");
     }
     return {
-      deviceUuid: requireNonEmptyString(entry.deviceUuid, "devices[].deviceUuid"),
-      deviceKeyId: requireNonEmptyString(entry.deviceKeyId, "devices[].deviceKeyId"),
+      deviceUuid: requireV2Uuid(entry.deviceUuid, "devices[].deviceUuid"),
+      deviceKeyId: requireV2Uuid(entry.deviceKeyId, "devices[].deviceKeyId"),
     };
   });
   return { primaryKeyEpochId, devices };
@@ -150,14 +186,26 @@ export async function leasePreKeyV2(
   request: PreKeyLeaseRequestV2,
   fetchImpl: E2eV2Fetch = authorizedFetch,
 ): Promise<PreKeyLeaseResponseV2> {
+  const keyEpochId = requireV2Uuid(request.keyEpochId, "keyEpochId");
+  const senderDeviceUuid = requireV2Uuid(request.deviceUuid, "deviceUuid");
+  const recipientUserUuid = requireV2Uuid(request.recipientUserUuid, "recipientUserUuid");
+  const recipientDeviceUuid = requireV2Uuid(
+    request.recipientDeviceUuid,
+    "recipientDeviceUuid",
+  );
+  const recipientDeviceKeyId = requireV2Uuid(
+    request.recipientDeviceKeyId,
+    "recipientDeviceKeyId",
+  );
+  const idempotencyKey = requireV2Uuid(request.idempotencyKey, "idempotencyKey");
   const path =
-    `/api/messaging/e2e/epochs/${encodeURIComponent(request.keyEpochId.trim())}` +
-    `/devices/${encodeURIComponent(request.deviceUuid.trim())}/pre-key`;
+    `/api/messaging/e2e/epochs/${encodeURIComponent(keyEpochId)}` +
+    `/devices/${encodeURIComponent(senderDeviceUuid)}/pre-key`;
   const body: Record<string, unknown> = {
-    recipientUserUuid: request.recipientUserUuid,
-    recipientDeviceUuid: request.recipientDeviceUuid,
-    recipientDeviceKeyId: request.recipientDeviceKeyId,
-    idempotencyKey: request.idempotencyKey,
+    recipientUserUuid,
+    recipientDeviceUuid,
+    recipientDeviceKeyId,
+    idempotencyKey,
   };
   const response = await fetchImpl(path, {
     // Browsers reject a body on GET; the server accepts POST on the same path (D63 method

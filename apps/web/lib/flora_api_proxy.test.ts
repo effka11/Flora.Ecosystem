@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { NextRequest } from "next/server";
-import { proxyFloraApiRequest } from "./flora_api_proxy";
+import { cookieReadNamesForEnv, floraApiProxyOptions, proxyFloraApiRequest } from "./flora_api_proxy";
 import {
   createWebAuthExclusive,
   type WebLockManagerLike,
@@ -732,5 +732,349 @@ test("forwards the FCS-2 per-request device proof header upstream", async () => 
     globalThis.fetch = originalFetch;
     if (originalUpstream === undefined) delete process.env.FLORA_API_UPSTREAM;
     else process.env.FLORA_API_UPSTREAM = originalUpstream;
+  }
+});
+
+test("proxy bounds request bodies, rejects path escapes, enforces IP allowlist and __Host- cookies", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const originalUpstream = process.env.FLORA_API_UPSTREAM;
+  const originalEnforce = process.env.FLORA_ENFORCE_IP_ALLOWLIST;
+  const originalAllowed = process.env.FLORA_ALLOWED_IPS;
+  process.env.FLORA_API_UPSTREAM = "https://flora-api.internal";
+  delete process.env.FLORA_ENFORCE_IP_ALLOWLIST;
+  delete process.env.FLORA_ALLOWED_IPS;
+
+  try {
+    await t.test("rejects an oversized anonymous auth body before upstream", async () => {
+      let called = false;
+      globalThis.fetch = (async () => {
+        called = true;
+        return Response.json({});
+      }) as typeof fetch;
+
+      const response = await proxyFloraApiRequest(
+        new NextRequest("https://social.flora.example/api/auth/login", {
+          method: "POST",
+          body: "x".repeat(64 * 1024 + 1),
+          headers: {
+            "content-type": "application/json",
+            origin: "https://social.flora.example",
+          },
+        }),
+      );
+
+      assert.equal(response.status, 413);
+      assert.equal(called, false);
+      assert.equal(response.headers.get("cache-control"), "no-store");
+    });
+
+    await t.test("rejects a declared content-length above the route cap without reading", async () => {
+      let called = false;
+      globalThis.fetch = (async () => {
+        called = true;
+        return Response.json({});
+      }) as typeof fetch;
+
+      const response = await proxyFloraApiRequest(
+        new NextRequest("https://social.flora.example/api/auth/register", {
+          method: "POST",
+          body: "{}",
+          headers: {
+            "content-type": "application/json",
+            "content-length": "70000",
+            origin: "https://social.flora.example",
+          },
+        }),
+      );
+
+      assert.equal(response.status, 413);
+      assert.equal(called, false);
+    });
+
+    await t.test("rejects a body above the default JSON cap on authenticated routes", async () => {
+      let called = false;
+      globalThis.fetch = (async () => {
+        called = true;
+        return new Response(null, { status: 204 });
+      }) as typeof fetch;
+
+      const response = await proxyFloraApiRequest(
+        new NextRequest("https://social.flora.example/api/auth/posts", {
+          method: "POST",
+          body: "x".repeat(2 * 1024 * 1024 + 1),
+          headers: {
+            "content-type": "application/json",
+            origin: "https://social.flora.example",
+            authorization: "Bearer access-token",
+            cookie: "flora_csrf=csrf-token",
+            "x-flora-csrf": "csrf-token",
+          },
+        }),
+      );
+
+      assert.equal(response.status, 413);
+      assert.equal(called, false);
+    });
+
+    await t.test("allows a D2D recovery envelope above the JSON cap up to its 4 MiB route limit", async () => {
+      let upstreamLength = 0;
+      globalThis.fetch = (async (_input, init) => {
+        upstreamLength = new Uint8Array(init?.body as ArrayBuffer).byteLength;
+        return new Response(null, { status: 204 });
+      }) as typeof fetch;
+      const payload = "x".repeat(2 * 1024 * 1024 + 10);
+
+      const response = await proxyFloraApiRequest(
+        new NextRequest(
+          "https://social.flora.example/api/messaging/e2e/epochs/epoch-1/devices/device-1/recover-key",
+          {
+            method: "POST",
+            body: payload,
+            headers: {
+              "content-type": "application/json",
+              origin: "https://social.flora.example",
+              authorization: "Bearer access-token",
+              cookie: "flora_csrf=csrf-token",
+              "x-flora-csrf": "csrf-token",
+            },
+          },
+        ),
+      );
+
+      assert.equal(response.status, 204);
+      assert.equal(upstreamLength, payload.length);
+    });
+
+    await t.test("rejects a D2D recovery envelope above the 4 MiB route limit before upstream", async () => {
+      let called = false;
+      globalThis.fetch = (async () => {
+        called = true;
+        return new Response(null, { status: 204 });
+      }) as typeof fetch;
+
+      const response = await proxyFloraApiRequest(
+        new NextRequest(
+          "https://social.flora.example/api/messaging/e2e/epochs/epoch-1/devices/device-1/recover-key",
+          {
+            method: "POST",
+            body: "x".repeat(4 * 1024 * 1024 + 64 * 1024 + 1),
+            headers: {
+              "content-type": "application/json",
+              origin: "https://social.flora.example",
+              authorization: "Bearer access-token",
+              cookie: "flora_csrf=csrf-token",
+              "x-flora-csrf": "csrf-token",
+            },
+          },
+        ),
+      );
+
+      assert.equal(response.status, 413);
+      assert.equal(called, false);
+    });
+
+    await t.test("allows an upload body above the JSON cap up to its route limit", async () => {
+      let upstreamLength = 0;
+      globalThis.fetch = (async (_input, init) => {
+        upstreamLength = new Uint8Array(init?.body as ArrayBuffer).byteLength;
+        return new Response(null, { status: 204 });
+      }) as typeof fetch;
+      const payload = "x".repeat(70 * 1024);
+
+      const response = await proxyFloraApiRequest(
+        new NextRequest("https://social.flora.example/api/auth/posts/post-1/images", {
+          method: "POST",
+          body: payload,
+          headers: {
+            "content-type": "multipart/form-data; boundary=abc",
+            origin: "https://social.flora.example",
+            authorization: "Bearer access-token",
+            cookie: "flora_csrf=csrf-token",
+            "x-flora-csrf": "csrf-token",
+          },
+        }),
+      );
+
+      assert.equal(response.status, 204);
+      assert.equal(upstreamLength, payload.length);
+    });
+
+    await t.test("allows a key backup body above the anonymous auth cap", async () => {
+      let upstreamLength = 0;
+      globalThis.fetch = (async (_input, init) => {
+        upstreamLength = new Uint8Array(init?.body as ArrayBuffer).byteLength;
+        return new Response(null, { status: 204 });
+      }) as typeof fetch;
+      const payload = JSON.stringify({ keyBackup: "k".repeat(100 * 1024) });
+
+      const response = await proxyFloraApiRequest(
+        new NextRequest("https://social.flora.example/api/messaging/e2e/key-backup", {
+          method: "POST",
+          body: payload,
+          headers: {
+            "content-type": "application/json",
+            origin: "https://social.flora.example",
+            authorization: "Bearer access-token",
+            cookie: "flora_csrf=csrf-token",
+            "x-flora-csrf": "csrf-token",
+          },
+        }),
+      );
+
+      assert.equal(response.status, 204);
+      assert.equal(upstreamLength, payload.length);
+    });
+
+    await t.test("rejects encoded path escapes before reaching upstream", async () => {
+      let called = false;
+      globalThis.fetch = (async () => {
+        called = true;
+        return new Response(null, { status: 200 });
+      }) as typeof fetch;
+
+      for (const path of [
+        "/api/auth/foo%2Fbar",
+        "/api/auth/..%2F..%2F_internal%2Ffscp%2Fepoch-check",
+        "/api/auth/foo%5Cbar",
+        "/api/auth/foo%00bar",
+      ]) {
+        const response = await proxyFloraApiRequest(
+          new NextRequest(`https://social.flora.example${path}`, {
+            method: "GET",
+            headers: { authorization: "Bearer access-token" },
+          }),
+        );
+        assert.equal(response.status, 400, path);
+        assert.equal(called, false, path);
+      }
+    });
+
+    await t.test("enforces the IP allowlist inside the proxy for upload routes", async () => {
+      process.env.FLORA_ENFORCE_IP_ALLOWLIST = "1";
+      process.env.FLORA_ALLOWED_IPS = "203.0.113.5";
+      let called = false;
+      globalThis.fetch = (async () => {
+        called = true;
+        return new Response(null, { status: 204 });
+      }) as typeof fetch;
+
+      const denied = await proxyFloraApiRequest(
+        new NextRequest("https://social.flora.example/api/auth/posts/post-1/video", {
+          method: "POST",
+          body: "x",
+          headers: {
+            "content-type": "multipart/form-data; boundary=abc",
+            origin: "https://social.flora.example",
+            authorization: "Bearer access-token",
+            cookie: "flora_csrf=csrf-token",
+            "x-flora-csrf": "csrf-token",
+            "x-forwarded-for": "203.0.113.5, 198.51.100.7",
+            "x-real-ip": "198.51.100.7",
+          },
+        }),
+      );
+      assert.equal(denied.status, 403);
+      assert.equal(called, false);
+
+      const allowed = await proxyFloraApiRequest(
+        new NextRequest("https://social.flora.example/api/auth/posts/post-1/video", {
+          method: "POST",
+          body: "x",
+          headers: {
+            "content-type": "multipart/form-data; boundary=abc",
+            origin: "https://social.flora.example",
+            authorization: "Bearer access-token",
+            cookie: "flora_csrf=csrf-token",
+            "x-flora-csrf": "csrf-token",
+            "x-real-ip": "203.0.113.5",
+          },
+        }),
+      );
+      assert.equal(allowed.status, 204);
+      assert.equal(called, true);
+    });
+
+    await t.test("production reads only __Host- refresh and media cookies", () => {
+      assert.deepEqual(cookieReadNamesForEnv(true), {
+        refresh: ["__Host-flora_refresh"],
+        mediaAccess: ["__Host-flora_media_access"],
+      });
+      assert.deepEqual(cookieReadNamesForEnv(false), {
+        refresh: ["__Host-flora_refresh", "flora_refresh"],
+        mediaAccess: ["__Host-flora_media_access", "flora_media_access"],
+      });
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalUpstream === undefined) delete process.env.FLORA_API_UPSTREAM;
+    else process.env.FLORA_API_UPSTREAM = originalUpstream;
+    if (originalEnforce === undefined) delete process.env.FLORA_ENFORCE_IP_ALLOWLIST;
+    else process.env.FLORA_ENFORCE_IP_ALLOWLIST = originalEnforce;
+    if (originalAllowed === undefined) delete process.env.FLORA_ALLOWED_IPS;
+    else process.env.FLORA_ALLOWED_IPS = originalAllowed;
+  }
+});
+
+test("proxy owns CORS headers and never advertises credentialed cross-origin access", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalUpstream = process.env.FLORA_API_UPSTREAM;
+  const originalCors = process.env.FLORA_AUTH_PROXY_CORS_ORIGINS;
+  process.env.FLORA_API_UPSTREAM = "https://flora-api.internal";
+  process.env.FLORA_AUTH_PROXY_CORS_ORIGINS = "https://social.flora-s.net";
+
+  try {
+    const upstreamCors = {
+      "access-control-allow-origin": "https://evil.example",
+      "access-control-allow-credentials": "true",
+      "access-control-allow-methods": "GET",
+      "access-control-allow-headers": "x-evil",
+      "access-control-expose-headers": "x-evil",
+      "access-control-max-age": "600",
+    };
+    globalThis.fetch = (async () =>
+      Response.json({ ok: true }, { headers: upstreamCors })) as typeof fetch;
+
+    const allowed = await proxyFloraApiRequest(
+      new NextRequest("https://social.flora.example/api/auth/me", {
+        method: "GET",
+        headers: { origin: "https://social.flora-s.net" },
+      }),
+    );
+    assert.equal(allowed.status, 200);
+    assert.equal(allowed.headers.get("access-control-allow-origin"), "https://social.flora-s.net");
+    assert.equal(allowed.headers.get("access-control-allow-credentials"), null);
+    assert.equal(allowed.headers.get("access-control-expose-headers"), null);
+    assert.equal(allowed.headers.get("access-control-allow-headers"), "Content-Type, Authorization");
+    assert.equal(
+      allowed.headers.get("access-control-allow-methods"),
+      "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS",
+    );
+
+    const denied = await proxyFloraApiRequest(
+      new NextRequest("https://social.flora.example/api/auth/me", {
+        method: "GET",
+        headers: { origin: "https://evil.example" },
+      }),
+    );
+    assert.equal(denied.status, 200);
+    assert.equal(denied.headers.get("access-control-allow-origin"), null);
+    assert.equal(denied.headers.get("access-control-allow-credentials"), null);
+    assert.equal(denied.headers.get("access-control-expose-headers"), null);
+
+    const options = floraApiProxyOptions(
+      new NextRequest("https://social.flora.example/api/auth/login", {
+        method: "OPTIONS",
+        headers: { origin: "https://social.flora-s.net" },
+      }),
+    );
+    assert.equal(options.status, 204);
+    assert.equal(options.headers.get("access-control-allow-origin"), "https://social.flora-s.net");
+    assert.equal(options.headers.get("access-control-allow-credentials"), null);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalUpstream === undefined) delete process.env.FLORA_API_UPSTREAM;
+    else process.env.FLORA_API_UPSTREAM = originalUpstream;
+    if (originalCors === undefined) delete process.env.FLORA_AUTH_PROXY_CORS_ORIGINS;
+    else process.env.FLORA_AUTH_PROXY_CORS_ORIGINS = originalCors;
   }
 });

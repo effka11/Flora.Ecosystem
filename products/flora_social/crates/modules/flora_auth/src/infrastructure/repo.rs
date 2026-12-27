@@ -690,7 +690,7 @@ impl AuthRepo {
                    two_factor_enabled, two_factor_secret
             FROM flora_core.user_accounts
             WHERE status = 0
-              AND (email = $1 OR phone = $1)
+              AND (email = $1 OR (phone = $1 AND phone_verified))
             "#,
         )
         .bind(identifier)
@@ -1357,17 +1357,55 @@ impl AuthRepo {
         Ok(result.rows_affected())
     }
 
+    /// Delete the account and every Auth-owned row bound to it in one
+    /// transaction: an access/refresh family must stop authenticating the
+    /// moment the account disappears.
     pub async fn delete_user_account(&self, user_uuid: Uuid) -> Result<u64, sqlx::Error> {
-        let result = sqlx::query(
+        let mut tx = self.pool.begin().await?;
+
+        let deleted = sqlx::query(
             r#"
             DELETE FROM flora_core.user_accounts
             WHERE user_uuid = $1
             "#,
         )
         .bind(user_uuid)
-        .execute(&self.pool)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+
+        if deleted == 0 {
+            tx.rollback().await?;
+            return Ok(0);
+        }
+
+        sqlx::query(
+            r#"
+            DELETE FROM flora_core.auth_refresh_replays
+            WHERE session_id IN (
+                SELECT session_id FROM flora_core.user_sessions WHERE user_uuid = $1
+            )
+            "#,
+        )
+        .bind(user_uuid)
+        .execute(&mut *tx)
         .await?;
-        Ok(result.rows_affected())
+
+        for statement in [
+            "DELETE FROM flora_core.user_sessions WHERE user_uuid = $1",
+            "DELETE FROM flora_core.user_devices WHERE user_uuid = $1",
+            "DELETE FROM flora_core.user_security_logs WHERE user_uuid = $1",
+            "DELETE FROM flora_core.pending_password_resets WHERE user_uuid = $1",
+            "DELETE FROM flora_core.password_reset_grants WHERE user_uuid = $1",
+        ] {
+            sqlx::query(statement)
+                .bind(user_uuid)
+                .execute(&mut *tx)
+                .await?;
+        }
+
+        tx.commit().await?;
+        Ok(deleted)
     }
 
     pub async fn get_security_account(

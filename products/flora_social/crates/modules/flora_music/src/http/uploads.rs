@@ -2,16 +2,35 @@
 
 use axum::Json;
 use axum::extract::{Extension, Multipart, State};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 
 use crate::application::upload::UploadError;
+use crate::http::rate_limit::client_ip_key;
 use crate::http::{CurrentUser, MusicState};
+
+fn upload_rate_limited(
+    state: &MusicState,
+    user: uuid::Uuid,
+    headers: &HeaderMap,
+) -> Option<Response> {
+    let ip = client_ip_key(headers);
+    let key = format!("upload:{ip}:{user}");
+    if state.upload_limiter.check_and_increment(&key) {
+        return None;
+    }
+    Some(StatusCode::TOO_MANY_REQUESTS.into_response())
+}
 
 pub async fn upload_personal(
     State(state): State<MusicState>,
     Extension(user): Extension<CurrentUser>,
+    headers: HeaderMap,
     multipart: Multipart,
 ) -> Response {
+    if let Some(response) = upload_rate_limited(&state, user.0, &headers) {
+        return response;
+    }
     match parse_and_upload_personal(&state, user.0, multipart).await {
         Ok(dto) => Json(dto).into_response(),
         Err(e) => upload_err(e),
@@ -21,8 +40,12 @@ pub async fn upload_personal(
 pub async fn upload_platform(
     State(state): State<MusicState>,
     Extension(user): Extension<CurrentUser>,
+    headers: HeaderMap,
     multipart: Multipart,
 ) -> Response {
+    if let Some(response) = upload_rate_limited(&state, user.0, &headers) {
+        return response;
+    }
     match parse_and_upload_platform(&state, user.0, multipart).await {
         Ok(dto) => Json(dto).into_response(),
         Err(e) => upload_err(e),
@@ -32,8 +55,12 @@ pub async fn upload_platform(
 pub async fn create_artist(
     State(state): State<MusicState>,
     Extension(user): Extension<CurrentUser>,
+    headers: HeaderMap,
     multipart: Multipart,
 ) -> Response {
+    if let Some(response) = upload_rate_limited(&state, user.0, &headers) {
+        return response;
+    }
     match parse_and_create_artist(&state, user.0, multipart).await {
         Ok(dto) => Json(dto).into_response(),
         Err(e) => upload_err(e),

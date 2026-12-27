@@ -28,7 +28,7 @@ use flora_client_fscp::v2_bootstrap::{
 use flora_client_fscp::v2_material::FscpV2DeviceMaterialSpecV2;
 use flora_client_fscp::v2_rotation::{BackupAccountIdentityKeysV2, FscpV2RotationEpochMaterialV2};
 use flora_client_state::{
-    Aead, AeadAdapter, ClientStateEnvelope, EnvelopeHeader, StateError, accept_write,
+    Aead, AeadAdapter, ClientStateEnvelope, EnvelopeError, EnvelopeHeader, StateError, accept_write,
 };
 use flora_client_web::web::{
     FSCP_V2_DEK_ID, FSCP_V2_KIND, FscpV2EpochReply, JsTransport, SealedV2Platform, V2StateSealer,
@@ -310,6 +310,41 @@ impl V2StateVault for FailAfterNWritesVault {
     }
 }
 
+/// A durable slot that fails one chosen write and accepts every other one, like a transient
+/// IndexedDB failure: the failed attempt leaves the slot untouched and a later retry can still
+/// advance it. The counter records every attempt.
+#[derive(Clone)]
+struct FailOnceVault {
+    fail_on_write: u32,
+    attempts: Rc<Cell<u32>>,
+    slot: MemoryVault,
+}
+
+impl FailOnceVault {
+    fn new(fail_on_write: u32) -> Self {
+        Self {
+            fail_on_write,
+            attempts: Rc::new(Cell::new(0)),
+            slot: MemoryVault::default(),
+        }
+    }
+}
+
+impl V2StateVault for FailOnceVault {
+    async fn read(&self) -> Result<Option<ClientStateEnvelope>, WebFscpV2StoreError> {
+        self.slot.read().await
+    }
+
+    async fn write(&self, envelope: ClientStateEnvelope) -> Result<(), WebFscpV2StoreError> {
+        let attempts = self.attempts.get().wrapping_add(1);
+        self.attempts.set(attempts);
+        if attempts == self.fail_on_write {
+            return Err(WebFscpV2StoreError::NotDurable);
+        }
+        self.slot.write(envelope).await
+    }
+}
+
 fn platform(vault: &MemoryVault, key: [u8; 32]) -> SealedV2Platform<TestSealer, MemoryVault> {
     SealedV2Platform::new(TestSealer::new(PROFILE, key), vault.clone())
 }
@@ -320,6 +355,77 @@ fn open_store(vault: &MemoryVault) -> WebFscpV2Store {
         platform(vault, SEAL_KEY),
     ))
     .expect("durable store")
+}
+
+#[test]
+fn a_stale_durable_store_cannot_overwrite_a_newer_revision() {
+    let vault = MemoryVault::default();
+    let first = open_store(&vault);
+    let second = open_store(&vault);
+
+    block_on(first.persist()).expect("first writer persists");
+    let stored = vault.slot.borrow().clone().expect("stored envelope");
+    assert_eq!(stored.revision, 1);
+
+    let stale = block_on(second.persist()).expect_err("stale writer is refused");
+    assert!(matches!(
+        stale,
+        WebFscpV2StoreError::Envelope(EnvelopeError::StaleRevision {
+            stored: 1,
+            found: 0,
+        })
+    ));
+    let after = vault.slot.borrow().clone().expect("stored envelope");
+    assert_eq!(after.revision, 1);
+    assert_eq!(after.ciphertext, stored.ciphertext);
+
+    block_on(first.persist()).expect("the winning handle keeps persisting");
+    assert_eq!(vault.slot.borrow().clone().expect("stored").revision, 2);
+
+    let reopened = open_store(&vault);
+    block_on(reopened.persist()).expect("the reloaded handle persists the next revision");
+    assert_eq!(vault.slot.borrow().clone().expect("stored").revision, 3);
+
+    // A cleared slot sits at revision 0, so a handle loaded at revision 3 must not resurrect it.
+    *vault.slot.borrow_mut() = None;
+    let cleared = block_on(reopened.persist()).expect_err("a cleared slot is not resurrected");
+    assert!(matches!(
+        cleared,
+        WebFscpV2StoreError::Envelope(EnvelopeError::StaleRevision {
+            stored: 0,
+            found: 3,
+        })
+    ));
+    assert!(vault.slot.borrow().is_none());
+}
+
+#[test]
+fn a_transient_write_failure_does_not_advance_the_expected_revision() {
+    let vault = FailOnceVault::new(2);
+    let store = block_on(WebFscpV2Store::open_with_platform(
+        USER,
+        SealedV2Platform::new(TestSealer::new(PROFILE, SEAL_KEY), vault.clone()),
+    ))
+    .expect("durable store");
+
+    block_on(store.persist()).expect("the first write is accepted");
+    assert_eq!(
+        vault.slot.slot.borrow().clone().expect("stored").revision,
+        1
+    );
+
+    let failed = block_on(store.persist()).expect_err("the transient write failure is surfaced");
+    assert!(matches!(failed, WebFscpV2StoreError::NotDurable));
+    assert_eq!(
+        vault.slot.slot.borrow().clone().expect("stored").revision,
+        1
+    );
+
+    block_on(store.persist()).expect("the retry advances the stored revision");
+    assert_eq!(
+        vault.slot.slot.borrow().clone().expect("stored").revision,
+        2
+    );
 }
 
 fn open_failing_store(vault: FailingVault) -> WebFscpV2Store {

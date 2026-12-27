@@ -616,8 +616,13 @@ fn restore_round_trips_a_real_backup_without_reading_the_server() {
     let payload = material_backup(PASSWORD);
     let api = FakeE2eApi::default();
 
-    let restored =
-        block_on(restore_from_password_backup(&api, PASSWORD, Some(&payload))).expect("restored");
+    let restored = block_on(restore_from_password_backup(
+        &api,
+        USER_UUID,
+        PASSWORD,
+        Some(&payload),
+    ))
+    .expect("restored");
 
     assert_eq!(
         restored.agreement_private_key(),
@@ -636,7 +641,10 @@ fn restore_round_trips_a_real_backup_without_reading_the_server() {
 fn restore_maps_a_missing_backup_to_a_transport_failure() {
     let api = FakeE2eApi::default().with_backup(Err(TransportError::status(404)));
 
-    let error = block_on(restore_from_password_backup(&api, PASSWORD, None)).expect_err("404");
+    let error = block_on(restore_from_password_backup(
+        &api, USER_UUID, PASSWORD, None,
+    ))
+    .expect_err("404");
 
     assert_eq!(
         error,
@@ -657,6 +665,7 @@ fn restore_with_a_wrong_password_is_an_aead_backup_failure() {
 
     let error = block_on(restore_from_password_backup(
         &api,
+        USER_UUID,
         "wrong password",
         Some(&payload),
     ))
@@ -676,6 +685,7 @@ fn restore_of_a_malformed_payload_is_a_malformed_backup_failure() {
 
     let error = block_on(restore_from_password_backup(
         &api,
+        USER_UUID,
         PASSWORD,
         Some(&json!({ "version": 1 })),
     ))
@@ -707,8 +717,13 @@ fn restore_of_a_backup_without_its_primary_epoch_is_malformed() {
     let payload = backup_value(&plaintext, PASSWORD);
     let api = FakeE2eApi::default();
 
-    let error = block_on(restore_from_password_backup(&api, PASSWORD, Some(&payload)))
-        .expect_err("restore step fails");
+    let error = block_on(restore_from_password_backup(
+        &api,
+        USER_UUID,
+        PASSWORD,
+        Some(&payload),
+    ))
+    .expect_err("restore step fails");
 
     match error {
         FscpOperationError::Backup(backup) => {
@@ -1286,4 +1301,24 @@ fn typed_bootstrap_errors_classify_without_string_matching() {
         aead.failure_class(),
         FscpTransportFailureClass::WrongPassword
     );
+}
+
+#[test]
+fn restore_refuses_a_backup_of_another_owner_before_decrypting() {
+    let payload = material_backup(PASSWORD);
+    let api = FakeE2eApi::default();
+    let error = block_on(restore_from_password_backup(
+        &api,
+        "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+        PASSWORD,
+        Some(&payload),
+    ))
+    .expect_err("foreign owner");
+    match error {
+        FscpOperationError::Backup(backup) => {
+            assert_eq!(backup.kind(), FscpBackupErrorKind::Malformed);
+        }
+        other => panic!("expected a backup error, got {other:?}"),
+    }
+    assert_eq!(api.backup_calls(), 0);
 }

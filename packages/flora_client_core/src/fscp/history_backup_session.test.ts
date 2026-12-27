@@ -1,10 +1,16 @@
 import { createRequire } from "node:module";
 import { beforeAll, describe, expect, it } from "vitest";
 
-import { configureSodiumLoader, type SodiumModule } from "@flora/fscp";
+import {
+  configureSodiumLoader,
+  FSCP_V2_MAX_HISTORY_ENTRIES,
+  historyWireHashV2,
+  type SodiumModule,
+} from "@flora/fscp";
 
 import { createV2HistoryBackupSession, type V2HistoryBackupKeyStore } from "./history_backup_session.js";
 import {
+  loadHistoryBackupPlaintextV2,
   rotateHistoryBackupPasswordV2,
   type V2HistoryBackupFetch,
   type V2HistoryBackupKeyMaterial,
@@ -385,5 +391,63 @@ describe("createV2HistoryBackupSession", () => {
     // The stale cached key matched no record KDF: the password re-derived and replaced it.
     expect(stored.get(OWNER)).not.toEqual(staleKey);
     expect(server.stored).toMatchObject({ historyRevision: 3 });
+  });
+
+  it("keeps the in-memory entry cache bounded to the newest entries", () => {
+    const session = createV2HistoryBackupSession({
+      getPassword: () => null,
+      getDeviceUuid: () => "",
+      maxEntries: 2,
+      schedule: () => undefined,
+    });
+    session.capture(OWNER, "fscp2:1", PLAINTEXT);
+    session.capture(OWNER, "fscp2:2", PLAINTEXT);
+    session.capture(OWNER, "fscp2:3", PLAINTEXT);
+
+    expect(session.lookup(OWNER, "fscp2:1")).toBeNull();
+    expect(session.lookup(OWNER, "fscp2:2")).not.toBeNull();
+    expect(session.lookup(OWNER, "fscp2:3")).not.toBeNull();
+  });
+
+  it("caps the pending upload queue and keeps the newest entries after a failed flush", async () => {
+    const server: Server = { stored: null };
+    const baseFetch = makeFetch(server);
+    let failWrites = true;
+    const session = createV2HistoryBackupSession({
+      getPassword: () => PASSWORD,
+      getDeviceUuid: () => DEVICE_A,
+      fetchImpl: (path, init) => {
+        if (failWrites && (init?.method ?? "GET") === "POST") {
+          return Promise.resolve(
+            new Response(JSON.stringify({ code: "unavailable" }), { status: 503 }),
+          );
+        }
+        return baseFetch(path, init);
+      },
+      now: () => CREATED_AT,
+      nowMs: () => 1_000,
+      maxEntries: 2,
+      schedule: () => undefined,
+    });
+    session.rememberContext(OWNER, EPOCH);
+    session.capture(OWNER, "fscp2:1", PLAINTEXT);
+    session.capture(OWNER, "fscp2:2", PLAINTEXT);
+    session.capture(OWNER, "fscp2:3", PLAINTEXT);
+
+    await session.flush(OWNER);
+    expect(server.stored).toBeNull();
+
+    failWrites = false;
+    await session.flush(OWNER);
+    const loaded = await loadHistoryBackupPlaintextV2({
+      deviceUuid: DEVICE_B,
+      ownerUserUuid: OWNER,
+      password: PASSWORD,
+      fetchImpl: makeFetch(server),
+    });
+    expect(loaded?.plaintext.entries.map((entry) => entry.wireHashBase64Url).sort()).toEqual(
+      [historyWireHashV2("fscp2:2"), historyWireHashV2("fscp2:3")].sort(),
+    );
+    expect(FSCP_V2_MAX_HISTORY_ENTRIES).toBeGreaterThan(2);
   });
 });

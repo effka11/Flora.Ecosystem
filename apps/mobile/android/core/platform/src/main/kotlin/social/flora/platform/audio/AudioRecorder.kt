@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import java.io.File
+import social.flora.platform.media.MediaLogic
 import social.flora.platform.permissions.PlatformPermission
 import social.flora.platform.permissions.PlatformPermissions
 
@@ -205,7 +206,8 @@ class AudioRecorder(context: Context) {
     }
 
     fun deleteRecorded(audio: RecordedAudio) {
-        runCatching { Uri.parse(audio.uri).path?.let { File(it).delete() } }
+        val root = File(appContext.cacheDir, AudioLogic.CACHE_DIRECTORY_NAME)
+        MediaLogic.deleteConfinedFile(audio.uri, listOf(root))
     }
 
     fun release() {

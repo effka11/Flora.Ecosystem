@@ -9,10 +9,20 @@
  *
  * The sender-fact reader only proves both ids are non-blank strings; UUID shape stays the
  * kernel's concern. It never throws and never logs the wire: a malformed input resolves to
- * `null`.
+ * `null`. A wire longer than `FSCP_V2_MAX_WIRE_CHARS` is rejected before base64 decode or JSON
+ * parse, matching the Rust `parse_fscp2_wire_v2` limit.
  */
 
 import { FSCP_WIRE_PREFIX_V2 } from "./constants.js";
+
+/**
+ * Maximum `fscp2:` wire length in characters, mirroring the Rust SoT
+ * (`fscp_core::v2::FSCP_V2_MAX_WIRE_CHARS = 300_000`).
+ *
+ * The length is measured on the trimmed wire in UTF-16 code units, which is at least as strict as
+ * the Rust `chars().count()`. An oversized wire is rejected before any base64 decode or JSON parse.
+ */
+export const FSCP_V2_MAX_WIRE_CHARS = 300_000;
 
 /** The two top-level ids an `fscp2:` wire exposes to the receive path. */
 export type V2WireSenderFacts = Readonly<{
@@ -51,13 +61,16 @@ export type V2WireRecipientDevice = Readonly<{
   deviceUuid: string;
 }>;
 
-/** Decodes an `fscp2:` wire to its top-level JSON object, or `null` when unusable. */
+/** Decodes an `fscp2:` wire to its top-level JSON object, or `null` when unusable or oversized. */
 function readV2WireEnvelope(wire: string | null | undefined): Record<string, unknown> | null {
   if (typeof wire !== "string") {
     return null;
   }
 
   const trimmed = wire.trim();
+  if (trimmed.length > FSCP_V2_MAX_WIRE_CHARS) {
+    return null;
+  }
   if (!trimmed.startsWith(FSCP_WIRE_PREFIX_V2)) {
     return null;
   }
@@ -80,8 +93,8 @@ function readV2WireEnvelope(wire: string | null | undefined): Record<string, unk
 /**
  * Reads the top-level sender facts of an `fscp2:` wire.
  *
- * Returns `null` for a non-v2 wire, an undecodable body, JSON that is not a plain object, or a
- * missing/blank sender id. Both ids are trimmed; the function never throws.
+ * Returns `null` for an over-limit or non-v2 wire, an undecodable body, JSON that is not a plain
+ * object, or a missing/blank sender id. Both ids are trimmed; the function never throws.
  */
 export function readV2WireSenderFacts(
   wire: string | null | undefined,
@@ -105,9 +118,9 @@ export function readV2WireSenderFacts(
 /**
  * Reads the top-level `recipients[]` device pairs of an `fscp2:` wire.
  *
- * Returns `null` for a non-v2 wire, an undecodable/non-object body, a missing or non-array
- * `recipients` field, or any entry without non-blank `userUuid` and `deviceUuid` strings.
- * Entry order is preserved; both ids are trimmed; the function never throws.
+ * Returns `null` for an over-limit or non-v2 wire, an undecodable/non-object body, a missing or
+ * non-array `recipients` field, or any entry without non-blank `userUuid` and `deviceUuid`
+ * strings. Entry order is preserved; both ids are trimmed; the function never throws.
  */
 export function readV2WireRecipientDevices(
   wire: string | null | undefined,

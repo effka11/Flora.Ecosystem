@@ -24,9 +24,10 @@ use fscp_crypto::aead::AeadKey;
 use fscp_crypto::base64url;
 use fscp_crypto::ed25519::Ed25519PublicKey;
 use fscp_crypto::franking::{
-    FrankComplaintTupleV1, FrankingComplaintBundleV2, FrankingComplaintDisclosureV1,
-    FrankingComplaintReviewV1 as CryptoComplaintReviewV1, FrankingComplaintVerdictV1,
-    FrankingError, review_franking_complaint_bundle_v2 as crypto_review_bundle,
+    FSCP_FRANKING_DISCLOSURE_MAX_BASE64URL_CHARS, FrankComplaintTupleV1, FrankingComplaintBundleV2,
+    FrankingComplaintDisclosureV1, FrankingComplaintReviewV1 as CryptoComplaintReviewV1,
+    FrankingComplaintVerdictV1, FrankingError,
+    review_franking_complaint_bundle_v2 as crypto_review_bundle,
     review_franking_complaint_disclosure_v1 as crypto_review_disclosure,
     review_franking_complaint_record_v1 as crypto_review_record,
 };
@@ -94,8 +95,9 @@ pub fn review_franking_complaint_disclosure_v1(
 ///
 /// # Errors
 ///
-/// [`FrankingError::Crypto`] when the string is not canonical base64url, plus
-/// everything the byte form reports.
+/// [`FrankingError::TooLong`] when the string exceeds
+/// [`FSCP_FRANKING_DISCLOSURE_MAX_BASE64URL_CHARS`], [`FrankingError::Crypto`] when the string
+/// is not canonical base64url, plus everything the byte form reports.
 pub fn review_franking_complaint_disclosure_v1_from_base64_url(
     sealed_base64_url: &str,
     report_content_key: &AeadKey,
@@ -134,8 +136,9 @@ pub fn review_franking_complaint_bundle_v2(
 ///
 /// # Errors
 ///
-/// [`FrankingError::Crypto`] when the string is not canonical base64url, plus
-/// everything the byte form reports.
+/// [`FrankingError::TooLong`] when the string exceeds
+/// [`FSCP_FRANKING_DISCLOSURE_MAX_BASE64URL_CHARS`], [`FrankingError::Crypto`] when the string
+/// is not canonical base64url, plus everything the byte form reports.
 pub fn review_franking_complaint_bundle_v2_from_base64_url(
     sealed_base64_url: &str,
     report_content_key: &AeadKey,
@@ -149,6 +152,13 @@ pub fn review_franking_complaint_bundle_v2_from_base64_url(
 }
 
 fn sealed_bytes(sealed_base64_url: &str) -> Result<Vec<u8>, FrankingError> {
+    if sealed_base64_url.len() > FSCP_FRANKING_DISCLOSURE_MAX_BASE64URL_CHARS {
+        return Err(FrankingError::TooLong {
+            field: "franking disclosure base64url",
+            maximum: FSCP_FRANKING_DISCLOSURE_MAX_BASE64URL_CHARS,
+            actual: sealed_base64_url.len(),
+        });
+    }
     base64url::decode(sealed_base64_url).map_err(FrankingError::from)
 }
 

@@ -6,15 +6,15 @@ mod backup_golden {
     use sha2::{Digest, Sha256};
 
     use crate::v2::backup::{
-        ARGON2_SALT_BYTES_V2, BACKUP_AAD_DOMAIN_V2, BACKUP_KDF_MIN_ITERATIONS_V2,
-        BACKUP_KDF_MIN_MEMORY_KIB_V2, BackupAadInputV2, BackupErrorV2, BackupKdfParamsV2,
-        EpochSetEntryV2, MAX_BACKUP_BYTES_V2, MAX_BACKUP_EPOCH_BYTES_V2,
-        MAX_BACKUP_PLAINTEXT_BYTES_V2, MAX_SESSION_STATE_BYTES_V2, MAX_SESSIONS_PER_EPOCH_V2,
-        MAX_SKIPPED_KEYS_V2, RECOVERY_AAD_DOMAIN_V2, RECOVERY_KDF_MIN_ITERATIONS_V2,
-        RecoveryAadInputV2, UnlockCompleteFieldsV2, UnlockIdentityKeyV2, backup_aad_v2,
-        epoch_set_hash_v2, new_device_key_bundle_hash_v2, recovery_aad_v2,
-        unlock_complete_payload_v2, unlock_identity_keys_hash_v2, validate_backup_plaintext_v2,
-        validate_wordlist_metadata_v2,
+        ARGON2_SALT_BYTES_V2, BACKUP_AAD_DOMAIN_V2, BACKUP_KDF_MAX_ITERATIONS_V2,
+        BACKUP_KDF_MAX_MEMORY_KIB_V2, BACKUP_KDF_MIN_ITERATIONS_V2, BACKUP_KDF_MIN_MEMORY_KIB_V2,
+        BackupAadInputV2, BackupErrorV2, BackupKdfParamsV2, EpochSetEntryV2, MAX_BACKUP_BYTES_V2,
+        MAX_BACKUP_EPOCH_BYTES_V2, MAX_BACKUP_PLAINTEXT_BYTES_V2, MAX_SESSION_STATE_BYTES_V2,
+        MAX_SESSIONS_PER_EPOCH_V2, MAX_SKIPPED_KEYS_V2, RECOVERY_AAD_DOMAIN_V2,
+        RECOVERY_KDF_MIN_ITERATIONS_V2, RecoveryAadInputV2, UnlockCompleteFieldsV2,
+        UnlockIdentityKeyV2, backup_aad_v2, epoch_set_hash_v2, new_device_key_bundle_hash_v2,
+        recovery_aad_v2, unlock_complete_payload_v2, unlock_identity_keys_hash_v2,
+        validate_backup_plaintext_v2, validate_wordlist_metadata_v2,
     };
     use crate::v2::canonical::canonical_json_v2_bytes;
     use crate::v2::hybrid_signature::verify_hybrid_signature_v2;
@@ -107,6 +107,24 @@ mod backup_golden {
         assert!(matches!(
             backup_aad_v2(&downgraded),
             Err(BackupErrorV2::KdfNotAllowed("aead.name"))
+        ));
+        let mut excessive_memory = input;
+        excessive_memory.kdf.memory_kib = BACKUP_KDF_MAX_MEMORY_KIB_V2 + 1;
+        assert!(matches!(
+            backup_aad_v2(&excessive_memory),
+            Err(BackupErrorV2::KdfNotAllowed("kdf.memoryKiB"))
+        ));
+        let mut excessive_iterations = input;
+        excessive_iterations.kdf.iterations = BACKUP_KDF_MAX_ITERATIONS_V2 + 1;
+        assert!(matches!(
+            backup_aad_v2(&excessive_iterations),
+            Err(BackupErrorV2::KdfNotAllowed("kdf.iterations"))
+        ));
+        let mut parallel = input;
+        parallel.kdf.parallelism = 2;
+        assert!(matches!(
+            backup_aad_v2(&parallel),
+            Err(BackupErrorV2::KdfNotAllowed("kdf.parallelism"))
         ));
         let mut rolled = input;
         rolled.backup_revision += 1;

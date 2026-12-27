@@ -42,8 +42,9 @@ export async function apiGetMessages(
   if (cursor) q.set("cursor", cursor);
   if (otherUserUuid?.trim()) q.set("otherUserUuid", otherUserUuid.trim());
   const qs = q.toString();
+  const conv = encodeURIComponent(conversationUuid.trim());
   const raw = await authGetJson(
-    `/api/messaging/conversations/${conversationUuid}/messages${qs ? `?${qs}` : ""}`,
+    `/api/messaging/conversations/${conv}/messages${qs ? `?${qs}` : ""}`,
   );
   const page = parseMessagesPage(raw, ctx());
   return { ...page, items: [...page.items].reverse() };
@@ -56,7 +57,8 @@ export async function apiSendMessage(
   encryptedPushPreviews?: EncryptedPushPreviewInput[],
 ): Promise<unknown> {
   const wire = encryptedForSender ?? encryptedForReceiver;
-  return authPostJson(`/api/messaging/conversations/${conversationUuid}/messages`, {
+  const conv = encodeURIComponent(conversationUuid.trim());
+  return authPostJson(`/api/messaging/conversations/${conv}/messages`, {
     encryptedForReceiver,
     encryptedForSender: wire,
     encryptedPushPreviews: encryptedPushPreviews ?? [],
@@ -104,7 +106,8 @@ export async function apiGetPushPreviewTargets(
 }
 
 export async function apiMarkConversationRead(conversationUuid: string): Promise<void> {
-  await authPostJson(`/api/messaging/conversations/${conversationUuid}/read`, {});
+  const conv = encodeURIComponent(conversationUuid.trim());
+  await authPostJson(`/api/messaging/conversations/${conv}/read`, {});
 }
 
 export async function apiDeleteMessage(conversationUuid: string, messageUuid: string): Promise<void> {

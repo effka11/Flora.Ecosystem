@@ -243,11 +243,11 @@ fn seal_with(
             &mut out_len,
         )
     };
-    let buffer = HostBuffer::from_parts(out, out_len, free);
     if status != 0 {
+        // The host keeps ownership on failure; the caller never frees the output then.
         return Err(StateStoreError::SealFailed);
     }
-    let buffer = buffer.ok_or(StateStoreError::SealFailed)?;
+    let buffer = HostBuffer::from_parts(out, out_len, free).ok_or(StateStoreError::SealFailed)?;
     if buffer.len == 0 {
         return Err(StateStoreError::SealFailed);
     }
@@ -273,10 +273,10 @@ fn unseal_with(
             &mut out_len,
         )
     };
-    let buffer = HostBuffer::from_parts(out, out_len, free);
     match status {
         0 => {
-            let buffer = buffer.ok_or(StateStoreError::Corrupt)?;
+            let buffer =
+                HostBuffer::from_parts(out, out_len, free).ok_or(StateStoreError::Corrupt)?;
             if buffer.len == 0 {
                 return Err(StateStoreError::Corrupt);
             }
@@ -616,6 +616,71 @@ mod tests {
         assert_eq!(
             unsafe { flora_ffi_set_state_host(&empty) },
             FFI_INVALID_ARGUMENT
+        );
+    }
+
+    static mut FAILED_OUTPUT: [u8; 4] = [0; 4];
+    static FREE_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" fn failing_seal(
+        _owner: *const u8,
+        _owner_len: usize,
+        _plain: *const u8,
+        _plain_len: usize,
+        out: *mut *mut u8,
+        out_len: *mut usize,
+    ) -> i32 {
+        unsafe {
+            *out = std::ptr::addr_of_mut!(FAILED_OUTPUT).cast::<u8>();
+            *out_len = 4;
+        }
+        1
+    }
+
+    unsafe extern "C" fn failing_unseal(
+        _owner: *const u8,
+        _owner_len: usize,
+        _sealed: *const u8,
+        _sealed_len: usize,
+        out: *mut *mut u8,
+        out_len: *mut usize,
+    ) -> i32 {
+        unsafe {
+            *out = std::ptr::addr_of_mut!(FAILED_OUTPUT).cast::<u8>();
+            *out_len = 4;
+        }
+        1
+    }
+
+    unsafe extern "C" fn counting_free(_bytes: *mut u8, _len: usize) {
+        FREE_CALLS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    #[test]
+    fn a_failed_host_callback_output_is_never_freed() {
+        FREE_CALLS.store(0, Ordering::SeqCst);
+        let failing_seal_host = FloraFfiStateHost {
+            seal: Some(failing_seal),
+            unseal: Some(test_unseal),
+            free_bytes: Some(counting_free),
+        };
+        assert!(matches!(
+            seal_with(&failing_seal_host, OWNER, b"secret"),
+            Err(StateStoreError::SealFailed)
+        ));
+        let failing_unseal_host = FloraFfiStateHost {
+            seal: Some(test_seal),
+            unseal: Some(failing_unseal),
+            free_bytes: Some(counting_free),
+        };
+        assert!(matches!(
+            unseal_with(&failing_unseal_host, OWNER, b"sealed"),
+            Err(StateStoreError::Corrupt)
+        ));
+        assert_eq!(
+            FREE_CALLS.load(Ordering::SeqCst),
+            0,
+            "a failed host callback output stays owned by the host"
         );
     }
 }

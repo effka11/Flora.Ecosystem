@@ -365,18 +365,52 @@ pub(super) struct FakeState {
     key_backups: HashMap<Uuid, FscpV2StoredKeyBackup>,
     recovery_backups: HashMap<Uuid, FscpV2StoredRecoveryBackup>,
     history_backups: HashMap<Uuid, FscpV2StoredHistoryBackup>,
-    /// `(idempotencyKey) -> (userUuid, operation, bodyHash)`.
-    idempotency: HashMap<Uuid, (Uuid, String, String)>,
+    /// `(idempotencyKey) -> (userUuid, operation, bodyHash, expiresAt)`.
+    idempotency: HashMap<Uuid, FakeIdempotencyRecord>,
     approvals: BTreeMap<(Uuid, Uuid, Uuid), FscpV2ApproveWrite>,
     pending_created: HashMap<(Uuid, Uuid, Uuid), OffsetDateTime>,
     envelopes: HashMap<(Uuid, Uuid, Uuid), FscpV2StoredD2dEnvelope>,
     envelope_bodies: HashMap<Uuid, String>,
     /// Consumed per-request device proof nonces `(user, device, nonce)`.
     proof_nonces: BTreeSet<(Uuid, Uuid, String)>,
+    /// `POST .../unlock-complete/challenge` rows (`challengeId` → binding).
+    unlock_challenges: HashMap<Uuid, FakeUnlockChallenge>,
     /// Test clock of the D2D envelope TTL (`None` → wall clock, as in production).
     d2d_now: Option<OffsetDateTime>,
     /// Injected store failure for the recipient device-list read.
     fail_current_primary_epoch: Option<String>,
+}
+
+/// `user_e2e_idempotency_records` row in the in-memory store.
+#[derive(Debug, Clone)]
+pub(super) struct FakeIdempotencyRecord {
+    pub(super) user_uuid: Uuid,
+    pub(super) operation: String,
+    pub(super) body_hash: String,
+    pub(super) expires_at: OffsetDateTime,
+}
+
+/// `user_e2e_unlock_challenges` row in the in-memory store.
+#[derive(Debug, Clone)]
+pub(super) struct FakeUnlockChallenge {
+    pub(super) user_uuid: Uuid,
+    pub(super) reset_request_id: Uuid,
+    pub(super) expires_at: OffsetDateTime,
+    pub(super) is_used: bool,
+}
+
+/// Active idempotency row: `expires_at <= now` is absent, matching the PG
+/// store's `expires_at > $2` filter (U3-005-R1).
+fn live_idempotency(
+    state: &FakeState,
+    idempotency_key: Uuid,
+    now: OffsetDateTime,
+) -> Option<FakeIdempotencyRecord> {
+    state
+        .idempotency
+        .get(&idempotency_key)
+        .filter(|record| record.expires_at > now)
+        .cloned()
 }
 
 pub(super) struct FakeStore {
@@ -958,11 +992,12 @@ impl FscpV2Store for FakeStore {
     ) -> BoxFuture<'a, Result<FscpV2EpochWriteOutcome, String>> {
         Box::pin(async move {
             Ok(self.with(|state| {
-                if let Some((user, operation, hash)) = state.idempotency.get(&write.idempotency_key)
-                {
-                    if *user != write.user_uuid
-                        || operation != EPOCHS_V2_IDEMPOTENCY_SCOPE
-                        || !hash.eq_ignore_ascii_case(&write.idempotency_body_hash)
+                if let Some(record) = live_idempotency(state, write.idempotency_key, write.now) {
+                    if record.user_uuid != write.user_uuid
+                        || record.operation != EPOCHS_V2_IDEMPOTENCY_SCOPE
+                        || !record
+                            .body_hash
+                            .eq_ignore_ascii_case(&write.idempotency_body_hash)
                     {
                         return FscpV2EpochWriteOutcome::NotAllowed;
                     }
@@ -1072,11 +1107,12 @@ impl FscpV2Store for FakeStore {
                 );
                 state.idempotency.insert(
                     write.idempotency_key,
-                    (
-                        write.user_uuid,
-                        EPOCHS_V2_IDEMPOTENCY_SCOPE.to_string(),
-                        write.idempotency_body_hash,
-                    ),
+                    FakeIdempotencyRecord {
+                        user_uuid: write.user_uuid,
+                        operation: EPOCHS_V2_IDEMPOTENCY_SCOPE.to_string(),
+                        body_hash: write.idempotency_body_hash,
+                        expires_at: write.now + Duration::hours(24),
+                    },
                 );
                 if let Some(transition) = write.state_transition.as_ref() {
                     apply_state_transition(state, write.user_uuid, transition);
@@ -1092,11 +1128,12 @@ impl FscpV2Store for FakeStore {
     ) -> BoxFuture<'a, Result<FscpV2UnlockWriteOutcome, String>> {
         Box::pin(async move {
             Ok(self.with(|state| {
-                if let Some((user, operation, hash)) = state.idempotency.get(&write.idempotency_key)
-                {
-                    if *user != write.user_uuid
-                        || operation != UNLOCK_V2_IDEMPOTENCY_SCOPE
-                        || !hash.eq_ignore_ascii_case(&write.idempotency_body_hash)
+                if let Some(record) = live_idempotency(state, write.idempotency_key, write.now) {
+                    if record.user_uuid != write.user_uuid
+                        || record.operation != UNLOCK_V2_IDEMPOTENCY_SCOPE
+                        || !record
+                            .body_hash
+                            .eq_ignore_ascii_case(&write.idempotency_body_hash)
                     {
                         return FscpV2UnlockWriteOutcome::RevisionConflict;
                     }
@@ -1108,6 +1145,16 @@ impl FscpV2Store for FakeStore {
                     && !can_apply_state_transition(state, write.user_uuid, transition)
                 {
                     return FscpV2UnlockWriteOutcome::StateConflict;
+                }
+                let Some(challenge) = state.unlock_challenges.get(&write.challenge_id) else {
+                    return FscpV2UnlockWriteOutcome::ChallengeExpiredOrUsed;
+                };
+                if challenge.user_uuid != write.user_uuid
+                    || challenge.is_used
+                    || write.now > challenge.expires_at
+                    || challenge.reset_request_id != write.reset_request_id
+                {
+                    return FscpV2UnlockWriteOutcome::ChallengeExpiredOrUsed;
                 }
                 let primary_index = state.epochs.iter().position(|epoch| {
                     state.epoch_owners.get(&epoch.key_epoch_id) == Some(&write.user_uuid)
@@ -1194,14 +1241,18 @@ impl FscpV2Store for FakeStore {
                 );
                 state.idempotency.insert(
                     write.idempotency_key,
-                    (
-                        write.user_uuid,
-                        UNLOCK_V2_IDEMPOTENCY_SCOPE.to_string(),
-                        write.idempotency_body_hash,
-                    ),
+                    FakeIdempotencyRecord {
+                        user_uuid: write.user_uuid,
+                        operation: UNLOCK_V2_IDEMPOTENCY_SCOPE.to_string(),
+                        body_hash: write.idempotency_body_hash,
+                        expires_at: write.now + Duration::hours(24),
+                    },
                 );
                 if let Some(transition) = write.state_transition.as_ref() {
                     apply_state_transition(state, write.user_uuid, transition);
+                }
+                if let Some(challenge) = state.unlock_challenges.get_mut(&write.challenge_id) {
+                    challenge.is_used = true;
                 }
                 FscpV2UnlockWriteOutcome::Written
             }))
@@ -1214,23 +1265,24 @@ impl FscpV2Store for FakeStore {
         idempotency_key: Uuid,
         operation: &'a str,
         body_hash: &'a str,
+        now: OffsetDateTime,
     ) -> BoxFuture<'a, Result<FscpV2Idempotency, String>> {
         Box::pin(async move {
-            Ok(
-                self.with(|state| match state.idempotency.get(&idempotency_key) {
+            Ok(self.with(
+                |state| match live_idempotency(state, idempotency_key, now) {
                     None => FscpV2Idempotency::NotSeen,
-                    Some((user, stored_operation, hash)) => {
-                        if *user == user_uuid
-                            && stored_operation == operation
-                            && hash.eq_ignore_ascii_case(body_hash)
+                    Some(record) => {
+                        if record.user_uuid == user_uuid
+                            && record.operation == operation
+                            && record.body_hash.eq_ignore_ascii_case(body_hash)
                         {
                             FscpV2Idempotency::Replay
                         } else {
                             FscpV2Idempotency::Conflict
                         }
                     }
-                }),
-            )
+                },
+            ))
         })
     }
 
@@ -1531,7 +1583,7 @@ impl FscpV2Store for FakeStore {
                     write.key_epoch_id,
                     write.target_device_uuid,
                 );
-                if let Some(existing) = state.envelopes.get(&key)
+                if let Some(existing) = state.envelopes.get(&key).cloned()
                     && existing.expires_at > now
                     && existing.recovery_request_id == write.recovery_request_id
                 {
@@ -1540,6 +1592,15 @@ impl FscpV2Store for FakeStore {
                         .get(&write.recovery_request_id)
                         .is_some_and(|body| body == &write.envelope_canonical_json);
                     outcome = if same {
+                        if write.trusted_device_approval_token.is_some()
+                            && existing.trusted_device_approval_token
+                                != write.trusted_device_approval_token
+                        {
+                            let mut updated = existing.clone();
+                            updated.trusted_device_approval_token =
+                                write.trusted_device_approval_token.clone();
+                            state.envelopes.insert(key, updated);
+                        }
                         Ok(existing.expires_at)
                     } else {
                         Err(FscpV2D2dStoreError::SubsetConflict)
@@ -1558,6 +1619,7 @@ impl FscpV2Store for FakeStore {
                         recovery_request_id: write.recovery_request_id,
                         transferred_key_epoch_ids: write.transferred_key_epoch_ids,
                         envelope_canonical_json: write.envelope_canonical_json,
+                        trusted_device_approval_token: write.trusted_device_approval_token,
                         created_at: now,
                         expires_at,
                     },

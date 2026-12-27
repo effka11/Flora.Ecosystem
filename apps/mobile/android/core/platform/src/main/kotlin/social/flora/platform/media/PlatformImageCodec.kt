@@ -31,11 +31,15 @@ data class PreparedImageFile(
 
 /**
  * Android image adapter: FRC-I decode/scale when `libfrc_i_mobile_ffi.so` is
- * present, `BitmapFactory`/`Bitmap.compress` as the JPEG/PNG fallback. The
- * decision rules (limits, MIME, dimensions, quality) live in [MediaLogic];
- * this class only touches files, bitmaps and the native decoder.
+ * present, `BitmapFactory`/`Bitmap.compress` as the JPEG/PNG fallback. Local
+ * input and output paths must resolve inside [allowedRoots] (default: the app
+ * cache directory). The decision rules (limits, MIME, dimensions, quality) live
+ * in [MediaLogic]; this class only touches files, bitmaps and the native decoder.
  */
-class PlatformImageCodec(context: Context) {
+class PlatformImageCodec(
+    context: Context,
+    private val allowedRoots: List<File> = listOf((context.applicationContext ?: context).cacheDir),
+) {
     private val appContext: Context = context.applicationContext ?: context
 
     fun prepareAvatar(input: ImageAssetInput): PreparedImageFile {
@@ -190,8 +194,8 @@ class PlatformImageCodec(context: Context) {
         quality: Int,
         format: DecodedImageFormat = DecodedImageFormat.JPEG,
     ): DecodedImageFormat? {
-        val input = MediaLogic.normalizeFilePath(inputPath) ?: return null
-        val output = MediaLogic.normalizeFilePath(outputPath) ?: return null
+        val input = MediaLogic.resolveConfinedPath(inputPath, allowedRoots)?.path ?: return null
+        val output = MediaLogic.resolveConfinedPath(outputPath, allowedRoots)?.path ?: return null
         val header = readHeaderBytes(input, MediaLogic.FRC_HEADER_LEN)
         val info = MediaLogic.sniffImageHeader(header)
         return when (info.container) {
@@ -209,8 +213,13 @@ class PlatformImageCodec(context: Context) {
         maxDimension: Int,
         quality: Int = MediaLogic.FRC_DEFAULT_QUALITY,
     ): DecodedImageFormat {
+        val input = MediaLogic.resolveConfinedPath(inputPath, allowedRoots)?.path
+        val output = MediaLogic.resolveConfinedPath(outputPath, allowedRoots)?.path
+        if (input == null || output == null) {
+            throw FloraMediaException("invalid_path", "The media path is invalid.")
+        }
         return when (
-            val outcome = FrcI.decodeFileScaled(inputPath, outputPath, maxDimension, quality)
+            val outcome = FrcI.decodeFileScaled(input, output, maxDimension, quality)
         ) {
             is FrcIOutcome.Success -> outcome.value
             FrcIOutcome.Unavailable -> throw FloraMediaException(
@@ -235,7 +244,7 @@ class PlatformImageCodec(context: Context) {
         inputPath: String,
         maxDimension: Int = MediaLogic.AVATAR_MAX_DIMENSION,
     ): Bitmap? {
-        val path = MediaLogic.normalizeFilePath(inputPath) ?: return null
+        val path = MediaLogic.resolveConfinedPath(inputPath, allowedRoots)?.path ?: return null
         val header = readHeaderBytes(path, MediaLogic.FRC_HEADER_LEN)
         val info = MediaLogic.sniffImageHeader(header)
         if (info.container == ImageContainer.FRC_I) {
@@ -258,7 +267,7 @@ class PlatformImageCodec(context: Context) {
     }
 
     fun readHeaderBytes(inputPath: String, length: Int): ByteArray {
-        val path = MediaLogic.normalizeFilePath(inputPath) ?: return ByteArray(0)
+        val path = MediaLogic.resolveConfinedPath(inputPath, allowedRoots)?.path ?: return ByteArray(0)
         val file = File(path)
         if (!file.isFile || length <= 0) return ByteArray(0)
         return try {
@@ -310,7 +319,7 @@ class PlatformImageCodec(context: Context) {
     }
 
     private fun readBounds(inputPath: String): Pair<Int, Int>? {
-        val path = MediaLogic.normalizeFilePath(inputPath) ?: return null
+        val path = MediaLogic.resolveConfinedPath(inputPath, allowedRoots)?.path ?: return null
         val header = readHeaderBytes(path, MediaLogic.FRC_HEADER_LEN)
         if (MediaLogic.sniffImageHeader(header).container == ImageContainer.FRC_I) {
             return when (val outcome = FrcI.readInfo(path)) {
@@ -370,7 +379,7 @@ class PlatformImageCodec(context: Context) {
     }
 
     private fun requirePath(rawPath: String): String =
-        MediaLogic.normalizeFilePath(rawPath)
+        MediaLogic.resolveConfinedPath(rawPath, allowedRoots)?.path
             ?: throw FloraMediaException("invalid_path", "The media path is invalid.")
 
     private fun fileSize(path: String): Long {

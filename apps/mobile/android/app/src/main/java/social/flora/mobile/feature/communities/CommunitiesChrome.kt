@@ -72,6 +72,7 @@ import social.flora.i18n.format
 import social.flora.mobile.feature.feed.FeedAvatar
 import social.flora.mobile.feature.feed.feedCommunityInitials
 import social.flora.ui.Ionicon
+import social.flora.ui.FloraTabPagerState
 import social.flora.ui.RnChipTabs
 import social.flora.ui.rnTextStyle
 import social.flora.ui.rnTrimTrailingTrackingPx
@@ -204,6 +205,7 @@ internal fun CommunitiesHeader(
     onMenu: (() -> Unit)?,
     onCreate: () -> Unit,
     strings: FloraStrings,
+    pager: FloraTabPagerState? = null,
 ) {
     val palette = LocalFloraPalette.current
     val density = LocalDensity.current
@@ -417,6 +419,7 @@ internal fun CommunitiesHeader(
                         onSelectTab(if (index == 0) CommunityTab.RECOMMENDED else CommunityTab.SUBSCRIPTIONS)
                     },
                     modifier = Modifier.fillMaxSize(),
+                    pager = pager,
                 )
                 if (searchActive) {
                     val tagLabels = CommunitySearchTags.map { strings.get(it.second) }

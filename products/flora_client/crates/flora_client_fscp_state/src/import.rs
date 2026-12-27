@@ -32,7 +32,7 @@ use uuid::Uuid;
 pub const FIRST_IMPORT_REVISION: u64 = 1;
 
 /// The decrypted server key backup the adapter opened during the import.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct ShadowKeyBackupSource<'a> {
     /// The server payload (`KeyBackupPayloadOut`); its ciphertext is not copied.
     pub payload: &'a KeyBackupPayload,
@@ -40,8 +40,17 @@ pub struct ShadowKeyBackupSource<'a> {
     pub plaintext: &'a KeyBackupPlaintext,
 }
 
+impl core::fmt::Debug for ShadowKeyBackupSource<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ShadowKeyBackupSource")
+            .field("payload", &"<redacted>")
+            .field("plaintext", &"<redacted>")
+            .finish()
+    }
+}
+
 /// Everything the adapter managed to read from the legacy sources.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct ShadowImportInput<'a> {
     /// `userUuid.trim().to_lowercase()` of the current server session.
     pub account_id: &'a str,
@@ -55,8 +64,20 @@ pub struct ShadowImportInput<'a> {
     pub key_backup: Option<ShadowKeyBackupSource<'a>>,
 }
 
+impl core::fmt::Debug for ShadowImportInput<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ShadowImportInput")
+            .field("account_id", &self.account_id)
+            .field("profile_id", &self.profile_id)
+            .field("legacy_owner", &self.legacy_owner)
+            .field("profile", &self.profile.map(|_| "<redacted>"))
+            .field("key_backup", &self.key_backup.map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
 /// One `fscp.session` conversation entry: opaque legacy material, never reinterpreted.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LegacySessionConversation {
     /// Conversation the key belongs to.
@@ -69,8 +90,19 @@ pub struct LegacySessionConversation {
     pub status: KeyEpochStatus,
 }
 
+impl core::fmt::Debug for LegacySessionConversation {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("LegacySessionConversation")
+            .field("conversation_uuid", &self.conversation_uuid)
+            .field("conversation_key_base64_url", &"<redacted>")
+            .field("ratchet_state_base64_url", &"<redacted>")
+            .field("status", &self.status)
+            .finish()
+    }
+}
+
 /// `fscp.session` payload: the legacy conversation material of the decrypted backup.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LegacySessionMigration {
     /// Deterministic id of this import step.
@@ -83,8 +115,19 @@ pub struct LegacySessionMigration {
     pub conversations: Vec<LegacySessionConversation>,
 }
 
+impl core::fmt::Debug for LegacySessionMigration {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("LegacySessionMigration")
+            .field("migration_id", &self.migration_id)
+            .field("backup_revision", &self.backup_revision)
+            .field("epoch_set_revision", &self.epoch_set_revision)
+            .field("conversations", &self.conversations.len())
+            .finish()
+    }
+}
+
 /// `fscp.keyBackup` payload: backup metadata and the epoch set, without the ciphertext.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LegacyKeyBackupMigration {
     /// Deterministic id of this import step.
@@ -105,8 +148,23 @@ pub struct LegacyKeyBackupMigration {
     pub key_epochs: Vec<fscp_client::KeyEpochBackupEntry>,
 }
 
+impl core::fmt::Debug for LegacyKeyBackupMigration {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("LegacyKeyBackupMigration")
+            .field("migration_id", &self.migration_id)
+            .field("backup_revision", &self.backup_revision)
+            .field("backup_key_id", &self.backup_key_id)
+            .field("primary_key_epoch_id", &self.primary_key_epoch_id)
+            .field("epoch_set_revision", &self.epoch_set_revision)
+            .field("epoch_set_hash_base64_url", &self.epoch_set_hash_base64_url)
+            .field("kdf", &self.kdf)
+            .field("key_epochs", &self.key_epochs.len())
+            .finish()
+    }
+}
+
 /// Envelope plaintext of one import step.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ShadowPayload {
     /// `fscp.profile` — the record as the legacy storage holds it.
@@ -115,6 +173,16 @@ pub enum ShadowPayload {
     KeyBackup(LegacyKeyBackupMigration),
     /// `fscp.session`.
     Session(LegacySessionMigration),
+}
+
+impl core::fmt::Debug for ShadowPayload {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Profile(_) => f.write_str("Profile(<redacted>)"),
+            Self::KeyBackup(_) => f.write_str("KeyBackup(<redacted>)"),
+            Self::Session(_) => f.write_str("Session(<redacted>)"),
+        }
+    }
 }
 
 impl ShadowPayload {
@@ -150,7 +218,7 @@ impl ShadowPayload {
 }
 
 /// One planned envelope write.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct ShadowImportStep {
     /// Kind the envelope is written to.
     pub kind: StateKind,
@@ -160,6 +228,17 @@ pub struct ShadowImportStep {
     pub migration_id: String,
     /// Envelope plaintext.
     pub payload: ShadowPayload,
+}
+
+impl core::fmt::Debug for ShadowImportStep {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ShadowImportStep")
+            .field("kind", &self.kind)
+            .field("revision", &self.revision)
+            .field("migration_id", &self.migration_id)
+            .field("payload", &self.payload)
+            .finish()
+    }
 }
 
 /// What the adapter should do with a kind that already has a stored envelope.
@@ -191,6 +270,15 @@ pub enum ShadowImportError {
     /// The legacy owner tag names another account: the source is left untouched.
     #[error("legacy owner does not match the signed-in account")]
     ForeignOwner,
+    /// The key-backup payload and its decrypted plaintext describe different backups.
+    #[error("key backup payload and plaintext do not match")]
+    MismatchedBackup,
+    /// The plan was built for another storage namespace.
+    #[error("shadow import plan profile does not match the write options")]
+    ProfileMismatch,
+    /// A planned step has an invalid kind or revision.
+    #[error("shadow import step kind or revision is invalid")]
+    InvalidPlan,
     /// The stored envelope carries another `migration_id`: fail closed, never overwrite.
     #[error("kind `{kind}` already holds another import (`{stored}`), not `{planned}`")]
     ForeignSource {
@@ -262,6 +350,17 @@ pub fn plan_shadow_import(
     }
 
     if let Some(backup) = input.key_backup {
+        if backup.payload.user_uuid.trim().to_lowercase() != account_id {
+            return Err(ShadowImportError::ForeignOwner);
+        }
+        if !backup
+            .payload
+            .primary_key_epoch_id
+            .trim()
+            .eq_ignore_ascii_case(&backup.plaintext.primary_key_epoch_id)
+        {
+            return Err(ShadowImportError::MismatchedBackup);
+        }
         let mut key_backup = LegacyKeyBackupMigration {
             migration_id: String::new(),
             backup_revision: backup.payload.backup_revision,
@@ -364,7 +463,7 @@ mod tests {
             version: 1,
             backup_revision: revision,
             backup_key_id: format!("backup-key-{revision}"),
-            user_uuid: "user-1".to_owned(),
+            user_uuid: "alice".to_owned(),
             primary_key_epoch_id: "epoch-2".to_owned(),
             epoch_set_revision: 3,
             epoch_set_hash_base64_url: "epoch-set-hash".to_owned(),

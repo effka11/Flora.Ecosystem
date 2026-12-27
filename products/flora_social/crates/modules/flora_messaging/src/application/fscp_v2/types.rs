@@ -358,14 +358,18 @@ pub enum FscpV2EpochWriteOutcome {
     RevisionConflict,
 }
 
-/// Атомарный v2 `unlock-complete`: identity index + backup + watermark.
+/// Атомарный v2 `unlock-complete`: challenge + identity index + backup + watermark.
 #[derive(Debug, Clone)]
 pub struct FscpV2UnlockWrite {
     pub user_uuid: Uuid,
+    /// Challenge, выданный `POST .../unlock-complete/challenge`; потребляется в той же транзакции.
+    pub challenge_id: Uuid,
+    /// `resetRequestId`, привязанный к challenge.
+    pub reset_request_id: Uuid,
     pub backup: FscpV2KeyBackupWrite,
     /// `recoveredKeyEpochIds` с обеими половинами (§10.3 first-recovery rule).
     pub identities: Vec<FscpV2EpochIdentityWrite>,
-    /// FSM-переход успешного rewrap (`recovering|active_new_epoch -> active`).
+    /// FSM-переход успешного rewrap (`recovering -> active`).
     pub state_transition: Option<FscpV2StateTransition>,
     pub idempotency_key: Uuid,
     pub idempotency_body_hash: String,
@@ -383,6 +387,8 @@ pub enum FscpV2UnlockWriteOutcome {
     EpochMismatch,
     /// FSM-переход не совпал с ожидаемым состоянием.
     StateConflict,
+    /// Challenge не найден, истёк, уже использован или `resetRequestId` не совпал.
+    ChallengeExpiredOrUsed,
 }
 
 /// Результат чтения idempotency-записи (`user_e2e_idempotency_records`).
@@ -490,6 +496,8 @@ pub struct FscpV2D2dEnvelopeWrite {
     pub envelope_canonical_json: String,
     /// `(recoveryRequestId, subsetIndex)` — G1/G2: `subsetIndex = 0`, single envelope.
     pub subset_index: u32,
+    /// `trustedDeviceApprovalToken`, переданный source-устройством рядом с конвертом (errata-8).
+    pub trusted_device_approval_token: Option<String>,
 }
 
 /// Отказ store-уровня для D2D (маппится в `recover_key_subset_conflict`).
@@ -507,6 +515,7 @@ pub struct FscpV2StoredD2dEnvelope {
     pub recovery_request_id: Uuid,
     pub transferred_key_epoch_ids: Vec<Uuid>,
     pub envelope_canonical_json: String,
+    pub trusted_device_approval_token: Option<String>,
     pub created_at: OffsetDateTime,
     pub expires_at: OffsetDateTime,
 }
@@ -650,12 +659,15 @@ pub trait FscpV2Store: Send + Sync {
     ) -> BoxFuture<'a, Result<FscpV2UnlockWriteOutcome, String>>;
 
     /// Idempotency-запись `(userUuid, operation, bodyHash)` (§3.6/§3.7).
+    /// Записи с `expires_at <= now` считаются истёкшими (отсутствующими);
+    /// повтор ключа после TTL — новый запрос, а не replay/conflict.
     fn idempotency<'a>(
         &'a self,
         user_uuid: Uuid,
         idempotency_key: Uuid,
         operation: &'a str,
         body_hash: &'a str,
+        now: OffsetDateTime,
     ) -> BoxFuture<'a, Result<FscpV2Idempotency, String>>;
 
     // ── Devices: bundle update, approve, pending cap ─────────────────────────

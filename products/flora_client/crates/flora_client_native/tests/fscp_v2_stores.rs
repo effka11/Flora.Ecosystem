@@ -16,8 +16,10 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
 
 use flora_client_fscp::v2::{
-    FscpV2DeviceError, FscpV2DeviceStore, FscpV2OutboundError, FscpV2OutboxStore,
-    FscpV2ReplayStore, FscpV2StoredDeviceStatus, SealedAccountIdentityV2,
+    AccountIdentityPublicV2, FSCP_V2_MAX_IDENTITY_ANCHORS, FSCP_V2_MAX_RATCHET_POSITIONS,
+    FSCP_V2_MAX_STORED_INBOUND, FscpV2DeviceError, FscpV2DeviceStore, FscpV2OutboundError,
+    FscpV2OutboxStore, FscpV2ReplayStore, FscpV2StoredDeviceStatus, InboundReplayKeysV2,
+    MessageReplayKeyV2, RatchetPositionV2, SealedAccountIdentityV2, StoredInboundResultV2,
     acknowledge_outbound_send_v2, gate_inbound_dm_v2, import_active_device_v2,
     import_pending_device_v2, load_active_device_v2, persist_outbound_send_v2,
     record_opened_inbound_dm_v2, retry_outbound_send_v2, store_sealed_account_identity_v2,
@@ -630,4 +632,185 @@ fn owners_cannot_see_or_write_each_others_state() {
         NativeV2Stores::new("   "),
         Err(NativeV2StoreError::EmptyOwner)
     ));
+}
+
+// ---------------------------------------------------------------------------
+// Persisted collection bounds
+// ---------------------------------------------------------------------------
+
+fn replay_result(sender: Uuid, index: u128, timestamp: i64) -> StoredInboundResultV2 {
+    StoredInboundResultV2 {
+        keys: InboundReplayKeysV2 {
+            message: MessageReplayKeyV2::new(sender, Uuid::from_u128(index)),
+            position: RatchetPositionV2 {
+                session_id: "session-bounded".to_owned(),
+                dh_public: [0x21; 32],
+                n: index as u32,
+            },
+        },
+        padded_plaintext: "{}".to_owned(),
+        plaintext_json: "{}".to_owned(),
+        stored_at_unix_seconds: timestamp,
+    }
+}
+
+#[test]
+fn stored_inbound_evicts_the_oldest_entry_and_its_ratchet_position_at_the_bound() {
+    let mut stores = NativeV2Stores::new(OWNER).expect("store");
+    let sender = Uuid::parse_str(DEVICE_UUID).expect("device uuid");
+    let base_timestamp = 1_700_000_000_i64;
+    for index in 0..FSCP_V2_MAX_STORED_INBOUND {
+        let result = replay_result(sender, 0x500 + index as u128, base_timestamp + index as i64);
+        block_on(stores.put_stored_inbound(&result)).expect("seed stored inbound");
+    }
+    let oldest = replay_result(sender, 0x500, base_timestamp);
+    assert!(
+        block_on(stores.get_stored_inbound(&oldest.keys.message))
+            .expect("read")
+            .is_some()
+    );
+
+    let newest = replay_result(
+        sender,
+        0x900,
+        base_timestamp + FSCP_V2_MAX_STORED_INBOUND as i64,
+    );
+    block_on(stores.put_stored_inbound(&newest)).expect("evicting put");
+    assert!(
+        block_on(stores.get_stored_inbound(&oldest.keys.message))
+            .expect("read")
+            .is_none()
+    );
+    assert!(!block_on(stores.has_ratchet_position(&oldest.keys.position)).expect("position read"));
+    assert!(
+        block_on(stores.get_stored_inbound(&newest.keys.message))
+            .expect("read")
+            .is_some()
+    );
+    assert!(block_on(stores.has_ratchet_position(&newest.keys.position)).expect("position read"));
+
+    // A stale insertion is evicted itself instead of pushing out a newer result.
+    let stale = replay_result(sender, 0xa00, base_timestamp - 1);
+    block_on(stores.put_stored_inbound(&stale)).expect("stale put");
+    assert!(
+        block_on(stores.get_stored_inbound(&stale.keys.message))
+            .expect("read")
+            .is_none()
+    );
+    assert!(!block_on(stores.has_ratchet_position(&stale.keys.position)).expect("position read"));
+    assert!(
+        block_on(stores.get_stored_inbound(&newest.keys.message))
+            .expect("read")
+            .is_some()
+    );
+}
+
+#[test]
+fn stored_inbound_eviction_breaks_timestamp_ties_by_replay_key() {
+    let mut stores = NativeV2Stores::new(OWNER).expect("store");
+    let sender = Uuid::parse_str(DEVICE_UUID).expect("device uuid");
+    let timestamp = 1_700_000_000_i64;
+    for index in 0..FSCP_V2_MAX_STORED_INBOUND {
+        let result = replay_result(sender, 0x1000 + index as u128, timestamp);
+        block_on(stores.put_stored_inbound(&result)).expect("seed stored inbound");
+    }
+    let lowest = replay_result(sender, 0x1000, timestamp);
+    assert!(block_on(stores.has_ratchet_position(&lowest.keys.position)).expect("position read"));
+
+    // Same timestamp, smaller replay key than every stored entry: the new entry is the lowest
+    // `(storedAtUnixSeconds, replayKey)` pair and is evicted itself together with its position.
+    let low_key = replay_result(sender, 0x0f, timestamp);
+    block_on(stores.put_stored_inbound(&low_key)).expect("low key put");
+    assert!(
+        block_on(stores.get_stored_inbound(&low_key.keys.message))
+            .expect("read")
+            .is_none()
+    );
+    assert!(!block_on(stores.has_ratchet_position(&low_key.keys.position)).expect("position read"));
+    assert!(
+        block_on(stores.get_stored_inbound(&lowest.keys.message))
+            .expect("read")
+            .is_some()
+    );
+    assert!(block_on(stores.has_ratchet_position(&lowest.keys.position)).expect("position read"));
+
+    // Same timestamp, larger replay key: the smallest stored entry is evicted with its position.
+    let high_key = replay_result(sender, 0x1fff, timestamp);
+    block_on(stores.put_stored_inbound(&high_key)).expect("high key put");
+    assert!(
+        block_on(stores.get_stored_inbound(&high_key.keys.message))
+            .expect("read")
+            .is_some()
+    );
+    assert!(block_on(stores.has_ratchet_position(&high_key.keys.position)).expect("position read"));
+    assert!(
+        block_on(stores.get_stored_inbound(&lowest.keys.message))
+            .expect("read")
+            .is_none()
+    );
+    assert!(!block_on(stores.has_ratchet_position(&lowest.keys.position)).expect("position read"));
+}
+
+#[test]
+fn ratchet_positions_keep_the_set_bounded() {
+    let mut stores = NativeV2Stores::new(OWNER).expect("store");
+    for n in 0..=FSCP_V2_MAX_RATCHET_POSITIONS {
+        let position = RatchetPositionV2 {
+            session_id: "session-bounded".to_owned(),
+            dh_public: [0x22; 32],
+            n: n as u32,
+        };
+        block_on(stores.put_ratchet_position(&position)).expect("put position");
+    }
+    assert!(
+        !block_on(stores.has_ratchet_position(&RatchetPositionV2 {
+            session_id: "session-bounded".to_owned(),
+            dh_public: [0x22; 32],
+            n: 0,
+        }))
+        .expect("position read")
+    );
+    assert!(
+        block_on(stores.has_ratchet_position(&RatchetPositionV2 {
+            session_id: "session-bounded".to_owned(),
+            dh_public: [0x22; 32],
+            n: FSCP_V2_MAX_RATCHET_POSITIONS as u32,
+        }))
+        .expect("position read")
+    );
+}
+
+#[test]
+fn sender_identity_anchors_are_capped_without_evicting_existing_keys() {
+    let stores = NativeV2Stores::new(OWNER).expect("store");
+    let epoch = Uuid::parse_str(KEY_EPOCH_ID).expect("epoch uuid");
+    let identity = AccountIdentityPublicV2::from_public_keys([0x71; 32], vec![0x72; 1952])
+        .expect("fixture anchor identity");
+    for index in 0..FSCP_V2_MAX_IDENTITY_ANCHORS {
+        stores.record_sender_identity(Uuid::from_u128(1 + index as u128), epoch, identity.clone());
+    }
+    assert_eq!(
+        stores.cached_sender_identity(Uuid::from_u128(1), epoch),
+        Some(identity.clone())
+    );
+
+    // An existing key is still replaced in place at the bound.
+    let existing_sender = Uuid::from_u128(1);
+    let replacement = AccountIdentityPublicV2::from_public_keys([0x81; 32], vec![0x82; 1952])
+        .expect("replacement identity");
+    stores.record_sender_identity(existing_sender, epoch, replacement.clone());
+    assert_eq!(
+        stores.cached_sender_identity(existing_sender, epoch),
+        Some(replacement)
+    );
+
+    // A new key at the bound is ignored: existing anchors are never evicted.
+    let new_sender = Uuid::from_u128(1 + FSCP_V2_MAX_IDENTITY_ANCHORS as u128);
+    stores.record_sender_identity(new_sender, epoch, identity);
+    assert!(stores.cached_sender_identity(new_sender, epoch).is_none());
+    assert!(
+        stores
+            .cached_sender_identity(existing_sender, epoch)
+            .is_some()
+    );
 }

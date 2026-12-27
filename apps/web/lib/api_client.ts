@@ -20,7 +20,13 @@ const DEFAULT_FETCH_TIMEOUT_MS = 15_000;
 // 16 s Web-Lock acquisition bound, so login/logout never bypass a live retry.
 const REFRESH_FETCH_TIMEOUT_MS = 7_000;
 const CSRF_HEADER_NAME = "x-flora-csrf";
-const CSRF_COOKIE_NAMES = ["__Host-flora_csrf", "flora_csrf"] as const;
+/** Production reads only the `__Host-` cookie: a bare cookie can be planted by a sibling subdomain. */
+export function csrfCookieNamesForEnv(production: boolean): readonly string[] {
+  return production ? ["__Host-flora_csrf"] : ["__Host-flora_csrf", "flora_csrf"];
+}
+const CSRF_COOKIE_NAMES: readonly string[] = csrfCookieNamesForEnv(
+  process.env.NODE_ENV === "production",
+);
 let apiClientInitialized = false;
 
 /** Session-bound double-submit CSRF token from the (non-HttpOnly) cookie. */
@@ -28,13 +34,21 @@ function readCsrfToken(): string | null {
   if (typeof document === "undefined") return null;
   const jar = document.cookie;
   if (!jar) return null;
+  const cookies = new Map<string, string>();
   for (const part of jar.split(";")) {
     const eq = part.indexOf("=");
     if (eq < 0) continue;
     const name = part.slice(0, eq).trim();
     const value = part.slice(eq + 1).trim();
-    if (value && (CSRF_COOKIE_NAMES as readonly string[]).includes(name)) {
+    if (value) cookies.set(name, value);
+  }
+  for (const name of CSRF_COOKIE_NAMES) {
+    const value = cookies.get(name);
+    if (!value) continue;
+    try {
       return decodeURIComponent(value);
+    } catch {
+      // Ignore a malformed cookie and try the next accepted name.
     }
   }
   return null;

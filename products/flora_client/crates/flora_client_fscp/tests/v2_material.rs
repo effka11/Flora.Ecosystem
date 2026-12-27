@@ -48,16 +48,21 @@ const PREVIEW_ML_KEM_SEED: &[u8] = &[0x1b; 64];
 
 struct CountingRng {
     next: u8,
+    calls: usize,
 }
 
 impl CountingRng {
     fn new(seed: u8) -> Self {
-        Self { next: seed }
+        Self {
+            next: seed,
+            calls: 0,
+        }
     }
 }
 
 impl SecureRandom for CountingRng {
     fn fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), CryptoError> {
+        self.calls += 1;
         for byte in dst {
             *byte = self.next;
             self.next = self.next.wrapping_add(1);
@@ -439,6 +444,10 @@ fn one_time_pre_key_pool_is_capped() {
         FscpV2DeviceMaterialV2::generate(&mut random, &spec),
         Err(FscpV2DeviceMaterialError::TooManyOneTimePreKeys { .. })
     ));
+    assert_eq!(
+        random.calls, 0,
+        "the pool cap is refused before any key material is generated"
+    );
 
     let entries: Vec<FscpV2OneTimePreKeyPartsV2<'_>> = ids
         .iter()

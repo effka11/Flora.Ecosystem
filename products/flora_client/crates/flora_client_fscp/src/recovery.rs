@@ -217,7 +217,7 @@ impl From<FscpDeviceError> for FscpRecoveryError {
 }
 
 /// `GET .../recover-key` body, parsed strictly.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct FscpRecoveryEnvelopeResponse {
     /// The opaque envelope, exactly as the source device signed it.
     pub envelope: FscpDeviceRecoveryEnvelope,
@@ -234,6 +234,25 @@ pub struct FscpRecoveryEnvelopeResponse {
     /// `unlock-complete` accepts it as its `trustedDeviceApprovalToken` proof; the
     /// server bound it to this epoch and target device when the envelope was stored.
     pub trusted_device_approval_token: Option<String>,
+}
+
+impl fmt::Debug for FscpRecoveryEnvelopeResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FscpRecoveryEnvelopeResponse")
+            .field("envelope", &self.envelope)
+            .field("source_device_uuid", &self.source_device_uuid)
+            .field("recovery_request_id", &self.recovery_request_id)
+            .field("created_at", &self.created_at)
+            .field("expires_at", &self.expires_at)
+            .field(
+                "trusted_device_approval_token",
+                &self
+                    .trusted_device_approval_token
+                    .as_ref()
+                    .map(|_| "<redacted>"),
+            )
+            .finish()
+    }
 }
 
 /// `POST .../unlock-complete/challenge` body.
@@ -294,7 +313,7 @@ pub struct FscpRecoveredMaterial {
 }
 
 /// Inputs of [`open_recovered_material`].
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct OpenRecoveredMaterialParams<'a> {
     /// Parsed `recover-key` body.
     pub response: &'a FscpRecoveryEnvelopeResponse,
@@ -308,6 +327,19 @@ pub struct OpenRecoveredMaterialParams<'a> {
     pub target_agreement_private_key: &'a [u8],
     /// Epoch the caller wants as the primary one (`primaryKeyEpochId` of the new backup).
     pub primary_key_epoch_id: &'a str,
+}
+
+impl fmt::Debug for OpenRecoveredMaterialParams<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OpenRecoveredMaterialParams")
+            .field("response", &self.response)
+            .field("devices", &self.devices)
+            .field("owner_user_uuid", &self.owner_user_uuid)
+            .field("target_device_uuid", &self.target_device_uuid)
+            .field("target_agreement_private_key", &&"<redacted>")
+            .field("primary_key_epoch_id", &self.primary_key_epoch_id)
+            .finish()
+    }
 }
 
 /// Result of a delivered envelope.
@@ -333,7 +365,7 @@ pub struct FscpRecoveryCompleted {
 }
 
 /// Inputs of [`deliver_recovery_envelope`].
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct DeliverRecoveryParams<'a> {
     /// Account id (owner).
     pub owner_user_uuid: &'a str,
@@ -353,6 +385,23 @@ pub struct DeliverRecoveryParams<'a> {
     /// envelope after binding it to this epoch and target, and returns it on
     /// `GET recover-key`.
     pub trusted_device_approval_token: Option<&'a str>,
+}
+
+impl fmt::Debug for DeliverRecoveryParams<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DeliverRecoveryParams")
+            .field("owner_user_uuid", &self.owner_user_uuid)
+            .field("key_epoch_id", &self.key_epoch_id)
+            .field("source_device_uuid", &self.source_device_uuid)
+            .field("source_device_signing_private_key", &&"<redacted>")
+            .field("target_device_uuid", &self.target_device_uuid)
+            .field("payload", &&"<redacted>")
+            .field(
+                "trusted_device_approval_token",
+                &self.trusted_device_approval_token.map(|_| "<redacted>"),
+            )
+            .finish()
+    }
 }
 
 /// Fields of the `unlock-complete` canonical line, in the order the server joins them.
@@ -375,7 +424,7 @@ pub struct UnlockCompleteCanonical<'a> {
 }
 
 /// Inputs of [`build_unlock_complete_payload`].
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct BuildUnlockCompleteParams<'a> {
     /// Account id (owner).
     pub owner_user_uuid: &'a str,
@@ -397,8 +446,33 @@ pub struct BuildUnlockCompleteParams<'a> {
     pub proof: FscpUnlockProof<'a>,
 }
 
+impl fmt::Debug for BuildUnlockCompleteParams<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BuildUnlockCompleteParams")
+            .field("owner_user_uuid", &self.owner_user_uuid)
+            .field("challenge", &self.challenge)
+            .field("recovered", &self.recovered)
+            .field("password", &&"<redacted>")
+            .field("existing_backup_revision", &self.existing_backup_revision)
+            .field(
+                "existing_epoch_set_revision",
+                &self.existing_epoch_set_revision,
+            )
+            .field(
+                "device_signing_public_key_base64_url",
+                &self.device_signing_public_key_base64_url,
+            )
+            .field(
+                "device_agreement_public_key_base64_url",
+                &self.device_agreement_public_key_base64_url,
+            )
+            .field("proof", &self.proof)
+            .finish()
+    }
+}
+
 /// The short-lived proof `unlock-complete` requires; exactly one kind is sent.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub enum FscpUnlockProof<'a> {
     /// `recoveryUnlockToken` from `GET recovery-backup/{recoveryKeyId}` in `recovering`.
     RecoveryUnlock(&'a str),
@@ -406,8 +480,17 @@ pub enum FscpUnlockProof<'a> {
     TrustedDeviceApproval(&'a str),
 }
 
+impl fmt::Debug for FscpUnlockProof<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::RecoveryUnlock(_) => f.write_str("RecoveryUnlock(<redacted>)"),
+            Self::TrustedDeviceApproval(_) => f.write_str("TrustedDeviceApproval(<redacted>)"),
+        }
+    }
+}
+
 /// Inputs of [`complete_unlock_recovery`].
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct FscpUnlockRecoveryOptions<'a> {
     /// Account id (owner).
     pub owner_user_uuid: &'a str,
@@ -427,6 +510,28 @@ pub struct FscpUnlockRecoveryOptions<'a> {
     pub device_agreement_public_key_base64_url: &'a str,
     /// Proof token; `None` takes the approval token the source relayed with the envelope.
     pub proof: Option<FscpUnlockProof<'a>>,
+}
+
+impl fmt::Debug for FscpUnlockRecoveryOptions<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FscpUnlockRecoveryOptions")
+            .field("owner_user_uuid", &self.owner_user_uuid)
+            .field("key_epoch_id", &self.key_epoch_id)
+            .field("target_device_uuid", &self.target_device_uuid)
+            .field("target_agreement_private_key", &&"<redacted>")
+            .field("primary_key_epoch_id", &self.primary_key_epoch_id)
+            .field("password", &&"<redacted>")
+            .field(
+                "device_signing_public_key_base64_url",
+                &self.device_signing_public_key_base64_url,
+            )
+            .field(
+                "device_agreement_public_key_base64_url",
+                &self.device_agreement_public_key_base64_url,
+            )
+            .field("proof", &self.proof)
+            .finish()
+    }
 }
 
 /// Strict parse of the `GET .../recover-key` body.
@@ -1303,5 +1408,61 @@ mod tests {
         assert!(!is_recovery_target(&FscpDeviceStatus::Unknown(
             "migrating".to_owned()
         )));
+    }
+
+    #[test]
+    fn recovery_debug_output_redacts_secret_keys_passwords_and_proof_tokens() {
+        let options = FscpUnlockRecoveryOptions {
+            owner_user_uuid: "owner",
+            key_epoch_id: "epoch",
+            target_device_uuid: "device",
+            target_agreement_private_key: b"secret-target-key",
+            primary_key_epoch_id: "primary",
+            password: "secret-password",
+            device_signing_public_key_base64_url: "pub-sign",
+            device_agreement_public_key_base64_url: "pub-agree",
+            proof: Some(FscpUnlockProof::TrustedDeviceApproval("secret-proof")),
+        };
+        let rendered = format!("{options:?}");
+        for secret in ["secret-target-key", "secret-password", "secret-proof"] {
+            assert!(!rendered.contains(secret), "{secret} leaked into Debug");
+        }
+        assert!(rendered.contains("<redacted>"));
+        assert!(
+            !format!("{:?}", FscpUnlockProof::RecoveryUnlock("another-secret"))
+                .contains("another-secret")
+        );
+
+        let payload = FscpDeviceRecoveryPayload {
+            key_epochs: vec![FscpDeviceRecoveryEpoch {
+                key_epoch_id: "epoch".to_owned(),
+                root_key_base64_url: "secret-root-key".to_owned(),
+                epoch_account_identity_private_key_base64_url: "secret-identity-key".to_owned(),
+                epoch_account_identity_public_key_base64_url: "pub-identity".to_owned(),
+                conversation_key_backups: Vec::new(),
+            }],
+        };
+        let deliver = DeliverRecoveryParams {
+            owner_user_uuid: "owner",
+            key_epoch_id: "epoch",
+            source_device_uuid: "source-device",
+            source_device_signing_private_key: b"secret-source-key",
+            target_device_uuid: "target-device",
+            payload: &payload,
+            trusted_device_approval_token: Some("secret-delivery-proof"),
+        };
+        let rendered_deliver = format!("{deliver:?}");
+        for secret in [
+            "secret-source-key",
+            "secret-root-key",
+            "secret-identity-key",
+            "secret-delivery-proof",
+        ] {
+            assert!(
+                !rendered_deliver.contains(secret),
+                "{secret} leaked into DeliverRecoveryParams Debug"
+            );
+        }
+        assert!(rendered_deliver.contains("<redacted>"));
     }
 }

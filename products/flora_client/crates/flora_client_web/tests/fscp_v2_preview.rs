@@ -573,6 +573,43 @@ fn opened_plaintext(outcome: &WebV2CheckedReceiveOutcome) -> Value {
 // ---------------------------------------------------------------------------
 
 #[test]
+fn a_pinned_sender_mismatch_is_refused_by_the_preview_before_any_decrypt() {
+    let (endpoints, _vault) = Endpoints::new_durable_b();
+    let (_session_id, wire) = new_session_wire(
+        &endpoints,
+        MESSAGE_UUID,
+        Some(B_ONE_TIME_PRE_KEY),
+        0x9eed_b001,
+    );
+
+    let mut wrong = receive_request(&wire);
+    wrong.sender_device_uuid = uuid(B_DEVICE);
+    let mut rng = CountingRandom::new(0x9eed_b002);
+    let error = block_on(
+        endpoints
+            .store_b
+            .receive_dm_preview_with_rng(&mut rng, wrong),
+    )
+    .expect_err("a preview wire naming another sender is refused");
+    assert!(
+        matches!(error, WebFscpV2FacadeError::SenderMismatch),
+        "got {error:?}"
+    );
+    assert_eq!(error.code(), WebFscpV2FacadeErrorCode::SenderMismatch);
+    assert_eq!(
+        endpoints
+            .store_b
+            .cached_sender_identity(uuid(A_USER), uuid(A_EPOCH)),
+        None,
+        "a refused preview records no anchor"
+    );
+
+    let preview = preview_receive(&endpoints, &wire, 0x9eed_b003).expect("matching preview");
+    assert_eq!(preview.outcome.outcome, WebV2ReceiveOutcomeKind::Opened);
+    assert_eq!(opened_plaintext(&preview), sent_plaintext());
+}
+
+#[test]
 fn a_fresh_first_contact_preview_leaves_the_anchor_for_the_thread_read() {
     let (mut endpoints, vault) = Endpoints::new_durable_b();
     let (_session_id, wire) = new_session_wire(

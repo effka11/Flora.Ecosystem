@@ -10,6 +10,39 @@ export const FRANKING_REPORT_CATEGORIES: readonly FrankingReportCategory[] = [
   "other",
 ];
 
+/** Server cap on `disclosureCiphertext` (262144 decoded bytes) in unpadded base64url. */
+export const FRANKING_MAX_DISCLOSURE_BASE64URL_CHARS = 349526;
+/** Server cap on `wrappedKey` (8192 decoded bytes) in unpadded base64url. */
+export const FRANKING_MAX_WRAP_BASE64URL_CHARS = 10923;
+/** Cap on `wraps[]` rows of one disclosure. */
+export const FRANKING_MAX_WRAP_ROWS = 256;
+/** Cap on `wrapTargets.ownItems` rows of one server key. */
+export const FRANKING_MAX_OWN_ITEM_ROWS = 256;
+/** Cap on `wrapTargets.items` rows of one server key. */
+export const FRANKING_MAX_WRAP_TARGET_ROWS = 256;
+/** Cap on UUID-shaped franking fields (a UUID is 36 chars; headroom for whitespace/case). */
+export const FRANKING_MAX_UUID_CHARS = 64;
+/** Cap on base64url public-key fields (32 bytes encode to 43 chars; headroom for trim). */
+export const FRANKING_MAX_PUBLIC_KEY_BASE64URL_CHARS = 64;
+/** Cap on a 32-byte frank tag in unpadded base64url. */
+export const FRANKING_MAX_FRANK_TAG_BASE64URL_CHARS = 43;
+/** Cap on a 64-byte server receipt signature in unpadded base64url. */
+export const FRANKING_MAX_RECEIPT_SIGNATURE_BASE64URL_CHARS = 86;
+/** Cap on `serverFrankingKeyId` and other short server identifiers. */
+export const FRANKING_MAX_SERVER_KEY_ID_CHARS = 128;
+/** Cap on an RFC3339 timestamp string. */
+export const FRANKING_MAX_TIMESTAMP_CHARS = 64;
+/** Cap on `blocks` returned by the reviewer review (protocol plaintext blocks). */
+export const FRANKING_REVIEW_MAX_BLOCKS = 256;
+/** Cap on `items[]` of one report queue page (the server page size is 200). */
+export const FRANKING_MAX_QUEUE_ITEMS = 200;
+/** Cap on `events[]` of one report audit. */
+export const FRANKING_MAX_AUDIT_EVENTS = 512;
+/** Cap on the opaque queue `nextCursor` (server cursor encodes `"<timestamp>|<uuid>"`). */
+export const FRANKING_MAX_CURSOR_CHARS = 256;
+/** Cap on a username shown in report meta (the server caps usernames at 50 bytes). */
+export const FRANKING_MAX_USERNAME_CHARS = 128;
+
 export type ServerFrankReceiptDto = {
   signatureBase64Url: string;
   serverFrankingKeyId: string;
@@ -27,6 +60,13 @@ export function parseServerFrankReceipt(
   const serverFrankingKeyId = readStr(o, ["serverFrankingKeyId", "ServerFrankingKeyId"], fb);
   const serverReceivedAt = readStr(o, ["serverReceivedAt", "ServerReceivedAt"], fb);
   if (!signatureBase64Url || !serverFrankingKeyId || !serverReceivedAt) return null;
+  if (
+    signatureBase64Url.length > FRANKING_MAX_RECEIPT_SIGNATURE_BASE64URL_CHARS ||
+    serverFrankingKeyId.length > FRANKING_MAX_SERVER_KEY_ID_CHARS ||
+    serverReceivedAt.length > FRANKING_MAX_TIMESTAMP_CHARS
+  ) {
+    return null;
+  }
   return { signatureBase64Url, serverFrankingKeyId, serverReceivedAt };
 }
 
@@ -44,7 +84,11 @@ export function parseMessageFrankingFields(
       raw.serverFrankReceipt ?? raw.ServerFrankReceipt,
       ctx,
     ),
-    frankTagBase64Url: frankTagBase64Url.length > 0 ? frankTagBase64Url : null,
+    frankTagBase64Url:
+      frankTagBase64Url.length > 0 &&
+      frankTagBase64Url.length <= FRANKING_MAX_FRANK_TAG_BASE64URL_CHARS
+        ? frankTagBase64Url
+        : null,
   };
 }
 
@@ -71,10 +115,14 @@ export type FrankingWrapTargetsDto = {
   ownItems: FrankingWrapTargetDto[];
 };
 
-function parseWrapTargetList(raw: unknown, ctx?: ParseContext): FrankingWrapTargetDto[] {
+function parseWrapTargetList(
+  raw: unknown,
+  ctx: ParseContext | undefined,
+  maxRows: number,
+): FrankingWrapTargetDto[] {
   if (!Array.isArray(raw)) return [];
   const fb = ctx?.onPascalFallback;
-  return raw.flatMap((item) => {
+  return raw.slice(0, maxRows).flatMap((item) => {
     const row = asRecord(item);
     if (!row) return [];
     const userUuid = readStr(row, ["userUuid", "UserUuid"], fb);
@@ -84,21 +132,35 @@ function parseWrapTargetList(raw: unknown, ctx?: ParseContext): FrankingWrapTarg
       ["agreementPublicKeyBase64Url", "AgreementPublicKeyBase64Url"],
       fb,
     );
-    return userUuid && deviceUuid && agreementPublicKeyBase64Url
+    return userUuid &&
+      deviceUuid &&
+      agreementPublicKeyBase64Url &&
+      userUuid.length <= FRANKING_MAX_UUID_CHARS &&
+      deviceUuid.length <= FRANKING_MAX_UUID_CHARS &&
+      agreementPublicKeyBase64Url.length <= FRANKING_MAX_PUBLIC_KEY_BASE64URL_CHARS
       ? [{ userUuid, deviceUuid, agreementPublicKeyBase64Url }]
       : [];
   });
 }
 
-function parseOwnWrapList(raw: unknown, ctx?: ParseContext): FrankingOwnWrapDto[] {
+function parseOwnWrapList(
+  raw: unknown,
+  ctx: ParseContext | undefined,
+  maxRows: number,
+): FrankingOwnWrapDto[] {
   if (!Array.isArray(raw)) return [];
   const fb = ctx?.onPascalFallback;
-  return raw.flatMap((item) => {
+  return raw.slice(0, maxRows).flatMap((item) => {
     const row = asRecord(item);
     if (!row) return [];
     const deviceUuid = readStr(row, ["deviceUuid", "DeviceUuid"], fb);
     const wrappedKey = readStr(row, ["wrappedKey", "WrappedKey"], fb);
-    return deviceUuid && wrappedKey ? [{ deviceUuid, wrappedKey }] : [];
+    return deviceUuid &&
+      wrappedKey &&
+      deviceUuid.length <= FRANKING_MAX_UUID_CHARS &&
+      wrappedKey.length <= FRANKING_MAX_WRAP_BASE64URL_CHARS
+      ? [{ deviceUuid, wrappedKey }]
+      : [];
   });
 }
 
@@ -110,8 +172,16 @@ export function parseFrankingWrapTargets(raw: unknown, ctx?: ParseContext): Fran
   const o = asRecord(raw);
   if (!o) return { items: [], ownItems: [] };
   return {
-    items: parseWrapTargetList(o.items ?? o.Items, ctx),
-    ownItems: parseWrapTargetList(o.ownItems ?? o.OwnItems, ctx),
+    items: parseWrapTargetList(
+      o.items ?? o.Items,
+      ctx,
+      FRANKING_MAX_WRAP_TARGET_ROWS,
+    ),
+    ownItems: parseWrapTargetList(
+      o.ownItems ?? o.OwnItems,
+      ctx,
+      FRANKING_MAX_OWN_ITEM_ROWS,
+    ),
   };
 }
 
@@ -133,9 +203,17 @@ export function parseFrankingServerKey(raw: unknown, ctx?: ParseContext): Franki
     };
   }
   const fb = ctx?.onPascalFallback;
+  const serverFrankingKeyId = readStr(o, ["serverFrankingKeyId", "ServerFrankingKeyId"], fb);
+  const publicKeyBase64Url = readStr(o, ["publicKeyBase64Url", "PublicKeyBase64Url"], fb);
   return {
-    serverFrankingKeyId: readStr(o, ["serverFrankingKeyId", "ServerFrankingKeyId"], fb) || null,
-    publicKeyBase64Url: readStr(o, ["publicKeyBase64Url", "PublicKeyBase64Url"], fb) || null,
+    serverFrankingKeyId:
+      serverFrankingKeyId && serverFrankingKeyId.length <= FRANKING_MAX_SERVER_KEY_ID_CHARS
+        ? serverFrankingKeyId
+        : null,
+    publicKeyBase64Url:
+      publicKeyBase64Url && publicKeyBase64Url.length <= FRANKING_MAX_PUBLIC_KEY_BASE64URL_CHARS
+        ? publicKeyBase64Url
+        : null,
     wrapTargets: parseFrankingWrapTargets(o.wrapTargets ?? o.WrapTargets, ctx),
     reviewerRosterReady: rosterReadyFlag(o.reviewerRosterReady ?? o.ReviewerRosterReady, true),
   };
@@ -149,6 +227,11 @@ export function parseFrankingDisclosure(raw: unknown, ctx?: ParseContext): Frank
   if (!disclosureCiphertext) {
     throw new Error("Некорректный ответ: нет disclosureCiphertext заявки franking.");
   }
+  if (disclosureCiphertext.length > FRANKING_MAX_DISCLOSURE_BASE64URL_CHARS) {
+    throw new Error(
+      "Некорректный ответ: disclosureCiphertext заявки franking превышает лимит.",
+    );
+  }
 
   const verificationStatus = parseFrankingVerificationStatus(
     readStr(o, ["verificationStatus", "VerificationStatus"], fb),
@@ -157,15 +240,24 @@ export function parseFrankingDisclosure(raw: unknown, ctx?: ParseContext): Frank
     throw new Error("Некорректный ответ: нет verificationStatus заявки franking.");
   }
 
+  const wrapsRaw = o.wraps ?? o.Wraps;
+  if (Array.isArray(wrapsRaw) && wrapsRaw.length > FRANKING_MAX_WRAP_ROWS) {
+    throw new Error("Некорректный ответ: wraps заявки franking превышает лимит.");
+  }
+
   const frankTagBase64Url = readStr(o, ["frankTagBase64Url", "FrankTagBase64Url"], fb);
   return {
     disclosureCiphertext,
-    wraps: parseOwnWrapList(o.wraps ?? o.Wraps, ctx),
+    wraps: parseOwnWrapList(wrapsRaw, ctx, FRANKING_MAX_WRAP_ROWS),
     serverFrankReceipt: parseServerFrankReceipt(
       o.serverFrankReceipt ?? o.ServerFrankReceipt,
       ctx,
     ),
-    frankTagBase64Url: frankTagBase64Url.length > 0 ? frankTagBase64Url : null,
+    frankTagBase64Url:
+      frankTagBase64Url.length > 0 &&
+      frankTagBase64Url.length <= FRANKING_MAX_FRANK_TAG_BASE64URL_CHARS
+        ? frankTagBase64Url
+        : null,
     verificationStatus,
   };
 }
@@ -350,7 +442,7 @@ function parseFrankingReportMetaItem(raw: unknown, ctx?: ParseContext): Franking
   if (!o) return null;
   const fb = ctx?.onPascalFallback;
   const reportUuid = readStr(o, ["reportUuid", "ReportUuid"], fb);
-  if (!reportUuid) return null;
+  if (!reportUuid || reportUuid.length > FRANKING_MAX_UUID_CHARS) return null;
 
   const category = parseFrankingReportCategory(readStr(o, ["category", "Category"], fb));
   if (!category) return null;
@@ -363,20 +455,41 @@ function parseFrankingReportMetaItem(raw: unknown, ctx?: ParseContext): Franking
   );
   if (!verificationStatus) return null;
 
+  const persistedMessageUuid = readStr(o, ["persistedMessageUuid", "PersistedMessageUuid"], fb);
+  const conversationUuid = readStr(o, ["conversationUuid", "ConversationUuid"], fb);
+  const createdAt = readStr(o, ["createdAt", "CreatedAt"], fb);
+  if (
+    persistedMessageUuid.length > FRANKING_MAX_UUID_CHARS ||
+    conversationUuid.length > FRANKING_MAX_UUID_CHARS ||
+    createdAt.length > FRANKING_MAX_TIMESTAMP_CHARS
+  ) {
+    return null;
+  }
+  const claimedBy = readStr(o, ["claimedBy", "ClaimedBy"], fb);
+  const claimedAt = readStr(o, ["claimedAt", "ClaimedAt"], fb);
+  const reporterUsername = readStr(o, ["reporterUsername", "ReporterUsername"], fb);
+  const accusedUsername = readStr(o, ["accusedUsername", "AccusedUsername"], fb);
+
   return {
     reportUuid,
-    persistedMessageUuid: readStr(o, ["persistedMessageUuid", "PersistedMessageUuid"], fb),
-    conversationUuid: readStr(o, ["conversationUuid", "ConversationUuid"], fb),
+    persistedMessageUuid,
+    conversationUuid,
     category,
     status,
-    claimedBy: readStr(o, ["claimedBy", "ClaimedBy"], fb) || null,
-    claimedAt: readStr(o, ["claimedAt", "ClaimedAt"], fb) || null,
-    createdAt: readStr(o, ["createdAt", "CreatedAt"], fb),
+    claimedBy: claimedBy && claimedBy.length <= FRANKING_MAX_UUID_CHARS ? claimedBy : null,
+    claimedAt: claimedAt && claimedAt.length <= FRANKING_MAX_TIMESTAMP_CHARS ? claimedAt : null,
+    createdAt,
     viewerAccountCount: readNum(o, ["viewerAccountCount", "ViewerAccountCount"], fb) ?? 0,
     hasDisclosure: readBool(o, ["hasDisclosure", "HasDisclosure"], fb),
     verificationStatus,
-    reporterUsername: readStr(o, ["reporterUsername", "ReporterUsername"], fb) || null,
-    accusedUsername: readStr(o, ["accusedUsername", "AccusedUsername"], fb) || null,
+    reporterUsername:
+      reporterUsername && reporterUsername.length <= FRANKING_MAX_USERNAME_CHARS
+        ? reporterUsername
+        : null,
+    accusedUsername:
+      accusedUsername && accusedUsername.length <= FRANKING_MAX_USERNAME_CHARS
+        ? accusedUsername
+        : null,
   };
 }
 
@@ -393,12 +506,17 @@ export function parseFrankingQueue(raw: unknown, ctx?: ParseContext): FrankingQu
   const itemsRaw = o.items ?? o.Items;
   const items = Array.isArray(itemsRaw)
     ? itemsRaw
+        .slice(0, FRANKING_MAX_QUEUE_ITEMS)
         .map((x) => parseFrankingReportMetaItem(x, ctx))
         .filter((x): x is FrankingReportMetaDto => x !== null)
     : [];
+  const nextCursor = readStr(o, ["nextCursor", "NextCursor"], fb);
   return {
     items,
-    nextCursor: readStr(o, ["nextCursor", "NextCursor"], fb) || null,
+    nextCursor:
+      nextCursor.length > 0 && nextCursor.length <= FRANKING_MAX_CURSOR_CHARS
+        ? nextCursor
+        : null,
     hasMore: readBool(o, ["hasMore", "HasMore"], fb),
   };
 }
@@ -408,20 +526,27 @@ function parseFrankingAuditEventItem(raw: unknown, ctx?: ParseContext): Franking
   if (!o) return null;
   const fb = ctx?.onPascalFallback;
   const auditUuid = readStr(o, ["auditUuid", "AuditUuid"], fb);
-  if (!auditUuid) return null;
+  if (!auditUuid || auditUuid.length > FRANKING_MAX_UUID_CHARS) return null;
 
   const event = parseFrankingAuditEvent(readStr(o, ["event", "Event"], fb));
   if (!event) return null;
 
   const actorUserUuid = readStr(o, ["actorUserUuid", "ActorUserUuid"], fb);
-  if (!actorUserUuid) return null;
+  if (!actorUserUuid || actorUserUuid.length > FRANKING_MAX_UUID_CHARS) return null;
+
+  const createdAt = readStr(o, ["createdAt", "CreatedAt"], fb);
+  if (createdAt.length > FRANKING_MAX_TIMESTAMP_CHARS) return null;
+  const subjectUserUuid = readStr(o, ["subjectUserUuid", "SubjectUserUuid"], fb);
 
   return {
     auditUuid,
     event,
     actorUserUuid,
-    subjectUserUuid: readStr(o, ["subjectUserUuid", "SubjectUserUuid"], fb) || null,
-    createdAt: readStr(o, ["createdAt", "CreatedAt"], fb),
+    subjectUserUuid:
+      subjectUserUuid && subjectUserUuid.length <= FRANKING_MAX_UUID_CHARS
+        ? subjectUserUuid
+        : null,
+    createdAt,
   };
 }
 
@@ -431,6 +556,7 @@ export function parseFrankingAudit(raw: unknown, ctx?: ParseContext): FrankingAu
   const eventsRaw = o.events ?? o.Events;
   const events = Array.isArray(eventsRaw)
     ? eventsRaw
+        .slice(0, FRANKING_MAX_AUDIT_EVENTS)
         .map((x) => parseFrankingAuditEventItem(x, ctx))
         .filter((x): x is FrankingAuditEventDto => x !== null)
     : [];

@@ -41,13 +41,16 @@ impl ParsedQuery {
 }
 
 /// Разбирает сырую строку запроса. `max_tokens` — лимит позитивных токенов
-/// (суммарно по термам и фразам); лишнее отбрасывается.
+/// (суммарно по термам и фразам); такой же отдельный лимит действует на
+/// исключения — лишнее отбрасывается. Исключения дедуплицируются: запрос не
+/// может размножить постинг-листы неограниченным числом `-терм`.
 pub(crate) fn parse(raw: &str, max_tokens: usize, max_token_chars: usize) -> ParsedQuery {
     let mut parsed = ParsedQuery::default();
     let mut token_budget = max_tokens;
+    let mut negative_budget = max_tokens;
     let mut rest = raw;
 
-    while !rest.is_empty() && token_budget > 0 {
+    while !rest.is_empty() && (token_budget > 0 || negative_budget > 0) {
         let Some(start) = rest.find(|c: char| !c.is_whitespace()) else {
             break;
         };
@@ -60,6 +63,9 @@ pub(crate) fn parse(raw: &str, max_tokens: usize, max_token_chars: usize) -> Par
                 None => (after_quote, ""),
             };
             rest = remainder;
+            if token_budget == 0 {
+                continue;
+            }
             let mut terms: Vec<String> = tokenize(phrase_raw, MAX_PHRASE_TOKENS, max_token_chars)
                 .into_iter()
                 .map(|t| t.term)
@@ -79,15 +85,20 @@ pub(crate) fn parse(raw: &str, max_tokens: usize, max_token_chars: usize) -> Par
         rest = &rest[end..];
 
         if let Some(negated) = word.strip_prefix('-') {
-            let term = normalize_term(negated);
-            if !term.is_empty() {
-                parsed.negatives.push(truncate_chars(term, max_token_chars));
+            if negative_budget > 0 {
+                negative_budget -= 1;
+                let term = truncate_chars(normalize_term(negated), max_token_chars);
+                if !term.is_empty() && !parsed.negatives.contains(&term) {
+                    parsed.negatives.push(term);
+                }
             }
             continue;
         }
-        for token in tokenize(word, token_budget, max_token_chars) {
-            parsed.positives.push(QueryAtom::Term(token.term));
-            token_budget -= 1;
+        if token_budget > 0 {
+            for token in tokenize(word, token_budget, max_token_chars) {
+                parsed.positives.push(QueryAtom::Term(token.term));
+                token_budget -= 1;
+            }
         }
     }
     parsed
@@ -176,5 +187,34 @@ mod tests {
         assert!(parse16("").is_empty());
         assert!(parse16("   ...   ").is_empty());
         assert!(parse16("\"\"").is_empty());
+    }
+
+    #[test]
+    fn negatives_are_bounded_by_budget() {
+        let raw = "x -a -b -c -d -e";
+        let q = parse(raw, 2, 64);
+        assert_eq!(q.positives, vec![QueryAtom::Term("x".into())]);
+        assert_eq!(q.negatives, vec!["a".to_string(), "b".to_string()]);
+
+        let flood = "-a ".repeat(10_000);
+        let q = parse(&flood, 16, 64);
+        assert_eq!(q.negatives, vec!["a".to_string()]);
+        assert!(q.is_empty());
+    }
+
+    #[test]
+    fn negatives_are_deduped_and_do_not_drop_later_positives() {
+        let mut raw = String::from("-a -A -a -b ");
+        raw.push_str("target");
+        let q = parse(&raw, 16, 64);
+        assert_eq!(q.negatives, vec!["a".to_string(), "b".to_string()]);
+        assert_eq!(q.positives, vec![QueryAtom::Term("target".into())]);
+    }
+
+    #[test]
+    fn positive_budget_exhausted_still_considers_negatives() {
+        let q = parse("a b c -z", 2, 64);
+        assert_eq!(q.positives.len(), 2);
+        assert_eq!(q.negatives, vec!["z".to_string()]);
     }
 }

@@ -18,16 +18,18 @@ use std::thread::{self, Thread};
 use flora_client_fscp::v2::{
     FscpV2DeviceStore, FscpV2InboundError, FscpV2OutboundError, FscpV2OutboxStore,
     FscpV2ReplayStore, FscpV2SendRetryV2, FscpV2StoredDeviceRecord, FscpV2StoredDeviceStatus,
-    SealedAccountIdentityV2, gate_inbound_dm_v2, import_active_device_v2, import_pending_device_v2,
-    load_active_device_v2, put_outbound_send_v2, put_stored_result, retry_outbound_send_v2,
-    store_sealed_account_identity_v2,
+    SealedAccountIdentityV2, SecureRandom, gate_inbound_dm_v2, import_active_device_v2,
+    import_pending_device_v2, load_active_device_v2, put_outbound_send_v2, put_stored_result,
+    retry_outbound_send_v2, store_sealed_account_identity_v2,
 };
+use flora_client_fscp::v2_material::{FscpV2DeviceMaterialSpecV2, FscpV2DeviceMaterialV2};
 use fscp_client::v2::{
-    InboundReplayVerdictV2, MessageReplayKeyV2, OutboundError, OwnEnvelopeRecipientV2,
-    PersistedOutboundSendV2, RatchetPositionV2, SendAttemptOutcomeV2, SendRetryActionV2,
-    SenderDeviceStatusV2, SenderInboundStateV2, StoredInboundResultV2, inbound_replay_keys_v2,
-    stored_inbound_result_from_wire_v2,
+    DeviceIdentityError, InboundReplayVerdictV2, MessageReplayKeyV2, OutboundError,
+    OwnEnvelopeRecipientV2, PersistedOutboundSendV2, RatchetPositionV2, SendAttemptOutcomeV2,
+    SendRetryActionV2, SenderDeviceStatusV2, SenderInboundStateV2, StoredInboundResultV2,
+    inbound_replay_keys_v2, stored_inbound_result_from_wire_v2,
 };
+use fscp_crypto::CryptoError;
 use serde_json::Value;
 use uuid::Uuid;
 
@@ -439,6 +441,36 @@ fn published_bundle() -> Value {
     golden["publishedActiveBundle"].clone()
 }
 
+struct CountingRng(u8);
+
+impl SecureRandom for CountingRng {
+    fn fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), CryptoError> {
+        for byte in dst {
+            *byte = self.0;
+            self.0 = self.0.wrapping_add(1);
+        }
+        Ok(())
+    }
+}
+
+fn pending_bundle() -> Value {
+    let spec = FscpV2DeviceMaterialSpecV2 {
+        user_uuid: Uuid::parse_str(OWNER).expect("owner uuid"),
+        device_uuid: Uuid::parse_str("22222222-2222-4222-8222-222222222222").expect("device uuid"),
+        key_epoch_id: Uuid::parse_str("33333333-3333-4333-8333-333333333333").expect("epoch uuid"),
+        signed_pre_key_id: Uuid::parse_str("44444444-4444-4444-8444-444444444444")
+            .expect("signed pre-key uuid"),
+        one_time_pre_key_ids: vec![
+            Uuid::parse_str("55555555-5555-4555-8555-555555555555").expect("one-time pre-key uuid"),
+        ],
+    };
+    let mut rng = CountingRng(0x41);
+    FscpV2DeviceMaterialV2::generate(&mut rng, &spec)
+        .expect("pending material")
+        .pending_device_bundle()
+        .expect("pending bundle")
+}
+
 #[test]
 fn active_device_import_reverifies_and_enforces_status() {
     let mut store = MemoryDeviceStore::default();
@@ -479,6 +511,36 @@ fn active_device_import_reverifies_and_enforces_status() {
         block_on(import_active_device_v2(&mut store, "   ", &bundle)),
         Err(flora_client_fscp::v2::FscpV2DeviceError::Identity(_))
     ));
+
+    // A bundle of another account is not stored under this owner's namespace.
+    assert!(matches!(
+        block_on(import_active_device_v2(
+            &mut store,
+            "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+            &bundle
+        )),
+        Err(flora_client_fscp::v2::FscpV2DeviceError::Identity(_))
+    ));
+}
+
+#[test]
+fn pending_device_import_enforces_owner() {
+    let bundle = pending_bundle();
+    let mut store = MemoryDeviceStore::default();
+    let other_owner = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+
+    assert!(matches!(
+        block_on(import_pending_device_v2(&mut store, other_owner, &bundle)),
+        Err(flora_client_fscp::v2::FscpV2DeviceError::Identity(
+            DeviceIdentityError::Malformed("userUuid")
+        ))
+    ));
+    assert!(store.devices.is_empty(), "a foreign owner stores no record");
+
+    let record =
+        block_on(import_pending_device_v2(&mut store, OWNER, &bundle)).expect("own owner import");
+    assert_eq!(record.status, FscpV2StoredDeviceStatus::Pending);
+    assert_eq!(record.device_uuid, uuid(&bundle["deviceUuid"]));
 }
 
 #[test]

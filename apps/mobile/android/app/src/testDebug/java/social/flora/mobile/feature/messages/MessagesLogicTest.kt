@@ -1,11 +1,16 @@
 package social.flora.mobile.feature.messages
 
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import social.flora.ffi.ApiResult
+import social.flora.ffi.contracts.BridgeApiResponseHeadersDto
 import social.flora.i18n.FloraI18nKeys
 import social.flora.mobile.shell.FloraShellFixture
 
@@ -490,6 +495,15 @@ class MessagesLogicTest {
                 "Архив",
             ).map { it.id },
         )
+        val pages = chatListFolderPageIds(archived)
+        assertEquals(
+            listOf(MESSAGES_ALL_FOLDER, "f1", "f2", "f3", MESSAGES_ARCHIVE_FOLDER_ID),
+            pages,
+        )
+        assertEquals(0, chatListFolderPageIndex(pages, MESSAGES_ALL_FOLDER))
+        assertEquals(4, chatListFolderPageIndex(pages, MESSAGES_ARCHIVE_FOLDER_ID))
+        assertEquals(0, chatListFolderPageIndex(pages, "gone"))
+        assertEquals(listOf(MESSAGES_ALL_FOLDER), chatListFolderPageIds(emptyList()))
 
         assertEquals(MESSAGES_ALL_FOLDER, normalizeChatListFolder("all", 0, setOf("f1")))
         assertEquals(MESSAGES_ALL_FOLDER, normalizeChatListFolder("archived", 0, setOf("f1")))
@@ -614,6 +628,12 @@ class MessagesLogicTest {
             "/api/messaging/conversations?cursor=c%201",
             messagesConversationsPath("c 1"),
         )
+        assertEquals("/api/messaging/conversations?take=5", messagesConversationsPath(take = 5))
+        assertEquals(
+            "/api/messaging/conversations?cursor=c%201&take=5",
+            messagesConversationsPath("c 1", take = 5),
+        )
+        assertEquals("/api/messaging/conversations", messagesConversationsPath(take = 0))
         assertEquals("/api/messaging/groups", messagesGroupsPath())
         assertEquals("/api/messaging/groups", messagesCreateGroupPath())
         assertEquals(
@@ -730,6 +750,34 @@ class MessagesLogicTest {
         assertTrue(parseMessagesConversationsPage(Json.parseToJsonElement("[]")).items.isEmpty())
         assertTrue(parseMessagesConversationsPage(Json.parseToJsonElement("{}")).items.isEmpty())
         assertNull(parseMessagesConversation(Json.parseToJsonElement("\"text\"")))
+    }
+
+    @Test
+    fun `loadConversations merges two newest-first wire pages dedupes and keeps newest first`() = runBlocking {
+        val transport = FakeMessagesTransport { path ->
+            when (path) {
+                "/api/messaging/conversations?take=4" -> messagesJsonResponse(
+                    """{"items":[{"conversationUuid":"c4"},{"conversationUuid":"c3"}],"nextCursor":"older-1"}""",
+                )
+                "/api/messaging/conversations?cursor=older-1&take=2" -> messagesJsonResponse(
+                    """{"items":[{"conversationUuid":"c3"},{"conversationUuid":"c2"},{"conversationUuid":"c1"}]}""",
+                )
+                else -> error("unexpected path $path")
+            }
+        }
+
+        val page = MessagesApi(transport).loadConversations(limit = 4)
+
+        assertNotNull(page)
+        assertEquals(listOf("c4", "c3", "c2", "c1"), page?.items?.map { it.conversationUuid })
+        assertNull(page?.nextCursor)
+        assertEquals(
+            listOf(
+                "/api/messaging/conversations?take=4",
+                "/api/messaging/conversations?cursor=older-1&take=2",
+            ),
+            transport.paths,
+        )
     }
 
     @Test
@@ -1052,6 +1100,7 @@ class MessagesLogicTest {
             "mobile.chat.menu.unmute",
             "mobile.chat.message.own_other_device",
             "mobile.chat.row.open",
+            "mobile.chat.send.peer_no_keys",
             "mobile.chat.unlock.backup_not_found",
             "mobile.chat.unlock.backup_unreadable",
             "mobile.chat.unlock.body",
@@ -1131,7 +1180,7 @@ class MessagesLogicTest {
         for (key in keys) {
             assertTrue("$key missing from generated keys", key in FloraI18nKeys.ALL_KEYS)
         }
-        assertEquals(1086, FloraI18nKeys.ALL_KEYS.size)
+        assertEquals(1087, FloraI18nKeys.ALL_KEYS.size)
     }
 
     @Test
@@ -1141,6 +1190,36 @@ class MessagesLogicTest {
         assertEquals(1, candidates.size)
         assertEquals("Дина Озерских", candidates.single().displayName)
         assertTrue(messagesPersonCandidates(items, "@").isEmpty())
+    }
+
+    private fun messagesJsonResponse(body: String): ApiResult = ApiResult.Response(
+        status = 200,
+        headers = BridgeApiResponseHeadersDto(
+            cacheControl = null,
+            contentType = "application/json",
+            etag = null,
+            requestId = null,
+            retryAfter = null,
+        ),
+        rawBody = body,
+        body = Json.parseToJsonElement(body),
+    )
+
+    private class FakeMessagesTransport(
+        private val respond: (String) -> ApiResult,
+    ) : MessagesTransport {
+        val paths = mutableListOf<String>()
+
+        override suspend fun get(pathAndQuery: String): ApiResult {
+            paths += pathAndQuery
+            return respond(pathAndQuery)
+        }
+
+        override suspend fun post(pathAndQuery: String, body: JsonElement): ApiResult =
+            error("loaders only issue GET")
+
+        override suspend fun delete(pathAndQuery: String): ApiResult =
+            error("loaders only issue GET")
     }
 
     private fun messagesCopyForTest() = MessagesCopy(

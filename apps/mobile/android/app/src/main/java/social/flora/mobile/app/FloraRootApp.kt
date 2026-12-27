@@ -1,9 +1,13 @@
 package social.flora.mobile.app
 
+import android.os.SystemClock
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -12,23 +16,37 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
+import social.flora.design.sPx
 import social.flora.ffi.FloraSessionState
 import social.flora.i18n.LocalFloraStrings
 import social.flora.platform.system.connectivity.ConnectivityLogic
 import social.flora.mobile.feature.feed.FeedFixture
+import social.flora.mobile.feature.shell.FloraDrawerEdgeSpec
 import social.flora.mobile.feature.shell.FloraShellMenuOverlay
 import social.flora.mobile.feature.shell.LocalFloraShellMenu
+import social.flora.mobile.feature.shell.drawerPanelWidthDp
+import social.flora.mobile.feature.shell.floraTabBarRouteOverlayBottomPadding
+import social.flora.mobile.feature.shell.rememberFloraDrawerEdgeGesture
 import social.flora.mobile.feature.shell.rememberFloraShellMenuState
+import social.flora.mobile.preload.FloraPreloadHost
+import social.flora.mobile.preload.PreloadSettledSource
 import social.flora.mobile.shell.FloraShellFixture
 import social.flora.mobile.shell.LocalFloraShellFixture
 import social.flora.navigation.FloraRoute
 import social.flora.navigation.FloraSurface
+import social.flora.ui.FloraActivity
 import social.flora.ui.FloraScreenRoot
 import social.flora.ui.FloraSpinner
 import social.flora.ui.FloraTheme
+import social.flora.ui.LocalFloraReduceMotion
+import social.flora.ui.rememberFloraReduceMotionState
 
 /**
  * Compose root of the native shell.
@@ -56,12 +74,18 @@ fun FloraRootApp(
     val sessionState by runtime.sessionStore.state.collectAsState()
     val network by runtime.network.collectAsState()
     val fixtureMode = fixture != FloraShellFixture.None
+    val reduceMotion = rememberFloraReduceMotionState()
     val crossfade = rememberFloraThemeCrossfade(enabled = !fixtureMode)
     val offline = !fixtureMode && ConnectivityLogic.isOfflineBannerVisible(network)
     val menuState = rememberFloraShellMenuState()
+    val tabRouteMotion = rememberFloraTabRouteMotion(enabled = !fixtureMode)
+    val preloadSettledSource = remember { FloraActivityPreloadSettledSource() }
     LaunchedEffect(themeId) { crossfade.onThemeCommitted() }
     DisposableEffect(crossfade) {
         onDispose { crossfade.cancel() }
+    }
+    DisposableEffect(tabRouteMotion) {
+        onDispose { tabRouteMotion.dispose() }
     }
     // A debug-forced surface is seeded into the navigator once, so in-app
     // navigation (feed -> compose -> back) works on fixtures and device smoke
@@ -87,83 +111,142 @@ fun FloraRootApp(
     }
 
     FloraTheme(themeId = themeId, animatePalette = fixtureMode) {
-        CompositionLocalProvider(
-            LocalFloraStrings provides strings,
-            LocalFloraRuntime provides runtime,
-            LocalFloraShellMenu provides menuState,
-            LocalFloraShellFixture provides fixture,
-            LocalFloraThemeCrossfade provides crossfade,
+        FloraPreloadHost(
+            runtime = runtime,
+            enabled = !fixtureMode,
+            settledSource = preloadSettledSource,
         ) {
-            val effectiveRoute = when {
-                forcedRoute != null && !forcedSeeded -> forcedRoute
-                forcedRoute != null -> route
-                else -> sessionGateRoute(route, sessionState)
-            }
-            LaunchedEffect(effectiveRoute) {
-                menuState.close()
-            }
-            LaunchedEffect(fixture) {
-                if (fixture == FloraShellFixture.FeedMenuSheet) {
-                    menuState.open()
-                } else {
-                    menuState.close()
+            CompositionLocalProvider(
+                LocalFloraStrings provides strings,
+                LocalFloraRuntime provides runtime,
+                LocalFloraShellMenu provides menuState,
+                LocalFloraShellFixture provides fixture,
+                LocalFloraThemeCrossfade provides crossfade,
+                LocalFloraReduceMotion provides reduceMotion,
+            ) {
+                val effectiveRoute = when {
+                    forcedRoute != null && !forcedSeeded -> forcedRoute
+                    forcedRoute != null -> route
+                    else -> sessionGateRoute(route, sessionState)
                 }
-            }
-            val menuSheetFixture = fixture == FloraShellFixture.FeedMenuSheet
-            Box(modifier = modifier.fillMaxSize()) {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    if (offline) {
-                        FloraOfflineBanner(text = strings.get("mobile.shell.offline"))
+                tabRouteMotion.reduceMotion = reduceMotion
+                tabRouteMotion.observeRoute(effectiveRoute?.surface, SystemClock.uptimeMillis())
+                val density = LocalDensity.current
+                val configuration = LocalConfiguration.current
+                val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+                val drawerScope = rememberCoroutineScope()
+                val menuSurface = effectiveRoute?.surface
+                val menuAvailable = menuSurface != null &&
+                    !menuSurface.isAuthFlow &&
+                    menuSurface != FloraSurface.UPGRADE_REQUIRED
+                val maxPanelWidthDp = sPx(300)
+                val edgeHitWidthDp = sPx(FloraDrawerEdgeSpec.HIT_WIDTH_DP.toInt())
+                val chromeHeaderDp = if (menuSurface == FloraSurface.FEED) {
+                    sPx(101)
+                } else {
+                    sPx(60)
+                }
+                val drawerPanelWidthDp = drawerPanelWidthDp(
+                    configuration.screenWidthDp,
+                    maxPanelWidthDp,
+                ).toFloat()
+                val drawerPanelWidthPx = with(density) { drawerPanelWidthDp.dp.toPx() }
+                val drawerEdgeWidthPx = with(density) { edgeHitWidthDp.dp.toPx() }
+                val drawerChromeBottomPx = with(density) {
+                    (statusTop + chromeHeaderDp.dp).toPx()
+                }
+                val drawerEdgeGesture = rememberFloraDrawerEdgeGesture(
+                    state = menuState,
+                    panelWidthPx = drawerPanelWidthPx,
+                    panelWidthDp = drawerPanelWidthDp,
+                    edgeWidthPx = drawerEdgeWidthPx,
+                    chromeBottomPx = drawerChromeBottomPx,
+                    densityScale = density.density,
+                    enabled = menuAvailable,
+                    scope = drawerScope,
+                )
+                LaunchedEffect(effectiveRoute) {
+                    menuState.close()
+                    tabRouteMotion.onRouteCommitted(SystemClock.uptimeMillis())
+                }
+                LaunchedEffect(fixture) {
+                    if (fixture == FloraShellFixture.FeedMenuSheet) {
+                        menuState.open()
+                    } else {
+                        menuState.close()
                     }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f),
-                    ) {
-                        if (effectiveRoute == null) {
-                            FloraScreenRoot(Modifier.fillMaxSize()) {
-                                Box(
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    FloraSpinner(testTag = "session_loading")
+                }
+                val menuSheetFixture = fixture == FloraShellFixture.FeedMenuSheet
+                Box(modifier = modifier.fillMaxSize()) {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        if (offline) {
+                            FloraOfflineBanner(text = strings.get("mobile.shell.offline"))
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .then(drawerEdgeGesture),
+                        ) {
+                            if (effectiveRoute == null) {
+                                FloraScreenRoot(Modifier.fillMaxSize()) {
+                                    Box(
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        FloraSpinner(testTag = "session_loading")
+                                    }
                                 }
-                            }
-                        } else {
-                            FloraSurfaceScreen(
-                                route = effectiveRoute,
-                                runtime = runtime,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                            if (!effectiveRoute.surface.isAuthFlow &&
-                                effectiveRoute.surface != FloraSurface.UPGRADE_REQUIRED
-                            ) {
-                                FloraShellMenuOverlay(
+                            } else {
+                                FloraRouteMotionHost(
+                                    route = effectiveRoute,
                                     runtime = runtime,
-                                    state = menuState,
+                                    enabled = !fixtureMode,
+                                    reduceMotion = reduceMotion,
                                     modifier = Modifier.fillMaxSize(),
-                                    accountName = if (menuSheetFixture) {
-                                        FeedFixture.MenuSheetAccountName
-                                    } else {
-                                        null
-                                    },
-                                    accountHandle = if (menuSheetFixture) {
-                                        FeedFixture.MenuSheetAccountHandle
-                                    } else {
-                                        null
-                                    },
                                 )
+                                FloraTabRouteRevealOverlay(
+                                    controller = tabRouteMotion,
+                                    modifier = Modifier.fillMaxSize(),
+                                    bottomPadding = floraTabBarRouteOverlayBottomPadding(),
+                                )
+                                if (!effectiveRoute.surface.isAuthFlow &&
+                                    effectiveRoute.surface != FloraSurface.UPGRADE_REQUIRED
+                                ) {
+                                    FloraShellMenuOverlay(
+                                        runtime = runtime,
+                                        state = menuState,
+                                        modifier = Modifier.fillMaxSize(),
+                                        accountName = if (menuSheetFixture) {
+                                            FeedFixture.MenuSheetAccountName
+                                        } else {
+                                            null
+                                        },
+                                        accountHandle = if (menuSheetFixture) {
+                                            FeedFixture.MenuSheetAccountHandle
+                                        } else {
+                                            null
+                                        },
+                                    )
+                                }
                             }
                         }
                     }
+                    FloraThemeCrossfadeOverlay(
+                        controller = crossfade,
+                        modifier = Modifier.fillMaxSize(),
+                    )
                 }
-                FloraThemeCrossfadeOverlay(
-                    controller = crossfade,
-                    modifier = Modifier.fillMaxSize(),
-                )
             }
         }
     }
+}
+
+private class FloraActivityPreloadSettledSource : PreloadSettledSource {
+    override fun isSettled(): Boolean = FloraActivity.isSettled()
+
+    override fun subscribe(listener: (Boolean) -> Unit): () -> Unit =
+        FloraActivity.subscribeSettled(listener)
 }
 
 /** True once an authenticated session ended, so stale navigation stacks are reset. */

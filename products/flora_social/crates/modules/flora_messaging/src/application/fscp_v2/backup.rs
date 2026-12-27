@@ -199,6 +199,7 @@ impl FscpV2BackupService {
             .await
             .map_err(lifecycle_internal)?;
         reject_locked_or_frozen(state.as_ref(), false)?;
+        reject_recovering(state.as_ref())?;
 
         let epochs = self
             .store
@@ -329,6 +330,7 @@ impl FscpV2BackupService {
             .await
             .map_err(lifecycle_internal)?;
         reject_locked_or_frozen(state.as_ref(), false)?;
+        reject_recovering(state.as_ref())?;
         let record_canonical_json =
             String::from_utf8(canonical).map_err(|error| lifecycle_internal(error.to_string()))?;
         let outcome = self
@@ -451,6 +453,7 @@ impl FscpV2BackupService {
             .await
             .map_err(lifecycle_internal)?;
         reject_locked_or_frozen(state.as_ref(), true)?;
+        reject_recovering(state.as_ref())?;
 
         let epochs = self
             .store
@@ -661,6 +664,20 @@ fn reject_locked_or_frozen(
             },
             status: 403,
         });
+    }
+    Ok(())
+}
+
+/// FSM `recovering`: разрешены только операции recovery flow; штатные PUT
+/// backup-записей (key/recovery/history) в этом состоянии отклоняются
+/// (`e2e_security.md` FSM, §Unlock-complete contract).
+fn reject_recovering(
+    state: Option<&crate::application::fscp_v2::types::FscpV2AccountState>,
+) -> Result<(), FscpV2LifecycleReject> {
+    if state.is_some_and(|state| state.state == "Recovering") {
+        return Err(FscpV2LifecycleReject::Forbidden(
+            "backup writes are not allowed while account state is recovering.".into(),
+        ));
     }
     Ok(())
 }

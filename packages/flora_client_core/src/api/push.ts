@@ -23,8 +23,8 @@ export async function apiRegisterPushToken(
     }),
   });
   if (!r.ok) {
-    const { ApiRequestError } = await import("./errors.js");
-    throw new ApiRequestError(r.status, await r.text());
+    const { ApiRequestError, readBoundedErrorText } = await import("./errors.js");
+    throw new ApiRequestError(r.status, await readBoundedErrorText(r));
   }
 }
 
@@ -35,7 +35,7 @@ export async function apiUnregisterPushToken(token: string): Promise<void> {
     body: JSON.stringify({ token }),
   });
   if (!r.ok) {
-    const { ApiRequestError } = await import("./errors.js");
-    throw new ApiRequestError(r.status, await r.text());
+    const { ApiRequestError, readBoundedErrorText } = await import("./errors.js");
+    throw new ApiRequestError(r.status, await readBoundedErrorText(r));
   }
 }

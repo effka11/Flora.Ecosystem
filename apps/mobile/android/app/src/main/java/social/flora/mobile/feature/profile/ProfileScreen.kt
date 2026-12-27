@@ -69,6 +69,10 @@ import social.flora.mobile.feature.feed.openFeedLightbox
 import social.flora.mobile.feature.feed.postMoreMenuItems
 import social.flora.mobile.feature.messages.ThreadPeer
 import social.flora.mobile.feature.messages.messagesThreadRoute
+import social.flora.mobile.preload.FloraDataCache
+import social.flora.mobile.preload.FloraPreloadKeys
+import social.flora.mobile.preload.FloraPreloadTtl
+import social.flora.mobile.preload.LocalFloraDataCache
 import social.flora.mobile.shell.LocalFloraShellFixture
 import social.flora.navigation.FloraDeepLinks
 import social.flora.navigation.FloraRoute
@@ -76,6 +80,7 @@ import social.flora.navigation.FloraSurface
 import social.flora.platform.system.share.PlatformShare
 import social.flora.platform.system.share.ShareLogic
 import social.flora.ui.FloraConfirmDialog
+import social.flora.ui.FloraListScrollActivity
 import social.flora.ui.FloraSurfaceScaffold
 import social.flora.ui.FloraTab
 import social.flora.ui.FloraTabBar
@@ -83,6 +88,94 @@ import social.flora.ui.rnTextStyle
 
 /** Open profile post ⋮ menu: target post and trigger bounds in root px. */
 private data class ProfileMenuTarget(val postUuid: String, val anchor: Rect)
+
+private suspend fun loadProfileMe(
+    api: ProfileApi,
+    cache: FloraDataCache?,
+    force: Boolean,
+): ProfileMe? {
+    if (cache == null) return api.getMe()
+    return cache.fetch(
+        key = FloraPreloadKeys.AUTH_ME,
+        ttlMs = FloraPreloadTtl.DEFAULT_MS,
+        force = force,
+        loader = { api.getMe() },
+    ) ?: cache.peek<ProfileMe>(FloraPreloadKeys.AUTH_ME)
+}
+
+private suspend fun loadPublicProfile(
+    api: ProfileApi,
+    cache: FloraDataCache?,
+    username: String,
+    force: Boolean,
+): PublicProfile? {
+    if (cache == null) return api.getProfile(username)
+    if (username.isBlank()) return null
+    val key = FloraPreloadKeys.profile(username)
+    return cache.fetch(
+        key = key,
+        ttlMs = FloraPreloadTtl.DEFAULT_MS,
+        force = force,
+        loader = { api.getProfile(username) },
+    ) ?: cache.peek<PublicProfile>(key)
+}
+
+private suspend fun loadProfilePosts(
+    api: ProfileApi,
+    cache: FloraDataCache?,
+    username: String,
+    force: Boolean,
+): List<ProfilePost>? {
+    if (cache == null) return api.getProfilePosts(username)
+    if (username.isBlank()) return null
+    val key = FloraPreloadKeys.profilePosts(username)
+    return cache.fetch(
+        key = key,
+        ttlMs = FloraPreloadTtl.DEFAULT_MS,
+        force = force,
+        loader = { api.getProfilePosts(username) },
+    ) ?: cache.peek<List<ProfilePost>>(key)
+}
+
+internal fun profileFeedPosts(
+    posts: List<ProfilePost>,
+    header: PublicProfile?,
+): List<FeedPost> =
+    if (header == null) {
+        emptyList()
+    } else {
+        posts.map { profilePostToFeedPost(it, profilePostAuthor(header)) }
+    }
+
+internal fun profilePostsWithContent(
+    posts: List<ProfilePost>,
+    postUuid: String,
+    content: String,
+): List<ProfilePost> = posts.map { post ->
+    if (post.postUuid == postUuid) post.copy(content = content) else post
+}
+
+internal fun profilePostsWithout(
+    posts: List<ProfilePost>,
+    postUuid: String,
+): List<ProfilePost> = posts.filterNot { it.postUuid == postUuid }
+
+internal fun patchCachedProfilePosts(
+    cache: FloraDataCache?,
+    username: String?,
+    transform: (List<ProfilePost>) -> List<ProfilePost>,
+) {
+    if (cache == null || username.isNullOrBlank()) return
+    val key = FloraPreloadKeys.profilePosts(username)
+    val current = cache.peek<List<ProfilePost>>(key) ?: return
+    cache.put(key, transform(current))
+}
+
+internal fun updateCachedMeAvatar(cache: FloraDataCache?, avatarUuid: String?) {
+    if (cache == null) return
+    val me = cache.peek<ProfileMe>(FloraPreloadKeys.AUTH_ME) ?: return
+    cache.put(FloraPreloadKeys.AUTH_ME, me.copy(avatarUuid = avatarUuid))
+}
 
 /**
  * RN profile screens replica: `(tabs)/profile/index.tsx` (own profile on
@@ -112,12 +205,32 @@ fun ProfileScreen(runtime: FloraRuntime, route: FloraRoute) {
     val listPaddingBottom = sPx(59).dp + maxOf(navBottom, sPx(8).dp) + sPx(15).dp
     val nowMs = remember { System.currentTimeMillis() }
 
+    val cache = if (fixtureMode) null else LocalFloraDataCache.current
+    val seededMe = cache?.peek<ProfileMe>(FloraPreloadKeys.AUTH_ME)
+    val seededUsername = if (isOwnSurface) {
+        seededMe?.username?.takeIf { it.isNotEmpty() }
+    } else {
+        usernameParam.takeIf { it.isNotEmpty() }
+    }
+    val seededPublicProfile = seededUsername?.let {
+        cache?.peek<PublicProfile>(FloraPreloadKeys.profile(it))
+    }
+    val seededPosts = seededUsername?.let {
+        cache?.peek<List<ProfilePost>>(FloraPreloadKeys.profilePosts(it))
+    }
+    val seededHeader = if (isOwnSurface) {
+        profileOwnHeader(seededMe, seededPublicProfile)
+    } else {
+        seededPublicProfile
+    }
+    val seededData = seededPosts != null && seededHeader != null
+
     var profile by remember(route, fixture) {
-        mutableStateOf<PublicProfile?>(
+        mutableStateOf(
             if (fixtureMode) {
                 if (isOwnSurface) ProfileFixture.ownProfile() else ProfileFixture.otherProfile()
             } else {
-                null
+                seededHeader
             },
         )
     }
@@ -125,21 +238,39 @@ fun ProfileScreen(runtime: FloraRuntime, route: FloraRoute) {
         mutableStateOf(
             if (fixtureMode) {
                 if (isOwnSurface) ProfileFixture.ownPosts() else ProfileFixture.otherPosts(nowMs)
+            } else if (seededData) {
+                profileFeedPosts(seededPosts ?: emptyList(), seededHeader)
             } else {
                 emptyList()
             },
         )
     }
-    var loading by remember(route, fixture) { mutableStateOf(!fixtureMode) }
+    var loading by remember(route, fixture) { mutableStateOf(!fixtureMode && !seededData) }
     var refreshing by remember(route, fixture) { mutableStateOf(false) }
     var profileFailed by remember(route, fixture) { mutableStateOf(false) }
     var postsFailed by remember(route, fixture) { mutableStateOf(false) }
     var reloadToken by remember { mutableIntStateOf(0) }
+    var lastAppliedReload by remember { mutableIntStateOf(0) }
+    var postsCacheUsername by remember(route, fixture) {
+        mutableStateOf(if (fixtureMode) null else seededUsername)
+    }
     var viewerUsername by remember(route, fixture) {
-        mutableStateOf(if (fixtureMode && isOwnSurface) ProfileFixture.OwnUsername else null)
+        mutableStateOf(
+            if (fixtureMode) {
+                if (isOwnSurface) ProfileFixture.OwnUsername else null
+            } else {
+                seededMe?.username?.takeIf { it.isNotEmpty() }
+            },
+        )
     }
     var viewerUuid by remember(route, fixture) {
-        mutableStateOf(if (fixtureMode && isOwnSurface) ProfileFixture.OwnUserUuid else null)
+        mutableStateOf(
+            if (fixtureMode) {
+                if (isOwnSurface) ProfileFixture.OwnUserUuid else null
+            } else {
+                seededMe?.userUuid?.takeIf { it.isNotEmpty() }
+            },
+        )
     }
 
     var detailsOpen by remember(fixture) { mutableStateOf(ProfileFixture.initialDetailsOpen(fixture)) }
@@ -167,32 +298,36 @@ fun ProfileScreen(runtime: FloraRuntime, route: FloraRoute) {
             postsFailed = false
             return@LaunchedEffect
         }
-        if (posts.isEmpty()) loading = true
+        val force = reloadToken != lastAppliedReload
+        lastAppliedReload = reloadToken
         if (isOwnSurface) {
-            val meData = api.getMe()
+            val meData = loadProfileMe(api, cache, force)
             if (meData == null) {
                 profile = null
                 posts = emptyList()
+                postsCacheUsername = null
                 profileFailed = true
                 postsFailed = true
                 loading = false
                 refreshing = false
                 return@LaunchedEffect
             }
-            val publicProfile = if (meData.username.isNotEmpty()) {
-                api.getProfile(meData.username)
+            val username = meData.username
+            postsCacheUsername = username.takeIf { it.isNotEmpty() }
+            val publicProfile = if (username.isNotEmpty()) {
+                loadPublicProfile(api, cache, username, force)
             } else {
                 null
             }
-            val list = if (meData.username.isNotEmpty()) {
-                api.getProfilePosts(meData.username)
+            val list = if (username.isNotEmpty()) {
+                loadProfilePosts(api, cache, username, force)
             } else {
                 null
             }
             val header = profileOwnHeader(meData, publicProfile)
             profile = header
             posts = if (list != null && header != null) {
-                list.map { profilePostToFeedPost(it, profilePostAuthor(header)) }
+                profileFeedPosts(list, header)
             } else {
                 emptyList()
             }
@@ -201,12 +336,17 @@ fun ProfileScreen(runtime: FloraRuntime, route: FloraRoute) {
             profileFailed = header == null
             postsFailed = list == null
         } else {
-            val publicProfile = api.getProfile(usernameParam)
-            val meData = api.getMe()
-            val list = if (publicProfile != null) api.getProfilePosts(usernameParam) else null
+            val publicProfile = loadPublicProfile(api, cache, usernameParam, force)
+            val meData = loadProfileMe(api, cache, force)
+            val list = if (publicProfile != null) {
+                loadProfilePosts(api, cache, usernameParam, force)
+            } else {
+                null
+            }
+            postsCacheUsername = usernameParam.takeIf { it.isNotEmpty() }
             profile = publicProfile
             posts = if (publicProfile != null && list != null) {
-                list.map { profilePostToFeedPost(it, profilePostAuthor(publicProfile)) }
+                profileFeedPosts(list, publicProfile)
             } else {
                 emptyList()
             }
@@ -262,10 +402,14 @@ fun ProfileScreen(runtime: FloraRuntime, route: FloraRoute) {
             val ok = if (next) api.follow(current.username) else api.unfollow(current.username)
             if (ok) {
                 val refreshed = api.getProfile(current.username)
-                profile = refreshed ?: current.copy(
+                val nextProfile = refreshed ?: current.copy(
                     isFollowingByMe = next,
                     followersCount = maxOf(0, current.followersCount + if (next) 1 else -1),
                 )
+                profile = nextProfile
+                if (current.username.isNotBlank()) {
+                    cache?.put(FloraPreloadKeys.profile(current.username), nextProfile)
+                }
             } else {
                 followNotice = true
             }
@@ -277,10 +421,16 @@ fun ProfileScreen(runtime: FloraRuntime, route: FloraRoute) {
         posts = posts.map { post ->
             if (post.postUuid == postUuid) post.copy(text = content) else post
         }
+        patchCachedProfilePosts(cache, postsCacheUsername) { list ->
+            profilePostsWithContent(list, postUuid, content)
+        }
     }
 
     fun removePost(postUuid: String) {
         posts = posts.filterNot { it.postUuid == postUuid }
+        patchCachedProfilePosts(cache, postsCacheUsername) { list ->
+            profilePostsWithout(list, postUuid)
+        }
     }
 
     fun incrementCommentCount(postUuid: String) {
@@ -373,6 +523,8 @@ fun ProfileScreen(runtime: FloraRuntime, route: FloraRoute) {
     BackHandler(enabled = lightbox != null) { lightbox = null }
 
     val listState = remember(route, fixture) { LazyListState() }
+    val scrollOwner = remember(route, fixture) { Any() }
+    FloraListScrollActivity(listState, scrollOwner)
     val listContent: @Composable () -> Unit = {
         LazyColumn(
             state = listState,
@@ -646,6 +798,10 @@ fun ProfileScreen(runtime: FloraRuntime, route: FloraRoute) {
                                 scope.launch {
                                     api.getProfile(current.username)?.let { updated ->
                                         profile = updated
+                                        if (current.username.isNotBlank()) {
+                                            cache?.put(FloraPreloadKeys.profile(current.username), updated)
+                                        }
+                                        updateCachedMeAvatar(cache, updated.avatarUuid)
                                     }
                                 }
                             }

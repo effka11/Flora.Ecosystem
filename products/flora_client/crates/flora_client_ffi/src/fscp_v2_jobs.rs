@@ -1013,11 +1013,15 @@ pub(crate) fn send_d2d_recovery(
     }
 }
 
-/// The store of one owner; a blank owner is a rejection, not a new store.
+/// The store of one owner; a malformed owner or a full owner-store table is a rejection, not a
+/// new store.
 fn store_of(owner_user_uuid: &str) -> Result<Arc<crate::runtime::V2StoreSlot>, String> {
     let slot = crate::lock_runtime()
         .v2_store(owner_user_uuid)
-        .ok_or_else(|| "the owner is blank; no FCS-2 store can be bound".to_owned())?;
+        .ok_or_else(|| {
+            "the owner is malformed or the owner-store table is full; no FCS-2 store can be bound"
+                .to_owned()
+        })?;
     slot.ensure_hydrated()?;
     Ok(slot)
 }

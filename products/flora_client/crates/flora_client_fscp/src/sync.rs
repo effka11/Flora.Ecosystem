@@ -188,7 +188,7 @@ impl FscpEnsureError {
 }
 
 /// The inputs of one ensure that are not ports.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct FscpEnsureOptions<'a> {
     /// Owner account id, normalised inside the ensure (`trim().to_lowercase()`, the TS rule).
     pub owner_user_uuid: &'a str,
@@ -204,6 +204,19 @@ pub struct FscpEnsureOptions<'a> {
     /// The backup the resolve already read, so the readability is not re-derived (and Argon2id does
     /// not run again).
     pub known_backup: Option<&'a FscpKnownBackup>,
+}
+
+impl core::fmt::Debug for FscpEnsureOptions<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("FscpEnsureOptions")
+            .field("owner_user_uuid", &self.owner_user_uuid)
+            .field("account_password", &&"<redacted>")
+            .field("material", &self.material)
+            .field("authoritative_overwrite", &self.authoritative_overwrite)
+            .field("known_e2e_state", &self.known_e2e_state)
+            .field("known_backup", &self.known_backup)
+            .finish()
+    }
 }
 
 /// The ports one ensure pulls its side effects through.
@@ -639,7 +652,7 @@ pub struct FscpSyncPorts<'a, A, S, Ser, C, Sl, R, O> {
 }
 
 /// The inputs of one login sync that are not ports — the TS `syncFscpOnLogin` options.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct FscpSyncOnLoginOptions<'a> {
     /// Owner account id, normalised inside the resolve and the ensure.
     pub owner_user_uuid: &'a str,
@@ -655,6 +668,26 @@ pub struct FscpSyncOnLoginOptions<'a> {
     pub skip_key_backup_upload: bool,
     /// `true` only where the password was just proven current (after login / at registration).
     pub authoritative_overwrite: bool,
+}
+
+impl core::fmt::Debug for FscpSyncOnLoginOptions<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("FscpSyncOnLoginOptions")
+            .field("owner_user_uuid", &self.owner_user_uuid)
+            .field(
+                "account_password",
+                &self.account_password.map(|_| "<redacted>"),
+            )
+            .field("auto_publish_on_mismatch", &self.auto_publish_on_mismatch)
+            .field("prefer_backup_over_local", &self.prefer_backup_over_local)
+            .field(
+                "force_restore_from_backup_on_login",
+                &self.force_restore_from_backup_on_login,
+            )
+            .field("skip_key_backup_upload", &self.skip_key_backup_upload)
+            .field("authoritative_overwrite", &self.authoritative_overwrite)
+            .finish()
+    }
 }
 
 /// Result of one login sync — the TS `SyncFscpOnLoginResult`.

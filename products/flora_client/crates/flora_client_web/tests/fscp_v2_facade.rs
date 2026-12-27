@@ -13,16 +13,18 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
 
 use flora_client_fscp::v2::{
-    ActiveDeviceBundleV2, FscpV2SendError, FscpV2SessionStore, OwnEnvelopeRecipientV2,
-    SecureRandom, encode_base64url_v2, recipient_entry_for_device_v2, verify_dm_envelope_v2,
+    ActiveDeviceBundleV2, FscpV2ReplayStore, FscpV2SendError, FscpV2SessionStore,
+    MessageReplayKeyV2, OwnEnvelopeRecipientV2, SecureRandom, encode_base64url_v2,
+    recipient_entry_for_device_v2, verify_dm_envelope_v2,
 };
 use flora_client_fscp::v2_material::{FscpV2DeviceMaterialPartsV2, FscpV2OneTimePreKeyPartsV2};
 use flora_client_web::web::fscp_v2_facade::{
     WebV2SendAttemptOutcome, WebV2SendRetryAction, WebV2SendRetryActionKind,
 };
 use flora_client_web::web::{
-    WebFscpV2FacadeError, WebFscpV2Store, WebV2Handshake, WebV2InboundRequest, WebV2ReceiveOutcome,
-    WebV2ReceiveOutcomeKind, WebV2ReceiveRequest, WebV2SendRequest, WebV2SenderDeviceStatus,
+    WebFscpV2FacadeError, WebFscpV2FacadeErrorCode, WebFscpV2Store, WebV2Handshake,
+    WebV2InboundRequest, WebV2ReceiveOutcome, WebV2ReceiveOutcomeKind, WebV2ReceiveRequest,
+    WebV2SendRequest, WebV2SenderDeviceStatus,
 };
 use fscp_crypto::CryptoError;
 use serde_json::{Value, json};
@@ -558,6 +560,100 @@ fn the_first_inbound_dm_answers_the_handshake_without_a_prior_session() {
     .expect("replay receive");
     assert_eq!(replay.outcome, WebV2ReceiveOutcomeKind::Stored);
     assert_eq!(opened_plaintext(&replay), plaintext);
+}
+
+#[test]
+fn a_pinned_sender_mismatch_is_refused_before_any_session_or_replay_write() {
+    let endpoints = Endpoints::new();
+    let bundle = endpoints.responder_bundle();
+    let mut session_rng = CountingRandom::new(0x5eed_9001);
+    let established = block_on(endpoints.store_a.establish_outbound_session_with_rng(
+        &mut session_rng,
+        &bundle,
+        Some(B_ONE_TIME_PRE_KEY),
+    ))
+    .expect("outbound establishment");
+    let session_id = established["sessionId"]
+        .as_str()
+        .expect("sessionId")
+        .to_owned();
+    let request_json = send_request_json(
+        &endpoints,
+        &session_id,
+        established["handshake"].clone(),
+        A_EPOCH,
+        &sent_plaintext(),
+    );
+    let request = WebV2SendRequest::from_json(&request_json).expect("send request");
+    let mut send_rng = CountingRandom::new(0x5eed_9002);
+    let wire = block_on(endpoints.store_a.send_dm_with_rng(&mut send_rng, request)).expect("send");
+
+    for (sender_user, sender_device) in [(B_USER, A_DEVICE), (A_USER, B_DEVICE)] {
+        let mut wrong = receive_request(&wire);
+        wrong.sender_user_uuid = uuid(sender_user);
+        wrong.sender_device_uuid = uuid(sender_device);
+        let mut rng = CountingRandom::new(0x5eed_9003);
+        let error = block_on(endpoints.store_b.receive_dm_with_rng(&mut rng, wrong))
+            .expect_err("a wire naming another sender is refused");
+        assert!(
+            matches!(error, WebFscpV2FacadeError::SenderMismatch),
+            "got {error:?}"
+        );
+        assert_eq!(error.code(), WebFscpV2FacadeErrorCode::SenderMismatch);
+        assert_eq!(error.code() as u32, 16);
+    }
+    assert!(
+        block_on(
+            endpoints
+                .store_b
+                .get_session(endpoints.store_b.owner_norm(), &session_id),
+        )
+        .expect("session read")
+        .is_none(),
+        "a refused pin mismatch must not create a session"
+    );
+    assert_eq!(
+        block_on(
+            endpoints
+                .store_b
+                .get_stored_inbound(&MessageReplayKeyV2::new(uuid(A_DEVICE), uuid(MESSAGE_UUID),))
+        )
+        .expect("replay read"),
+        None,
+        "a refused pin mismatch must not record a replay result"
+    );
+
+    let mut matching_rng = CountingRandom::new(0x5eed_9004);
+    let first = block_on(
+        endpoints
+            .store_b
+            .receive_dm_with_rng(&mut matching_rng, receive_request(&wire)),
+    )
+    .expect("matching pins open the wire");
+    assert_eq!(first.outcome, WebV2ReceiveOutcomeKind::Opened);
+    assert_eq!(opened_plaintext(&first), sent_plaintext());
+
+    let mut wrong_replay = receive_request(&wire);
+    wrong_replay.sender_user_uuid = uuid(B_USER);
+    let mut replay_rng = CountingRandom::new(0x5eed_9005);
+    let error = block_on(
+        endpoints
+            .store_b
+            .receive_dm_with_rng(&mut replay_rng, wrong_replay),
+    )
+    .expect_err("a replay with mismatching pins is refused");
+    assert!(
+        matches!(error, WebFscpV2FacadeError::SenderMismatch),
+        "got {error:?}"
+    );
+    let mut replay_rng = CountingRandom::new(0x5eed_9006);
+    let replay = block_on(
+        endpoints
+            .store_b
+            .receive_dm_with_rng(&mut replay_rng, receive_request(&wire)),
+    )
+    .expect("matching replay");
+    assert_eq!(replay.outcome, WebV2ReceiveOutcomeKind::Stored);
 }
 
 #[test]

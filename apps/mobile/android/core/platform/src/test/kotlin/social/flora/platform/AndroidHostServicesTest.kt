@@ -64,6 +64,10 @@ class AndroidHostServicesTest {
         )
         assertEquals("http://localhost", AndroidHostServices.normalizeOrigin("http://localhost:80/"))
         assertEquals("http://[::1]:8080", AndroidHostServices.normalizeOrigin("http://[::1]:8080"))
+        assertEquals("http://127.0.0.1:5290", AndroidHostServices.normalizeOrigin("http://127.0.0.1:5290"))
+        assertNull(AndroidHostServices.normalizeOrigin("http://api.flora-s.net"))
+        assertNull(AndroidHostServices.normalizeOrigin("http://192.168.1.10:8080"))
+        assertNull(AndroidHostServices.normalizeOrigin("http://localhost.evil.example"))
         assertNull(AndroidHostServices.normalizeOrigin(""))
         assertNull(AndroidHostServices.normalizeOrigin("ftp://host"))
         assertNull(AndroidHostServices.normalizeOrigin("https://host/path"))
@@ -83,6 +87,22 @@ class AndroidHostServicesTest {
         assertNull(AndroidHostServices.sanitizeSandboxName("a/b"))
         assertNull(AndroidHostServices.sanitizeSandboxName("a\\b"))
         assertNull(AndroidHostServices.sanitizeSandboxName("a\u0000b"))
+    }
+
+    @Test
+    fun `writeDownloadFile rejects bodies above the bound and leaves no partial file`() {
+        val dir = Files.createTempDirectory("flora-download-bound").toFile()
+        val target = File(dir, "out.bin")
+        try {
+            val error = assertThrows(FfiHostCallException::class.java) {
+                AndroidHostServices.writeDownloadFile(target, "0123456789".byteInputStream(), maxBytes = 5L)
+            }
+            assertEquals(FfiHostStatus.PROTOCOL, error.status)
+            assertFalse(target.exists())
+            assertTrue(dir.listFiles().orEmpty().isEmpty())
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     @Test

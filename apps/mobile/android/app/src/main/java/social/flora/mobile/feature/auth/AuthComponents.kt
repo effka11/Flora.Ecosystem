@@ -1,9 +1,8 @@
 package social.flora.mobile.feature.auth
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.Easing
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -52,7 +51,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -92,8 +91,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import social.flora.design.FloraEasing
+import social.flora.design.FloraMotion
 import social.flora.design.LocalFloraPalette
 import social.flora.design.kegl
 import social.flora.design.sPx
@@ -125,10 +129,6 @@ internal val RnSubpixelHintedMotion: TextMotion = runCatching {
     ctor.isAccessible = true
     ctor.newInstance(2, true)
 }.getOrDefault(TextMotion.Static)
-
-private val RnCubicOut: Easing = Easing { t -> 1f - (1f - t) * (1f - t) * (1f - t) }
-private val RnCubicIn: Easing = Easing { t -> t * t * t }
-private val RnFocusEase: Easing = CubicBezierEasing(0.42f, 0f, 0.58f, 1f)
 
 /** RN text metrics used by auth screens: Roboto with font padding as on Android. */
 @Composable
@@ -263,7 +263,10 @@ internal fun AuthField(
     LaunchedEffect(focused) {
         focusAnim.animateTo(
             targetValue = if (focused) 1f else 0f,
-            animationSpec = tween(durationMillis = 180, easing = RnFocusEase),
+            animationSpec = tween(
+                durationMillis = FloraMotion.AUTH_FIELD_FOCUS_MS,
+                easing = FloraEasing.AnimatedDefault,
+            ),
         )
     }
 
@@ -708,8 +711,32 @@ private fun FooterArrow(symbol: String, style: TextStyle) {
     )
 }
 
-/** RN AuthPanelTransition wrapper: 150 ms exit / 850 ms enter, 26/22 dp slide. */
+/** RN AuthPanelTransition wrapper: token exit/enter motion, 26/22 dp slide. */
 internal enum class AuthPanelAnim { NONE, EXIT_LEFT, ENTER_LEFT, EXIT_RIGHT, ENTER_RIGHT }
+
+private suspend fun animatePanel(
+    translateX: Animatable<Float, AnimationVector1D>,
+    opacity: Animatable<Float, AnimationVector1D>,
+    targetX: Float,
+    targetOpacity: Float,
+    durationMs: Int,
+    easing: Easing,
+) {
+    coroutineScope {
+        launch {
+            translateX.animateTo(
+                targetValue = targetX,
+                animationSpec = tween(durationMillis = durationMs, easing = easing),
+            )
+        }
+        launch {
+            opacity.animateTo(
+                targetValue = targetOpacity,
+                animationSpec = tween(durationMillis = durationMs, easing = easing),
+            )
+        }
+    }
+}
 
 @Composable
 internal fun AuthPanelTransition(
@@ -728,29 +755,53 @@ internal fun AuthPanelTransition(
             AuthPanelAnim.EXIT_LEFT -> {
                 translateX.snapTo(0f)
                 opacity.snapTo(1f)
-                translateX.animateTo(-slideOut, tween(150, easing = CubicBezierEasing(0.4f, 0f, 1f, 1f)))
-                opacity.animateTo(0f, tween(150, easing = CubicBezierEasing(0.4f, 0f, 1f, 1f)))
+                animatePanel(
+                    translateX = translateX,
+                    opacity = opacity,
+                    targetX = -slideOut,
+                    targetOpacity = 0f,
+                    durationMs = FloraMotion.AUTH_EXIT_MS,
+                    easing = FloraEasing.AuthExit,
+                )
             }
 
             AuthPanelAnim.EXIT_RIGHT -> {
                 translateX.snapTo(0f)
                 opacity.snapTo(1f)
-                translateX.animateTo(slideOut, tween(150, easing = CubicBezierEasing(0.4f, 0f, 1f, 1f)))
-                opacity.animateTo(0f, tween(150, easing = CubicBezierEasing(0.4f, 0f, 1f, 1f)))
+                animatePanel(
+                    translateX = translateX,
+                    opacity = opacity,
+                    targetX = slideOut,
+                    targetOpacity = 0f,
+                    durationMs = FloraMotion.AUTH_EXIT_MS,
+                    easing = FloraEasing.AuthExit,
+                )
             }
 
             AuthPanelAnim.ENTER_LEFT -> {
                 translateX.snapTo(slideIn)
                 opacity.snapTo(0f)
-                translateX.animateTo(0f, tween(850, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)))
-                opacity.animateTo(1f, tween(850, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)))
+                animatePanel(
+                    translateX = translateX,
+                    opacity = opacity,
+                    targetX = 0f,
+                    targetOpacity = 1f,
+                    durationMs = FloraMotion.AUTH_ENTER_MS,
+                    easing = FloraEasing.AuthEnter,
+                )
             }
 
             AuthPanelAnim.ENTER_RIGHT -> {
                 translateX.snapTo(-slideIn)
                 opacity.snapTo(0f)
-                translateX.animateTo(0f, tween(850, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)))
-                opacity.animateTo(1f, tween(850, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)))
+                animatePanel(
+                    translateX = translateX,
+                    opacity = opacity,
+                    targetX = 0f,
+                    targetOpacity = 1f,
+                    durationMs = FloraMotion.AUTH_ENTER_MS,
+                    easing = FloraEasing.AuthEnter,
+                )
             }
         }
     }
@@ -844,7 +895,7 @@ internal fun AuthBusyOverlay() {
             initialValue = 0f,
             targetValue = 360f,
             animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 700, easing = LinearEasing),
+                animation = tween(durationMillis = FloraMotion.AUTH_LAYOUT_MS, easing = FloraEasing.Linear),
                 repeatMode = RepeatMode.Restart,
             ),
             label = "auth_busy_rotation",
@@ -868,7 +919,7 @@ internal fun AuthBusyOverlay() {
     }
 }
 
-/** RN AuthErrorToast: bottom floating card, 260/180 ms transition, 4500 ms auto-dismiss. */
+/** RN AuthErrorToast: bottom floating card with token motion and interruptible auto-dismiss. */
 @Composable
 internal fun AuthErrorToast(
     message: String?,
@@ -876,28 +927,74 @@ internal fun AuthErrorToast(
 ) {
     val palette = LocalFloraPalette.current
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val scope = rememberCoroutineScope()
+    val machine = remember { AuthToastMachine() }
+    var toastState by remember { mutableStateOf(machine.state) }
     val progress = remember { Animatable(0f) }
-    var visibleMessage by remember { mutableStateOf<String?>(null) }
+    val events = remember { Channel<AuthToastEvent>(Channel.UNLIMITED) }
+    val currentOnDismiss by rememberUpdatedState(onDismiss)
 
-    LaunchedEffect(message) {
-        if (message == null) {
-            if (visibleMessage != null) {
-                progress.animateTo(0f, tween(180, easing = RnCubicIn))
-                visibleMessage = null
+    LaunchedEffect(Unit) {
+        var animationJob: Job? = null
+        var timerJob: Job? = null
+        for (event in events) {
+            val effects = machine.reduce(event)
+            toastState = machine.state
+            for (effect in effects) {
+                when (effect) {
+                    is AuthToastEffect.StartEnter -> {
+                        animationJob?.cancel()
+                        animationJob = launch {
+                            progress.snapTo(0f)
+                            progress.animateTo(
+                                targetValue = 1f,
+                                animationSpec = tween(
+                                    durationMillis = FloraMotion.AUTH_TOAST_ENTER_MS,
+                                    easing = FloraEasing.CubicOut,
+                                ),
+                            )
+                            events.trySend(AuthToastEvent.EnterFinished(effect.generation))
+                        }
+                    }
+
+                    is AuthToastEffect.StartExit -> {
+                        animationJob?.cancel()
+                        animationJob = launch {
+                            progress.animateTo(
+                                targetValue = 0f,
+                                animationSpec = tween(
+                                    durationMillis = FloraMotion.AUTH_TOAST_EXIT_MS,
+                                    easing = FloraEasing.CubicIn,
+                                ),
+                            )
+                            events.trySend(AuthToastEvent.ExitFinished(effect.generation))
+                        }
+                    }
+
+                    is AuthToastEffect.StartDismissTimer -> {
+                        timerJob?.cancel()
+                        timerJob = launch {
+                            delay(effect.delayMs.toLong())
+                            events.trySend(AuthToastEvent.TimerFired(effect.generation))
+                        }
+                    }
+
+                    AuthToastEffect.CancelDismissTimer -> {
+                        timerJob?.cancel()
+                        timerJob = null
+                    }
+
+                    AuthToastEffect.Hide -> Unit
+                    AuthToastEffect.NotifyDismiss -> currentOnDismiss?.invoke()
+                }
             }
-        } else {
-            visibleMessage = message
-            progress.snapTo(0f)
-            progress.animateTo(1f, tween(260, easing = RnCubicOut))
-            delay(4500)
-            progress.animateTo(0f, tween(180, easing = RnCubicIn))
-            visibleMessage = null
-            onDismiss?.invoke()
         }
     }
 
-    val shown = visibleMessage ?: return
+    LaunchedEffect(message) {
+        events.trySend(AuthToastEvent.MessageChanged(message))
+    }
+
+    val shown = toastState.visibleMessage ?: return
     val density = LocalDensity.current
     val slidePx = with(density) { sPx(28).dp.toPx() }
     val shape = RoundedCornerShape(sPx(16).dp)
@@ -924,11 +1021,7 @@ internal fun AuthErrorToast(
                     indication = null,
                     role = Role.Button,
                 ) {
-                    scope.launch {
-                        progress.animateTo(0f, tween(180, easing = RnCubicIn))
-                        visibleMessage = null
-                        onDismiss?.invoke()
-                    }
+                    events.trySend(AuthToastEvent.Tapped)
                 }
                 .padding(horizontal = sPx(17).dp, vertical = sPx(13).dp)
                 .semantics {

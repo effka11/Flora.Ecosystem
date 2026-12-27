@@ -52,20 +52,24 @@ describe("describeFloraGridDebug", () => {
     expect(view.lines.some((l) => l.value.includes("letterbox"))).toBe(true);
   });
 
-  it("marks switch-up at 2560×1440", () => {
+  it("marks switch-up at 2304×1134 and 2560×1440", () => {
     const prev = pickGridTemplate({ family: "web", width: 1920, height: 945 });
-    const view = describeFloraGridDebug(webSnapshot(2560, 1440, prev.id));
-    expect(view.reason).toBe("up");
-    expect(view.headline).toContain("web-1 → web-1-2");
+    const up12 = describeFloraGridDebug(webSnapshot(2304, 1134, prev.id));
+    expect(up12.reason).toBe("up");
+    expect(up12.headline).toContain("web-1 → web-1-2");
+
+    const up14 = describeFloraGridDebug(webSnapshot(2560, 1440, prev.id));
+    expect(up14.reason).toBe("up");
+    expect(up14.headline).toContain("web-1 → web-1-4");
   });
 
-  it("marks hysteresis hold at 2304−17 and drop at 2304−18", () => {
+  it("marks height hysteresis hold at 1134−17 and drop at 1134−18", () => {
     const prev = pickGridTemplate({ family: "web", width: 2304, height: 1134 });
-    const hold = describeFloraGridDebug(webSnapshot(2304 - 17, 1134, prev.id));
+    const hold = describeFloraGridDebug(webSnapshot(2304, 1134 - 17, prev.id));
     expect(hold.reason).toBe("hold");
     expect(hold.lines.some((l) => l.label === "влез бы")).toBe(true);
 
-    const drop = describeFloraGridDebug(webSnapshot(2304 - 18, 1134, prev.id));
+    const drop = describeFloraGridDebug(webSnapshot(2304, 1134 - 18, prev.id));
     expect(drop.reason).toBe("down");
   });
 

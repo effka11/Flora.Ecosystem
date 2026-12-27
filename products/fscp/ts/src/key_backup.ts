@@ -6,6 +6,60 @@ import { fromBase64Url } from "./base64url.js";
 import { constantTimeEqual } from "./franking.js";
 import { FscpBackupError, isFscpBackupError } from "./resilience.js";
 
+/** Production KDF floor shared with the Rust/web facade (`fscp_client::key_backup`). */
+export const KEY_BACKUP_KDF_MIN_MEMORY_KIB = 65_536;
+export const KEY_BACKUP_KDF_MIN_ITERATIONS = 3;
+export const KEY_BACKUP_KDF_MIN_RECOVERY_ITERATIONS = 4;
+/** Upper bounds protect the client from a server-chosen memory bomb KDF. */
+export const KEY_BACKUP_KDF_MAX_MEMORY_KIB = 262_144;
+export const KEY_BACKUP_KDF_MAX_ITERATIONS = 16;
+export const KEY_BACKUP_KDF_PARALLELISM = 1;
+
+function assertKdfBounded(
+  memoryKiB: number,
+  iterations: number,
+  parallelism: number,
+  minIterations: number,
+  scope: string,
+): void {
+  if (
+    !Number.isInteger(memoryKiB) ||
+    memoryKiB < KEY_BACKUP_KDF_MIN_MEMORY_KIB ||
+    memoryKiB > KEY_BACKUP_KDF_MAX_MEMORY_KIB ||
+    !Number.isInteger(iterations) ||
+    iterations < minIterations ||
+    iterations > KEY_BACKUP_KDF_MAX_ITERATIONS ||
+    parallelism !== KEY_BACKUP_KDF_PARALLELISM
+  ) {
+    throw new FscpBackupError(
+      "malformed",
+      `Некорректный payload ${scope}: недопустимые параметры KDF.`,
+    );
+  }
+}
+
+function resolveCreateKdf(
+  memoryOverride: number | undefined,
+  iterationsOverride: number | undefined,
+  defaultMemoryKiB: number,
+  defaultIterations: number,
+  minIterations: number,
+): { memoryKiB: number; iterations: number } {
+  const memoryKiB = memoryOverride ?? defaultMemoryKiB;
+  const iterations = iterationsOverride ?? defaultIterations;
+  if (
+    !Number.isInteger(memoryKiB) ||
+    memoryKiB < KEY_BACKUP_KDF_MIN_MEMORY_KIB ||
+    memoryKiB > KEY_BACKUP_KDF_MAX_MEMORY_KIB ||
+    !Number.isInteger(iterations) ||
+    iterations < minIterations ||
+    iterations > KEY_BACKUP_KDF_MAX_ITERATIONS
+  ) {
+    throw new FscpBackupError("malformed", "Некорректные параметры KDF резервной копии.");
+  }
+  return { memoryKiB, iterations };
+}
+
 export type KeyEpochBackupEntry = {
   keyEpochId: string;
   status: "active" | "locked" | "recovered" | "retired";
@@ -121,6 +175,7 @@ export function parseKeyBackupPayload(raw: unknown): KeyBackupPayloadOut {
   ) {
     throw new Error("Некорректный payload key-backup: неполные поля.");
   }
+  assertKdfBounded(memoryKiB, iterations, parallelism, KEY_BACKUP_KDF_MIN_ITERATIONS, "key-backup");
 
   return {
     version: version === 1 ? 1 : 1,
@@ -253,8 +308,13 @@ export async function createRecoveryBackup(
 ): Promise<RecoveryBackupPayloadOut> {
   const sodium = await getSodium();
   const b64 = (b: Uint8Array) => sodium.to_base64(b, sodium.base64_variants.URLSAFE_NO_PADDING);
-  const memoryKiB = params.kdf?.memoryKiB ?? 65536;
-  const iterations = params.kdf?.iterations ?? 4;
+  const { memoryKiB, iterations } = resolveCreateKdf(
+    params.kdf?.memoryKiB,
+    params.kdf?.iterations,
+    KEY_BACKUP_KDF_MIN_MEMORY_KIB,
+    KEY_BACKUP_KDF_MIN_RECOVERY_ITERATIONS,
+    KEY_BACKUP_KDF_MIN_RECOVERY_ITERATIONS,
+  );
   const parallelism = 1;
   const salt = sodium.randombytes_buf(sodium.crypto_pwhash_SALTBYTES ?? 16);
   const saltBase64Url = b64(salt);
@@ -313,8 +373,13 @@ export async function createKeyBackup(params: {
 }): Promise<KeyBackupPayloadOut> {
   const sodium = await getSodium();
   const b64 = (b: Uint8Array) => sodium.to_base64(b, sodium.base64_variants.URLSAFE_NO_PADDING);
-  const memoryKiB = params.kdf?.memoryKiB ?? 65536;
-  const iterations = params.kdf?.iterations ?? 3;
+  const { memoryKiB, iterations } = resolveCreateKdf(
+    params.kdf?.memoryKiB,
+    params.kdf?.iterations,
+    KEY_BACKUP_KDF_MIN_MEMORY_KIB,
+    KEY_BACKUP_KDF_MIN_ITERATIONS,
+    KEY_BACKUP_KDF_MIN_ITERATIONS,
+  );
   const salt = sodium.randombytes_buf(sodium.crypto_pwhash_SALTBYTES ?? 16);
   const saltBase64Url = b64(salt);
   const wrapKey = await deriveKeyArgon2id({
@@ -370,6 +435,13 @@ export async function decryptKeyBackup(
   payload: KeyBackupPayloadOut,
   password: string,
 ): Promise<KeyBackupPlaintext> {
+  assertKdfBounded(
+    payload.kdf.memoryKiB,
+    payload.kdf.iterations,
+    payload.kdf.parallelism,
+    KEY_BACKUP_KDF_MIN_ITERATIONS,
+    "key-backup",
+  );
   const sodium = await getSodium();
   const fromB64 = (s: string) => sodium.from_base64(s, sodium.base64_variants.URLSAFE_NO_PADDING);
   let wrapKey: Uint8Array;
@@ -463,6 +535,13 @@ export async function decryptRecoveryBackup(
   payload: RecoveryBackupPayloadOut,
   recoveryPhrase: string,
 ): Promise<KeyBackupPlaintext> {
+  assertKdfBounded(
+    payload.kdf.memoryKiB,
+    payload.kdf.iterations,
+    payload.kdf.parallelism,
+    KEY_BACKUP_KDF_MIN_RECOVERY_ITERATIONS,
+    "recovery-backup",
+  );
   const sodium = await getSodium();
   const fromB64 = (s: string) => sodium.from_base64(s, sodium.base64_variants.URLSAFE_NO_PADDING);
   let wrapKey: Uint8Array;

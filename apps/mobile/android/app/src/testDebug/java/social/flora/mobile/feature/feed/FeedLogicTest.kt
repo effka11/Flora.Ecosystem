@@ -408,7 +408,7 @@ class FeedLogicTest {
     @Test
     fun `lightbox close string is part of the generated catalog`() {
         assertTrue("mobile.feed.lightbox_close" in FloraI18nKeys.ALL_KEYS)
-        assertEquals(1086, FloraI18nKeys.ALL_KEYS.size)
+        assertEquals(1087, FloraI18nKeys.ALL_KEYS.size)
     }
 
     @Test

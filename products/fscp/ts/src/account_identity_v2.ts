@@ -8,6 +8,7 @@
  */
 
 import { FSCP_WIRE_PREFIX_V2 } from "./constants.js";
+import { FSCP_V2_MAX_WIRE_CHARS } from "./wire_v2.js";
 
 /** Public account identity half of a `UserDeviceKey` bundle. */
 export type V2AccountIdentityPublic = Readonly<{
@@ -119,11 +120,13 @@ export function readV2DeviceBundleIdentity(
  *
  * The envelope must carry an object `senderDeviceKeyBundle`; an established session sends `null`
  * because the bundle only travels with the handshake, so such a wire resolves to `null`. A
- * non-empty top-level `senderUserUuid` must match the bundle `userUuid`. The function never throws.
+ * non-empty top-level `senderUserUuid` must match the bundle `userUuid`. A wire longer than
+ * `FSCP_V2_MAX_WIRE_CHARS` resolves to `null` before base64 decode. The function never throws.
  */
 export function readV2WireSenderIdentity(wire: string): V2AccountIdentityPublic | null {
   if (typeof wire !== "string") return null;
   const trimmed = wire.trim();
+  if (trimmed.length > FSCP_V2_MAX_WIRE_CHARS) return null;
   if (!trimmed.startsWith(FSCP_WIRE_PREFIX_V2)) return null;
 
   const body = decodeBase64Url(trimmed.slice(FSCP_WIRE_PREFIX_V2.length));

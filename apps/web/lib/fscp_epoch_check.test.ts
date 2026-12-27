@@ -132,6 +132,22 @@ test("epoch-check proxy enforces the shell route table", async (t) => {
       }
     });
 
+    await t.test("rejects an oversized body with 413 before the upstream hop", async () => {
+      resetFscpEpochCheckRateLimitForTests();
+      let called = false;
+      globalThis.fetch = (async () => {
+        called = true;
+        return Response.json(DTO);
+      }) as typeof fetch;
+
+      const response = await proxyFscpEpochCheck(
+        epochRequest({ body: "x".repeat(64 * 1024 + 1) }),
+      );
+      assert.equal(response.status, 413);
+      assert.equal(called, false);
+      assert.equal(response.headers.get("cache-control"), "no-store");
+    });
+
     await t.test("rate-limits per IP after the fixed-window budget", async () => {
       resetFscpEpochCheckRateLimitForTests();
       let upstreamCalls = 0;

@@ -1,13 +1,18 @@
 #!/bin/bash
 set -euo pipefail
+umask 077
+ENV=/etc/flora-ecosystem/flora-api.env
 TOKEN=$(openssl rand -hex 32)
-grep -v '^Flora__AdminBroadcastToken=' /etc/flora-ecosystem/flora-api.env \
+NEW=$(mktemp "${ENV}.XXXXXX")
+trap 'rm -f "$NEW"' EXIT
+grep -v '^Flora__AdminBroadcastToken=' "$ENV" \
   | grep -v '^n#$' \
   | grep -v 'App-update broadcast' \
-  > /tmp/flora-api.env.new
-printf 'Flora__AdminBroadcastToken=%s\n' "$TOKEN" >> /tmp/flora-api.env.new
-mv /tmp/flora-api.env.new /etc/flora-ecosystem/flora-api.env
-chmod 600 /etc/flora-ecosystem/flora-api.env
+  > "$NEW"
+printf 'Flora__AdminBroadcastToken=%s\n' "$TOKEN" >> "$NEW"
+mv "$NEW" "$ENV"
+trap - EXIT
+chmod 600 "$ENV"
 printf '%s' "$TOKEN" >/root/flora-broadcast-token-once.txt
 chmod 600 /root/flora-broadcast-token-once.txt
 # Phase 0+: token consumed by .NET upstream; restart both units if present.

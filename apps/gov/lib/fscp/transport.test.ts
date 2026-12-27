@@ -177,6 +177,29 @@ describe("createGovFscpTransport", () => {
     });
   });
 
+  it("answers a 2xx body over the transport limit as protocol and cancels the stream", async () => {
+    let cancelled = false;
+    let pulls = 0;
+    const chunk = new Uint8Array(1024 * 1024).fill(0x61);
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls += 1;
+        controller.enqueue(chunk);
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const { fetchImpl } = recordingFetch(() => new Response(stream, { status: 200 }));
+
+    assert.deepEqual(await createGovFscpTransport(fetchImpl)({ op: "getE2eState" }), {
+      ok: false,
+      error: "protocol",
+    });
+    assert.equal(cancelled, true);
+    assert.ok(pulls < 100, `the reader stopped early (pulls=${pulls})`);
+  });
+
   it("answers an unknown operation as protocol without calling fetch", async () => {
     const { fetchImpl, calls } = recordingFetch(() => jsonResponse({}));
     const handler = createGovFscpTransport(fetchImpl);

@@ -58,6 +58,13 @@ impl std::fmt::Debug for ChatOrganizerKeys {
     }
 }
 
+impl Drop for ChatOrganizerKeys {
+    fn drop(&mut self) {
+        self.agreement_private_key.fill(0);
+        self.signing_private_key.fill(0);
+    }
+}
+
 /// Opaque server blob (`GET /api/chat-organizer`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatOrganizerBlob {
@@ -425,6 +432,10 @@ where
         self.sticky_known_group_uuids = None;
         self.last_group_reconcile_fingerprint = None;
         self.pending_group_mirror_retries.clear();
+        // Keys are bound to the previous owner; drop them (zeroized on drop) so a
+        // logout or account switch cannot reuse them for the next owner's blobs.
+        self.keys = None;
+        self.snapshot.keys_ready = false;
         let state = owner
             .as_ref()
             .map_or_else(empty_chat_list_overlay_state, |owner| {
@@ -1812,5 +1823,24 @@ mod tests {
                 .archived_by_peer
                 .contains_key("peer")
         );
+    }
+
+    #[test]
+    fn hydrate_clears_organizer_keys_when_the_owner_changes_or_logs_out() {
+        let mut session = new_session(FakeHttp::default(), FakePersistence::default());
+        block_on(session.hydrate(Some("owner")));
+        block_on(session.set_keys(Some(keys())));
+        assert!(session.snapshot().keys_ready);
+        assert!(session.keys.is_some());
+
+        block_on(session.hydrate(None));
+        assert!(!session.snapshot().keys_ready);
+        assert!(session.keys.is_none());
+
+        block_on(session.hydrate(Some("owner")));
+        block_on(session.set_keys(Some(keys())));
+        block_on(session.hydrate(Some("another-owner")));
+        assert!(!session.snapshot().keys_ready);
+        assert!(session.keys.is_none());
     }
 }

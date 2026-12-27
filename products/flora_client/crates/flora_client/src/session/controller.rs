@@ -104,7 +104,13 @@ impl<C: Clock> SessionController<C> {
     /// Apply the outcome of the refresh started by [`Self::begin_refresh`].
     ///
     /// `Transient` keeps the session: a network blip or a 5xx must not sign the user out.
+    /// A result that arrives when no refresh is in flight (the host abandoned it, or
+    /// [`Self::sign_out`] cleared the slot while the request was in flight) is a stale
+    /// completion and is ignored, so it cannot resurrect or drop the current session.
     pub fn complete_refresh(&mut self, result: RefreshResult) {
+        if !self.refreshing {
+            return;
+        }
         self.refreshing = false;
         match result {
             RefreshResult::Refreshed(meta) => self.state = SessionState::Authenticated(meta),
@@ -136,8 +142,12 @@ impl<C: Clock> SessionController<C> {
         self.refreshing = false;
     }
 
-    /// The TOTP retry succeeded.
+    /// The TOTP retry succeeded. Ignored unless a two-factor challenge is pending, so a late
+    /// completion after [`Self::on_login_rejected`] or [`Self::sign_out`] cannot open a session.
     pub fn complete_two_factor(&mut self, meta: SessionMeta) {
+        if !matches!(self.state, SessionState::TwoFactorPending { .. }) {
+            return;
+        }
         self.state = SessionState::Authenticated(meta);
         self.refreshing = false;
     }
@@ -370,5 +380,63 @@ mod tests {
         );
         controller.set_two_factor_enabled(false);
         assert_eq!(controller.meta(), Some(&SessionMeta::new(10_000)));
+    }
+
+    #[test]
+    fn a_late_refresh_result_after_sign_out_does_not_resurrect_the_session() {
+        let mut controller = controller(0);
+        controller.on_login_authenticated(SessionMeta::new(10_000));
+        assert_eq!(controller.begin_refresh(), Ok(()));
+
+        controller.sign_out();
+        controller.complete_refresh(RefreshResult::Refreshed(SessionMeta::new(20_000)));
+
+        assert_eq!(
+            controller.state(),
+            &SessionState::Anonymous,
+            "a refresh that finishes after sign-out must not authenticate"
+        );
+        assert!(!controller.is_refreshing());
+    }
+
+    #[test]
+    fn a_stale_refresh_result_after_abandon_is_ignored() {
+        let mut controller = controller(0);
+        controller.on_login_authenticated(SessionMeta::new(10_000));
+        assert_eq!(controller.begin_refresh(), Ok(()));
+        controller.abandon_refresh();
+
+        controller.complete_refresh(RefreshResult::Refreshed(SessionMeta::new(20_000)));
+        assert_eq!(
+            controller.meta(),
+            Some(&SessionMeta::new(10_000)),
+            "an abandoned refresh cannot replace the session metadata"
+        );
+
+        controller.begin_refresh().expect("slot is free again");
+        controller.abandon_refresh();
+        controller.complete_refresh(RefreshResult::Unauthorized);
+        assert!(
+            controller.is_authenticated(),
+            "a stale 401 from an abandoned refresh cannot sign the user out"
+        );
+    }
+
+    #[test]
+    fn a_late_two_factor_completion_without_a_challenge_is_ignored() {
+        let mut controller = controller(0);
+        controller.on_two_factor_required(None);
+        controller.on_login_rejected();
+
+        controller.complete_two_factor(SessionMeta::new(5_000));
+        assert_eq!(controller.state(), &SessionState::Anonymous);
+
+        controller.on_login_authenticated(SessionMeta::new(10_000));
+        controller.complete_two_factor(SessionMeta::new(5_000));
+        assert_eq!(
+            controller.meta(),
+            Some(&SessionMeta::new(10_000)),
+            "a late TOTP completion cannot replace an established session"
+        );
     }
 }

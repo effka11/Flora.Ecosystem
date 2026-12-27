@@ -8,18 +8,22 @@
 use fscp_crypto::CryptoError;
 use fscp_crypto::base64url;
 use fscp_crypto::ed25519::Ed25519Keypair;
-use fscp_crypto::franking::FrankingWrapTarget;
+use fscp_crypto::franking::{
+    FSCP_FRANKING_DISCLOSURE_MAX_BASE64URL_CHARS, FSCP_FRANKING_WRAP_MAX_BASE64URL_CHARS,
+    FrankingWrapTarget,
+};
 use fscp_crypto::x25519::X25519SecretKey;
 use uuid::Uuid;
 
 use crate::{
-    BuildFscpWireEnvelopeParams, DecryptFscpWireEnvelopeParams, FrankReceiptContextV1,
-    FrankingComplaintDisclosureInputV1, FrankingComplaintMissingFieldV1, FrankingReportV1,
-    FrankingReviewError, FrankingReviewOwnItem, FrankingReviewParams, FrankingReviewVerdict,
-    FrankingReviewWrapRef, FscpLocalMaterial, FscpMessageBlock, FscpWireClock,
-    ServerFrankReceiptV1, agreement_public_key_base64_url, assemble_franking_report_v1,
-    build_fscp_wire_envelope, decrypt_fscp_wire_envelope_detailed, frank_receipt_payload_v1,
-    franking_public_key, review_franking_disclosure, sign_frank_receipt,
+    BuildFscpWireEnvelopeParams, DecryptFscpWireEnvelopeParams, FSCP_FRANKING_MAX_OWN_ITEM_ROWS,
+    FSCP_FRANKING_MAX_PUBLIC_KEY_BASE64URL_CHARS, FSCP_FRANKING_MAX_UUID_CHARS,
+    FSCP_FRANKING_MAX_WRAP_ROWS, FrankReceiptContextV1, FrankingComplaintDisclosureInputV1,
+    FrankingComplaintMissingFieldV1, FrankingReportV1, FrankingReviewError, FrankingReviewOwnItem,
+    FrankingReviewParams, FrankingReviewVerdict, FrankingReviewWrapRef, FscpLocalMaterial,
+    FscpMessageBlock, FscpWireClock, ServerFrankReceiptV1, agreement_public_key_base64_url,
+    assemble_franking_report_v1, build_fscp_wire_envelope, decrypt_fscp_wire_envelope_detailed,
+    frank_receipt_payload_v1, franking_public_key, review_franking_disclosure, sign_frank_receipt,
 };
 
 const SENDER: &str = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -464,4 +468,233 @@ fn an_unreadable_disclosure_is_invalid_disclosure() {
     .expect_err("a foreign ciphertext must not open");
 
     assert_eq!(error, FrankingReviewError::InvalidDisclosure);
+}
+
+fn params_for<'a>(
+    persisted_message_uuid: &'a str,
+    viewer_user_uuid: &'a str,
+    disclosure_ciphertext: &'a str,
+    wraps: &'a [FrankingReviewWrapRef<'a>],
+    own_items: &'a [FrankingReviewOwnItem<'a>],
+    server_key: &'a str,
+) -> FrankingReviewParams<'a> {
+    FrankingReviewParams {
+        persisted_message_uuid,
+        viewer_user_uuid,
+        disclosure_ciphertext,
+        wraps,
+        own_items,
+        server_franking_public_key_base64_url: server_key,
+    }
+}
+
+#[test]
+fn oversized_roster_counts_are_input_too_large() {
+    let material = reviewer_material();
+    let own_key = agreement_public_key_base64_url(&material);
+    let server_key = base64url::encode(&[0x99_u8; 32]);
+
+    let wraps: Vec<FrankingReviewWrapRef<'_>> = (0..=FSCP_FRANKING_MAX_WRAP_ROWS)
+        .map(|_| FrankingReviewWrapRef {
+            device_uuid: DEVICE,
+            wrapped_key: "AAAA",
+        })
+        .collect();
+    let own_items = [FrankingReviewOwnItem {
+        device_uuid: DEVICE,
+        agreement_public_key_base64_url: &own_key,
+    }];
+    let params = params_for(
+        PERSISTED_MESSAGE,
+        REVIEWER,
+        "AAAA",
+        &wraps,
+        &own_items,
+        &server_key,
+    );
+    assert_eq!(
+        review_franking_disclosure(&material, &params).err(),
+        Some(FrankingReviewError::InputTooLarge)
+    );
+
+    let too_many_own_items: Vec<FrankingReviewOwnItem<'_>> = (0..=FSCP_FRANKING_MAX_OWN_ITEM_ROWS)
+        .map(|_| FrankingReviewOwnItem {
+            device_uuid: DEVICE,
+            agreement_public_key_base64_url: &own_key,
+        })
+        .collect();
+    let params = params_for(
+        PERSISTED_MESSAGE,
+        REVIEWER,
+        "AAAA",
+        &[],
+        &too_many_own_items,
+        &server_key,
+    );
+    assert_eq!(
+        review_franking_disclosure(&material, &params).err(),
+        Some(FrankingReviewError::InputTooLarge)
+    );
+}
+
+#[test]
+fn oversized_review_fields_are_input_too_large() {
+    let material = reviewer_material();
+    let own_key = agreement_public_key_base64_url(&material);
+    let server_key = base64url::encode(&[0x99_u8; 32]);
+    let long_uuid = "a".repeat(FSCP_FRANKING_MAX_UUID_CHARS + 1);
+    let long_public_key = "A".repeat(FSCP_FRANKING_MAX_PUBLIC_KEY_BASE64URL_CHARS + 1);
+    let long_wrap = "A".repeat(FSCP_FRANKING_WRAP_MAX_BASE64URL_CHARS + 1);
+    let long_disclosure = "A".repeat(FSCP_FRANKING_DISCLOSURE_MAX_BASE64URL_CHARS + 1);
+    let own_items = [FrankingReviewOwnItem {
+        device_uuid: DEVICE,
+        agreement_public_key_base64_url: &own_key,
+    }];
+    let wrap_row = [FrankingReviewWrapRef {
+        device_uuid: DEVICE,
+        wrapped_key: "AAAA",
+    }];
+    let wrap_long_device = [FrankingReviewWrapRef {
+        device_uuid: &long_uuid,
+        wrapped_key: "AAAA",
+    }];
+    let wrap_long_key = [FrankingReviewWrapRef {
+        device_uuid: DEVICE,
+        wrapped_key: &long_wrap,
+    }];
+    let own_long_device = [FrankingReviewOwnItem {
+        device_uuid: &long_uuid,
+        agreement_public_key_base64_url: &own_key,
+    }];
+    let own_long_key = [FrankingReviewOwnItem {
+        device_uuid: DEVICE,
+        agreement_public_key_base64_url: &long_public_key,
+    }];
+
+    let cases = [
+        params_for(
+            &long_uuid,
+            REVIEWER,
+            "AAAA",
+            &wrap_row,
+            &own_items,
+            &server_key,
+        ),
+        params_for(
+            PERSISTED_MESSAGE,
+            &long_uuid,
+            "AAAA",
+            &wrap_row,
+            &own_items,
+            &server_key,
+        ),
+        params_for(
+            PERSISTED_MESSAGE,
+            REVIEWER,
+            &long_disclosure,
+            &wrap_row,
+            &own_items,
+            &server_key,
+        ),
+        params_for(
+            PERSISTED_MESSAGE,
+            REVIEWER,
+            "AAAA",
+            &wrap_long_device,
+            &own_items,
+            &server_key,
+        ),
+        params_for(
+            PERSISTED_MESSAGE,
+            REVIEWER,
+            "AAAA",
+            &wrap_long_key,
+            &own_items,
+            &server_key,
+        ),
+        params_for(
+            PERSISTED_MESSAGE,
+            REVIEWER,
+            "AAAA",
+            &wrap_row,
+            &own_long_device,
+            &server_key,
+        ),
+        params_for(
+            PERSISTED_MESSAGE,
+            REVIEWER,
+            "AAAA",
+            &wrap_row,
+            &own_long_key,
+            &server_key,
+        ),
+        params_for(
+            PERSISTED_MESSAGE,
+            REVIEWER,
+            "AAAA",
+            &wrap_row,
+            &own_items,
+            &long_public_key,
+        ),
+    ];
+    for params in &cases {
+        assert_eq!(
+            review_franking_disclosure(&material, params).err(),
+            Some(FrankingReviewError::InputTooLarge)
+        );
+    }
+}
+
+#[test]
+fn the_max_roster_and_field_lengths_are_accepted_by_the_caps() {
+    let material = reviewer_material();
+    let own_key = agreement_public_key_base64_url(&material);
+    let server_key = base64url::encode(&[0x99_u8; 32]);
+    let own_items = [FrankingReviewOwnItem {
+        device_uuid: DEVICE,
+        agreement_public_key_base64_url: &own_key,
+    }];
+    let max_wraps: Vec<FrankingReviewWrapRef<'_>> = (0..FSCP_FRANKING_MAX_WRAP_ROWS)
+        .map(|_| FrankingReviewWrapRef {
+            device_uuid: DEVICE,
+            wrapped_key: "AAAA",
+        })
+        .collect();
+    let params = params_for(
+        PERSISTED_MESSAGE,
+        REVIEWER,
+        "AAAA",
+        &max_wraps,
+        &own_items,
+        &server_key,
+    );
+    assert_eq!(
+        review_franking_disclosure(&material, &params).err(),
+        Some(FrankingReviewError::WrapRejected)
+    );
+
+    let max_uuid = "a".repeat(FSCP_FRANKING_MAX_UUID_CHARS);
+    let max_public_key = "A".repeat(FSCP_FRANKING_MAX_PUBLIC_KEY_BASE64URL_CHARS);
+    let max_wrap_key = "A".repeat(FSCP_FRANKING_WRAP_MAX_BASE64URL_CHARS);
+    let max_disclosure = "A".repeat(FSCP_FRANKING_DISCLOSURE_MAX_BASE64URL_CHARS);
+    let max_wrap = [FrankingReviewWrapRef {
+        device_uuid: &max_uuid,
+        wrapped_key: &max_wrap_key,
+    }];
+    let max_own = [FrankingReviewOwnItem {
+        device_uuid: &max_uuid,
+        agreement_public_key_base64_url: &max_public_key,
+    }];
+    let params = params_for(
+        &max_uuid,
+        &max_uuid,
+        &max_disclosure,
+        &max_wrap,
+        &max_own,
+        &max_public_key,
+    );
+    assert_eq!(
+        review_franking_disclosure(&material, &params).err(),
+        Some(FrankingReviewError::NoDeviceWrap)
+    );
 }

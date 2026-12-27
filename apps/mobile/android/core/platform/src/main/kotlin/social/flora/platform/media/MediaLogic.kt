@@ -1,6 +1,8 @@
 package social.flora.platform.media
 
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
 import java.util.Locale
 import kotlin.math.ceil
@@ -216,6 +218,53 @@ object MediaLogic {
     fun toFileUri(value: String): String? {
         val path = normalizeFilePath(value) ?: return null
         return if (path.startsWith("/")) "file://$path" else "file:///$path"
+    }
+
+    /**
+     * Canonical-path containment check: [candidateCanonicalPath] must be a strict descendant of
+     * at least one canonical root. A root itself and siblings sharing a name prefix are rejected.
+     */
+    fun isWithinRoots(roots: Collection<String>, candidateCanonicalPath: String): Boolean {
+        for (root in roots) {
+            val prefix = root.trimEnd(File.separatorChar) + File.separator
+            if (candidateCanonicalPath != root && candidateCanonicalPath.startsWith(prefix)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * Resolves a `file://` URI or plain path to a canonical file that lies strictly inside one of
+     * [roots]. Returns `null` when the input is invalid, names a root itself, or escapes the
+     * roots through `..`, a shared name prefix or a symlink.
+     */
+    fun resolveConfinedPath(value: String, roots: Collection<File>): File? {
+        if (roots.isEmpty()) return null
+        val normalized = normalizeFilePath(value) ?: return null
+        val candidate = try {
+            File(normalized).canonicalFile
+        } catch (_: IOException) {
+            return null
+        }
+        val canonicalRoots = roots.mapNotNull { root ->
+            try {
+                root.canonicalPath
+            } catch (_: IOException) {
+                null
+            }
+        }
+        if (!isWithinRoots(canonicalRoots, candidate.path)) return null
+        return candidate
+    }
+
+    /**
+     * Deletes the file named by [value] only when it resolves inside one of [roots].
+     * Returns `true` when a confined file was deleted.
+     */
+    fun deleteConfinedFile(value: String, roots: Collection<File>): Boolean {
+        val file = resolveConfinedPath(value, roots) ?: return false
+        return file.isFile && file.delete()
     }
 
     private fun percentDecode(input: String): String {

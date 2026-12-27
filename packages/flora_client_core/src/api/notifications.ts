@@ -34,8 +34,8 @@ export async function apiMarkNotificationRead(notificationUuid: string): Promise
     method: "PATCH",
   });
   if (!r.ok) {
-    const { ApiRequestError } = await import("./errors.js");
-    throw new ApiRequestError(r.status, await r.text());
+    const { ApiRequestError, readBoundedErrorText } = await import("./errors.js");
+    throw new ApiRequestError(r.status, await readBoundedErrorText(r));
   }
 }
 
@@ -51,8 +51,8 @@ export async function apiDeleteAllNotifications(): Promise<number> {
   const { authFetch } = await import("./client.js");
   const r = await authFetch("/api/auth/notifications/all", { method: "DELETE" });
   if (!r.ok) {
-    const { ApiRequestError } = await import("./errors.js");
-    throw new ApiRequestError(r.status, await r.text());
+    const { ApiRequestError, readBoundedErrorText } = await import("./errors.js");
+    throw new ApiRequestError(r.status, await readBoundedErrorText(r));
   }
   const raw = await r.json().catch(() => ({}));
   const o = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};

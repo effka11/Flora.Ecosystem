@@ -1,8 +1,11 @@
 package social.flora.ffi
 
+import java.io.File
+import java.nio.file.Files
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -14,9 +17,11 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import social.flora.ffi.contracts.BridgeApiDownloadRequestDto
 import social.flora.ffi.contracts.BridgeApiRequestDto
 import social.flora.ffi.contracts.BridgeApiResponseDto
 import social.flora.ffi.contracts.BridgeApiResponseHeadersDto
+import social.flora.ffi.contracts.BridgeApiUploadRequestDto
 import social.flora.ffi.contracts.BridgeCommandStatus
 import social.flora.ffi.contracts.BridgeHttpMethod
 import social.flora.ffi.contracts.CommandResultDto
@@ -339,4 +344,651 @@ class FloraApiClientTest {
         val patch = api.patchJson<MeDto>("/api/auth/me", buildJsonObject { put("x", 2) })
         assertEquals(MeDto("carol"), (patch as ApiJsonResult.Success).value)
     }
+
+    private fun respondRejected(
+        transport: FloraTestTransport,
+        requestId: Long,
+        errorCode: Int,
+    ) {
+        transport.enqueueFrames(
+            encodeFrame(
+                FfiAbi.EVENT_COMMAND_COMPLETED,
+                completedJson(requestId, BridgeCommandStatus.Rejected, errorCode, "rejected"),
+            ),
+        )
+        transport.wake()
+    }
+
+    private class TestDownloadSandbox(private val root: File) : ApiDownloadSandbox, ApiUploadSandbox {
+        val files = LinkedHashMap<String, File>()
+        val unregistered = ArrayList<String>()
+        var lastFile: File? = null
+        var refuseRegister = false
+
+        override fun register(name: String): String? {
+            if (refuseRegister) return null
+            val handle = "handle:$name"
+            val file = File(root, name)
+            files[handle] = file
+            lastFile = file
+            return handle
+        }
+
+        override fun resolve(handle: String): File? = files[handle]
+
+        override fun unregister(handle: String) {
+            unregistered += handle
+            files.remove(handle)
+        }
+    }
+
+    private suspend fun <T> withTempDir(block: suspend (File) -> T): T {
+        val dir = Files.createTempDirectory("flora-api-download-test").toFile()
+        try {
+            return block(dir)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `getOrDownload streams an oversized response through api download and parses the file`() =
+        runClient { client, transport ->
+            withTempDir { dir ->
+                val sandbox = TestDownloadSandbox(dir)
+                val api = FloraApiClient(client, downloadSandbox = sandbox)
+                val wire = "fscp2:" + "A".repeat(299_994)
+                val body = "{\"items\":[{\"messageUuid\":\"m1\",\"encryptedPayload\":\"$wire\"}]}"
+                transport.onCommand = { kind, requestId, payload ->
+                    when (kind) {
+                        FfiAbi.COMMAND_API_REQUEST -> respondRejected(
+                            transport,
+                            requestId,
+                            FfiAbi.PAYLOAD_TOO_LARGE,
+                        )
+                        FfiAbi.COMMAND_API_DOWNLOAD -> {
+                            val dto = Json.decodeFromString(
+                                BridgeApiDownloadRequestDto.serializer(),
+                                String(requireNotNull(payload), Charsets.UTF_8),
+                            )
+                            requireNotNull(sandbox.files[dto.fileHandle]).writeText(body)
+                            transport.enqueueFrames(
+                                encodeFrame(
+                                    FfiAbi.EVENT_API_RESPONSE,
+                                    apiResponseJson(requestId, 200, body = null),
+                                ),
+                                encodeFrame(
+                                    FfiAbi.EVENT_COMMAND_COMPLETED,
+                                    completedJson(requestId),
+                                ),
+                            )
+                            transport.wake()
+                        }
+                        else -> error("unexpected command kind $kind")
+                    }
+                    FfiAbi.OK
+                }
+                val path = "/api/messaging/conversations/c1/messages?take=1"
+                val response = api.getOrDownload(path) as ApiResult.Response
+                assertEquals(200, response.status)
+                assertTrue(response.isSuccess)
+                assertEquals("application/json", response.headers.contentType)
+                assertEquals(body, response.rawBody)
+
+                assertEquals(2, transport.commands.size)
+                assertEquals(FfiAbi.COMMAND_API_REQUEST, transport.commands[0].kind)
+                val download = transport.commands[1]
+                assertEquals(FfiAbi.COMMAND_API_DOWNLOAD, download.kind)
+                val dto = Json.decodeFromString(
+                    BridgeApiDownloadRequestDto.serializer(),
+                    String(requireNotNull(download.payload), Charsets.UTF_8),
+                )
+                assertEquals(BridgeHttpMethod.GET, dto.method)
+                assertEquals(path, dto.pathAndQuery)
+                assertEquals("application/json", dto.metadata.contentType)
+                assertEquals(download.requestId, dto.requestId)
+                assertEquals(listOf(dto.fileHandle), sandbox.unregistered)
+                assertFalse(requireNotNull(sandbox.lastFile).exists())
+            }
+        }
+
+    @Test
+    fun `downloaded response above the body bound fails oversized and releases the file`() =
+        runClient { client, transport ->
+            withTempDir { dir ->
+                val sandbox = TestDownloadSandbox(dir)
+                val api = FloraApiClient(
+                    client,
+                    downloadSandbox = sandbox,
+                    maxDownloadedBodyBytes = 32L,
+                )
+                transport.onCommand = { kind, requestId, payload ->
+                    if (kind == FfiAbi.COMMAND_API_DOWNLOAD) {
+                        val dto = Json.decodeFromString(
+                            BridgeApiDownloadRequestDto.serializer(),
+                            String(requireNotNull(payload), Charsets.UTF_8),
+                        )
+                        requireNotNull(sandbox.files[dto.fileHandle]).writeText("x".repeat(64))
+                        transport.enqueueFrames(
+                            encodeFrame(
+                                FfiAbi.EVENT_API_RESPONSE,
+                                apiResponseJson(requestId, 200, body = null),
+                            ),
+                            encodeFrame(FfiAbi.EVENT_COMMAND_COMPLETED, completedJson(requestId)),
+                        )
+                        transport.wake()
+                    }
+                    FfiAbi.OK
+                }
+                val result = api.getDownloaded("/api/messaging/x") as ApiResult.Failure
+                assertEquals(ApiErrorKind.OVERSIZED, result.error.kind)
+                assertEquals(1, sandbox.unregistered.size)
+                assertFalse(requireNotNull(sandbox.lastFile).exists())
+            }
+        }
+
+    @Test
+    fun `downloaded non 2xx response keeps status and parsed error body`() =
+        runClient { client, transport ->
+            withTempDir { dir ->
+                val sandbox = TestDownloadSandbox(dir)
+                val api = FloraApiClient(client, downloadSandbox = sandbox)
+                transport.onCommand = { kind, requestId, payload ->
+                    if (kind == FfiAbi.COMMAND_API_DOWNLOAD) {
+                        val dto = Json.decodeFromString(
+                            BridgeApiDownloadRequestDto.serializer(),
+                            String(requireNotNull(payload), Charsets.UTF_8),
+                        )
+                        requireNotNull(sandbox.files[dto.fileHandle])
+                            .writeText("{\"error\":\"forbidden\"}")
+                        transport.enqueueFrames(
+                            encodeFrame(
+                                FfiAbi.EVENT_API_RESPONSE,
+                                apiResponseJson(requestId, 403, body = null),
+                            ),
+                            encodeFrame(FfiAbi.EVENT_COMMAND_COMPLETED, completedJson(requestId)),
+                        )
+                        transport.wake()
+                    }
+                    FfiAbi.OK
+                }
+                val response = api.getDownloaded("/api/messaging/x") as ApiResult.Response
+                assertEquals(403, response.status)
+                assertFalse(response.isSuccess)
+                assertEquals(ApiErrorKind.HTTP, response.error?.kind)
+                assertEquals(
+                    "forbidden",
+                    response.body?.jsonObject?.get("error")?.jsonPrimitive?.content,
+                )
+                assertFalse(requireNotNull(sandbox.lastFile).exists())
+            }
+        }
+
+    @Test
+    fun `getOrDownload keeps the original oversized failure without a usable sandbox`() =
+        runClient { client, transport ->
+            transport.onCommand = { _, requestId, _ ->
+                respondRejected(transport, requestId, FfiAbi.PAYLOAD_TOO_LARGE)
+                FfiAbi.OK
+            }
+            val withoutSandbox = FloraApiClient(client)
+            val direct = withoutSandbox.getOrDownload("/api/feed") as ApiResult.Failure
+            assertEquals(ApiErrorKind.OVERSIZED, direct.error.kind)
+            assertEquals(1, transport.commands.size)
+
+            withTempDir { dir ->
+                val refused = TestDownloadSandbox(dir).apply { refuseRegister = true }
+                val api = FloraApiClient(client, downloadSandbox = refused)
+                transport.commands.clear()
+                val result = api.getOrDownload("/api/feed") as ApiResult.Failure
+                assertEquals(ApiErrorKind.OVERSIZED, result.error.kind)
+                assertEquals(1, transport.commands.size)
+                assertTrue(refused.unregistered.isEmpty())
+            }
+        }
+
+    @Test
+    fun `getDownloaded rejects invalid paths and a completed download without a file`() =
+        runClient { client, transport ->
+            withTempDir { dir ->
+                val sandbox = TestDownloadSandbox(dir)
+                val api = FloraApiClient(client, downloadSandbox = sandbox)
+                val invalid = api.getDownloaded("api/../feed") as ApiResult.Failure
+                assertEquals(ApiErrorKind.INVALID_REQUEST, invalid.error.kind)
+                assertTrue(transport.commands.isEmpty())
+
+                transport.onCommand = { kind, requestId, _ ->
+                    if (kind == FfiAbi.COMMAND_API_DOWNLOAD) {
+                        transport.enqueueFrames(
+                            encodeFrame(
+                                FfiAbi.EVENT_API_RESPONSE,
+                                apiResponseJson(requestId, 200, body = null),
+                            ),
+                            encodeFrame(FfiAbi.EVENT_COMMAND_COMPLETED, completedJson(requestId)),
+                        )
+                        transport.wake()
+                    }
+                    FfiAbi.OK
+                }
+                val missing = api.getDownloaded("/api/feed") as ApiResult.Failure
+                assertEquals(ApiErrorKind.INVALID_RESPONSE, missing.error.kind)
+                assertEquals(200, missing.error.status)
+                assertEquals(1, sandbox.unregistered.size)
+            }
+        }
+
+    @Test
+    fun `postOrUpload sends an oversized body through api upload and maps the response`() =
+        runClient { client, transport ->
+            withTempDir { dir ->
+                val sandbox = TestDownloadSandbox(dir)
+                val api = FloraApiClient(client, uploadSandbox = sandbox)
+                val body = buildJsonObject { put("payload", "x".repeat(300_000)) }
+                val expected = Json.encodeToString(JsonElement.serializer(), body)
+                var uploadedBytes: String? = null
+                var uploadedHandle: String? = null
+                transport.onCommand = { kind, requestId, payload ->
+                    assertEquals(FfiAbi.COMMAND_API_UPLOAD, kind)
+                    val dto = Json.decodeFromString(
+                        BridgeApiUploadRequestDto.serializer(),
+                        String(requireNotNull(payload), Charsets.UTF_8),
+                    )
+                    uploadedHandle = dto.fileHandle
+                    uploadedBytes = requireNotNull(sandbox.files[dto.fileHandle]).readText()
+                    assertEquals(BridgeHttpMethod.POST, dto.method)
+                    assertEquals("/api/messaging/conversations/c1/messages", dto.pathAndQuery)
+                    assertEquals("application/json", dto.metadata.contentType)
+                    assertEquals(expected.length.toLong(), dto.metadata.contentLength)
+                    assertEquals(requestId, dto.requestId)
+                    transport.enqueueFrames(
+                        encodeFrame(
+                            FfiAbi.EVENT_API_RESPONSE,
+                            apiResponseJson(requestId, 201, body = null),
+                        ),
+                        encodeFrame(FfiAbi.EVENT_COMMAND_COMPLETED, completedJson(requestId)),
+                    )
+                    transport.wake()
+                    FfiAbi.OK
+                }
+                val response = api.postOrUpload(
+                    "/api/messaging/conversations/c1/messages",
+                    body,
+                ) as ApiResult.Response
+                assertEquals(201, response.status)
+                assertTrue(response.isSuccess)
+                assertNull(response.rawBody)
+                assertNull(response.body)
+                assertEquals(
+                    listOf(FfiAbi.COMMAND_API_UPLOAD),
+                    transport.commands.map { it.kind },
+                )
+                assertEquals(expected, uploadedBytes)
+                assertEquals(listOf(uploadedHandle), sandbox.unregistered)
+                assertFalse(requireNotNull(sandbox.lastFile).exists())
+            }
+        }
+
+    @Test
+    fun `postOrUpload keeps api request for a body within the payload limit`() =
+        runClient { client, transport ->
+            withTempDir { dir ->
+                val sandbox = TestDownloadSandbox(dir)
+                val api = FloraApiClient(client, uploadSandbox = sandbox)
+                respondWith(transport, 201, "{\"messageUuid\":\"m1\"}")
+                val response = api.postOrUpload(
+                    "/api/messaging/conversations/c1/messages",
+                    buildJsonObject { put("x", 1) },
+                ) as ApiResult.Response
+                assertEquals(201, response.status)
+                assertEquals(
+                    "m1",
+                    response.body?.jsonObject?.get("messageUuid")?.jsonPrimitive?.content,
+                )
+                assertEquals(
+                    listOf(FfiAbi.COMMAND_API_REQUEST),
+                    transport.commands.map { it.kind },
+                )
+                assertTrue(sandbox.unregistered.isEmpty())
+            }
+        }
+
+    @Test
+    fun `postOrUpload keeps the original oversized failure without a usable upload sandbox`() =
+        runClient { client, transport ->
+            val body = buildJsonObject { put("payload", "x".repeat(300_000)) }
+            val withoutSandbox = FloraApiClient(client)
+            val direct = withoutSandbox.postOrUpload(
+                "/api/messaging/conversations/c1/messages",
+                body,
+            ) as ApiResult.Failure
+            assertEquals(ApiErrorKind.OVERSIZED, direct.error.kind)
+            assertTrue(transport.commands.isEmpty())
+
+            withTempDir { dir ->
+                val refused = TestDownloadSandbox(dir).apply { refuseRegister = true }
+                val api = FloraApiClient(client, uploadSandbox = refused)
+                val result = api.postOrUpload(
+                    "/api/messaging/conversations/c1/messages",
+                    body,
+                ) as ApiResult.Failure
+                assertEquals(ApiErrorKind.OVERSIZED, result.error.kind)
+                assertTrue(transport.commands.isEmpty())
+                assertTrue(refused.unregistered.isEmpty())
+            }
+        }
+
+    @Test
+    fun `uploadBody maps a host rejection and releases the sandbox file`() =
+        runClient { client, transport ->
+            withTempDir { dir ->
+                val sandbox = TestDownloadSandbox(dir)
+                val api = FloraApiClient(client, uploadSandbox = sandbox)
+                transport.onCommand = { kind, requestId, _ ->
+                    assertEquals(FfiAbi.COMMAND_API_UPLOAD, kind)
+                    respondRejected(transport, requestId, FfiAbi.HOST_ERROR)
+                    FfiAbi.OK
+                }
+                val result = api.uploadBody(
+                    BridgeHttpMethod.POST,
+                    "/api/messaging/conversations/c1/messages",
+                    buildJsonObject { put("payload", "x".repeat(300_000)) },
+                ) as ApiResult.Failure
+                assertEquals(ApiErrorKind.NETWORK, result.error.kind)
+                assertEquals(FfiAbi.HOST_ERROR, result.error.errorCode)
+                assertEquals(1, sandbox.unregistered.size)
+                assertFalse(requireNotNull(sandbox.lastFile).exists())
+            }
+        }
+
+    @Test
+    fun `uploadBody keeps a non 2xx status without a response body`() =
+        runClient { client, transport ->
+            withTempDir { dir ->
+                val sandbox = TestDownloadSandbox(dir)
+                val api = FloraApiClient(client, uploadSandbox = sandbox)
+                transport.onCommand = { kind, requestId, _ ->
+                    assertEquals(FfiAbi.COMMAND_API_UPLOAD, kind)
+                    transport.enqueueFrames(
+                        encodeFrame(
+                            FfiAbi.EVENT_API_RESPONSE,
+                            apiResponseJson(requestId, 403, body = null),
+                        ),
+                        encodeFrame(FfiAbi.EVENT_COMMAND_COMPLETED, completedJson(requestId)),
+                    )
+                    transport.wake()
+                    FfiAbi.OK
+                }
+                val response = api.uploadBody(
+                    BridgeHttpMethod.POST,
+                    "/api/messaging/conversations/c1/messages",
+                    buildJsonObject { put("x", 1) },
+                ) as ApiResult.Response
+                assertEquals(403, response.status)
+                assertFalse(response.isSuccess)
+                assertEquals(ApiErrorKind.HTTP, response.error?.kind)
+                assertEquals(403, response.error?.status)
+                assertEquals(1, sandbox.unregistered.size)
+                assertFalse(requireNotNull(sandbox.lastFile).exists())
+            }
+        }
+
+    @Test
+    fun `get streams an oversized response through api download`() =
+        runClient { client, transport ->
+            withTempDir { dir ->
+                val sandbox = TestDownloadSandbox(dir)
+                val api = FloraApiClient(client, downloadSandbox = sandbox)
+                val body = "{\"ok\":true,\"wire\":\"${"A".repeat(300_000)}\"}"
+                transport.onCommand = { kind, requestId, payload ->
+                    when (kind) {
+                        FfiAbi.COMMAND_API_REQUEST -> respondRejected(
+                            transport,
+                            requestId,
+                            FfiAbi.PAYLOAD_TOO_LARGE,
+                        )
+                        FfiAbi.COMMAND_API_DOWNLOAD -> {
+                            val dto = Json.decodeFromString(
+                                BridgeApiDownloadRequestDto.serializer(),
+                                String(requireNotNull(payload), Charsets.UTF_8),
+                            )
+                            requireNotNull(sandbox.files[dto.fileHandle]).writeText(body)
+                            transport.enqueueFrames(
+                                encodeFrame(
+                                    FfiAbi.EVENT_API_RESPONSE,
+                                    apiResponseJson(requestId, 200, body = null),
+                                ),
+                                encodeFrame(FfiAbi.EVENT_COMMAND_COMPLETED, completedJson(requestId)),
+                            )
+                            transport.wake()
+                        }
+                        else -> error("unexpected command kind $kind")
+                    }
+                    FfiAbi.OK
+                }
+                val response = api.get("/api/auth/feed") as ApiResult.Response
+                assertEquals(200, response.status)
+                assertEquals(body, response.rawBody)
+                assertEquals(
+                    listOf(FfiAbi.COMMAND_API_REQUEST, FfiAbi.COMMAND_API_DOWNLOAD),
+                    transport.commands.map { it.kind },
+                )
+                assertFalse(requireNotNull(sandbox.lastFile).exists())
+            }
+        }
+
+    @Test
+    fun `put patch and delete upload oversized bodies with the same method`() =
+        runClient { client, transport ->
+            withTempDir { dir ->
+                val sandbox = TestDownloadSandbox(dir)
+                val api = FloraApiClient(client, uploadSandbox = sandbox)
+                val big = buildJsonObject { put("payload", "x".repeat(300_000)) }
+                val cases = listOf(
+                    MethodCase(
+                        BridgeHttpMethod.PUT,
+                        "/api/messaging/e2e/epochs/e/devices/d/bundle",
+                    ) { path, payload ->
+                        api.put(path, payload)
+                    },
+                    MethodCase(BridgeHttpMethod.PATCH, "/api/auth/posts/p1") { path, payload ->
+                        api.patch(path, payload)
+                    },
+                    MethodCase(BridgeHttpMethod.DELETE, "/api/auth/posts/p1") { path, payload ->
+                        api.delete(path, payload)
+                    },
+                )
+                for (case in cases) {
+                    val uploaded = ArrayList<Pair<BridgeHttpMethod, String>>()
+                    transport.onCommand = { kind, requestId, payload ->
+                        assertEquals(FfiAbi.COMMAND_API_UPLOAD, kind)
+                        val dto = Json.decodeFromString(
+                            BridgeApiUploadRequestDto.serializer(),
+                            String(requireNotNull(payload), Charsets.UTF_8),
+                        )
+                        uploaded += dto.method to dto.pathAndQuery
+                        transport.enqueueFrames(
+                            encodeFrame(
+                                FfiAbi.EVENT_API_RESPONSE,
+                                apiResponseJson(requestId, 200, body = null),
+                            ),
+                            encodeFrame(FfiAbi.EVENT_COMMAND_COMPLETED, completedJson(requestId)),
+                        )
+                        transport.wake()
+                        FfiAbi.OK
+                    }
+                    val response = case.call(case.path, big)
+                    assertEquals(200, (response as ApiResult.Response).status)
+                    assertEquals(listOf(case.method to case.path), uploaded)
+                    transport.commands.clear()
+                }
+                assertEquals(3, sandbox.unregistered.size)
+            }
+        }
+
+    @Test
+    fun `request measures the serialized bridge payload not the raw body`() =
+        runClient { client, transport ->
+            withTempDir { dir ->
+                val sandbox = TestDownloadSandbox(dir)
+                val api = FloraApiClient(client, uploadSandbox = sandbox)
+                val cases = listOf(
+                    // Raw encoded body is exactly 262_144 chars; the DTO envelope pushes it over.
+                    JsonPrimitive("a".repeat(FloraApiClient.MAX_BODY_CODE_POINTS - 2)),
+                    // Raw encoded body stays below the limit; DTO re-escaping doubles it.
+                    JsonPrimitive("\"".repeat(120_000)),
+                )
+                for (body in cases) {
+                    val expected = Json.encodeToString(JsonElement.serializer(), body)
+                    var uploadedText: String? = null
+                    var uploadedMethod: BridgeHttpMethod? = null
+                    transport.onCommand = { kind, requestId, payload ->
+                        assertEquals(FfiAbi.COMMAND_API_UPLOAD, kind)
+                        val dto = Json.decodeFromString(
+                            BridgeApiUploadRequestDto.serializer(),
+                            String(requireNotNull(payload), Charsets.UTF_8),
+                        )
+                        uploadedMethod = dto.method
+                        uploadedText = requireNotNull(sandbox.files[dto.fileHandle]).readText()
+                        transport.enqueueFrames(
+                            encodeFrame(
+                                FfiAbi.EVENT_API_RESPONSE,
+                                apiResponseJson(requestId, 200, body = null),
+                            ),
+                            encodeFrame(FfiAbi.EVENT_COMMAND_COMPLETED, completedJson(requestId)),
+                        )
+                        transport.wake()
+                        FfiAbi.OK
+                    }
+                    val response = api.post("/api/messaging/e2e/key-backup", body)
+                    assertEquals(200, (response as ApiResult.Response).status)
+                    assertEquals(BridgeHttpMethod.POST, uploadedMethod)
+                    assertEquals(expected, uploadedText)
+                    assertEquals(
+                        listOf(FfiAbi.COMMAND_API_UPLOAD),
+                        transport.commands.map { it.kind },
+                    )
+                    transport.commands.clear()
+                }
+
+                respondWith(transport, 200, "{}")
+                val fitting = api.post(
+                    "/api/messaging/e2e/key-backup",
+                    JsonPrimitive("a".repeat(240_000)),
+                )
+                assertEquals(200, (fitting as ApiResult.Response).status)
+                assertEquals(
+                    listOf(FfiAbi.COMMAND_API_REQUEST),
+                    transport.commands.map { it.kind },
+                )
+                assertEquals(2, sandbox.unregistered.size)
+            }
+        }
+
+    @Test
+    fun `oversized response to a mutation is not replayed through upload`() =
+        runClient { client, transport ->
+            withTempDir { dir ->
+                val sandbox = TestDownloadSandbox(dir)
+                val api = FloraApiClient(client, uploadSandbox = sandbox)
+                transport.onCommand = { kind, requestId, _ ->
+                    assertEquals(FfiAbi.COMMAND_API_REQUEST, kind)
+                    respondRejected(transport, requestId, FfiAbi.PAYLOAD_TOO_LARGE)
+                    FfiAbi.OK
+                }
+                val result = api.post("/api/feed", buildJsonObject { put("x", 1) })
+                assertEquals(ApiErrorKind.OVERSIZED, (result as ApiResult.Failure).error.kind)
+                assertEquals(
+                    listOf(FfiAbi.COMMAND_API_REQUEST),
+                    transport.commands.map { it.kind },
+                )
+                assertTrue(sandbox.unregistered.isEmpty())
+            }
+        }
+
+    @Test
+    fun `request streams an oversized provisioning PUT through upload with its method`() =
+        runClient { client, transport ->
+            withTempDir { dir ->
+                val sandbox = TestDownloadSandbox(dir)
+                val api = FloraApiClient(client, uploadSandbox = sandbox)
+                val bundle = buildJsonObject { put("bundle", "x".repeat(300_000)) }
+                transport.onCommand = { kind, requestId, payload ->
+                    assertEquals(FfiAbi.COMMAND_API_UPLOAD, kind)
+                    val dto = Json.decodeFromString(
+                        BridgeApiUploadRequestDto.serializer(),
+                        String(requireNotNull(payload), Charsets.UTF_8),
+                    )
+                    assertEquals(BridgeHttpMethod.PUT, dto.method)
+                    assertEquals("/api/messaging/e2e/epochs/e/devices/d/bundle", dto.pathAndQuery)
+                    transport.enqueueFrames(
+                        encodeFrame(
+                            FfiAbi.EVENT_API_RESPONSE,
+                            apiResponseJson(requestId, 200, body = null),
+                        ),
+                        encodeFrame(FfiAbi.EVENT_COMMAND_COMPLETED, completedJson(requestId)),
+                    )
+                    transport.wake()
+                    FfiAbi.OK
+                }
+                val response = api.request(
+                    BridgeHttpMethod.PUT,
+                    "/api/messaging/e2e/epochs/e/devices/d/bundle",
+                    bundle,
+                )
+                assertEquals(200, (response as ApiResult.Response).status)
+                assertEquals(listOf(FfiAbi.COMMAND_API_UPLOAD), transport.commands.map { it.kind })
+            }
+        }
+
+    @Test
+    fun `request streams an oversized provisioning GET through download`() =
+        runClient { client, transport ->
+            withTempDir { dir ->
+                val sandbox = TestDownloadSandbox(dir)
+                val api = FloraApiClient(client, downloadSandbox = sandbox)
+                val body = "{\"envelope\":{\"payload\":\"${"A".repeat(300_000)}\"}}"
+                transport.onCommand = { kind, requestId, payload ->
+                    when (kind) {
+                        FfiAbi.COMMAND_API_REQUEST -> respondRejected(
+                            transport,
+                            requestId,
+                            FfiAbi.PAYLOAD_TOO_LARGE,
+                        )
+                        FfiAbi.COMMAND_API_DOWNLOAD -> {
+                            val dto = Json.decodeFromString(
+                                BridgeApiDownloadRequestDto.serializer(),
+                                String(requireNotNull(payload), Charsets.UTF_8),
+                            )
+                            assertEquals(BridgeHttpMethod.GET, dto.method)
+                            assertEquals(
+                                "/api/messaging/e2e/epochs/e/devices/d/recover-key",
+                                dto.pathAndQuery,
+                            )
+                            requireNotNull(sandbox.files[dto.fileHandle]).writeText(body)
+                            transport.enqueueFrames(
+                                encodeFrame(
+                                    FfiAbi.EVENT_API_RESPONSE,
+                                    apiResponseJson(requestId, 200, body = null),
+                                ),
+                                encodeFrame(FfiAbi.EVENT_COMMAND_COMPLETED, completedJson(requestId)),
+                            )
+                            transport.wake()
+                        }
+                        else -> error("unexpected command kind $kind")
+                    }
+                    FfiAbi.OK
+                }
+                val response = api.request(
+                    BridgeHttpMethod.GET,
+                    "/api/messaging/e2e/epochs/e/devices/d/recover-key",
+                    null,
+                ) as ApiResult.Response
+                assertEquals(200, response.status)
+                assertEquals(body, response.rawBody)
+                assertEquals(
+                    listOf(FfiAbi.COMMAND_API_REQUEST, FfiAbi.COMMAND_API_DOWNLOAD),
+                    transport.commands.map { it.kind },
+                )
+            }
+        }
 }

@@ -16,7 +16,12 @@ import {
   FscpV2FacadeError,
   type FscpV2DeviceRef,
 } from "@flora/client-core/fscp/v2";
-import { getUserDevicesV2, leasePreKeyV2 } from "../messaging_e2e_v2_api";
+import {
+  getUserDevicesV2,
+  leasePreKeyV2,
+  normalizeV2Uuid,
+  USER_DEVICES_V2_MAX_ACTIVE,
+} from "../messaging_e2e_v2_api";
 import { normalizeOwnerNorm as normalizeId } from "./legacy_sources";
 import type { FscpV2SendRecipientPlan } from "./v2_send";
 
@@ -37,6 +42,14 @@ function bundleError(message: string): never {
   throw new FscpV2FacadeError(message, FSCP_V2_FACADE_ERROR_CODES.bundle);
 }
 
+/** Normalize an id and require the lowercase UUID shape of the v2 send/lease contract. */
+function requireBundleUuid(raw: unknown, what: string): string {
+  if (typeof raw !== "string") bundleError(`FSCP v2 ${what} is not a UUID`);
+  const normalized = normalizeV2Uuid(raw);
+  if (normalized === null) bundleError(`FSCP v2 ${what} is not a UUID`);
+  return normalized;
+}
+
 /**
  * A bundle field as a normalized id, or `null` when absent or not a non-empty string.
  *
@@ -50,7 +63,10 @@ function bundleNormalizedId(bundle: Record<string, unknown>, field: string): str
 /**
  * Prepare one verified plan per active device of the recipient's current primary epoch.
  *
- * The device list and the primary epoch come from the server; each device is leased exactly once
+ * The device list and the primary epoch come from the server; the list is validated before the
+ * first lease — every id must be a lowercase UUID after trimming and the list is capped at the
+ * protocol's 16 active devices per epoch — so a malformed or oversized answer cannot trigger an
+ * unbounded lease loop that the kernel would reject later. Each device is leased exactly once
  * and the answer is accepted only when the bundle belongs to the requested device and epoch, the
  * lease is the sender device's own and has not expired (D55). API errors propagate unchanged.
  */
@@ -68,23 +84,34 @@ export async function prepareV2SendRecipients(
   api: FscpV2RecipientsApi = { getUserDevicesV2, leasePreKeyV2 },
 ): Promise<PreparedV2SendRecipients> {
   const newIdempotencyKey = params.newIdempotencyKey ?? (() => crypto.randomUUID());
-  const recipientUserUuid = normalizeId(params.recipientUserUuid);
-  const senderDeviceUuid = normalizeId(params.senderDeviceUuid);
-  const senderKeyEpochId = normalizeId(params.senderKeyEpochId);
+  const recipientUserUuid = requireBundleUuid(params.recipientUserUuid, "recipient user");
+  const senderDeviceUuid = requireBundleUuid(params.senderDeviceUuid, "sender device");
+  const senderKeyEpochId = requireBundleUuid(params.senderKeyEpochId, "sender key epoch");
 
   const { primaryKeyEpochId, devices } = await api.getUserDevicesV2(recipientUserUuid);
+  if (devices.length > USER_DEVICES_V2_MAX_ACTIVE) {
+    bundleError(
+      `FSCP v2 recipient ${recipientUserUuid} lists ${devices.length} active devices, ` +
+        `over the ${USER_DEVICES_V2_MAX_ACTIVE}-device epoch limit`,
+    );
+  }
   if (primaryKeyEpochId === null || devices.length === 0) {
     bundleError(
       `FSCP v2 recipient ${recipientUserUuid} has no active devices in a primary epoch`,
     );
   }
-  const keyEpochId = normalizeId(primaryKeyEpochId);
+  const keyEpochId = requireBundleUuid(primaryKeyEpochId, "recipient primary epoch");
+  // Validate the whole device list before the first lease so a malformed entry later in the
+  // list cannot burn one-time pre-keys on the entries before it.
+  const verifiedDevices = devices.map((device) => ({
+    deviceUuid: requireBundleUuid(device.deviceUuid, "recipient device"),
+    deviceKeyId: requireBundleUuid(device.deviceKeyId, "recipient device key"),
+  }));
 
   const plans: FscpV2SendRecipientPlan[] = [];
   const receiverDevices: FscpV2DeviceRef[] = [];
-  for (const device of devices) {
-    const deviceUuid = normalizeId(device.deviceUuid);
-    const deviceKeyId = normalizeId(device.deviceKeyId);
+  for (const { deviceUuid, deviceKeyId } of verifiedDevices) {
+    const idempotencyKey = requireBundleUuid(newIdempotencyKey(), "lease idempotency key");
 
     // The lease path names the requesting device/epoch; the body names the target.
     const { deviceKeyBundle, lease } = await api.leasePreKeyV2({
@@ -93,7 +120,7 @@ export async function prepareV2SendRecipients(
       recipientUserUuid,
       recipientDeviceUuid: deviceUuid,
       recipientDeviceKeyId: deviceKeyId,
-      idempotencyKey: newIdempotencyKey(),
+      idempotencyKey,
     });
 
     if (normalizeId(lease.reservedByDeviceUuid) !== senderDeviceUuid) {

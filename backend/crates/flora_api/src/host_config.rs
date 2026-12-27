@@ -88,6 +88,17 @@ fn validate_security_config(cfg: &FloraConfig) -> anyhow::Result<()> {
     }
 
     if !cfg.is_development() {
+        if cfg
+            .get_non_empty("Api:NativeListen")
+            .is_some_and(|value| !value.trim().is_empty())
+            && cfg.get_bool("Api:Dpop:Enforced") != Some(true)
+        {
+            anyhow::bail!(
+                "небезопасная Production-конфигурация: Api:NativeListen требует \
+                 Api:Dpop:Enforced=true (plain Bearer на native listener запрещён)"
+            );
+        }
+
         let access_minutes = cfg.get_i64("Jwt:AccessTokenMinutes").unwrap_or(15);
         if !(1..=60).contains(&access_minutes) {
             anyhow::bail!(
@@ -210,6 +221,44 @@ mod tests {
         );
         let err = validate_security_config(&cfg).unwrap_err();
         assert!(err.to_string().contains("loopback"), "{err}");
+    }
+
+    #[test]
+    fn production_rejects_native_listener_without_dpop() {
+        let strong = "fd9f2cfa81c2f89ae1a106e28e89da6f1496db8f1cbaf2e5";
+        for root in [
+            json!({
+                "Jwt": { "Secret": strong },
+                "Api": { "NativeListen": "127.0.0.1:5291" }
+            }),
+            json!({
+                "Jwt": { "Secret": strong },
+                "Api": {
+                    "NativeListen": "127.0.0.1:5291",
+                    "Dpop": { "Enforced": false }
+                }
+            }),
+        ] {
+            let cfg = FloraConfig::from_layers("Production", &[root], &[]);
+            let err = validate_security_config(&cfg).unwrap_err();
+            assert!(err.to_string().contains("Api:NativeListen"), "{err}");
+        }
+    }
+
+    #[test]
+    fn production_accepts_native_listener_with_enforced_dpop() {
+        let cfg = FloraConfig::from_layers(
+            "Production",
+            &[json!({
+                "Jwt": { "Secret": "fd9f2cfa81c2f89ae1a106e28e89da6f1496db8f1cbaf2e5" },
+                "Api": {
+                    "NativeListen": "127.0.0.1:5291",
+                    "Dpop": { "Enforced": true }
+                }
+            })],
+            &[],
+        );
+        validate_security_config(&cfg).unwrap();
     }
 
     #[test]

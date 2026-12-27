@@ -18,6 +18,17 @@
 //! [`V2StatePlatform`] the store holds. The store never names the platform AEAD or the database
 //! directly, so the host tests exercise the same `open`/`persist` code the browser runs.
 //!
+//! # Multi-tab writers
+//!
+//! The in-memory store is a snapshot: two documents of one origin may open the same slot and
+//! then persist stale snapshots. `SealedV2Platform` therefore remembers the stored `revision` it
+//! was loaded at (and last wrote) and only writes when the slot is still at that revision; a
+//! document that lost the race fails closed with `EnvelopeError::StaleRevision` instead of
+//! overwriting the newer state. Production additionally runs the whole read/check/seal/write
+//! window under one origin-wide Web Lock (`flora.fscp.v2.<profile>`, see [`super::fscp::with_web_lock`]),
+//! so two documents serialize their persists; the stale-revision check still protects hosts
+//! without the Web Locks API.
+//!
 //! # Format
 //!
 //! The payload is versioned camelCase JSON. Version 4 is
@@ -42,16 +53,20 @@
 //! AAD binds `fscp.v2`, the revision, the key id, the normalized owner and the origin namespace, so
 //! a swapped or foreign envelope cannot authenticate.
 
+use std::cell::Cell;
 use std::future::Future;
 use std::pin::Pin;
 use std::rc::Rc;
 
 use flora_client_fscp::normalize_owner;
 use flora_client_fscp::v2::{
-    AccountIdentityPublicV2, FscpV2SessionRecordV2, FscpV2SessionStatus, FscpV2StoredDeviceRecord,
-    FscpV2StoredDeviceStatus, MessageReplayKeyV2, PersistedOutboundSendV2, RatchetPositionV2,
-    SealedAccountIdentityV2, StoredInboundResultV2, decode_base64url_strict_v2,
-    encode_base64url_v2,
+    AccountIdentityPublicV2, FSCP_V2_MAX_APPLIED_EPOCHS, FSCP_V2_MAX_DEVICE_RECORDS,
+    FSCP_V2_MAX_IDENTITY_ANCHORS, FSCP_V2_MAX_OUTBOX_SENDS, FSCP_V2_MAX_RATCHET_POSITIONS,
+    FSCP_V2_MAX_SEALED_IDENTITIES, FSCP_V2_MAX_SESSION_METADATA, FSCP_V2_MAX_STATE_BYTES,
+    FSCP_V2_MAX_STORED_INBOUND, FSCP_V2_MAX_STORED_SESSIONS, FscpV2SessionRecordV2,
+    FscpV2SessionStatus, FscpV2StoredDeviceRecord, FscpV2StoredDeviceStatus, MessageReplayKeyV2,
+    PersistedOutboundSendV2, RatchetPositionV2, SealedAccountIdentityV2, StoredInboundResultV2,
+    decode_base64url_strict_v2, encode_base64url_v2,
 };
 use flora_client_fscp::v2_backup::{BackupRevisionPinV2, BackupWatermarkV2};
 use flora_client_fscp::v2_bootstrap::FscpV2PendingBootstrapV2;
@@ -63,7 +78,8 @@ use flora_client_fscp::v2_rotation::{
     BackupAccountIdentityKeysV2, FscpV2PendingRotationV2, FscpV2RotationEpochMaterialV2,
 };
 use flora_client_state::{
-    Aead, ClientStateEnvelope, EnvelopeHeader, StateError, StateKind, StateStore, open, seal,
+    Aead, ClientStateEnvelope, EnvelopeError, EnvelopeHeader, StateError, StateKind, StateStore,
+    open, seal,
 };
 use fscp_client::v2::{EpochRotationResetV2, InboundReplayKeysV2};
 use fscp_crypto::ed25519::ED25519_SEED_BYTES;
@@ -79,7 +95,7 @@ use super::fscp::WebSecureRandom;
 use super::fscp_v2_store::{
     WebFscpV2State, WebFscpV2StoreError, WebV2OwnPlaintext, WebV2SessionMetadata,
 };
-use super::state::WebCryptoAead;
+use super::state::{WebCryptoAead, WebCryptoError};
 use super::state_store::{IdbStateStore, StateStoreError};
 
 /// State kind the durable FCS-2 store is sealed under (`fscp.v2`).
@@ -178,13 +194,70 @@ pub trait V2StatePlatform {
 pub struct SealedV2Platform<S, V> {
     sealer: S,
     vault: V,
+    /// Revision the slot held when this platform was loaded or last wrote it.
+    last_revision: Cell<u64>,
+    /// Origin-wide Web Lock serializing v2 slot writes; `None` for hosts without it.
+    lock_name: Option<String>,
 }
 
 impl<S, V> SealedV2Platform<S, V> {
-    /// Compose a sealer with a vault.
+    /// Compose a sealer with a vault; the slot is expected to be empty until [`Self::load`].
     #[must_use]
     pub fn new(sealer: S, vault: V) -> Self {
-        Self { sealer, vault }
+        Self {
+            sealer,
+            vault,
+            last_revision: Cell::new(0),
+            lock_name: None,
+        }
+    }
+
+    /// Serialize every write window of this platform under the origin-wide Web Lock `lock_name`.
+    #[must_use]
+    fn with_lock(mut self, lock_name: Option<String>) -> Self {
+        self.lock_name = lock_name;
+        self
+    }
+}
+
+impl<S, V> SealedV2Platform<S, V>
+where
+    S: V2StateSealer,
+    V: V2StateVault,
+{
+    /// Read the slot, require it to still be at [`Self::last_revision`], seal the next revision
+    /// and write it. A mismatch means another document advanced the slot since this one loaded
+    /// or last persisted; the write is refused with [`EnvelopeError::StaleRevision`] instead of
+    /// overwriting the newer state. `StaleRevision::found` carries this writer's expected base
+    /// revision, not the revision of an incoming envelope.
+    async fn store_locked(
+        &self,
+        owner_norm: &str,
+        plaintext: &[u8],
+    ) -> Result<(), WebFscpV2StoreError> {
+        let expected = self.last_revision.get();
+        let (revision, stored_revision) = match self.vault.read().await? {
+            None => (1, 0),
+            Some(stored) => {
+                // Authenticate before bumping: a foreign or corrupt envelope is never
+                // overwritten by a fresh revision.
+                let opened = self.sealer.open(&stored, owner_norm).await?;
+                drop(Zeroizing::new(opened));
+                (stored.revision.saturating_add(1), stored.revision)
+            }
+        };
+        if stored_revision != expected {
+            return Err(WebFscpV2StoreError::Envelope(
+                EnvelopeError::StaleRevision {
+                    stored: stored_revision,
+                    found: expected,
+                },
+            ));
+        }
+        let envelope = self.sealer.seal(revision, owner_norm, plaintext).await?;
+        self.vault.write(envelope).await?;
+        self.last_revision.set(revision);
+        Ok(())
     }
 }
 
@@ -199,9 +272,13 @@ where
     ) -> BoxFuture<'a, Result<Option<Vec<u8>>, WebFscpV2StoreError>> {
         Box::pin(async move {
             let Some(envelope) = self.vault.read().await? else {
+                self.last_revision.set(0);
                 return Ok(None);
             };
-            self.sealer.open(&envelope, owner_norm).await.map(Some)
+            let revision = envelope.revision;
+            let plaintext = self.sealer.open(&envelope, owner_norm).await?;
+            self.last_revision.set(revision);
+            Ok(Some(plaintext))
         })
     }
 
@@ -211,20 +288,34 @@ where
         plaintext: &'a [u8],
     ) -> BoxFuture<'a, Result<(), WebFscpV2StoreError>> {
         Box::pin(async move {
-            let revision = match self.vault.read().await? {
-                None => 1,
-                Some(stored) => {
-                    // Authenticate before bumping: a foreign or corrupt envelope is never
-                    // overwritten by a fresh revision.
-                    let opened = self.sealer.open(&stored, owner_norm).await?;
-                    drop(Zeroizing::new(opened));
-                    stored.revision.saturating_add(1)
-                }
-            };
-            let envelope = self.sealer.seal(revision, owner_norm, plaintext).await?;
-            self.vault.write(envelope).await
+            with_profile_lock(self.lock_name.as_deref(), || {
+                self.store_locked(owner_norm, plaintext)
+            })
+            .await
         })
     }
+}
+
+/// Runs `body` under the v2 slot Web Lock when one is configured and the platform provides it.
+async fn with_profile_lock<T, F, Fut>(lock_name: Option<&str>, body: F) -> T
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = T>,
+{
+    match lock_name {
+        Some(name) => super::fscp::with_web_lock(name, body).await,
+        None => body().await,
+    }
+}
+
+/// Origin-wide Web Lock name serializing writes of the v2 slot of `profile_id`; `None` when the
+/// profile id cannot name a lock (empty, control characters or too long).
+fn v2_lock_name(profile_id: &str) -> Option<String> {
+    let id = profile_id.trim();
+    if id.is_empty() || id.len() > 128 || id.chars().any(char::is_control) {
+        return None;
+    }
+    Some(format!("flora.fscp.v2.{id}"))
 }
 
 /// Production sealer: a non-extractable AES-256-GCM DEK under `fscp.v2`.
@@ -264,7 +355,7 @@ impl V2StateSealer for WebCryptoV2Sealer {
         let mut nonce = [0_u8; AES_GCM_NONCE_BYTES];
         WebSecureRandom
             .fill_bytes(&mut nonce)
-            .map_err(|_| WebFscpV2StoreError::Serialization)?;
+            .map_err(|error| WebFscpV2StoreError::Persistence(Box::new(error)))?;
         let header = EnvelopeHeader {
             kind: FSCP_V2_KIND,
             revision,
@@ -330,13 +421,15 @@ impl V2StateVault for IdbV2Vault {
     }
 }
 
-/// The browser platform: WebCrypto sealer plus the IndexedDB vault of one origin namespace.
+/// The browser platform: WebCrypto sealer plus the IndexedDB vault of one origin namespace,
+/// serialized under the `flora.fscp.v2.<profile>` Web Lock.
 #[must_use]
 pub fn web_v2_platform(profile_id: &str) -> SealedV2Platform<WebCryptoV2Sealer, IdbV2Vault> {
     SealedV2Platform::new(
         WebCryptoV2Sealer::new(profile_id),
         IdbV2Vault::new(profile_id),
     )
+    .with_lock(v2_lock_name(profile_id))
 }
 
 /// Remove the sealed `fscp.v2` envelope of `profile_id` from this origin namespace.
@@ -344,14 +437,20 @@ pub fn web_v2_platform(profile_id: &str) -> SealedV2Platform<WebCryptoV2Sealer, 
 /// The namespace holds one envelope, AAD-bound to its owner. The host calls this only after
 /// opening the durable store for another owner failed (account switch or an unreadable
 /// document), so the next `open` starts from an empty store instead of failing forever, like
-/// the v1 profile store drops a foreign document on account switch.
+/// the v1 profile store drops a foreign document on account switch. This is a raw namespace
+/// removal, not an owner check: the same-origin trust boundary is recorded in
+/// `documents/known/security.md` (`fscp-web-clear-exports`).
 #[cfg(target_arch = "wasm32")]
 pub(super) async fn clear_v2_store(profile_id: &str) -> Result<(), WebFscpV2StoreError> {
-    let mut store = IdbStateStore::open(profile_id)
-        .await
-        .map_err(map_store_error)?;
-    store.remove(FSCP_V2_KIND).await.map_err(map_store_error)?;
-    Ok(())
+    let lock = v2_lock_name(profile_id);
+    with_profile_lock(lock.as_deref(), || async {
+        let mut store = IdbStateStore::open(profile_id)
+            .await
+            .map_err(map_store_error)?;
+        store.remove(FSCP_V2_KIND).await.map_err(map_store_error)?;
+        Ok::<(), WebFscpV2StoreError>(())
+    })
+    .await
 }
 
 fn map_store_error(error: StateStoreError) -> WebFscpV2StoreError {
@@ -368,9 +467,14 @@ fn map_seal_error(error: StateError<super::state::WebCryptoError>) -> WebFscpV2S
     }
 }
 
-fn map_open_error(error: StateError<super::state::WebCryptoError>) -> WebFscpV2StoreError {
+fn map_open_error(error: StateError<WebCryptoError>) -> WebFscpV2StoreError {
     match error {
         StateError::Envelope(inner) => WebFscpV2StoreError::Envelope(inner),
+        // A missing WebCrypto is a platform failure, not a foreign or tampered document: the
+        // caller must not treat it as an account switch and wipe a readable store.
+        StateError::Adapter(WebCryptoError::Unavailable) => {
+            WebFscpV2StoreError::Persistence(Box::new(WebCryptoError::Unavailable))
+        }
         StateError::Adapter(_) => WebFscpV2StoreError::Unreadable,
     }
 }
@@ -999,9 +1103,16 @@ impl PersistedSenderIdentityAnchorV2 {
 }
 
 /// Serialize the whole store into the sealed payload.
+///
+/// A state outside the persisted count bounds or an encoded document above
+/// [`FSCP_V2_MAX_STATE_BYTES`] is refused with [`WebFscpV2StoreError::Serialization`], so an
+/// oversized state can never be persisted into a document that decoding would reject.
 pub(super) fn encode_state(
     state: &WebFscpV2State,
 ) -> Result<Zeroizing<String>, WebFscpV2StoreError> {
+    if !state_counts_within_bounds(state) {
+        return Err(WebFscpV2StoreError::Serialization);
+    }
     let persisted = PersistedV2StateV2 {
         version: STATE_VERSION,
         material: state
@@ -1088,16 +1199,57 @@ pub(super) fn encode_state(
             })
             .collect(),
     };
-    serde_json::to_string(&persisted)
-        .map(Zeroizing::new)
-        .map_err(|_| WebFscpV2StoreError::Serialization)
+    let encoded =
+        serde_json::to_string(&persisted).map_err(|_| WebFscpV2StoreError::Serialization)?;
+    if !state_bytes_within_bounds(encoded.len()) {
+        return Err(WebFscpV2StoreError::Serialization);
+    }
+    Ok(Zeroizing::new(encoded))
 }
 
-/// Rebuild the store from the sealed payload, failing closed on any unknown shape.
+/// Whether a payload fits the persisted state byte bound; checked before any JSON parsing so a
+/// huge document is refused without being materialized.
+fn state_bytes_within_bounds(len: usize) -> bool {
+    len <= FSCP_V2_MAX_STATE_BYTES
+}
+
+/// Whether every collection of `state` fits its persisted count bound.
+fn state_counts_within_bounds(state: &WebFscpV2State) -> bool {
+    state.sessions.len() <= FSCP_V2_MAX_STORED_SESSIONS
+        && state.stored_inbound.len() <= FSCP_V2_MAX_STORED_INBOUND
+        && state.ratchet_positions.len() <= FSCP_V2_MAX_RATCHET_POSITIONS
+        && state.outbox.len() <= FSCP_V2_MAX_OUTBOX_SENDS
+        && state.own_plaintexts.len() <= FSCP_V2_MAX_OWN_PLAINTEXTS
+        && state.devices.len() <= FSCP_V2_MAX_DEVICE_RECORDS
+        && state.sealed_identities.len() <= FSCP_V2_MAX_SEALED_IDENTITIES
+        && state.applied_epochs.len() <= FSCP_V2_MAX_APPLIED_EPOCHS
+        && state.identity_anchors.len() <= FSCP_V2_MAX_IDENTITY_ANCHORS
+        && state.session_metadata.len() <= FSCP_V2_MAX_SESSION_METADATA
+}
+
+/// Whether every collection of a decoded document fits its persisted count bound.
+fn persisted_counts_within_bounds(persisted: &PersistedV2StateV2) -> bool {
+    persisted.sessions.len() <= FSCP_V2_MAX_STORED_SESSIONS
+        && persisted.stored_inbound.len() <= FSCP_V2_MAX_STORED_INBOUND
+        && persisted.ratchet_positions.len() <= FSCP_V2_MAX_RATCHET_POSITIONS
+        && persisted.outbox.len() <= FSCP_V2_MAX_OUTBOX_SENDS
+        && persisted.own_plaintexts.len() <= FSCP_V2_MAX_OWN_PLAINTEXTS
+        && persisted.devices.len() <= FSCP_V2_MAX_DEVICE_RECORDS
+        && persisted.sealed_identities.len() <= FSCP_V2_MAX_SEALED_IDENTITIES
+        && persisted.applied_epochs.len() <= FSCP_V2_MAX_APPLIED_EPOCHS
+        && persisted.sender_identity_anchors.len() <= FSCP_V2_MAX_IDENTITY_ANCHORS
+        && persisted.session_metadata.len() <= FSCP_V2_MAX_SESSION_METADATA
+}
+
+/// Rebuild the store from the sealed payload, failing closed on any unknown shape or an
+/// out-of-bounds document.
 pub(super) fn decode_state(
     plaintext: &[u8],
     owner_norm: &str,
 ) -> Result<WebFscpV2State, WebFscpV2StoreError> {
+    if !state_bytes_within_bounds(plaintext.len()) {
+        return Err(WebFscpV2StoreError::Corrupt);
+    }
     let persisted: PersistedV2StateV2 =
         serde_json::from_slice(plaintext).map_err(|_| WebFscpV2StoreError::Corrupt)?;
     if !matches!(
@@ -1130,6 +1282,9 @@ pub(super) fn decode_state(
     }
     // Version 3 added the anchors but not the session metadata.
     if persisted.version == STATE_VERSION_V3 && !persisted.session_metadata.is_empty() {
+        return Err(WebFscpV2StoreError::Corrupt);
+    }
+    if !persisted_counts_within_bounds(&persisted) {
         return Err(WebFscpV2StoreError::Corrupt);
     }
 
@@ -1507,6 +1662,29 @@ mod tests {
 
     fn uuid(value: &str) -> Uuid {
         Uuid::parse_str(value).expect("fixture uuid")
+    }
+
+    #[test]
+    fn v2_lock_names_are_scoped_to_the_profile() {
+        assert_eq!(
+            v2_lock_name("social.web.v2"),
+            Some("flora.fscp.v2.social.web.v2".to_owned())
+        );
+        assert_eq!(v2_lock_name("   "), None);
+        assert_eq!(v2_lock_name("bad\nname"), None);
+        assert_eq!(v2_lock_name(&"p".repeat(129)), None);
+    }
+
+    #[test]
+    fn a_missing_webcrypto_is_a_persistence_error_not_a_foreign_document() {
+        assert!(matches!(
+            map_open_error(StateError::Adapter(WebCryptoError::Unavailable)),
+            WebFscpV2StoreError::Persistence(_)
+        ));
+        assert!(matches!(
+            map_open_error(StateError::Adapter(WebCryptoError::Operation)),
+            WebFscpV2StoreError::Unreadable
+        ));
     }
 
     fn epoch_material(key_epoch_id: Uuid, seed: u8) -> FscpV2RotationEpochMaterialV2 {
@@ -2253,5 +2431,405 @@ mod tests {
                 "`Debug` leaked a private half: {debug}"
             );
         }
+    }
+
+    fn stored_inbound_result(index: u128, timestamp: i64) -> StoredInboundResultV2 {
+        StoredInboundResultV2 {
+            keys: InboundReplayKeysV2 {
+                message: MessageReplayKeyV2::new(uuid(DEVICE), Uuid::from_u128(index)),
+                position: RatchetPositionV2 {
+                    session_id: format!("session-{index}"),
+                    dh_public: [0x21; 32],
+                    n: index as u32,
+                },
+            },
+            padded_plaintext: "{}".to_owned(),
+            plaintext_json: "{}".to_owned(),
+            stored_at_unix_seconds: timestamp,
+        }
+    }
+
+    fn state_with_stored_inbound(count: usize) -> WebFscpV2State {
+        let mut state = WebFscpV2State::default();
+        for index in 0..count {
+            let result = stored_inbound_result(0x500 + index as u128, 1_700_000_000 + index as i64);
+            state.ratchet_positions.insert(result.keys.position.clone());
+            state.stored_inbound.insert(result.keys.message, result);
+        }
+        state
+    }
+
+    #[test]
+    fn a_state_above_any_count_bound_is_refused_by_the_encoder() {
+        assert!(state_counts_within_bounds(&WebFscpV2State::default()));
+
+        macro_rules! assert_bounded {
+            ($field:ident, $cap:expr, $insert:expr) => {{
+                let mut state = WebFscpV2State::default();
+                for index in 0..$cap {
+                    ($insert)(&mut state, index);
+                }
+                assert_eq!(
+                    state.$field.len(),
+                    $cap,
+                    "{} fixture did not fill the collection to its bound",
+                    stringify!($field)
+                );
+                assert!(
+                    state_counts_within_bounds(&state),
+                    "{} at the bound must be accepted",
+                    stringify!($field)
+                );
+                ($insert)(&mut state, $cap);
+                assert_eq!(
+                    state.$field.len(),
+                    $cap + 1,
+                    "{} fixture did not exceed the collection bound",
+                    stringify!($field)
+                );
+                assert!(
+                    !state_counts_within_bounds(&state),
+                    "{} above the bound must be refused",
+                    stringify!($field)
+                );
+                assert!(
+                    matches!(
+                        encode_state(&state),
+                        Err(WebFscpV2StoreError::Serialization)
+                    ),
+                    "{} above its bound was encoded",
+                    stringify!($field)
+                );
+            }};
+        }
+
+        assert_bounded!(
+            sessions,
+            FSCP_V2_MAX_STORED_SESSIONS,
+            |state: &mut WebFscpV2State, index: usize| {
+                let session_id = format!("session-{index}");
+                state
+                    .sessions
+                    .insert(session_id.clone(), session(&session_id));
+            }
+        );
+        assert_bounded!(
+            stored_inbound,
+            FSCP_V2_MAX_STORED_INBOUND,
+            |state: &mut WebFscpV2State, index: usize| {
+                let result = stored_inbound_result(0x600 + index as u128, 1_700_000_000);
+                state.stored_inbound.insert(result.keys.message, result);
+            }
+        );
+        assert_bounded!(
+            ratchet_positions,
+            FSCP_V2_MAX_RATCHET_POSITIONS,
+            |state: &mut WebFscpV2State, index: usize| {
+                state.ratchet_positions.insert(RatchetPositionV2 {
+                    session_id: "session-bounded".to_owned(),
+                    dh_public: [0x22; 32],
+                    n: index as u32,
+                });
+            }
+        );
+        assert_bounded!(
+            outbox,
+            FSCP_V2_MAX_OUTBOX_SENDS,
+            |state: &mut WebFscpV2State, index: usize| {
+                let message_uuid = Uuid::from_u128(0x700 + index as u128);
+                state.outbox.insert(
+                    message_uuid,
+                    PersistedOutboundSendV2 {
+                        message_uuid,
+                        wire: "fscp2:bounded".to_owned(),
+                        created_at: "2026-12-06T10:00:00.000Z".to_owned(),
+                        acknowledged: false,
+                    },
+                );
+            }
+        );
+        assert_bounded!(
+            own_plaintexts,
+            FSCP_V2_MAX_OWN_PLAINTEXTS,
+            |state: &mut WebFscpV2State, index: usize| {
+                let message_uuid = Uuid::from_u128(0x800 + index as u128);
+                state.own_plaintexts.insert(
+                    message_uuid,
+                    own_plaintext(message_uuid, "2026-12-06T10:00:00.000Z"),
+                );
+            }
+        );
+        assert_bounded!(
+            devices,
+            FSCP_V2_MAX_DEVICE_RECORDS,
+            |state: &mut WebFscpV2State, index: usize| {
+                state.devices.insert(
+                    Uuid::from_u128(0x900 + index as u128),
+                    device(uuid(OTHER_EPOCH)),
+                );
+            }
+        );
+        assert_bounded!(
+            sealed_identities,
+            FSCP_V2_MAX_SEALED_IDENTITIES,
+            |state: &mut WebFscpV2State, index: usize| {
+                state.sealed_identities.insert(
+                    Uuid::from_u128(0xa00 + index as u128),
+                    SealedAccountIdentityV2::from_host_sealed(vec![1, 2, 3]),
+                );
+            }
+        );
+        assert_bounded!(
+            applied_epochs,
+            FSCP_V2_MAX_APPLIED_EPOCHS,
+            |state: &mut WebFscpV2State, index: usize| {
+                let epoch = Uuid::from_u128(0xb00 + index as u128);
+                state
+                    .applied_epochs
+                    .insert(epoch, epoch_material(epoch, (index % 200) as u8 + 1));
+            }
+        );
+        let anchor = anchor_identity_a();
+        assert_bounded!(
+            identity_anchors,
+            FSCP_V2_MAX_IDENTITY_ANCHORS,
+            |state: &mut WebFscpV2State, index: usize| {
+                state.identity_anchors.insert(
+                    (
+                        Uuid::from_u128(0xc00 + index as u128),
+                        uuid(ANCHOR_EPOCH_LOW),
+                    ),
+                    anchor.clone(),
+                );
+            }
+        );
+        assert_bounded!(
+            session_metadata,
+            FSCP_V2_MAX_SESSION_METADATA,
+            |state: &mut WebFscpV2State, index: usize| {
+                state
+                    .session_metadata
+                    .insert(format!("meta-{index}"), metadata());
+            }
+        );
+    }
+
+    #[test]
+    fn every_persisted_collection_is_bounded_on_decode() {
+        fn persisted_session(index: usize) -> PersistedSessionV2 {
+            PersistedSessionV2 {
+                session_id: format!("session-{index}"),
+                own_device_uuid: uuid(DEVICE),
+                state: Value::Null,
+                status: PersistedSessionStatusV2::Ready,
+                consecutive_key_mismatches: 0,
+            }
+        }
+        fn persisted_inbound(index: usize) -> PersistedStoredInboundV2 {
+            PersistedStoredInboundV2 {
+                message: PersistedMessageKeyV2 {
+                    sender_device_uuid: uuid(DEVICE),
+                    message_uuid: Uuid::from_u128(0x500 + index as u128),
+                },
+                position: PersistedRatchetPositionV2 {
+                    session_id: format!("session-{index}"),
+                    dh_public: Zeroizing::new([0x21; 32]),
+                    n: index as u32,
+                },
+                padded_plaintext: "{}".to_owned(),
+                plaintext_json: "{}".to_owned(),
+                stored_at_unix_seconds: 1_700_000_000,
+            }
+        }
+        fn persisted_position(index: usize) -> PersistedRatchetPositionV2 {
+            PersistedRatchetPositionV2 {
+                session_id: "session-bounded".to_owned(),
+                dh_public: Zeroizing::new([0x22; 32]),
+                n: index as u32,
+            }
+        }
+        fn persisted_outbound(index: usize) -> PersistedOutboundV2 {
+            PersistedOutboundV2 {
+                message_uuid: Uuid::from_u128(0x700 + index as u128),
+                wire: "fscp2:bounded".to_owned(),
+                created_at: "2026-12-06T10:00:00.000Z".to_owned(),
+                acknowledged: false,
+            }
+        }
+        fn persisted_own(index: usize) -> PersistedOwnPlaintextV2 {
+            let message_uuid = Uuid::from_u128(0x800 + index as u128);
+            PersistedOwnPlaintextV2 {
+                message_uuid,
+                conversation_uuid: uuid(OTHER_EPOCH),
+                wire_prefix: wire_prefix(message_uuid),
+                created_at: "2026-12-06T10:00:00.000Z".to_owned(),
+                plaintext: json!({"type": "blocks", "version": 2}),
+            }
+        }
+        fn persisted_device(index: usize) -> PersistedDeviceRecordV2 {
+            PersistedDeviceRecordV2 {
+                device_uuid: Uuid::from_u128(0x900 + index as u128),
+                key_epoch_id: uuid(OTHER_EPOCH),
+                status: PersistedDeviceStatusV2::Active,
+                bundle: json!({"version": 2}),
+            }
+        }
+        fn persisted_sealed(index: usize) -> PersistedSealedIdentityV2 {
+            PersistedSealedIdentityV2 {
+                key_epoch_id: Uuid::from_u128(0xa00 + index as u128),
+                sealed: vec![1, 2, 3],
+            }
+        }
+        fn persisted_epoch(index: usize) -> PersistedEpochMaterialV2 {
+            let epoch = Uuid::from_u128(0xb00 + index as u128);
+            PersistedEpochMaterialV2::from_material(&epoch_material(epoch, (index % 200) as u8 + 1))
+        }
+        fn persisted_anchor(index: usize) -> PersistedSenderIdentityAnchorV2 {
+            PersistedSenderIdentityAnchorV2 {
+                sender_user_uuid: Uuid::from_u128(0xc00 + index as u128),
+                key_epoch_id: uuid(ANCHOR_EPOCH_LOW),
+                ed25519_public_key_base64_url: vec![0x71; 32],
+                ml_dsa_65_public_key_base64_url: vec![0x72; 1952],
+            }
+        }
+        fn persisted_metadata(index: usize) -> PersistedSessionMetadataV2 {
+            PersistedSessionMetadataV2 {
+                session_id: format!("meta-{index}"),
+                conversation_uuid: uuid(OTHER_EPOCH),
+                peer_user_uuid: uuid(ANCHOR_SENDER),
+                peer_device_uuid: uuid(DEVICE),
+            }
+        }
+
+        let mut doc = PersistedV2StateV2 {
+            version: STATE_VERSION,
+            material: None,
+            sessions: Vec::new(),
+            stored_inbound: Vec::new(),
+            ratchet_positions: Vec::new(),
+            outbox: Vec::new(),
+            own_plaintexts: Vec::new(),
+            devices: Vec::new(),
+            sealed_identities: Vec::new(),
+            pending_rotation: None,
+            pending_bootstrap: None,
+            applied_epochs: Vec::new(),
+            revision_pin: None,
+            watermark: None,
+            sender_identity_anchors: Vec::new(),
+            session_metadata: Vec::new(),
+        };
+        assert!(persisted_counts_within_bounds(&doc));
+
+        macro_rules! assert_bounded {
+            ($field:ident, $cap:expr, $make:expr) => {{
+                doc.$field = (0..$cap).map($make).collect();
+                assert!(
+                    persisted_counts_within_bounds(&doc),
+                    "{} at the bound must be accepted",
+                    stringify!($field)
+                );
+                doc.$field = (0..=$cap).map($make).collect();
+                assert!(
+                    !persisted_counts_within_bounds(&doc),
+                    "{} above the bound must be refused",
+                    stringify!($field)
+                );
+                doc.$field.clear();
+            }};
+        }
+
+        assert_bounded!(sessions, FSCP_V2_MAX_STORED_SESSIONS, persisted_session);
+        assert_bounded!(
+            stored_inbound,
+            FSCP_V2_MAX_STORED_INBOUND,
+            persisted_inbound
+        );
+        assert_bounded!(
+            ratchet_positions,
+            FSCP_V2_MAX_RATCHET_POSITIONS,
+            persisted_position
+        );
+        assert_bounded!(outbox, FSCP_V2_MAX_OUTBOX_SENDS, persisted_outbound);
+        assert_bounded!(own_plaintexts, FSCP_V2_MAX_OWN_PLAINTEXTS, persisted_own);
+        assert_bounded!(devices, FSCP_V2_MAX_DEVICE_RECORDS, persisted_device);
+        assert_bounded!(
+            sealed_identities,
+            FSCP_V2_MAX_SEALED_IDENTITIES,
+            persisted_sealed
+        );
+        assert_bounded!(applied_epochs, FSCP_V2_MAX_APPLIED_EPOCHS, persisted_epoch);
+        assert_bounded!(
+            sender_identity_anchors,
+            FSCP_V2_MAX_IDENTITY_ANCHORS,
+            persisted_anchor
+        );
+        assert_bounded!(
+            session_metadata,
+            FSCP_V2_MAX_SESSION_METADATA,
+            persisted_metadata
+        );
+    }
+
+    #[test]
+    fn a_document_above_a_count_bound_is_refused_by_the_decoder() {
+        let state = state_with_stored_inbound(FSCP_V2_MAX_STORED_INBOUND);
+        let encoded = encode_state(&state).expect("encode at the bound");
+        let decoded = decode_state(encoded.as_bytes(), OWNER).expect("decode at the bound");
+        assert_eq!(decoded.stored_inbound.len(), FSCP_V2_MAX_STORED_INBOUND);
+
+        // A distinct 513th entry appended after the sorted ones: without the count bound the
+        // decoder would accept this document.
+        let mut value: Value = serde_json::from_str(encoded.as_str()).expect("json");
+        let mut extra = value["storedInbound"][0].clone();
+        extra["message"]["messageUuid"] = json!(Uuid::from_u128(0xffff_0001));
+        extra["position"]["sessionId"] = json!("session-extra");
+        value["storedInbound"]
+            .as_array_mut()
+            .expect("storedInbound array")
+            .push(extra);
+        let payload = serde_json::to_string(&value).expect("reserialize");
+        assert!(matches!(
+            decode_state(payload.as_bytes(), OWNER),
+            Err(WebFscpV2StoreError::Corrupt)
+        ));
+    }
+
+    #[test]
+    fn a_document_above_the_byte_bound_is_refused_before_parsing() {
+        assert!(state_bytes_within_bounds(FSCP_V2_MAX_STATE_BYTES));
+        assert!(!state_bytes_within_bounds(FSCP_V2_MAX_STATE_BYTES + 1));
+
+        let encoded = encode_state(&WebFscpV2State::default()).expect("encode");
+        let mut padded = encoded.as_bytes().to_vec();
+        padded.resize(FSCP_V2_MAX_STATE_BYTES, b' ');
+        assert!(decode_state(&padded, OWNER).is_ok());
+        padded.push(b' ');
+        assert_eq!(padded.len(), FSCP_V2_MAX_STATE_BYTES + 1);
+        assert!(matches!(
+            decode_state(&padded, OWNER),
+            Err(WebFscpV2StoreError::Corrupt)
+        ));
+    }
+
+    #[test]
+    fn an_encoded_document_above_the_byte_bound_is_refused() {
+        let mut state = WebFscpV2State::default();
+        let message_uuid = Uuid::from_u128(0x710);
+        state.own_plaintexts.insert(
+            message_uuid,
+            WebV2OwnPlaintext {
+                message_uuid,
+                conversation_uuid: uuid(OTHER_EPOCH),
+                wire_prefix: wire_prefix(message_uuid),
+                created_at: "2026-12-06T10:00:00.000Z".to_owned(),
+                plaintext: Value::String("x".repeat(FSCP_V2_MAX_STATE_BYTES)),
+            },
+        );
+        assert!(state_counts_within_bounds(&state));
+        assert!(matches!(
+            encode_state(&state),
+            Err(WebFscpV2StoreError::Serialization)
+        ));
     }
 }

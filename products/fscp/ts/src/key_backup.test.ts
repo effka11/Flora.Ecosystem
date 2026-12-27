@@ -7,9 +7,11 @@ import {
   classifyKeyBackup,
   computeEpochSetHash,
   createKeyBackup,
+  createRecoveryBackup,
   decryptKeyBackup,
   decryptRecoveryBackup,
   parseKeyBackupPayload,
+  type KeyBackupPayloadOut,
   type KeyBackupPlaintext,
   type KeyEpochBackupEntry,
   type RecoveryBackupPayloadOut,
@@ -19,8 +21,9 @@ import { FscpBackupError, isFscpBackupError } from "./resilience.js";
 const require = createRequire(import.meta.url);
 const sodium = require("libsodium-wrappers-sumo") as SodiumModule;
 
-/** Light Argon2id for unit tests (not production params). */
-const TEST_KDF = { memoryKiB: 8, iterations: 1 } as const;
+/** Production KDF floor: weaker parameters are rejected by parse/decrypt. */
+const TEST_KDF = { memoryKiB: 65_536, iterations: 3 } as const;
+const TEST_RECOVERY_KDF = { memoryKiB: 65_536, iterations: 4 } as const;
 
 beforeAll(async () => {
   await sodium.ready;
@@ -295,8 +298,8 @@ describe("keyBackup", () => {
     const wrapKey = await deriveKeyArgon2id({
       passwordBytes: new TextEncoder().encode(recoveryPhrase.trim()),
       salt,
-      memoryKiB: TEST_KDF.memoryKiB,
-      iterations: TEST_KDF.iterations,
+      memoryKiB: TEST_RECOVERY_KDF.memoryKiB,
+      iterations: TEST_RECOVERY_KDF.iterations,
       keyLen: 32,
     });
     const nonce = sodium.randombytes_buf(sodium.crypto_aead_xchacha20poly1305_ietf_NPUBBYTES);
@@ -328,8 +331,8 @@ describe("keyBackup", () => {
       wordlist: { id: "test", wordsCount: 24 },
       kdf: {
         name: "argon2id",
-        memoryKiB: TEST_KDF.memoryKiB,
-        iterations: TEST_KDF.iterations,
+        memoryKiB: TEST_RECOVERY_KDF.memoryKiB,
+        iterations: TEST_RECOVERY_KDF.iterations,
         parallelism: 1,
         saltBase64Url,
       },
@@ -343,5 +346,117 @@ describe("keyBackup", () => {
     } catch (e) {
       expectMalformed(e);
     }
+  });
+
+  it("parseKeyBackupPayload rejects KDF parameters outside the production bounds", () => {
+    const base = {
+      version: 1,
+      backupRevision: 1,
+      backupKeyId: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+      userUuid: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+      primaryKeyEpochId: "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+      epochSetRevision: 1,
+      epochSetHashBase64Url: "hash",
+      aead: { name: "xchacha20-poly1305", nonceBase64Url: "nonce" },
+      ciphertextBase64Url: "ciphertext",
+    };
+    const withKdf = (memoryKiB: number, iterations: number, parallelism = 1) => ({
+      ...base,
+      kdf: { name: "argon2id", memoryKiB, iterations, parallelism, saltBase64Url: "salt" },
+    });
+    for (const candidate of [
+      withKdf(8, 3),
+      withKdf(65_536, 2),
+      withKdf(262_145, 3),
+      withKdf(65_536, 17),
+      withKdf(65_536, 3, 2),
+      withKdf(65_536.5, 3),
+    ]) {
+      expect(() => parseKeyBackupPayload(candidate)).toThrow(FscpBackupError);
+      expect(() => parseKeyBackupPayload(candidate)).toThrow(/KDF/);
+    }
+    expect(parseKeyBackupPayload(withKdf(65_536, 3)).kdf.memoryKiB).toBe(65_536);
+  });
+
+  it("decryptKeyBackup rejects a weak KDF before running any derivation", async () => {
+    const weak: KeyBackupPayloadOut = {
+      version: 1,
+      backupRevision: 1,
+      backupKeyId: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+      userUuid: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+      primaryKeyEpochId: "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+      epochSetRevision: 1,
+      epochSetHashBase64Url: "hash",
+      kdf: {
+        name: "argon2id",
+        memoryKiB: 8,
+        iterations: 1,
+        parallelism: 1,
+        saltBase64Url: "salt",
+      },
+      aead: { name: "xchacha20-poly1305", nonceBase64Url: "nonce" },
+      ciphertextBase64Url: "ciphertext",
+    };
+    await expect(decryptKeyBackup(weak, "pw")).rejects.toMatchObject({ kind: "malformed" });
+  });
+
+  it("decryptRecoveryBackup enforces the stricter recovery iteration floor", async () => {
+    const recovery: RecoveryBackupPayloadOut = {
+      version: 1,
+      recoveryRevision: 1,
+      recoveryKeyId: "ffffffff-ffff-ffff-ffff-ffffffffffff",
+      userUuid: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+      primaryKeyEpochId: "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee",
+      epochSetRevision: 1,
+      epochSetHashBase64Url: "hash",
+      wordlist: { id: "flora-recovery-en-v1", wordsCount: 12 },
+      kdf: {
+        name: "argon2id",
+        memoryKiB: 65_536,
+        iterations: 3,
+        parallelism: 1,
+        saltBase64Url: "salt",
+      },
+      aead: { name: "xchacha20-poly1305", nonceBase64Url: "nonce" },
+      ciphertextBase64Url: "ciphertext",
+    };
+    await expect(decryptRecoveryBackup(recovery, "phrase")).rejects.toMatchObject({
+      kind: "malformed",
+    });
+  });
+
+  it("createKeyBackup and createRecoveryBackup reject weak or oversized KDF overrides", async () => {
+    const plaintext = await samplePlaintext();
+    const keyBase = {
+      userUuid: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+      password: "pw",
+      plaintext,
+      backupRevision: 1,
+      epochSetRevision: 1,
+      backupKeyId: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+    };
+    const recoveryBase = {
+      userUuid: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+      recoveryPhrase: "recovery phrase",
+      plaintext,
+      recoveryRevision: 1,
+      epochSetRevision: 1,
+      recoveryKeyId: "ffffffff-ffff-ffff-ffff-ffffffffffff",
+    };
+    await expect(
+      createKeyBackup({ ...keyBase, kdf: { memoryKiB: 8 } }),
+    ).rejects.toMatchObject({ kind: "malformed" });
+    await expect(
+      createKeyBackup({ ...keyBase, kdf: { iterations: 1 } }),
+    ).rejects.toMatchObject({ kind: "malformed" });
+    await expect(
+      createKeyBackup({ ...keyBase, kdf: { iterations: 17 } }),
+    ).rejects.toMatchObject({ kind: "malformed" });
+    await expect(
+      createRecoveryBackup({ ...recoveryBase, kdf: { iterations: 3 } }),
+    ).rejects.toMatchObject({ kind: "malformed" });
+    await expect(
+      createRecoveryBackup({ ...recoveryBase, kdf: { memoryKiB: 262_145 } }),
+    ).rejects.toMatchObject({ kind: "malformed" });
   });
 });

@@ -19,6 +19,7 @@ import {
   FSCP_V2_HISTORY_KDF_PARALLELISM,
   FSCP_V2_HISTORY_KEY_BYTES,
   FSCP_V2_HISTORY_SALT_BYTES,
+  FSCP_V2_MAX_HISTORY_BACKUP_BYTES,
   fromBase64Url,
   mergeHistoryBackupPlaintextV2,
   openHistoryBackupRecordV2,
@@ -31,8 +32,20 @@ import {
   type HistoryBackupRecordV2,
 } from "@flora/fscp";
 import { authFetch } from "../api/client.js";
+import {
+  MAX_API_ERROR_CODE_CHARS,
+  readBoundedErrorBody,
+  readBoundedResponseBody,
+} from "../api/errors.js";
 
 export const V2_HISTORY_BACKUP_PATH = "/api/messaging/e2e/history-backup";
+
+/**
+ * Upper bound on a history-backup response body: the outer record is capped at 8 MiB canonical
+ * JSON (`FSCP_V2_MAX_HISTORY_BACKUP_BYTES`), plus 64 KiB for the `{historyBackup}` wrapper and
+ * whitespace. A larger body is malformed and rejected before parsing.
+ */
+const V2_HISTORY_BACKUP_MAX_RESPONSE_BYTES = FSCP_V2_MAX_HISTORY_BACKUP_BYTES + 64 * 1024;
 
 export type V2HistoryBackupFetch = (path: string, init?: RequestInit) => Promise<Response>;
 
@@ -252,8 +265,14 @@ export async function createHistoryBackupKeyMaterialV2(params: {
 async function errorStatus(response: Response, scope: string): Promise<V2HistoryBackupHttpError> {
   let code: string | null = null;
   try {
-    const body = (await response.json()) as unknown;
-    if (isRecord(body) && typeof body.code === "string") code = body.code;
+    const text = await readBoundedErrorBody(response);
+    if (text.length > 0) {
+      const body = JSON.parse(text) as unknown;
+      if (isRecord(body) && typeof body.code === "string") {
+        const candidate = body.code.trim();
+        if (candidate.length > 0 && candidate.length <= MAX_API_ERROR_CODE_CHARS) code = candidate;
+      }
+    }
   } catch {
     // The status is the stable part of the failure.
   }
@@ -264,6 +283,16 @@ async function errorStatus(response: Response, scope: string): Promise<V2History
     response.status,
     code,
   );
+}
+
+/** Read one success JSON body up to the protocol bound; a cut body is never parsed. */
+async function readHistoryBackupJson(response: Response): Promise<unknown> {
+  const { text, truncated } = await readBoundedResponseBody(
+    response,
+    V2_HISTORY_BACKUP_MAX_RESPONSE_BYTES,
+  );
+  if (truncated) throw new Error("history-backup: response body exceeds the size limit.");
+  return JSON.parse(text) as unknown;
 }
 
 function isConflict(error: unknown): boolean {
@@ -279,7 +308,7 @@ export async function fetchHistoryBackupRecordV2(
   const response = await fetchImplOf(options)(historyPath(options.deviceUuid), { method: "GET" });
   if (response.status === 404) return null;
   if (!response.ok) throw await errorStatus(response, "history-backup");
-  const body = (await response.json()) as unknown;
+  const body = await readHistoryBackupJson(response);
   if (!isRecord(body)) throw new Error("history-backup: malformed response.");
   return parseHistoryBackupRecordV2(body.historyBackup);
 }

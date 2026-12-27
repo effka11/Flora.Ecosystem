@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  FSCP_V2_MAX_WIRE_CHARS,
   isFscpV2WirePayload,
   readV2WireRecipientDevices,
   readV2WireSenderFacts,
@@ -38,6 +39,20 @@ function paddedWireOf(value: unknown): string {
     json += " ";
   }
   return `fscp2:${base64UrlOf(json, true)}`;
+}
+
+/** An `fscp2:` wire of exactly `targetChars` characters around `value`, padded with JSON spaces. */
+function wireOfLength(targetChars: number, value: unknown = ENVELOPE): string {
+  const base = JSON.stringify(value);
+  const bodyChars = targetChars - "fscp2:".length;
+  const firstLength = Math.max(base.length, Math.floor((bodyChars * 3) / 4));
+  for (let jsonLength = firstLength; jsonLength < bodyChars; jsonLength += 1) {
+    const json = base + " ".repeat(jsonLength - base.length);
+    const wire = `fscp2:${base64UrlOf(json, false)}`;
+    if (wire.length === targetChars) return wire;
+    if (wire.length > targetChars) break;
+  }
+  throw new Error(`no fscp2 wire of exactly ${targetChars} chars`);
 }
 
 describe("isFscpV2WirePayload", () => {
@@ -191,6 +206,20 @@ describe("readV2WireSenderFacts", () => {
     expect(() => readV2WireSenderFacts(nonString)).not.toThrow();
     expect(readV2WireSenderFacts(nonString)).toBeNull();
   });
+
+  it("pins the 300000-character wire cap and rejects an oversized wire before decode", () => {
+    expect(FSCP_V2_MAX_WIRE_CHARS).toBe(300_000);
+
+    const atLimit = wireOfLength(FSCP_V2_MAX_WIRE_CHARS);
+    expect(atLimit.length).toBe(FSCP_V2_MAX_WIRE_CHARS);
+    expect(readV2WireSenderFacts(atLimit)).toEqual(FACTS);
+    expect(readV2WireSenderFacts(` ${atLimit} `)).toEqual(FACTS);
+
+    const overLimit = wireOfLength(FSCP_V2_MAX_WIRE_CHARS + 1);
+    expect(overLimit.length).toBe(FSCP_V2_MAX_WIRE_CHARS + 1);
+    expect(readV2WireSenderFacts(overLimit)).toBeNull();
+    expect(readV2WireSenderFacts(` ${overLimit} `)).toBeNull();
+  });
 });
 
 describe("readV2WireRecipientDevices", () => {
@@ -251,5 +280,15 @@ describe("readV2WireRecipientDevices", () => {
     }
     expect(readV2WireRecipientDevices(null)).toBeNull();
     expect(readV2WireRecipientDevices(undefined)).toBeNull();
+  });
+
+  it("pins the 300000-character wire cap for recipient reads", () => {
+    const envelope = { ...ENVELOPE, recipients: [] };
+    const atLimit = wireOfLength(FSCP_V2_MAX_WIRE_CHARS, envelope);
+    expect(atLimit.length).toBe(FSCP_V2_MAX_WIRE_CHARS);
+    expect(readV2WireRecipientDevices(atLimit)).toEqual([]);
+
+    const overLimit = wireOfLength(FSCP_V2_MAX_WIRE_CHARS + 1, envelope);
+    expect(readV2WireRecipientDevices(overLimit)).toBeNull();
   });
 });

@@ -13,8 +13,7 @@ use crate::application::credits::{
     CreditInput, compose_display, parse_artist_credits, resolve_role, validate_upload_credits,
 };
 use crate::application::upload_validation::{
-    normalize_artist, normalize_content_type, normalize_title, validate_audio, validate_cover,
-    validate_license_id,
+    normalize_artist, normalize_title, validate_audio, validate_cover_upload, validate_license_id,
 };
 use crate::domain::artist_name;
 use crate::infrastructure::ffmpeg::{FfmpegMusicAudioTranscoder, PreparedAudio, TranscodeError};
@@ -200,10 +199,9 @@ impl UploadService {
         let mut cover_data = None;
         let mut cover_ct = None;
         if let Some(bytes) = cover_bytes.filter(|b| !b.is_empty()) {
-            if let Some(err) = validate_cover(cover_content_type, bytes.len() as i64) {
-                return Err(UploadError::BadRequest(err.into()));
-            }
-            cover_ct = Some(normalize_content_type(cover_content_type));
+            let canonical = validate_cover_upload(cover_content_type, &bytes)
+                .map_err(|err| UploadError::BadRequest(err.into()))?;
+            cover_ct = Some(canonical.to_string());
             cover_data = Some(bytes);
         }
 
@@ -289,10 +287,9 @@ impl UploadService {
         let mut cover_ct = None;
         let mut has_cover = false;
         if let Some(bytes) = cover_bytes.filter(|b| !b.is_empty()) {
-            if let Some(err) = validate_cover(cover_content_type, bytes.len() as i64) {
-                return Err(UploadError::BadRequest(err.into()));
-            }
-            cover_ct = Some(normalize_content_type(cover_content_type));
+            let canonical = validate_cover_upload(cover_content_type, &bytes)
+                .map_err(|err| UploadError::BadRequest(err.into()))?;
+            cover_ct = Some(canonical.to_string());
             has_cover = true;
             cover_data = Some(bytes);
         }

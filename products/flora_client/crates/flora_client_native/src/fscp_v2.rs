@@ -92,18 +92,19 @@ use flora_client_fscp::v2::FscpV2StoredDeviceStatus;
 use flora_client_fscp::v2::{
     AccountIdentityPublicV2, ActiveDeviceBundleV2, DeviceApproveApproverStatusV2,
     DeviceApproveApproverV2, DeviceApproveError, DeviceApproveInputV2, DeviceApproveTargetV2,
-    DeviceKeyRefV2, EnvelopeRecipientPolicyV2, FSCP_V2_ML_DSA_65_PUBLIC_KEY_BYTES,
-    FscpV2CheckedReceiveError, FscpV2DeviceStore, FscpV2EstablishedInboundSessionV2,
-    FscpV2EstablishedOutboundSessionV2, FscpV2FirstContactError, FscpV2IdentityAnchorSourceV2,
-    FscpV2OutboundError, FscpV2OutboxStore, FscpV2ReceiveDmInputV2, FscpV2ReceiveError,
-    FscpV2ReceiveOutcomeV2, FscpV2ReplayStore, FscpV2SendDmInputV2, FscpV2SendError,
-    FscpV2SendRecipientV2, FscpV2SentDmV2, FscpV2SessionRecordV2, FscpV2SessionStore,
-    FscpV2StoredDeviceRecord, HandshakeInputV2, IdentityBindingVerdictV2, MessageReplayKeyV2,
-    MlKem768Ciphertext, OwnEnvelopeRecipientV2, PersistedOutboundSendV2, PqxdhError,
-    RatchetPositionV2, SafetyNumberError, SafetyNumberIdentityV2, SealedAccountIdentityV2,
-    SendAttemptOutcomeV2, SendRetryActionV2, SenderBundleError, SenderDeviceStatusV2,
-    SenderInboundStateV2, StoredInboundResultV2, V2CryptoError, X25519PublicKey,
-    answer_inbound_handshake_v2, build_device_approve_v2, conversation_uuid_dm_v2,
+    DeviceKeyRefV2, EnvelopeRecipientPolicyV2, ExpectedInboundSenderV2,
+    FSCP_V2_MAX_IDENTITY_ANCHORS, FSCP_V2_MAX_RATCHET_POSITIONS, FSCP_V2_MAX_STORED_INBOUND,
+    FSCP_V2_ML_DSA_65_PUBLIC_KEY_BYTES, FscpV2CheckedReceiveError, FscpV2DeviceStore,
+    FscpV2EstablishedInboundSessionV2, FscpV2EstablishedOutboundSessionV2, FscpV2FirstContactError,
+    FscpV2IdentityAnchorSourceV2, FscpV2OutboundError, FscpV2OutboxStore, FscpV2ReceiveDmInputV2,
+    FscpV2ReceiveError, FscpV2ReceiveOutcomeV2, FscpV2ReplayStore, FscpV2SendDmInputV2,
+    FscpV2SendError, FscpV2SendRecipientV2, FscpV2SentDmV2, FscpV2SessionRecordV2,
+    FscpV2SessionStore, FscpV2StoredDeviceRecord, HandshakeInputV2, IdentityBindingVerdictV2,
+    MessageReplayKeyV2, MlKem768Ciphertext, OwnEnvelopeRecipientV2, PersistedOutboundSendV2,
+    PqxdhError, RatchetPositionV2, SafetyNumberError, SafetyNumberIdentityV2,
+    SealedAccountIdentityV2, SendAttemptOutcomeV2, SendRetryActionV2, SenderBundleError,
+    SenderDeviceStatusV2, SenderInboundStateV2, StoredInboundResultV2, V2CryptoError,
+    X25519PublicKey, answer_inbound_handshake_v2, build_device_approve_v2, conversation_uuid_dm_v2,
     decode_base64url_strict_v2, encode_base64url_v2, receive_dm_checked_v2, retry_outbound_send_v2,
     safety_number_v2, send_dm_v2,
 };
@@ -637,9 +638,11 @@ impl NativeV2Stores {
 
     /// Record the verified account identity of `(sender_user_uuid, key_epoch_id)`.
     ///
-    /// Insert-or-overwrite under the store lock. The value never leaves process memory, no v2
-    /// payload or snapshot carries it, and a poisoned lock turns the write into a no-op instead
-    /// of a panic.
+    /// Insert-or-overwrite under the store lock for an existing key. Once the map holds
+    /// [`FSCP_V2_MAX_IDENTITY_ANCHORS`] keys a new key is ignored: existing anchors are never
+    /// evicted because dropping one would weaken D54 rebind detection. The value never leaves
+    /// process memory, no v2 payload or snapshot carries it, and a poisoned lock turns the write
+    /// into a no-op instead of a panic.
     pub fn record_sender_identity(
         &self,
         sender_user_uuid: Uuid,
@@ -647,9 +650,12 @@ impl NativeV2Stores {
         identity: AccountIdentityPublicV2,
     ) {
         if let Ok(mut state) = self.lock() {
-            state
-                .identity_anchors
-                .insert((sender_user_uuid, key_epoch_id), identity);
+            let key = (sender_user_uuid, key_epoch_id);
+            if state.identity_anchors.contains_key(&key)
+                || state.identity_anchors.len() < FSCP_V2_MAX_IDENTITY_ANCHORS
+            {
+                state.identity_anchors.insert(key, identity);
+            }
         }
     }
 
@@ -869,6 +875,42 @@ impl core::fmt::Debug for NativeV2Stores {
     }
 }
 
+/// Remember one consumed ratchet position, keeping the set within
+/// [`FSCP_V2_MAX_RATCHET_POSITIONS`]. The ratchet state itself still rejects replayed counters;
+/// the bounded set is the durable duplicate hint.
+fn remember_ratchet_position(state: &mut NativeV2State, position: RatchetPositionV2) {
+    state.ratchet_positions.insert(position);
+    while state.ratchet_positions.len() > FSCP_V2_MAX_RATCHET_POSITIONS {
+        if state.ratchet_positions.pop_first().is_none() {
+            break;
+        }
+    }
+}
+
+/// Record one inbound replay result and keep the replay cache within
+/// [`FSCP_V2_MAX_STORED_INBOUND`]: the oldest `(storedAtUnixSeconds, replayKey)` entry is evicted
+/// first together with its ratchet position.
+fn record_stored_inbound(state: &mut NativeV2State, result: StoredInboundResultV2) {
+    remember_ratchet_position(state, result.keys.position.clone());
+    state.stored_inbound.insert(result.keys.message, result);
+    while state.stored_inbound.len() > FSCP_V2_MAX_STORED_INBOUND {
+        let oldest = state
+            .stored_inbound
+            .iter()
+            .min_by(|left, right| {
+                (left.1.stored_at_unix_seconds, left.0)
+                    .cmp(&(right.1.stored_at_unix_seconds, right.0))
+            })
+            .map(|(key, _)| *key);
+        let Some(oldest) = oldest else {
+            break;
+        };
+        if let Some(evicted) = state.stored_inbound.remove(&oldest) {
+            state.ratchet_positions.remove(&evicted.keys.position);
+        }
+    }
+}
+
 impl FscpV2ReplayStore for NativeV2Stores {
     type Error = NativeV2StoreError;
 
@@ -883,12 +925,7 @@ impl FscpV2ReplayStore for NativeV2Stores {
         &mut self,
         result: &StoredInboundResultV2,
     ) -> impl Future<Output = Result<(), Self::Error>> {
-        ready(self.with_state(|state| {
-            state.ratchet_positions.insert(result.keys.position.clone());
-            state
-                .stored_inbound
-                .insert(result.keys.message, result.clone());
-        }))
+        ready(self.with_state(|state| record_stored_inbound(state, result.clone())))
     }
 
     fn has_ratchet_position(
@@ -902,9 +939,7 @@ impl FscpV2ReplayStore for NativeV2Stores {
         &mut self,
         position: &RatchetPositionV2,
     ) -> impl Future<Output = Result<(), Self::Error>> {
-        ready(self.with_state(|state| {
-            state.ratchet_positions.insert(position.clone());
-        }))
+        ready(self.with_state(|state| remember_ratchet_position(state, position.clone())))
     }
 }
 
@@ -1569,9 +1604,9 @@ impl From<NativeV2SenderDeviceStatus> for SenderDeviceStatusV2 {
 pub struct NativeV2ReceiveDmRequest {
     /// Exact `fscp2:` wire received from the transport.
     pub wire: String,
-    /// Sender user from the verified sender bundle.
+    /// Expected sender user: the wire must name the same sender.
     pub sender_user_uuid: Uuid,
-    /// Sender device from the verified sender bundle.
+    /// Expected sender device: the wire must name the same device.
     pub sender_device_uuid: Uuid,
     /// Registry status of the sender device.
     pub sender_device_status: NativeV2SenderDeviceStatus,
@@ -2036,9 +2071,11 @@ impl NativeV2Stores {
 
     /// Serialize the whole store into the versioned persisted document.
     ///
-    /// The document is plaintext for the mobile host's sealed-storage adapter: the host seals it
-    /// with an OS-keystore key before it reaches durable storage and never sends it across the
-    /// JS bridge. Process-local sender identity anchors are excluded by design.
+    /// The document embeds the store's normalized owner, so [`Self::from_persisted_json`] binds it
+    /// to that owner even when the store holds no device material. The document is plaintext for
+    /// the mobile host's sealed-storage adapter: the host seals it with an OS-keystore key before
+    /// it reaches durable storage and never sends it across the JS bridge. Process-local sender
+    /// identity anchors are excluded by design.
     ///
     /// # Errors
     ///
@@ -2046,7 +2083,7 @@ impl NativeV2Stores {
     /// [`NativeV2StoreError::PersistedSerialization`] when a record cannot be encoded.
     pub fn export_persisted_json(&self) -> Result<Zeroizing<String>, NativeV2StoreError> {
         let state = self.lock()?;
-        persist::encode_state(&state)
+        persist::encode_state(&state, &self.owner_norm)
     }
 
     /// Rebuild a store from a persisted document written by [`Self::export_persisted_json`].
@@ -2610,7 +2647,8 @@ impl NativeV2Stores {
     /// [`NativeV2SessionError::SenderIdentityRebind`] when a fresh wire's sender
     /// bundle fails the §6.5 check (a D54 rebind; nothing is written), and
     /// [`NativeV2SessionError::Receive`] wrapping every kernel receive
-    /// refusal (replay conflict, rejected sender, envelope). A first-contact
+    /// refusal (sender-pin mismatch, replay conflict, rejected sender,
+    /// envelope). A first-contact
     /// answer failure maps as [`NativeV2SessionError::Receive`] for an envelope
     /// refusal, [`NativeV2SessionError::Malformed`] for a bad handshake field and
     /// [`NativeV2SessionError::Session`] for a refused establishment.
@@ -2663,6 +2701,10 @@ impl NativeV2Stores {
             owner_user_uuid: &owner,
             own: &own,
             sender: &sender,
+            expected_sender: Some(ExpectedInboundSenderV2 {
+                user_uuid: sender_user_uuid,
+                device_uuid: sender_device_uuid,
+            }),
             received_at_unix_seconds: request.received_at_unix_seconds,
         };
         // The checked receive borrows the store mutably, so the D54 anchors are raised into a

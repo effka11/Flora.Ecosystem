@@ -6,8 +6,8 @@
 // (click → scroll → Tab), collects PerformanceEventTiming / longtask / LCP entries and
 // emits the same vitals contract that run_baseline.mjs --vitals accepts.
 //
-// Dependencies are opt-in and NOT pinned here (see README):
-//   npm --prefix tools/baseline/vitals install --no-save playwright
+// Dependencies are opt-in; CI pins Playwright to the apps/web lockfile version (see README):
+//   npm --prefix tools/baseline/vitals install --no-save playwright@1.62.1
 //   npx --prefix tools/baseline/vitals playwright install chromium
 //
 // Pure aggregation (INP grouping, TBT sum, median, contract shape) is covered by --self-test
@@ -356,7 +356,7 @@ async function main() {
   } catch {
     console.error(
       "playwright is not installed. Run:\n" +
-        "  npm --prefix tools/baseline/vitals install --no-save playwright\n" +
+        "  npm --prefix tools/baseline/vitals install --no-save playwright@1.62.1\n" +
         "  npx --prefix tools/baseline/vitals playwright install chromium",
     );
     process.exit(2);

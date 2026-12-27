@@ -28,12 +28,13 @@ use fscp_core::v2::d2d::{d2d_canonical_without_signature_v2, d2d_signature_preim
 use fscp_core::v2::device_proof::{DeviceRequestProofFieldsV2, device_request_proof_preimage_v2};
 use fscp_core::v2::ids::{device_key_id_v2, encode_base64url_v2};
 use serde_json::{Value, json};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::{
-    FakeState, FakeStore, RECEIVER, RECEIVER_DEVICE, RECEIVER_DEVICE_KEY_ID, RECEIVER_EPOCH,
-    SENDER, SENDER_DEVICE, SENDER_DEVICE_KEY_ID, SENDER_EPOCH, block_on, now, record, seed_epoch,
-    store,
+    FakeIdempotencyRecord, FakeState, FakeStore, FakeUnlockChallenge, RECEIVER, RECEIVER_DEVICE,
+    RECEIVER_DEVICE_KEY_ID, RECEIVER_EPOCH, SENDER, SENDER_DEVICE, SENDER_DEVICE_KEY_ID,
+    SENDER_EPOCH, block_on, now, record, seed_epoch, store,
 };
 use crate::application::fscp_v2::backup::FscpV2BackupService;
 use crate::application::fscp_v2::d2d::FscpV2D2dService;
@@ -57,7 +58,7 @@ use crate::application::fscp_v2::types::{
     FscpV2StoredHistoryBackup, FscpV2StoredKeyBackup, FscpV2StoredRecoveryBackup, FscpV2StoredSend,
     FscpV2UnlockWrite, FscpV2UnlockWriteOutcome, FscpV2WriteOutcome,
 };
-use crate::application::fscp_v2::unlock::FscpV2UnlockService;
+use crate::application::fscp_v2::unlock::{FscpV2UnlockService, UNLOCK_V2_IDEMPOTENCY_SCOPE};
 use crate::infrastructure::E2eProofTokens;
 
 // ── Signing fixtures ────────────────────────────────────────────────────────
@@ -306,7 +307,7 @@ impl StepUpTokenVerifier for StubStepUp {
 }
 
 fn tokens() -> Arc<E2eProofTokens> {
-    Arc::new(E2eProofTokens::disabled())
+    Arc::new(E2eProofTokens::new(Some(b"fscp-v2-test-secret".to_vec())))
 }
 
 /// Auth-owned recovery session stub: valid for the configured session id,
@@ -442,7 +443,7 @@ fn history_record_for(user_uuid: Uuid, history_revision: u64) -> HistoryBackupRe
 }
 
 fn d2d_service(store: Arc<FakeStore>) -> FscpV2D2dService {
-    FscpV2D2dService::new(store)
+    FscpV2D2dService::new(store, tokens())
 }
 
 fn unlock_service(store: Arc<FakeStore>) -> FscpV2UnlockService {
@@ -1145,6 +1146,7 @@ impl FscpV2Store for RecoveryPreCheckStore {
         _idempotency_key: Uuid,
         _operation: &'a str,
         _body_hash: &'a str,
+        _now: OffsetDateTime,
     ) -> BoxFuture<'a, Result<FscpV2Idempotency, String>> {
         Box::pin(async { unreachable!("idempotency is outside the recovery pre-check slice") })
     }
@@ -2666,6 +2668,59 @@ fn d2d_single_envelope_is_stored_and_fetched() {
     let fetched = block_on(service.get_envelope(SENDER, RECEIVER_EPOCH, RECEIVER_DEVICE))
         .expect("get envelope");
     assert_eq!(fetched.envelope, envelope);
+    assert_eq!(fetched.trusted_device_approval_token, None);
+}
+
+#[test]
+fn d2d_approval_token_is_relayed_to_the_target_and_bound_to_epoch_and_device() {
+    let source = TestSigner::from_seed(32);
+    let target = TestSigner::from_seed(33);
+    let first_store = store(d2d_state(&source, &target));
+    let service = d2d_service(first_store);
+    let envelope = d2d_envelope(&source, RECEIVER_DEVICE_KEY_ID, RECEIVER_EPOCH, 1);
+    let token = tokens()
+        .issue_device_approval(SENDER, RECEIVER_EPOCH, RECEIVER_DEVICE, SENDER_DEVICE)
+        .expect("approval token")
+        .0;
+    block_on(service.post_envelope(
+        SENDER,
+        RECEIVER_EPOCH,
+        RECEIVER_DEVICE,
+        PostDeviceRecoveryEnvelopeRequestDto {
+            envelope,
+            trusted_device_approval_token: Some(token.clone()),
+        },
+    ))
+    .expect("post with token");
+    let fetched = block_on(service.get_envelope(SENDER, RECEIVER_EPOCH, RECEIVER_DEVICE))
+        .expect("get envelope");
+    assert_eq!(
+        fetched.trusted_device_approval_token.as_deref(),
+        Some(token.as_str()),
+        "the target receives the source-relayed approval token"
+    );
+
+    // A token issued for another device is refused before any store write.
+    let second_store = store(d2d_state(&source, &target));
+    let service = d2d_service(second_store.clone());
+    let wrong = tokens()
+        .issue_device_approval(SENDER, RECEIVER_EPOCH, SENDER_DEVICE, SENDER_DEVICE)
+        .expect("wrong token")
+        .0;
+    let envelope = d2d_envelope(&source, RECEIVER_DEVICE_KEY_ID, RECEIVER_EPOCH, 1);
+    expect_status(
+        block_on(service.post_envelope(
+            SENDER,
+            RECEIVER_EPOCH,
+            RECEIVER_DEVICE,
+            PostDeviceRecoveryEnvelopeRequestDto {
+                envelope,
+                trusted_device_approval_token: Some(wrong),
+            },
+        )),
+        403,
+    );
+    second_store.with(|state| assert!(state.envelopes.is_empty(), "wrong token writes nothing"));
 }
 
 /// §10.4/§17: the 15-minute transport TTL is enforced on the store read. An
@@ -2684,6 +2739,7 @@ fn server_expired_d2d_envelope_is_rejected_without_writing() {
         recovery_request_id: Uuid::from_u128(0x0d2d),
         transferred_key_epoch_ids: vec![RECEIVER_EPOCH],
         envelope_canonical_json: String::from_utf8(canonical).expect("utf8 envelope"),
+        trusted_device_approval_token: None,
         created_at: now() - time::Duration::minutes(16),
         expires_at: now() - time::Duration::minutes(1),
     };
@@ -2858,11 +2914,50 @@ fn unlock_request(
         key_backup: key_backup(SENDER_EPOCH, backup_revision, 1, &hash32(0x31)),
         new_device_key_id: device_key_id_v2(&SENDER, &device_uuid, &SENDER_EPOCH),
         new_device_key_bundle: bundle,
-        recovery_unlock_token: None,
+        recovery_unlock_token: Some(
+            tokens()
+                .issue_recovery_unlock(SENDER, Uuid::from_u128(0x6001))
+                .expect("recovery unlock token")
+                .0,
+        ),
         trusted_device_approval_token: None,
     };
     sign_unlock(identity, &mut request);
     request
+}
+
+fn recovering_state() -> FscpV2AccountState {
+    FscpV2AccountState {
+        state: "Recovering".into(),
+        freeze: false,
+    }
+}
+
+fn seed_unlock_flow(state: &mut FakeState) {
+    state.accounts.insert(SENDER, recovering_state());
+    state.unlock_challenges.insert(
+        Uuid::from_u128(0x5002),
+        FakeUnlockChallenge {
+            user_uuid: SENDER,
+            reset_request_id: Uuid::from_u128(0x5001),
+            expires_at: now() + time::Duration::minutes(15),
+            is_used: false,
+        },
+    );
+}
+
+fn expect_legacy_code<T: std::fmt::Debug>(
+    result: Result<T, FscpV2LifecycleReject>,
+    code: &str,
+    status: u16,
+) {
+    match result {
+        Err(reject) => {
+            assert_eq!(reject.code_str(), Some(code), "{reject:?}");
+            assert_eq!(reject.status(), status, "{reject:?}");
+        }
+        Ok(value) => panic!("ожидался отказ {code}, получено {value:?}"),
+    }
 }
 
 fn sign_unlock(identity: &TestSigner, request: &mut UnlockCompleteV2RequestDto) {
@@ -2928,7 +3023,9 @@ fn sign_unlock(identity: &TestSigner, request: &mut UnlockCompleteV2RequestDto) 
 fn unlock_complete_first_recovery_creates_the_identity_row() {
     let identity = TestSigner::from_seed(40);
     let device = TestSigner::from_seed(169);
-    let store = store(FakeState::default());
+    let mut state = FakeState::default();
+    seed_unlock_flow(&mut state);
+    let store = store(state);
     let service = unlock_service(store.clone());
     let request = unlock_request(&identity, &device, 1, Uuid::from_u128(0x9001));
     block_on(service.unlock_complete(SENDER, request, now())).expect("first recovery");
@@ -2942,13 +3039,29 @@ fn unlock_complete_first_recovery_creates_the_identity_row() {
         created.ed25519_public_key_base64_url,
         identity.ed_public_b64()
     );
+    let account = block_on(store.account_state(SENDER))
+        .expect("state")
+        .expect("row");
+    assert_eq!(account.state, "Active", "recovering -> active");
+    store.with(|state| {
+        assert!(
+            state
+                .unlock_challenges
+                .get(&Uuid::from_u128(0x5002))
+                .expect("challenge")
+                .is_used,
+            "the challenge is consumed with the unlock"
+        );
+    });
 }
 
 #[test]
 fn unlock_complete_repeat_is_idempotent_and_conflicting_identity_is_rejected() {
     let identity = TestSigner::from_seed(41);
     let device = TestSigner::from_seed(170);
-    let store = store(FakeState::default());
+    let mut state = FakeState::default();
+    seed_unlock_flow(&mut state);
+    let store = store(state);
     let service = unlock_service(store.clone());
     let request = unlock_request(&identity, &device, 1, Uuid::from_u128(0x9002));
     block_on(service.unlock_complete(SENDER, request.clone(), now())).expect("first");
@@ -2960,6 +3073,333 @@ fn unlock_complete_repeat_is_idempotent_and_conflicting_identity_is_rejected() {
         block_on(service.unlock_complete(SENDER, conflicting, now())),
         FscpV2ErrorCode::KeyBackupIdentityConflict,
     );
+}
+
+#[test]
+fn unlock_complete_replay_requires_the_identical_key_backup_bytes() {
+    let identity = TestSigner::from_seed(41);
+    let device = TestSigner::from_seed(170);
+    let mut state = FakeState::default();
+    seed_unlock_flow(&mut state);
+    let store = store(state);
+    let service = unlock_service(store.clone());
+    let request = unlock_request(&identity, &device, 1, Uuid::from_u128(0x9100));
+    block_on(service.unlock_complete(SENDER, request.clone(), now())).expect("first");
+    let stored_after_first = store.with(|state| {
+        state
+            .key_backups
+            .get(&SENDER)
+            .expect("stored backup")
+            .record_canonical_json
+            .clone()
+    });
+
+    // Same idempotency key, same signed §10.3 payload and valid signatures, but the
+    // outer ciphertext bytes changed: this is not an exact replay (U3-005).
+    let mut changed_ciphertext = request.clone();
+    changed_ciphertext.key_backup.ciphertext_base64_url = encode_base64url_v2(b"other-ciphertext");
+    expect_code(
+        block_on(service.unlock_complete(SENDER, changed_ciphertext, now())),
+        FscpV2ErrorCode::KeyBackupRevisionConflict,
+    );
+
+    // Same for AEAD metadata outside the signed payload.
+    let mut changed_nonce = request.clone();
+    changed_nonce.key_backup.aead.nonce_base64_url = encode_base64url_v2(&[0x78; 24]);
+    expect_code(
+        block_on(service.unlock_complete(SENDER, changed_nonce, now())),
+        FscpV2ErrorCode::KeyBackupRevisionConflict,
+    );
+
+    // The stored backup is untouched and the identical body still replays as a no-op.
+    store.with(|state| {
+        assert_eq!(
+            state
+                .key_backups
+                .get(&SENDER)
+                .expect("stored backup")
+                .record_canonical_json,
+            stored_after_first,
+        );
+    });
+    block_on(service.unlock_complete(SENDER, request, now())).expect("identical replay");
+}
+
+#[test]
+fn expired_idempotency_record_is_not_a_replay() {
+    let identity = TestSigner::from_seed(41);
+    let device = TestSigner::from_seed(170);
+
+    // Learn the real body hash of one unlock request, then seed that exact
+    // record already expired in a fresh state: replaying the request must not
+    // be swallowed as a no-op (U3-005-R1).
+    let mut seed_state = FakeState::default();
+    seed_unlock_flow(&mut seed_state);
+    let seed_store = store(seed_state);
+    let seed_service = unlock_service(seed_store.clone());
+    let key = Uuid::from_u128(0x9200);
+    let request = unlock_request(&identity, &device, 1, key);
+    block_on(seed_service.unlock_complete(SENDER, request.clone(), now())).expect("seed unlock");
+    let recorded_hash = seed_store.with(|state| {
+        state
+            .idempotency
+            .get(&key)
+            .expect("recorded idempotency row")
+            .body_hash
+            .clone()
+    });
+
+    let mut expired_same_hash = FakeState::default();
+    seed_unlock_flow(&mut expired_same_hash);
+    expired_same_hash.idempotency.insert(
+        key,
+        FakeIdempotencyRecord {
+            user_uuid: SENDER,
+            operation: UNLOCK_V2_IDEMPOTENCY_SCOPE.to_string(),
+            body_hash: recorded_hash.clone(),
+            expires_at: now() - time::Duration::minutes(1),
+        },
+    );
+    let store_same = store(expired_same_hash);
+    let service_same = unlock_service(store_same.clone());
+    block_on(service_same.unlock_complete(SENDER, request.clone(), now()))
+        .expect("expired record with the same hash is not a replay");
+    store_same.with(|state| {
+        assert!(
+            state.key_backups.contains_key(&SENDER),
+            "expired record must not suppress the backup write"
+        );
+        assert_eq!(
+            state.accounts.get(&SENDER).map(|row| row.state.as_str()),
+            Some("Active"),
+        );
+        let refreshed = state.idempotency.get(&key).expect("fresh record");
+        assert_eq!(refreshed.body_hash, recorded_hash);
+        assert!(refreshed.expires_at > now(), "fresh record gets a new TTL");
+    });
+
+    // An expired record with a different hash is not a conflict either.
+    let mut expired_other_hash = FakeState::default();
+    seed_unlock_flow(&mut expired_other_hash);
+    let other_key = Uuid::from_u128(0x9201);
+    expired_other_hash.idempotency.insert(
+        other_key,
+        FakeIdempotencyRecord {
+            user_uuid: SENDER,
+            operation: UNLOCK_V2_IDEMPOTENCY_SCOPE.to_string(),
+            body_hash: "0".repeat(64),
+            expires_at: now() - time::Duration::minutes(1),
+        },
+    );
+    let store_other = store(expired_other_hash);
+    let service_other = unlock_service(store_other.clone());
+    let other_request = unlock_request(&identity, &device, 1, other_key);
+    block_on(service_other.unlock_complete(SENDER, other_request, now()))
+        .expect("expired record with another hash is not a conflict");
+    store_other.with(|state| {
+        assert!(state.key_backups.contains_key(&SENDER), "backup written");
+        assert_eq!(
+            state.accounts.get(&SENDER).map(|row| row.state.as_str()),
+            Some("Active"),
+        );
+    });
+}
+
+#[test]
+fn unlock_complete_is_rejected_outside_recovering() {
+    let identity = TestSigner::from_seed(44);
+    let device = TestSigner::from_seed(174);
+    for (state_name, freeze) in [
+        ("Active", false),
+        ("Locked", false),
+        ("ActiveNewEpoch", false),
+        ("Rotating", false),
+        ("Frozen", true),
+    ] {
+        let mut state = FakeState::default();
+        seed_unlock_flow(&mut state);
+        state.accounts.insert(
+            SENDER,
+            FscpV2AccountState {
+                state: state_name.into(),
+                freeze,
+            },
+        );
+        let store = store(state);
+        let service = unlock_service(store.clone());
+        let request = unlock_request(&identity, &device, 1, Uuid::from_u128(0x9010));
+        expect_status(
+            block_on(service.unlock_complete(SENDER, request, now())),
+            403,
+        );
+        store.with(|state| {
+            assert!(
+                state.key_backups.is_empty(),
+                "{state_name}: no backup write"
+            );
+            assert!(state.epochs.is_empty(), "{state_name}: no identity write");
+        });
+    }
+
+    // No FSM row (`not_initialized`) is refused too: init is `POST epochs` (D32).
+    let mut state = FakeState::default();
+    seed_unlock_flow(&mut state);
+    state.accounts.clear();
+    let store = store(state);
+    let service = unlock_service(store);
+    let request = unlock_request(&identity, &device, 1, Uuid::from_u128(0x9011));
+    expect_status(
+        block_on(service.unlock_complete(SENDER, request, now())),
+        403,
+    );
+}
+
+#[test]
+fn unlock_complete_requires_a_proof_token() {
+    let identity = TestSigner::from_seed(45);
+    let device = TestSigner::from_seed(175);
+    let mut state = FakeState::default();
+    seed_unlock_flow(&mut state);
+    let store = store(state);
+    let service = unlock_service(store.clone());
+
+    let mut request = unlock_request(&identity, &device, 1, Uuid::from_u128(0x9020));
+    request.recovery_unlock_token = None;
+    request.trusted_device_approval_token = None;
+    expect_legacy_code(
+        block_on(service.unlock_complete(SENDER, request, now())),
+        "messaging.e2e.unlock_complete.proof_token_invalid",
+        403,
+    );
+
+    let mut tampered = unlock_request(&identity, &device, 2, Uuid::from_u128(0x9021));
+    tampered.recovery_unlock_token = Some("fet1.bad.token".into());
+    expect_legacy_code(
+        block_on(service.unlock_complete(SENDER, tampered, now())),
+        "messaging.e2e.unlock_complete.proof_token_invalid",
+        403,
+    );
+    store.with(|state| assert!(state.key_backups.is_empty(), "no proof, no write"));
+}
+
+#[test]
+fn unlock_complete_rejects_missing_expired_used_or_foreign_challenge() {
+    let identity = TestSigner::from_seed(46);
+    let device = TestSigner::from_seed(176);
+    let expected = "messaging.e2e.unlock_complete.challenge_expired_or_used";
+
+    // No challenge row at all.
+    let mut state = FakeState::default();
+    state.accounts.insert(SENDER, recovering_state());
+    let missing_store = store(state);
+    let service = unlock_service(missing_store);
+    let request = unlock_request(&identity, &device, 1, Uuid::from_u128(0x9030));
+    expect_legacy_code(
+        block_on(service.unlock_complete(SENDER, request, now())),
+        expected,
+        400,
+    );
+
+    for (label, expires, is_used, reset_request_id) in [
+        (
+            "expired",
+            now() - time::Duration::minutes(1),
+            false,
+            Uuid::from_u128(0x5001),
+        ),
+        (
+            "used",
+            now() + time::Duration::minutes(15),
+            true,
+            Uuid::from_u128(0x5001),
+        ),
+        (
+            "foreign resetRequestId",
+            now() + time::Duration::minutes(15),
+            false,
+            Uuid::from_u128(0x7777),
+        ),
+    ] {
+        let mut state = FakeState::default();
+        state.accounts.insert(SENDER, recovering_state());
+        state.unlock_challenges.insert(
+            Uuid::from_u128(0x5002),
+            FakeUnlockChallenge {
+                user_uuid: SENDER,
+                reset_request_id,
+                expires_at: expires,
+                is_used,
+            },
+        );
+        let flow_store = store(state);
+        let service = unlock_service(flow_store.clone());
+        let request = unlock_request(&identity, &device, 1, Uuid::from_u128(0x9031));
+        expect_legacy_code(
+            block_on(service.unlock_complete(SENDER, request, now())),
+            expected,
+            400,
+        );
+        flow_store.with(|state| assert!(state.key_backups.is_empty(), "{label}: no write"));
+    }
+}
+
+#[test]
+fn unlock_complete_rejects_unchanged_epoch_set_hash() {
+    let identity = TestSigner::from_seed(47);
+    let device = TestSigner::from_seed(177);
+    let mut state = FakeState::default();
+    seed_unlock_flow(&mut state);
+    state.key_backups.insert(
+        SENDER,
+        FscpV2StoredKeyBackup {
+            primary_key_epoch_id: SENDER_EPOCH,
+            backup_key_id: Uuid::from_u128(0x1111),
+            backup_revision: 1,
+            epoch_set_revision: 1,
+            epoch_set_hash_base64_url: hash32(0x31),
+            record_canonical_json: "{}".into(),
+        },
+    );
+    let store = store(state);
+    let service = unlock_service(store.clone());
+    let request = unlock_request(&identity, &device, 2, Uuid::from_u128(0x9040));
+    expect_legacy_code(
+        block_on(service.unlock_complete(SENDER, request, now())),
+        "messaging.e2e.unlock_complete.epoch_set_hash_unchanged",
+        409,
+    );
+    store.with(|state| {
+        assert_eq!(
+            state
+                .key_backups
+                .get(&SENDER)
+                .expect("stored backup")
+                .backup_revision,
+            1,
+            "rejected unlock does not overwrite the stored backup"
+        );
+    });
+}
+
+#[test]
+fn key_backup_put_is_rejected_in_recovering_state() {
+    let identity = TestSigner::from_seed(51);
+    let mut state = FakeState::default();
+    seed_primary(&mut state, &identity);
+    state.accounts.insert(SENDER, recovering_state());
+    let store = store(state);
+    let service = backup_service(store.clone());
+    let entries = vec![identity_entry(SENDER_EPOCH, &identity)];
+    let hash = manifest_hash(SENDER_EPOCH, &entries);
+    let request = PutKeyBackupV2RequestDto {
+        key_backup: key_backup(SENDER_EPOCH, 1, 1, &hash),
+        epoch_set_manifest: manifest(SENDER_EPOCH, 1, &entries),
+    };
+    expect_status(
+        block_on(service.put_key_backup(SENDER, request, now())),
+        403,
+    );
+    store.with(|state| assert!(state.key_backups.is_empty(), "no backup write"));
 }
 
 #[test]
@@ -3077,6 +3517,8 @@ fn epoch_write_fixture(epoch: Uuid, transition: Option<FscpV2StateTransition>) -
 fn unlock_write_fixture(transition: Option<FscpV2StateTransition>) -> FscpV2UnlockWrite {
     FscpV2UnlockWrite {
         user_uuid: SENDER,
+        challenge_id: Uuid::from_u128(0x5002),
+        reset_request_id: Uuid::from_u128(0x5001),
         backup: FscpV2KeyBackupWrite {
             user_uuid: SENDER,
             primary_key_epoch_id: SENDER_EPOCH,

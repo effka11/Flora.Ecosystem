@@ -355,8 +355,13 @@ fn another_account_cannot_read_or_replace_the_shadow_state() {
     ));
 
     assert!(
-        matches!(outcome, Err(ShadowImportApplyError::State(_))),
-        "the stored envelope does not authenticate for another account"
+        matches!(
+            outcome,
+            Err(ShadowImportApplyError::Import(
+                ShadowImportError::ForeignOwner
+            ))
+        ),
+        "a plan of another account is refused before any envelope is opened"
     );
     assert_eq!(store.writes.get(), 3, "nothing was overwritten");
 }
@@ -563,4 +568,104 @@ fn an_unknown_newer_envelope_is_not_overwritten() {
             .version,
         flora_client_state::CURRENT_ENVELOPE_VERSION + 1
     );
+}
+
+#[test]
+fn a_plan_for_another_profile_is_refused() {
+    let mut plan = fixture("alice");
+    plan.profile_id = "social.web.other.v1".to_owned();
+    let mut store = MemoryStore::default();
+    let key = TestKey(vec![0x21]);
+    let outcome = block_on(apply_shadow_import(
+        &mut store,
+        &XorAead,
+        &key,
+        &plan,
+        &options("alice"),
+        |len| vec![0x31; len],
+    ));
+    assert!(matches!(
+        outcome,
+        Err(ShadowImportApplyError::Import(
+            ShadowImportError::ProfileMismatch
+        ))
+    ));
+    assert_eq!(store.writes.get(), 0);
+}
+
+#[test]
+fn a_plan_step_with_a_mismatched_revision_or_kind_is_refused() {
+    let mut store = MemoryStore::default();
+    let key = TestKey(vec![0x21]);
+
+    let mut plan = fixture("alice");
+    plan.steps[0].revision = 2;
+    let outcome = block_on(apply_shadow_import(
+        &mut store,
+        &XorAead,
+        &key,
+        &plan,
+        &options("alice"),
+        |len| vec![0x31; len],
+    ));
+    assert!(matches!(
+        outcome,
+        Err(ShadowImportApplyError::Import(
+            ShadowImportError::InvalidPlan
+        ))
+    ));
+    assert_eq!(store.writes.get(), 0);
+
+    let mut plan = fixture("alice");
+    plan.steps[0].kind = StateKind::FscpSession;
+    let outcome = block_on(apply_shadow_import(
+        &mut store,
+        &XorAead,
+        &key,
+        &plan,
+        &options("alice"),
+        |len| vec![0x32; len],
+    ));
+    assert!(matches!(
+        outcome,
+        Err(ShadowImportApplyError::Import(
+            ShadowImportError::InvalidPlan
+        ))
+    ));
+    assert_eq!(store.writes.get(), 0);
+}
+
+#[test]
+fn the_planner_rejects_a_foreign_backup_and_mismatched_epochs() {
+    let record = profile_record("agreement-private");
+    let (mut payload, plaintext) = backup_parts();
+    payload.user_uuid = "bob".to_owned();
+    let foreign = plan_shadow_import(&ShadowImportInput {
+        account_id: "alice",
+        profile_id: "social.web.shadow.v1",
+        legacy_owner: None,
+        profile: Some(&record),
+        key_backup: Some(ShadowKeyBackupSource {
+            payload: &payload,
+            plaintext: &plaintext,
+        }),
+    });
+    assert!(matches!(foreign, Err(ShadowImportError::ForeignOwner)));
+
+    let (mut payload, plaintext) = backup_parts();
+    payload.primary_key_epoch_id = "epoch-other".to_owned();
+    let mismatched = plan_shadow_import(&ShadowImportInput {
+        account_id: "alice",
+        profile_id: "social.web.shadow.v1",
+        legacy_owner: None,
+        profile: Some(&record),
+        key_backup: Some(ShadowKeyBackupSource {
+            payload: &payload,
+            plaintext: &plaintext,
+        }),
+    });
+    assert!(matches!(
+        mismatched,
+        Err(ShadowImportError::MismatchedBackup)
+    ));
 }

@@ -1,5 +1,5 @@
+import { readV2WireSenderFacts } from "@flora/client-core/fscp";
 import {
-  FSCP_BOOTSTRAP_DEVICE_UUID,
   openPreviewEnvelope,
   type FscpMessagePlaintext,
 } from "@/lib/fscp/facade";
@@ -42,17 +42,19 @@ export function scheduleMessagesListPreviewBatch(options: BatchOptions): () => v
       batch.map(async (job) => {
         if (cancelled) return;
         try {
-          // Read-only preview: the row has no sender pin, so the preview names the sender it can
-          // derive plus the bootstrap device. An own `fscp2:` wire resolves through the locally
-          // persisted plaintext before the preview decrypt; a peer wire decrypts without
-          // persisting replay, session or identity anchor. Rendered threads use the pinned checked
-          // read, which is the single durable accept.
+          // Read-only preview: the row has no signed sender pin, so the preview names the sender
+          // pair it can derive (the direction of the row, plus the sender device the wire facts
+          // carry). An own `fscp2:` wire resolves through the locally persisted plaintext before
+          // the preview decrypt; a peer wire decrypts without persisting replay, session or
+          // identity anchor. Rendered threads use the pinned checked read, which is the single
+          // durable accept.
+          const v2Facts = readV2WireSenderFacts(job.enc);
           const plain = await openPreviewEnvelope({
             ownerUserUuid: options.viewerNorm,
             wire: job.enc,
             v2: {
               senderUserUuid: job.senderUserUuid,
-              senderDeviceUuid: FSCP_BOOTSTRAP_DEVICE_UUID,
+              senderDeviceUuid: v2Facts?.senderDeviceUuid ?? "",
             },
           });
           if (cancelled) return;

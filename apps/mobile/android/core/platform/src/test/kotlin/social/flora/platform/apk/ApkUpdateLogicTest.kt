@@ -52,6 +52,106 @@ class ApkUpdateLogicTest {
     }
 
     @Test
+    fun `rejects manifests whose apk url is untrusted or disagrees with version`() {
+        for (url in listOf(
+            "http://social.flora-s.net/apk/flora-v1.2.3.apk",
+            "https://evil.example/apk/flora-v1.2.3.apk",
+            "https://social.flora-s.net/apk/flora-v1.2.4.apk",
+            "https://social.flora-s.net/apk/flora-v1.2.3.apk?x=1",
+        )) {
+            assertNull(ApkUpdateLogic.parseManifestFromData(validData().apply { put("apkUrl", url) }))
+        }
+        val base: Map<String, Any?> = mapOf(
+            "version" to "1.2.3",
+            "versionCode" to 1203,
+            "apkUrl" to "https://evil.example/apk/flora-v1.2.3.apk",
+            "sha256" to ApkFixtures.SHA,
+        )
+        assertNull(ApkUpdateLogic.parseManifestFromJs(base))
+        assertNull(
+            ApkUpdateLogic.parseManifestFromJs(
+                base + ("apkUrl" to "https://social.flora-s.net/apk/flora-v1.2.3.apk") +
+                    ("versionCode" to 1203.5),
+            ),
+        )
+    }
+
+    @Test
+    fun `bounds manifest size and rejects fractional or oversized numerics`() {
+        assertNull(
+            ApkUpdateLogic.parseManifestFromData(
+                validData().apply { put("sizeBytes", (ApkUpdateLogic.MAX_APK_SIZE_BYTES + 1).toString()) },
+            ),
+        )
+        val base: Map<String, Any?> = mapOf(
+            "version" to "1.2.3",
+            "versionCode" to 1203,
+            "apkUrl" to ApkFixtures.APK_URL,
+            "sha256" to ApkFixtures.SHA,
+        )
+        assertNull(ApkUpdateLogic.parseManifestFromJs(base + ("sizeBytes" to 1.5)))
+        assertNull(ApkUpdateLogic.parseManifestFromJs(base + ("sizeBytes" to Double.POSITIVE_INFINITY)))
+        assertNull(
+            ApkUpdateLogic.parseManifestFromJs(base + ("sizeBytes" to ApkUpdateLogic.MAX_APK_SIZE_BYTES + 1)),
+        )
+        assertNull(
+            ApkUpdateLogic.parseManifestFromJs(
+                base + ("sizeBytes" to (ApkUpdateLogic.MAX_APK_SIZE_BYTES + 1).toString()),
+            ),
+        )
+        val max = ApkUpdateLogic.parseManifestFromJs(
+            base + ("sizeBytes" to ApkUpdateLogic.MAX_APK_SIZE_BYTES),
+        )
+        assertNotNull(max)
+        assertEquals(ApkUpdateLogic.MAX_APK_SIZE_BYTES, max!!.sizeBytes)
+        for (invalid in listOf("abc", "1.5", "999999999999999999999")) {
+            assertNull(
+                invalid,
+                ApkUpdateLogic.parseManifestFromData(validData().apply { put("sizeBytes", invalid) }),
+            )
+            assertNull(
+                invalid,
+                ApkUpdateLogic.parseManifestFromJs(base + ("sizeBytes" to invalid)),
+            )
+        }
+    }
+
+    @Test
+    fun `staging promotion and signing helpers are deterministic`() {
+        assertTrue(ApkUpdateLogic.shouldPromoteStaging(null))
+        assertTrue(ApkUpdateLogic.shouldPromoteStaging(android.app.DownloadManager.STATUS_SUCCESSFUL))
+        assertFalse(ApkUpdateLogic.shouldPromoteStaging(android.app.DownloadManager.STATUS_RUNNING))
+        assertFalse(ApkUpdateLogic.shouldPromoteStaging(android.app.DownloadManager.STATUS_PENDING))
+        assertFalse(ApkUpdateLogic.shouldPromoteStaging(android.app.DownloadManager.STATUS_PAUSED))
+        assertFalse(ApkUpdateLogic.shouldPromoteStaging(android.app.DownloadManager.STATUS_FAILED))
+        assertEquals(
+            android.content.pm.PackageManager.GET_SIGNATURES,
+            ApkUpdateLogic.signingFlagForApi(27),
+        )
+        assertEquals(
+            android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES,
+            ApkUpdateLogic.signingFlagForApi(28),
+        )
+        assertEquals(
+            listOf("apk"),
+            ApkUpdateLogic.chooseSignerSource(true, listOf("apk"), listOf("hist")),
+        )
+        assertEquals(
+            listOf("hist"),
+            ApkUpdateLogic.chooseSignerSource(false, listOf("apk"), listOf("hist")),
+        )
+    }
+
+    @Test
+    fun `signature pin requires a non-empty identical signer set`() {
+        assertTrue(ApkUpdateLogic.signersMatch(setOf("aa"), setOf("aa")))
+        assertFalse(ApkUpdateLogic.signersMatch(setOf("aa"), setOf("bb")))
+        assertFalse(ApkUpdateLogic.signersMatch(setOf("aa"), setOf("aa", "bb")))
+        assertFalse(ApkUpdateLogic.signersMatch(emptySet(), emptySet()))
+        assertFalse(ApkUpdateLogic.signersMatch(setOf("aa"), emptySet()))
+    }
+
+    @Test
     fun `parses js map with number or string numeric fields`() {
         val numberMap: Map<String, Any?> = mapOf(
             "version" to "1.2.3",

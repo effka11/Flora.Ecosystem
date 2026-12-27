@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
@@ -35,6 +36,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import social.flora.design.LocalFloraPalette
 import social.flora.design.sPx
+import social.flora.ffi.FloraSessionState
 import social.flora.i18n.FloraStrings
 import social.flora.i18n.LocalFloraStrings
 import social.flora.i18n.format
@@ -42,14 +44,21 @@ import social.flora.mobile.app.FloraRuntime
 import social.flora.mobile.app.FloraScreenProvider
 import social.flora.mobile.app.FloraScreenRegistry
 import social.flora.mobile.feature.shell.LocalFloraShellMenu
+import social.flora.mobile.preload.FloraPreloadKeys
+import social.flora.mobile.preload.FloraPreloadTtl
+import social.flora.mobile.preload.LocalFloraDataCache
+import social.flora.mobile.shell.FloraShellFixture
 import social.flora.mobile.shell.LocalFloraShellFixture
 import social.flora.navigation.FloraDeepLinks
 import social.flora.navigation.FloraRoute
 import social.flora.navigation.FloraSurface
 import social.flora.ui.FloraConfirmDialog
+import social.flora.ui.FloraListScrollActivity
 import social.flora.ui.FloraSurfaceScaffold
 import social.flora.ui.FloraTab
 import social.flora.ui.FloraTabBar
+import social.flora.ui.FloraTabPager
+import social.flora.ui.rememberFloraTabPagerState
 
 /**
  * RN `(tabs)/messages/index.tsx` replica: messages hub with the top bar
@@ -65,7 +74,10 @@ fun MessagesScreen(runtime: FloraRuntime) {
     val menu = LocalFloraShellMenu.current
     val fixture = LocalFloraShellFixture.current
     val fixtureMode = MessagesFixture.isFixtureMode(fixture)
+    val sessionState by runtime.sessionStore.state.collectAsState()
+    val sessionAuthenticated = sessionState is FloraSessionState.Authenticated
     val api = remember(runtime) { MessagesApi(runtime.apiClient) }
+    val dataCache = if (fixture == FloraShellFixture.None) LocalFloraDataCache.current else null
     val scope = rememberCoroutineScope()
     val controller = remember(runtime, fixture, fixtureMode) {
         if (fixtureMode) {
@@ -102,24 +114,47 @@ fun MessagesScreen(runtime: FloraRuntime) {
     var sortOpen by remember { mutableStateOf(false) }
     var sortBy by remember { mutableStateOf(MessagesSort.RECENT) }
     var folderState by remember { mutableStateOf(MESSAGES_ALL_FOLDER) }
-    var conversations by remember(fixture) {
+    var conversations by remember(fixture, dataCache) {
         mutableStateOf(
-            if (fixtureMode) MessagesFixture.conversations(fixture) else emptyList(),
+            if (fixtureMode) {
+                MessagesFixture.conversations(fixture)
+            } else {
+                dataCache?.peek<MessagesConversationsPage>(
+                    FloraPreloadKeys.MESSAGES_CONVERSATIONS,
+                )?.items.orEmpty()
+            },
         )
     }
-    var groups by remember(fixture) {
+    var groups by remember(fixture, dataCache) {
         mutableStateOf(
-            if (fixtureMode) MessagesFixture.groups(fixture) else emptyList(),
+            if (fixtureMode) {
+                MessagesFixture.groups(fixture)
+            } else {
+                dataCache?.peek<List<MessagesGroup>>(FloraPreloadKeys.MESSAGES_GROUPS).orEmpty()
+            },
         )
     }
-    var overlay by remember(fixture) {
+    var overlay by remember(fixture, dataCache) {
         mutableStateOf(
-            if (fixtureMode) MessagesFixture.overlay(fixture) else MessagesOverlay(),
+            if (fixtureMode) {
+                MessagesFixture.overlay(fixture)
+            } else {
+                dataCache?.peek<MessagesOverlay>(FloraPreloadKeys.MESSAGES_OVERLAY)
+                    ?: MessagesOverlay()
+            },
         )
     }
-    var loading by remember(fixture) {
+    var loading by remember(fixture, dataCache) {
         mutableStateOf(
-            if (fixtureMode) MessagesFixture.initialLoading(fixture) else true,
+            if (fixtureMode) {
+                MessagesFixture.initialLoading(fixture)
+            } else {
+                dataCache?.peek<MessagesConversationsPage>(
+                    FloraPreloadKeys.MESSAGES_CONVERSATIONS,
+                ) == null &&
+                    dataCache?.peek<List<MessagesGroup>>(FloraPreloadKeys.MESSAGES_GROUPS) == null &&
+                    dataCache?.peek<MessagesOverlay>(FloraPreloadKeys.MESSAGES_OVERLAY) == null
+            },
         )
     }
     var loadError by remember(fixture) {
@@ -152,7 +187,15 @@ fun MessagesScreen(runtime: FloraRuntime) {
     var previewByConversation by remember(fixture) {
         mutableStateOf(MessagesFixture.previewStates(fixture))
     }
-    var viewerUuid by remember(runtime) { mutableStateOf<String?>(null) }
+    var viewerUuid by remember(runtime, dataCache) {
+        mutableStateOf<String?>(
+            if (fixtureMode) {
+                null
+            } else {
+                dataCache?.peek<String>(FloraPreloadKeys.MESSAGES_VIEWER_UUID)
+            },
+        )
+    }
 
     val copy = messagesCopy(strings)
     val fscpBanner = fscpListBanner(fscpState)
@@ -172,15 +215,16 @@ fun MessagesScreen(runtime: FloraRuntime) {
         archivedCount,
         overlay.entities.map { it.id }.toSet(),
     )
-    val listRows = buildMessagesListRows(
+    fun rowsFor(folderId: String): List<MessagesListRow> = buildMessagesListRows(
         conversations = conversations,
         groups = groups,
-        folder = activeFolder,
+        folder = folderId,
         sortBy = sortBy,
         archivedByPeer = overlay.archivedByPeer,
         archivedByConversation = overlay.archivedByConversation,
         membershipByFolderId = membershipByFolderId,
     )
+    val listRows = rowsFor(activeFolder)
     val hasSearch = search.trim().isNotEmpty()
     val searchRows = if (hasSearch) {
         searchMessagesListRows(listRows, search, copy)
@@ -267,23 +311,47 @@ fun MessagesScreen(runtime: FloraRuntime) {
         return fscpPreviewDisplay(state, strings)
     }
 
-    suspend fun fetchAll(): Boolean {
-        val page = api.getConversations()
-        val loadedGroups = api.listGroups()
-        val loadedOverlay = api.getOverlay()
+    suspend fun fetchAll(force: Boolean = false): Boolean {
+        val cache = if (fixtureMode) null else dataCache
+        val page = if (cache == null) {
+            api.loadConversations()
+        } else {
+            cache.fetch(
+                FloraPreloadKeys.MESSAGES_CONVERSATIONS,
+                FloraPreloadTtl.DEFAULT_MS,
+                force = force,
+            ) { api.loadConversations() }
+        }
+        val loadedGroups = if (cache == null) {
+            api.listGroups()
+        } else {
+            cache.fetch(
+                FloraPreloadKeys.MESSAGES_GROUPS,
+                FloraPreloadTtl.DEFAULT_MS,
+                force = force,
+            ) { api.listGroups() }
+        }
+        val loadedOverlay = if (cache == null) {
+            api.getOverlay()
+        } else {
+            cache.fetch(
+                FloraPreloadKeys.MESSAGES_OVERLAY,
+                FloraPreloadTtl.DEFAULT_MS,
+                force = force,
+            ) { api.getOverlay() }
+        }
         if (page != null) conversations = page.items
         if (loadedGroups != null) groups = loadedGroups
         if (loadedOverlay != null) overlay = loadedOverlay
         return page != null && loadedGroups != null && loadedOverlay != null
     }
 
-    LaunchedEffect(fixtureMode, controller) {
-        if (!fixtureMode) controller.refreshBootstrapState()
+    LaunchedEffect(fixtureMode, controller, sessionAuthenticated) {
+        if (!fixtureMode && sessionAuthenticated) controller.refreshBootstrapState()
     }
 
-    LaunchedEffect(fixtureMode) {
+    LaunchedEffect(fixtureMode, dataCache) {
         if (!fixtureMode) {
-            loading = true
             val ok = fetchAll()
             loadError = !ok
             loading = false
@@ -295,7 +363,17 @@ fun MessagesScreen(runtime: FloraRuntime) {
         // Decrypt previews only after the initial check lands; `fscpChecking` is a key so a locked
         // verdict (readiness stays locked) still reloads once the check stops polling.
         if (fscpChecking) return@LaunchedEffect
-        val owner = viewerUuid ?: api.viewerUserUuid().also { viewerUuid = it }
+        val owner = viewerUuid ?: run {
+            val resolved = if (dataCache == null) {
+                api.viewerUserUuid()
+            } else {
+                dataCache.fetch(
+                    FloraPreloadKeys.MESSAGES_VIEWER_UUID,
+                    FloraPreloadTtl.DEFAULT_MS,
+                ) { api.viewerUserUuid() }
+            }
+            resolved?.also { viewerUuid = it }
+        }
         val next = LinkedHashMap<String, FscpPreviewUiState>()
         for (item in conversations) {
             val wire = item.lastMessageWire?.trim().orEmpty()
@@ -317,7 +395,7 @@ fun MessagesScreen(runtime: FloraRuntime) {
             if (fixtureMode) {
                 delay(250)
             } else {
-                val ok = fetchAll()
+                val ok = fetchAll(force = true)
                 if (ok) {
                     loadError = false
                 } else if (conversations.isEmpty() && groups.isEmpty()) {
@@ -338,11 +416,17 @@ fun MessagesScreen(runtime: FloraRuntime) {
         }
         val peerUuids = dms.map { it.otherUserUuid }.toSet()
         // Temporary mute TTL storage is not mirrored yet; both forever/temporary mute the peer.
-        overlay = overlay.copy(mutedByPeer = overlay.mutedByPeer + peerUuids)
+        val nextOverlay = overlay.copy(mutedByPeer = overlay.mutedByPeer + peerUuids)
+        overlay = nextOverlay
         if (!fixtureMode) {
+            dataCache?.put(FloraPreloadKeys.MESSAGES_OVERLAY, nextOverlay)
             scope.launch {
-                dms.forEach { item ->
-                    api.muteConversation(item.conversationUuid, item.otherUserUuid, true)
+                try {
+                    dms.forEach { item ->
+                        api.muteConversation(item.conversationUuid, item.otherUserUuid, true)
+                    }
+                } finally {
+                    dataCache?.invalidate(FloraPreloadKeys.MESSAGES_OVERLAY)
                 }
             }
         }
@@ -360,11 +444,17 @@ fun MessagesScreen(runtime: FloraRuntime) {
             return
         }
         val peerUuids = dms.map { it.otherUserUuid }.toSet()
-        overlay = overlay.copy(mutedByPeer = overlay.mutedByPeer - peerUuids)
+        val nextOverlay = overlay.copy(mutedByPeer = overlay.mutedByPeer - peerUuids)
+        overlay = nextOverlay
         if (!fixtureMode) {
+            dataCache?.put(FloraPreloadKeys.MESSAGES_OVERLAY, nextOverlay)
             scope.launch {
-                dms.forEach { item ->
-                    api.muteConversation(item.conversationUuid, item.otherUserUuid, false)
+                try {
+                    dms.forEach { item ->
+                        api.muteConversation(item.conversationUuid, item.otherUserUuid, false)
+                    }
+                } finally {
+                    dataCache?.invalidate(FloraPreloadKeys.MESSAGES_OVERLAY)
                 }
             }
         }
@@ -387,7 +477,7 @@ fun MessagesScreen(runtime: FloraRuntime) {
             return
         }
         val peerUuids = dms.map { it.otherUserUuid }
-        overlay = overlay.copy(
+        val nextOverlay = overlay.copy(
             entities = overlay.entities.map { entity ->
                 if (entity.id == folderId) {
                     entity.copy(memberPeerUuids = (entity.memberPeerUuids + peerUuids).distinct())
@@ -396,9 +486,15 @@ fun MessagesScreen(runtime: FloraRuntime) {
                 }
             },
         )
+        overlay = nextOverlay
         if (!fixtureMode) {
+            dataCache?.put(FloraPreloadKeys.MESSAGES_OVERLAY, nextOverlay)
             scope.launch {
-                dms.forEach { item -> api.addChatFolderMember(folderId, item.otherUserUuid) }
+                try {
+                    dms.forEach { item -> api.addChatFolderMember(folderId, item.otherUserUuid) }
+                } finally {
+                    dataCache?.invalidate(FloraPreloadKeys.MESSAGES_OVERLAY)
+                }
             }
         }
         val skipped = groupsSelected.isNotEmpty()
@@ -436,15 +532,19 @@ fun MessagesScreen(runtime: FloraRuntime) {
         }
         scope.launch {
             var failed = false
-            dms.forEach { item ->
-                if (!api.archiveConversation(item.conversationUuid, item.otherUserUuid, archived)) {
-                    if (archived) failed = true
+            try {
+                dms.forEach { item ->
+                    if (!api.archiveConversation(item.conversationUuid, item.otherUserUuid, archived)) {
+                        if (archived) failed = true
+                    }
                 }
-            }
-            groupsSelected.forEach { group ->
-                if (!api.archiveGroup(group.conversationUuid, archived)) {
-                    if (archived) failed = true
+                groupsSelected.forEach { group ->
+                    if (!api.archiveGroup(group.conversationUuid, archived)) {
+                        if (archived) failed = true
+                    }
                 }
+            } finally {
+                dataCache?.invalidate(FloraPreloadKeys.MESSAGES_OVERLAY)
             }
             if (failed) {
                 notice = MessagesNotice(
@@ -482,13 +582,19 @@ fun MessagesScreen(runtime: FloraRuntime) {
         }
         scope.launch {
             var failed = false
-            pending.dms.forEach { item ->
-                if (!api.deleteConversation(item.conversationUuid, item.otherUserUuid)) {
-                    failed = true
+            try {
+                pending.dms.forEach { item ->
+                    if (!api.deleteConversation(item.conversationUuid, item.otherUserUuid)) {
+                        failed = true
+                    }
                 }
-            }
-            pending.groups.forEach { group ->
-                if (!api.leaveGroup(group.conversationUuid)) failed = true
+                pending.groups.forEach { group ->
+                    if (!api.leaveGroup(group.conversationUuid)) failed = true
+                }
+            } finally {
+                dataCache?.invalidate(FloraPreloadKeys.MESSAGES_CONVERSATIONS)
+                dataCache?.invalidate(FloraPreloadKeys.MESSAGES_GROUPS)
+                dataCache?.invalidate(FloraPreloadKeys.MESSAGES_OVERLAY)
             }
             if (failed) {
                 notice = MessagesNotice(
@@ -504,11 +610,19 @@ fun MessagesScreen(runtime: FloraRuntime) {
 
     fun confirmFolderDelete(folder: MessagesFolder) {
         pendingFolderDelete = null
-        overlay = overlay.copy(entities = overlay.entities.filter { it.id != folder.id })
+        val nextOverlay = overlay.copy(entities = overlay.entities.filter { it.id != folder.id })
+        overlay = nextOverlay
         if (folderState == folder.id) folderState = MESSAGES_ALL_FOLDER
         clearSelection()
         if (!fixtureMode) {
-            scope.launch { api.deleteChatFolder(folder.id) }
+            dataCache?.put(FloraPreloadKeys.MESSAGES_OVERLAY, nextOverlay)
+            scope.launch {
+                try {
+                    api.deleteChatFolder(folder.id)
+                } finally {
+                    dataCache?.invalidate(FloraPreloadKeys.MESSAGES_OVERLAY)
+                }
+            }
         }
     }
 
@@ -529,6 +643,7 @@ fun MessagesScreen(runtime: FloraRuntime) {
                 )
                 return@launch
             }
+            dataCache?.invalidate(FloraPreloadKeys.MESSAGES_OVERLAY)
             folderState = created.id
             fetchAll()
         }
@@ -548,6 +663,9 @@ fun MessagesScreen(runtime: FloraRuntime) {
                 )
                 return@launch
             }
+            dataCache?.invalidate(FloraPreloadKeys.MESSAGES_GROUPS)
+            dataCache?.invalidate(FloraPreloadKeys.MESSAGES_CONVERSATIONS)
+            dataCache?.invalidate(FloraPreloadKeys.MESSAGES_OVERLAY)
             fetchAll()
         }
     }
@@ -567,6 +685,24 @@ fun MessagesScreen(runtime: FloraRuntime) {
             sortOpen -> sortOpen = false
             createMenuOpen -> createMenuOpen = false
         }
+    }
+
+    val folderPageIds = chatListFolderPageIds(visibleFolders)
+    val initialFolderIndex = remember(fixture) {
+        chatListFolderPageIndex(folderPageIds, activeFolder)
+    }
+    val folderPager = rememberFloraTabPagerState(
+        pageCount = folderPageIds.size,
+        initialIndex = initialFolderIndex,
+        onCommitIndex = { index ->
+            folderPageIds.getOrNull(index)?.let { folderId -> folderState = folderId }
+        },
+    )
+    LaunchedEffect(folderPageIds, activeFolder) {
+        folderPager.onPageCountChanged(
+            count = folderPageIds.size,
+            currentIndex = chatListFolderPageIndex(folderPageIds, activeFolder),
+        )
     }
 
     FloraSurfaceScaffold(
@@ -613,12 +749,14 @@ fun MessagesScreen(runtime: FloraRuntime) {
                     folders = visibleFolders,
                     activeFolder = activeFolder,
                     onFolderSelect = { folder ->
-                        folderState = if (activeFolder == folder.id) {
+                        clearSelection()
+                        val nextId = if (activeFolder == folder.id) {
                             MESSAGES_ALL_FOLDER
                         } else {
                             folder.id
                         }
-                        clearSelection()
+                        val nextIndex = chatListFolderPageIndex(folderPageIds, nextId)
+                        folderPager.selectIndex(nextIndex)
                     },
                     onFolderLongPress = { folder ->
                         if (folder.id != MESSAGES_ARCHIVE_FOLDER_ID) {
@@ -649,32 +787,41 @@ fun MessagesScreen(runtime: FloraRuntime) {
                         .fillMaxWidth()
                         .weight(1f),
                 ) {
-                    MessagesPullToRefresh(
-                        refreshing = refreshing,
-                        onRefresh = { onRefresh() },
+                    FloraTabPager(
+                        state = folderPager,
+                        enabled = !hasSearch,
                         modifier = Modifier.fillMaxSize(),
-                    ) {
-                        MessagesListBody(
-                            rows = listRows,
-                            copy = copy,
-                            strings = strings,
-                            selectionMode = selected != null,
-                            selected = selected,
-                            loading = loading,
-                            loadError = loadError,
-                            emptyText = strings.get(
-                                emptyListMessageKey(
-                                    hasSearch = false,
-                                    totalCount = conversations.size + groups.size,
-                                    folder = activeFolder,
-                                ),
-                            ),
-                            listPaddingBottom = listPaddingBottom,
-                            onOpen = { row -> openConversation(row) },
-                            onToggleSelect = { uuid -> toggleSelection(uuid) },
-                            onEnterSelect = { uuid -> enterSelection(uuid) },
-                            previewFor = { row -> previewForRow(row) },
-                        )
+                    ) { index ->
+                        val folderId = folderPageIds.getOrNull(index)
+                        if (folderId != null) {
+                            MessagesPullToRefresh(
+                                refreshing = refreshing,
+                                onRefresh = { onRefresh() },
+                                modifier = Modifier.fillMaxSize(),
+                            ) {
+                                MessagesListBody(
+                                    rows = rowsFor(folderId),
+                                    copy = copy,
+                                    strings = strings,
+                                    selectionMode = selected != null,
+                                    selected = selected,
+                                    loading = loading,
+                                    loadError = loadError,
+                                    emptyText = strings.get(
+                                        emptyListMessageKey(
+                                            hasSearch = false,
+                                            totalCount = conversations.size + groups.size,
+                                            folder = folderId,
+                                        ),
+                                    ),
+                                    listPaddingBottom = listPaddingBottom,
+                                    onOpen = { row -> openConversation(row) },
+                                    onToggleSelect = { uuid -> toggleSelection(uuid) },
+                                    onEnterSelect = { uuid -> enterSelection(uuid) },
+                                    previewFor = { row -> previewForRow(row) },
+                                )
+                            }
+                        }
                     }
                     if (hasSearch) {
                         Box(
@@ -857,7 +1004,10 @@ private fun MessagesListBody(
     onEnterSelect: (String) -> Unit,
     previewFor: (MessagesListRow) -> String? = { null },
 ) {
+    val listState = rememberLazyListState()
+    FloraListScrollActivity(listState, listState)
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = listPaddingBottom),
     ) {

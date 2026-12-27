@@ -241,6 +241,8 @@ async function compareAndClear(
 export class SessionRefreshCoordinator {
   private epoch = 0;
   private inFlight: Promise<SessionRefreshOutcome> | null = null;
+  private inFlightEpoch: number | null = null;
+  private inFlightToken = 0;
   private pending: PendingMutation | null = null;
   private confirmedInvalidEpoch: number | null = null;
 
@@ -253,6 +255,8 @@ export class SessionRefreshCoordinator {
   resetForTests(): void {
     this.epoch = 0;
     this.inFlight = null;
+    this.inFlightEpoch = null;
+    this.inFlightToken = 0;
     this.pending = null;
     this.confirmedInvalidEpoch = null;
   }
@@ -296,14 +300,19 @@ export class SessionRefreshCoordinator {
   }
 
   refresh(options: CoordinatorOptions): Promise<SessionRefreshOutcome> {
-    if (this.inFlight) return this.inFlight;
-
     const epoch = this.epoch;
-    const attempt = this.run(options, epoch);
-    this.inFlight = attempt.finally(() => {
-      this.inFlight = null;
+    if (this.inFlight && this.inFlightEpoch === epoch) return this.inFlight;
+
+    const token = ++this.inFlightToken;
+    const attempt = this.run(options, epoch).finally(() => {
+      if (this.inFlightToken === token) {
+        this.inFlight = null;
+        this.inFlightEpoch = null;
+      }
     });
-    return this.inFlight;
+    this.inFlight = attempt;
+    this.inFlightEpoch = epoch;
+    return attempt;
   }
 
   private currentPending(store: SessionStore): PendingMutation | null {

@@ -1,17 +1,30 @@
 package social.flora.platform.apk
 
+import android.app.DownloadManager
+import android.content.pm.PackageManager
+
 /** Pure update rules shared by the coordinator, facade and JVM tests. */
 object ApkUpdateLogic {
-    private val SHA256_HEX = Regex("^[a-f0-9]{64}$")
+    const val MAX_APK_SIZE_BYTES: Long = 512L * 1024L * 1024L
+    private val INTEGER_TEXT = Regex("^-?[0-9]+$")
 
     fun parseManifestFromData(data: Map<String, String>): UpdateManifest? {
         val version = data["version"]?.trim().orEmpty()
         val versionCode = data["versionCode"]?.toIntOrNull() ?: return null
         val apkUrl = data["apkUrl"]?.trim().orEmpty()
-        val sha256 = data["sha256"]?.trim()?.lowercase().orEmpty()
-        if (version.isEmpty() || versionCode < 1 || apkUrl.isEmpty()) return null
-        if (!SHA256_HEX.matches(sha256)) return null
-        val sizeBytes = data["sizeBytes"]?.toLongOrNull()?.takeIf { it > 0 }
+        val sha256 = ApkManifestSecurity.normalizeTrustedSha256(data["sha256"]) ?: return null
+        if (version.isEmpty() || !ApkManifestSecurity.isSafeReleaseVersion(version)) return null
+        if (versionCode < 1) return null
+        if (ApkManifestSecurity.trustedApkVersionFromUrl(apkUrl) != version) return null
+        val rawSizeText = data["sizeBytes"]?.trim()
+        val rawSize = if (rawSizeText.isNullOrEmpty()) {
+            null
+        } else {
+            if (!INTEGER_TEXT.matches(rawSizeText)) return null
+            rawSizeText.toLongOrNull() ?: return null
+        }
+        if (rawSize != null && rawSize > MAX_APK_SIZE_BYTES) return null
+        val sizeBytes = rawSize?.takeIf { it > 0L }
         return UpdateManifest(
             version = version,
             versionCode = versionCode,
@@ -26,17 +39,40 @@ object ApkUpdateLogic {
     fun parseManifestFromJs(map: Map<String, Any?>): UpdateManifest? {
         val version = (map["version"] as? String)?.trim().orEmpty()
         val versionCode = when (val v = map["versionCode"]) {
-            is Number -> v.toInt()
+            is Number -> {
+                val d = v.toDouble()
+                if (!d.isFinite() || d != Math.rint(d) || d < 1.0 || d > Int.MAX_VALUE.toDouble()) {
+                    return null
+                }
+                d.toInt()
+            }
             is String -> v.toIntOrNull()
             else -> null
         } ?: return null
         val apkUrl = (map["apkUrl"] as? String)?.trim().orEmpty()
-        val sha256 = (map["sha256"] as? String)?.trim()?.lowercase().orEmpty()
-        if (version.isEmpty() || versionCode < 1 || apkUrl.isEmpty()) return null
-        if (!SHA256_HEX.matches(sha256)) return null
+        val sha256 = ApkManifestSecurity.normalizeTrustedSha256(map["sha256"] as? String) ?: return null
+        if (version.isEmpty() || !ApkManifestSecurity.isSafeReleaseVersion(version)) return null
+        if (versionCode < 1) return null
+        if (ApkManifestSecurity.trustedApkVersionFromUrl(apkUrl) != version) return null
         val sizeBytes = when (val s = map["sizeBytes"]) {
-            is Number -> s.toLong().takeIf { it > 0 }
-            is String -> s.toLongOrNull()?.takeIf { it > 0 }
+            is Number -> {
+                val d = s.toDouble()
+                if (!d.isFinite() || d != Math.rint(d) || d > MAX_APK_SIZE_BYTES.toDouble()) {
+                    return null
+                }
+                d.toLong().takeIf { it > 0L }
+            }
+            is String -> {
+                val text = s.trim()
+                if (text.isEmpty()) {
+                    null
+                } else {
+                    if (!INTEGER_TEXT.matches(text)) return null
+                    val v = text.toLongOrNull() ?: return null
+                    if (v > MAX_APK_SIZE_BYTES) return null
+                    v.takeIf { it > 0L }
+                }
+            }
             else -> null
         }
         return UpdateManifest(
@@ -49,6 +85,36 @@ object ApkUpdateLogic {
             text = map["text"] as? String,
         )
     }
+
+    /** The update APK must be signed by the same signer set as the installed app. */
+    fun signersMatch(installed: Set<String>, candidate: Set<String>): Boolean =
+        installed.isNotEmpty() && installed == candidate
+
+    /** Picks `GET_SIGNING_CERTIFICATES` on API 28+ and the legacy `GET_SIGNATURES` flag below. */
+    fun signingFlagForApi(apiLevel: Int): Int =
+        if (apiLevel >= 28) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            @Suppress("DEPRECATION")
+            PackageManager.GET_SIGNATURES
+        }
+
+    /**
+     * Mirrors `SigningInfo`: multi-signer packages keep their APK contents signers; otherwise the
+     * signing certificate history is the authoritative signer set (rotation lineage included).
+     */
+    fun <T> chooseSignerSource(
+        multipleSigners: Boolean,
+        apkContents: List<T>,
+        certificateHistory: List<T>,
+    ): List<T> = if (multipleSigners) apkContents else certificateHistory
+
+    /**
+     * Staging can be promoted only when DownloadManager does not still own an in-flight row
+     * (pending/running/paused) and did not report a failed transfer.
+     */
+    fun shouldPromoteStaging(downloadStatus: Int?): Boolean =
+        downloadStatus == null || downloadStatus == DownloadManager.STATUS_SUCCESSFUL
 
     /** Channel size only gates incomplete downloads; SHA stays binding. */
     fun isIncompleteDownload(fileSize: Long, manifest: UpdateManifest): Boolean {

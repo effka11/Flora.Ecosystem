@@ -10,7 +10,7 @@
     "start": "next start --port 3001",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
-    "test": "node --import tsx --test lib/flora_api_proxy.test.ts lib/flora_document_title.test.ts lib/gov_session_store.test.ts lib/gov_auth_gate.test.ts lib/fscp/storage.test.ts lib/fscp/transport.test.ts lib/fscp/wasm_facade.test.ts \"app/(civic)/moderation/moderation_queue.test.ts\" \"app/(civic)/moderation/moderation_format.test.ts\" \"app/(civic)/moderation/moderation_sanctions.test.ts\" \"app/(civic)/moderation/moderation_disclosure.test.ts\" \"app/(civic)/moderation/moderation_labels.test.ts\""
+    "test": "node --import tsx --test lib/csp.test.ts lib/flora_api_proxy.test.ts lib/flora_document_title.test.ts lib/gov_session_store.test.ts lib/gov_auth_gate.test.ts lib/fscp/storage.test.ts lib/fscp/transport.test.ts lib/fscp/wasm_facade.test.ts \"app/(civic)/moderation/moderation_queue.test.ts\" \"app/(civic)/moderation/moderation_format.test.ts\" \"app/(civic)/moderation/moderation_sanctions.test.ts\" \"app/(civic)/moderation/moderation_disclosure.test.ts\" \"app/(civic)/moderation/moderation_labels.test.ts\""
   },
   "dependencies": {
     "@flora/client-core": "file:../../packages/flora_client_core",
@@ -18,7 +18,7 @@
     "@fontsource-variable/manrope": "^5.2.8",
     "flora-ecosystem-js": "file:../..",
     "libsodium-wrappers-sumo": "^0.8.4",
-    "next": "16.4.6",
+    "next": "16.5.3",
     "react": "^19.3.0",
     "react-dom": "^19.3.0"
   },
@@ -27,7 +27,7 @@
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "eslint": "^9",
-    "eslint-config-next": "16.4.0",
+    "eslint-config-next": "16.5.3",
     "jiti": "^2.7.0",
     "tsx": "^4.21.0",
     "typescript": "^5.8.2"

@@ -128,10 +128,12 @@ pub use error::{
 pub use franking::{
     FSCP_FRANK_RECEIPT_SIGNATURE_BYTES, FSCP_FRANK_TAG_BYTES, FSCP_FRANKING_BUNDLE_MAX_MESSAGES,
     FSCP_FRANKING_BUNDLE_VERSION_V2, FSCP_FRANKING_CONTEXT_V1, FSCP_FRANKING_DISCLOSURE_AAD_V1,
-    FSCP_FRANKING_DISCLOSURE_NONCE_BYTES, FSCP_FRANKING_DISCLOSURE_VERSION_V1,
-    FSCP_FRANKING_KEY_BYTES, FSCP_FRANKING_RECEIPT_CONTEXT_V1,
+    FSCP_FRANKING_DISCLOSURE_MAX_BASE64URL_CHARS, FSCP_FRANKING_DISCLOSURE_MAX_BYTES,
+    FSCP_FRANKING_DISCLOSURE_MAX_PLAINTEXT_BYTES, FSCP_FRANKING_DISCLOSURE_NONCE_BYTES,
+    FSCP_FRANKING_DISCLOSURE_VERSION_V1, FSCP_FRANKING_KEY_BYTES, FSCP_FRANKING_RECEIPT_CONTEXT_V1,
     FSCP_FRANKING_REPORT_CONTENT_KEY_BYTES, FSCP_FRANKING_WRAP_CONTEXT_V1,
     FSCP_FRANKING_WRAP_CONTEXT_V2, FSCP_FRANKING_WRAP_EPHEMERAL_BYTES,
+    FSCP_FRANKING_WRAP_MAX_BASE64URL_CHARS, FSCP_FRANKING_WRAP_MAX_BYTES,
     FSCP_FRANKING_WRAP_NONCE_BYTES, FSCP_FRANKING_WRAP_SALT_BYTES, FrankCommitContextV1,
     FrankComplaintTupleV1, FrankComplaintV1, FrankReceiptContextV1, FrankTag, FrankVerificationV1,
     FrankedPlaintextError, FrankingComplaintBundleInputV2, FrankingComplaintBundleV2,
@@ -144,8 +146,8 @@ pub use franking::{
     decode_franking_complaint_disclosure_v1, encode_franking_complaint_bundle_v2,
     encode_franking_complaint_disclosure_v1, frank_commit_input_v1, frank_receipt_payload_v1,
     frank_tag_v1, franking_public_key, franking_report_blocked_by_missing_receipt,
-    franking_wrap_aad_v1, franking_wrap_aad_v2, open_franking_disclosure_v1,
-    parse_franked_plaintext_v1, seal_franking_complaint_bundle_v2,
+    franking_wrap_aad_v1, franking_wrap_aad_v2, fscp_franking_base64url_max_chars,
+    open_franking_disclosure_v1, parse_franked_plaintext_v1, seal_franking_complaint_bundle_v2,
     seal_franking_complaint_disclosure_v1, seal_franking_disclosure_v1, server_franking_key_id,
     sign_frank_receipt, unwrap_report_content_key_v1, unwrap_report_content_key_v2,
     verify_frank_receipt, verify_franked_complaint_v1, verify_franked_message_v1,
@@ -158,8 +160,10 @@ pub use franking_disclosure::{
     review_franking_complaint_disclosure_v1_from_base64_url, review_franking_complaint_record_v1,
 };
 pub use franking_review::{
-    FrankingReviewError, FrankingReviewOwnItem, FrankingReviewParams, FrankingReviewResult,
-    FrankingReviewVerdict, FrankingReviewWrapRef, review_franking_disclosure,
+    FSCP_FRANKING_MAX_OWN_ITEM_ROWS, FSCP_FRANKING_MAX_PUBLIC_KEY_BASE64URL_CHARS,
+    FSCP_FRANKING_MAX_UUID_CHARS, FSCP_FRANKING_MAX_WRAP_ROWS, FrankingReviewError,
+    FrankingReviewOwnItem, FrankingReviewParams, FrankingReviewResult, FrankingReviewVerdict,
+    FrankingReviewWrapRef, review_franking_disclosure,
 };
 pub use fscp_core::dm_conversation_uuid;
 pub use group::{
@@ -174,8 +178,10 @@ pub use group::{
 pub use key_backup::{
     ConversationKeyBackup, CreateKeyBackupParams, CreateRecoveryBackupParams, FscpBackupState,
     KEY_BACKUP_AAD_DOMAIN_V1, KEY_BACKUP_AEAD_NAME, KEY_BACKUP_KDF_ITERATIONS,
-    KEY_BACKUP_KDF_MEMORY_KIB, KEY_BACKUP_KDF_NAME, KEY_BACKUP_VERSION, KdfOverrides, KdfParams,
-    KeyBackupAadFields, KeyBackupBuildError, KeyBackupClassification, KeyBackupPayload,
+    KEY_BACKUP_KDF_MAX_ITERATIONS, KEY_BACKUP_KDF_MAX_MEMORY_KIB, KEY_BACKUP_KDF_MEMORY_KIB,
+    KEY_BACKUP_KDF_MIN_ITERATIONS, KEY_BACKUP_KDF_MIN_MEMORY_KIB,
+    KEY_BACKUP_KDF_MIN_RECOVERY_ITERATIONS, KEY_BACKUP_KDF_NAME, KEY_BACKUP_VERSION, KdfOverrides,
+    KdfParams, KeyBackupAadFields, KeyBackupBuildError, KeyBackupClassification, KeyBackupPayload,
     KeyBackupPlaintext, KeyEpochBackupEntry, KeyEpochStatus, RECOVERY_BACKUP_AAD_DOMAIN_V1,
     RECOVERY_BACKUP_KDF_ITERATIONS, RECOVERY_BACKUP_WORDLIST_ID, RECOVERY_BACKUP_WORDS_COUNT,
     RecoveryAadFields, RecoveryBackupPayload, RecoveryWordlist, assert_epoch_set_integrity,

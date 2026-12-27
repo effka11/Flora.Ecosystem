@@ -998,6 +998,212 @@ class FscpControllerTest {
     }
 
     @Test
+    fun `retryPendingSend re-plans a pre-wire failure and uploads the wire`() = runBlocking {
+        val gateway = FakeGateway().apply {
+            sendResult = FscpOutcome.Completed(
+                FscpV2SentDto(requestId = 1L, messageUuid = "m1", wire = "fscp2:wire"),
+            )
+            retryResults.add(
+                FscpOutcome.Completed(
+                    FscpV2SendRetryDto(
+                        requestId = 1L,
+                        action = FscpV2SendRetryAction.ClearStored,
+                        code = null,
+                        messageUuid = "m1",
+                        newMessageUuid = null,
+                        wire = null,
+                    ),
+                ),
+            )
+        }
+        var planCalls = 0
+        val planner = object : FscpSendRequestPlanner {
+            override suspend fun plan(
+                ownerUserUuid: String,
+                conversationUuid: String,
+                recipientUserUuid: String,
+                text: String,
+                messageUuid: String,
+                messageKeyId: String,
+                clientCreatedAt: String,
+            ): FscpSendPlanOutcome {
+                planCalls += 1
+                return if (planCalls == 1) {
+                    FscpSendPlanOutcome.Failed("fscp.v2.bundle", "own-bundle")
+                } else {
+                    FscpSendPlanOutcome.Ready(sendDmRequest())
+                }
+            }
+        }
+        val controller = controller(gateway, sendPlanner = planner)
+        val failed = controller.sendText(
+            conversationUuid = conversation,
+            recipientUserUuid = peer,
+            text = "hello",
+            messageUuid = "m1",
+            messageKeyId = "m1",
+            clientCreatedAt = "2025-12-20T12:00:00.000Z",
+            uploadWire = { FscpSendAttemptOutcome.ACKED },
+            regeneratedMessageUuid = "m2",
+        )
+        assertEquals(
+            FscpSendUiState.Failed(
+                "m1",
+                "fscp.v2.bundle:own-bundle",
+                "mobile.chat.send.retry_failed",
+            ),
+            failed,
+        )
+        assertTrue(gateway.sendRequests.isEmpty())
+
+        val uploads = mutableListOf<String>()
+        val retried = controller.retryPendingSend(
+            ownerUserUuid = owner,
+            messageUuid = "m1",
+            uploadWire = { wire ->
+                uploads += wire
+                FscpSendAttemptOutcome.ACKED
+            },
+            regeneratedMessageUuid = "m2",
+        )
+        assertEquals(FscpSendUiState.Sent("m1"), retried)
+        assertEquals(2, planCalls)
+        assertEquals(listOf("fscp2:wire"), uploads)
+        assertEquals(1, gateway.sendRequests.size)
+    }
+
+    @Test
+    fun `send to a peer without v2 keys names the cause and stays retryable`() = runBlocking {
+        val gateway = FakeGateway()
+        var planCalls = 0
+        val planner = object : FscpSendRequestPlanner {
+            override suspend fun plan(
+                ownerUserUuid: String,
+                conversationUuid: String,
+                recipientUserUuid: String,
+                text: String,
+                messageUuid: String,
+                messageKeyId: String,
+                clientCreatedAt: String,
+            ): FscpSendPlanOutcome {
+                planCalls += 1
+                return FscpSendPlanOutcome.Failed("fscp.v2.bundle", "no-devices")
+            }
+        }
+        val controller = controller(gateway, sendPlanner = planner)
+        val failed = controller.sendText(
+            conversationUuid = conversation,
+            recipientUserUuid = peer,
+            text = "hello",
+            messageUuid = "m1",
+            messageKeyId = "m1",
+            clientCreatedAt = "2025-12-20T12:00:00.000Z",
+            uploadWire = { FscpSendAttemptOutcome.ACKED },
+            regeneratedMessageUuid = "m2",
+        )
+        assertEquals(
+            FscpSendUiState.Failed(
+                "m1",
+                FSCP_SEND_CODE_PEER_NO_KEYS,
+                "mobile.chat.send.peer_no_keys",
+            ),
+            failed,
+        )
+        assertTrue(gateway.sendRequests.isEmpty())
+
+        val retried = controller.retryPendingSend(
+            ownerUserUuid = owner,
+            messageUuid = "m1",
+            uploadWire = { FscpSendAttemptOutcome.ACKED },
+            regeneratedMessageUuid = "m2",
+        )
+        assertEquals(failed, retried)
+        assertEquals(2, planCalls)
+        assertTrue(gateway.sendRequests.isEmpty())
+    }
+
+    @Test
+    fun `retryPendingSend uploads the stored wire without re-planning`() = runBlocking {
+        val wire = "fscp2:stored-wire"
+        val gateway = FakeGateway().apply {
+            sendResult = FscpOutcome.Completed(
+                FscpV2SentDto(requestId = 1L, messageUuid = "m1", wire = wire),
+            )
+            retryResults.add(
+                FscpOutcome.Completed(
+                    FscpV2SendRetryDto(
+                        requestId = 1L,
+                        action = FscpV2SendRetryAction.Fail,
+                        code = "transport",
+                        messageUuid = "m1",
+                        newMessageUuid = null,
+                        wire = null,
+                    ),
+                ),
+            )
+            retryResults.add(
+                FscpOutcome.Completed(
+                    FscpV2SendRetryDto(
+                        requestId = 1L,
+                        action = FscpV2SendRetryAction.ClearStored,
+                        code = null,
+                        messageUuid = "m1",
+                        newMessageUuid = null,
+                        wire = null,
+                    ),
+                ),
+            )
+        }
+        var planCalls = 0
+        val planner = object : FscpSendRequestPlanner {
+            override suspend fun plan(
+                ownerUserUuid: String,
+                conversationUuid: String,
+                recipientUserUuid: String,
+                text: String,
+                messageUuid: String,
+                messageKeyId: String,
+                clientCreatedAt: String,
+            ): FscpSendPlanOutcome {
+                planCalls += 1
+                return FscpSendPlanOutcome.Ready(sendDmRequest())
+            }
+        }
+        val controller = controller(gateway, sendPlanner = planner)
+        val failed = controller.sendText(
+            conversationUuid = conversation,
+            recipientUserUuid = peer,
+            text = "hello",
+            messageUuid = "m1",
+            messageKeyId = "m1",
+            clientCreatedAt = "2025-12-20T12:00:00.000Z",
+            uploadWire = { FscpSendAttemptOutcome.REJECTED },
+            regeneratedMessageUuid = "m2",
+        )
+        assertEquals(
+            FscpSendUiState.Failed("m1", "transport", "mobile.chat.send.retry_failed"),
+            failed,
+        )
+        assertEquals(1, planCalls)
+        assertEquals(1, gateway.sendRequests.size)
+
+        val uploads = mutableListOf<String>()
+        val retried = controller.retryPendingSend(
+            ownerUserUuid = owner,
+            messageUuid = "m1",
+            uploadWire = { uploaded ->
+                uploads += uploaded
+                FscpSendAttemptOutcome.ACKED
+            },
+            regeneratedMessageUuid = "m2",
+        )
+        assertEquals(FscpSendUiState.Sent("m1"), retried)
+        assertEquals(1, planCalls)
+        assertEquals(listOf(wire), uploads)
+        assertEquals(1, gateway.sendRequests.size)
+    }
+
+    @Test
     fun `sign device approval requires active approver and maps outcomes`() = runBlocking {
         val gateway = FakeGateway()
         gateway.approvalResult = FscpOutcome.Completed(
@@ -1228,6 +1434,52 @@ class FscpControllerTest {
         assertFalse(fscpAutoOpenUnlock(noUser))
         assertFalse(fscpEncryptionReady(noUser))
         assertTrue(noOwnerGateway.resolveRequests.isEmpty())
+    }
+
+    @Test
+    fun `transient missing owner is retried before the bootstrap check settles`() = runBlocking {
+        val gateway = FakeGateway()
+        gateway.resolveResult = FscpOutcome.Completed(bootstrapEvent(BridgeFscpBootstrapStatus.Ready))
+        var calls = 0
+        val sleeps = mutableListOf<Long>()
+        val controller = controller(
+            gateway,
+            ownerProvider = {
+                calls += 1
+                if (calls < 3) null else owner
+            },
+            sleep = { sleeps += it },
+        )
+
+        controller.refreshBootstrapState()
+
+        assertEquals(3, calls)
+        assertEquals(listOf(200L, 200L), sleeps)
+        assertEquals(FscpInitialCheck.SETTLED, controller.state.value.initialCheck)
+        assertEquals(1, gateway.resolveRequests.size)
+        assertEquals(owner, gateway.resolveRequests.single().ownerUserUuid)
+    }
+
+    @Test
+    fun `missing owner exhaustion stops after bounded retries and settles no user`() = runBlocking {
+        val gateway = FakeGateway()
+        var calls = 0
+        val sleeps = mutableListOf<Long>()
+        val controller = controller(
+            gateway,
+            ownerProvider = {
+                calls += 1
+                null
+            },
+            sleep = { sleeps += it },
+        )
+
+        controller.refreshBootstrapState()
+
+        assertEquals(3, calls)
+        assertEquals(listOf(200L, 200L), sleeps)
+        assertEquals(FscpInitialCheck.NO_USER, controller.state.value.initialCheck)
+        assertTrue(gateway.resolveRequests.isEmpty())
     }
 
     @Test

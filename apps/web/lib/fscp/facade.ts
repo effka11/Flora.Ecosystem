@@ -26,6 +26,7 @@
 import {
   FSCP_WIRE_PREFIX_V2,
   normalizeFscpMessagePlaintext,
+  readV2WireSenderFacts,
 } from "@flora/client-core/fscp";
 import {
   FSCP_FACADE_ERROR_CODES,
@@ -105,6 +106,7 @@ import {
   captureV2HistoryBackupPlaintext,
   lookupV2HistoryBackupPlaintext,
 } from "./v2_history_backup";
+import { resolveV2SenderFacts, type V2SenderFacts } from "./v2_sender_facts";
 import {
   FSCP_V2_FACADE_ERROR_CODES,
   FscpV2FacadeError,
@@ -129,7 +131,7 @@ export { FscpFacadeProfileError } from "./facade_error";
 export { ensureFscpSodium } from "./sodium";
 
 /** v2 cache resets owned by the v2 modules but reached through this single entry by non-chat code. */
-export { forgetV2Facades } from "./v2_facade";
+export { clearV2FacadeStore, forgetV2Facades } from "./v2_facade";
 export { forgetV2SendSessions } from "./v2_send";
 
 /**
@@ -198,16 +200,22 @@ export type FscpFacadeProfile = Readonly<{
 /**
  * Optional receive context of an `fscp2:` thread wire.
  *
- * The durable v2 store gates a wire on the registry verdict of the sender device they already
- * resolved; the chat only overrides the four values it can know locally. Absent fields fall back
- * to `"active"`, `true`, `false` and the current Unix time.
+ * The durable v2 store gates a fresh wire on the registry verdict of the sender device: its
+ * status, whether its epoch is current and whether its `bundleRevision` is inside the retained
+ * window. Absent `senderDeviceStatus`/`senderEpochCurrent` are resolved from the sender's
+ * active-device registry (`./v2_sender_facts`): a device missing from the active list yields
+ * `"unknown"`/`false` (a fresh wire is refused, an exact replay still opens), and an unavailable
+ * registry fails open to `"active"`/`true` because the accepting server already checked them.
+ * Absent `senderBundleRevisionRetained` falls back to `true`: the server is the only party that
+ * can see the eviction, and a stored exact replay passes the gate before this flag is read.
+ * Absent `receivedAtUnixSeconds` falls back to the current Unix time.
  */
 export type OpenThreadEnvelopeV2Context = Readonly<{
-  /** Registry status of the sender device. */
+  /** Registry status of the sender device; defaults to the sender registry answer. */
   senderDeviceStatus?: FscpV2SenderDeviceStatus;
-  /** Whether the sender epoch is its current primary epoch. */
+  /** Whether the sender epoch is its current primary epoch; defaults to the sender registry answer. */
   senderEpochCurrent?: boolean;
-  /** Whether the sender `bundleRevision` is stored or inside the retained window. */
+  /** Whether the sender `bundleRevision` is stored or inside the retained window; defaults to `true`. */
   senderBundleRevisionRetained?: boolean;
   /** Local acceptance time recorded on the stored replay result. */
   receivedAtUnixSeconds?: number;
@@ -216,14 +224,15 @@ export type OpenThreadEnvelopeV2Context = Readonly<{
 /**
  * Receive context of an `fscp2:` preview wire.
  *
- * A preview row has no authenticated sender pin, so the caller names the sender pair it can derive
- * from the row; the four optional fields behave as in {@link OpenThreadEnvelopeV2Context}.
+ * A preview row has no signed sender pin, so the caller names the expected sender pair it derives
+ * from the row; both ids must equal the wire's authenticated sender or the preview fails with
+ * `senderMismatch`. The four optional fields behave as in {@link OpenThreadEnvelopeV2Context}.
  */
 export type OpenPreviewEnvelopeV2Context = OpenThreadEnvelopeV2Context &
   Readonly<{
-    /** Sender user from the verified sender bundle. */
+    /** Expected sender user: the wire must name the same sender. */
     senderUserUuid: string;
-    /** Sender device from the verified sender bundle. */
+    /** Expected sender device: the wire must name the same device. */
     senderDeviceUuid: string;
   }>;
 
@@ -303,7 +312,12 @@ export async function clearFacadeProfile(ownerUserUuid: string): Promise<void> {
   }
 }
 
-/** Drop every sealed facade profile of this origin; used by the full device reset. */
+/**
+ * Drop every sealed facade profile of this origin; used by the full device reset.
+ *
+ * This is the v1 store only; the durable v2 namespace is cleared by `clearV2FacadeStore`, and
+ * `resetFscpLocalProfile` runs both.
+ */
 export async function clearFacadeProfiles(): Promise<void> {
   const facade = await getFscpFacade();
   forgetFacadeProfiles();
@@ -792,9 +806,11 @@ async function readOwnV2Plaintext(
  * the chat-list and media read: the preview decrypt writes nothing, so a preview never binds the
  * sender anchor or consumes the replay before the thread read.
  *
- * The sender pins cross into the receive request (the v2 envelope authenticates the sender, so the
- * pins are checked inside the kernel); a dropped wire or an empty plaintext is a decrypt failure,
- * and a plaintext that is not JSON of the frozen block shape is `malformedPlaintext`.
+ * The sender pins are enforced twice: here against the wire's top-level sender facts (a
+ * mismatching pair fails with `senderMismatch` before any local-copy, store or history lookup) and
+ * inside the v2 kernel against the verified envelope sender. A dropped wire or an empty plaintext
+ * is a decrypt failure, and a plaintext that is not JSON of the frozen block shape is
+ * `malformedPlaintext`.
  *
  * An own send is read from the local copy first in both modes (`fscp_v2.md` §6.3: this device is
  * not a recipient of its own message, so `receive` cannot open it after a reload); a miss falls
@@ -802,7 +818,8 @@ async function readOwnV2Plaintext(
  *
  * A `senderIdentityRebind` failure (D54) is a decrypt failure in both modes: it maps onto
  * `bodyDecryptFailed` so the UI shows the canonical text, while any warning stays in the v2 module
- * queue. Every other `FscpV2FacadeError` crosses as-is and the UI maps it by code.
+ * queue. A kernel `senderMismatch` maps onto the v1 `senderMismatch` error. Every other
+ * `FscpV2FacadeError` crosses as-is and the UI maps it by code.
  */
 async function openV2Envelope(
   ownerUserUuid: string,
@@ -813,6 +830,19 @@ async function openV2Envelope(
   mode: "thread" | "preview",
   own?: OwnV2PlaintextLookup,
 ): Promise<FscpMessagePlaintext> {
+  const normalizedSenderUserUuid = senderUserUuid.trim().toLowerCase();
+  const normalizedSenderDeviceUuid = senderDeviceUuid.trim().toLowerCase();
+  const facts = readV2WireSenderFacts(wire);
+  if (
+    facts !== null &&
+    (facts.senderUserUuid.trim().toLowerCase() !== normalizedSenderUserUuid ||
+      facts.senderDeviceUuid.trim().toLowerCase() !== normalizedSenderDeviceUuid)
+  ) {
+    throw new FscpFacadeError(
+      "FSCP sender does not match the pinned sender",
+      FSCP_FACADE_ERROR_CODES.senderMismatch,
+    );
+  }
   const remember = (plain: FscpMessagePlaintext): FscpMessagePlaintext => {
     captureV2HistoryBackupPlaintext(ownerUserUuid, wire, plain);
     return plain;
@@ -826,16 +856,27 @@ async function openV2Envelope(
       return null;
     }
   };
-  if (senderUserUuid.trim().toLowerCase() === ownerUserUuid.trim().toLowerCase()) {
+  if (normalizedSenderUserUuid === ownerUserUuid.trim().toLowerCase()) {
     const stored = await readOwnV2Plaintext(ownerUserUuid, own ?? {});
     if (stored !== null) return remember(stored);
   }
+  const senderFacts: V2SenderFacts =
+    context?.senderDeviceStatus !== undefined && context?.senderEpochCurrent !== undefined
+      ? {
+          senderDeviceStatus: context.senderDeviceStatus,
+          senderEpochCurrent: context.senderEpochCurrent,
+        }
+      : await resolveV2SenderFacts(
+          ownerUserUuid,
+          normalizedSenderUserUuid,
+          normalizedSenderDeviceUuid,
+        );
   const request: FscpV2ReceiveRequest = {
     wire,
-    senderUserUuid: senderUserUuid.trim().toLowerCase(),
-    senderDeviceUuid: senderDeviceUuid.trim().toLowerCase(),
-    senderDeviceStatus: context?.senderDeviceStatus ?? "active",
-    senderEpochCurrent: context?.senderEpochCurrent ?? true,
+    senderUserUuid: normalizedSenderUserUuid,
+    senderDeviceUuid: normalizedSenderDeviceUuid,
+    senderDeviceStatus: context?.senderDeviceStatus ?? senderFacts.senderDeviceStatus,
+    senderEpochCurrent: context?.senderEpochCurrent ?? senderFacts.senderEpochCurrent,
     // A wire the server accepted for this viewer is inside the retained window by definition;
     // the server is the only party that can see the eviction, and a stored exact replay passes
     // the gate before this flag is read. A caller that knows the revision is evicted passes false.
@@ -849,6 +890,15 @@ async function openV2Envelope(
         ? await receiveV2Preview(ownerUserUuid, request)
         : await receiveV2(ownerUserUuid, request);
   } catch (error) {
+    if (
+      error instanceof FscpV2FacadeError &&
+      error.code === FSCP_V2_FACADE_ERROR_CODES.senderMismatch
+    ) {
+      throw new FscpFacadeError(
+        "FSCP sender does not match the pinned sender",
+        FSCP_FACADE_ERROR_CODES.senderMismatch,
+      );
+    }
     const preserved = await fallbackFromHistory();
     if (preserved !== null) return preserved;
     if (
@@ -1001,8 +1051,9 @@ export type OpenPreviewEnvelopeParams = Readonly<{
  *
  * An `fscp2:` wire decrypts through the read-only preview entry with the sender pair the caller
  * names in {@link OpenPreviewEnvelopeParams.v2}: nothing is persisted, so a preview never binds a
- * sender anchor or consumes the replay the thread read needs. A missing pair fails as a decrypt
- * failure rather than opening a wire with an empty sender context.
+ * sender anchor or consumes the replay the thread read needs. The pair must name the wire's actual
+ * sender (a mismatch fails with `senderMismatch`), and a missing pair fails as a decrypt failure
+ * rather than opening a wire with an empty sender context.
  */
 export async function openPreviewEnvelope(
   params: OpenPreviewEnvelopeParams,

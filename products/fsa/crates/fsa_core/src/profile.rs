@@ -222,19 +222,23 @@ impl SearchProfile {
                 reason: "k1 must be finite and > 0".into(),
             });
         }
-        if self.ranking.static_rank_weight < 0.0 || self.ranking.proximity_weight < 0.0 {
+        if !self.ranking.static_rank_weight.is_finite()
+            || !self.ranking.proximity_weight.is_finite()
+            || self.ranking.static_rank_weight < 0.0
+            || self.ranking.proximity_weight < 0.0
+        {
             return Err(FsaError::InvalidProfile {
-                reason: "ranking weights must be >= 0".into(),
+                reason: "ranking weights must be finite and >= 0".into(),
             });
         }
         if let RecencyMode::Boost {
             half_life_secs,
             weight,
         } = self.ranking.recency
-            && (half_life_secs <= 0 || weight < 0.0)
+            && (half_life_secs <= 0 || weight < 0.0 || !weight.is_finite())
         {
             return Err(FsaError::InvalidProfile {
-                reason: "recency boost requires half_life > 0 and weight >= 0".into(),
+                reason: "recency boost requires half_life > 0 and finite weight >= 0".into(),
             });
         }
         if self.limits.max_results_window == 0 || self.limits.max_query_tokens == 0 {
@@ -307,5 +311,20 @@ mod tests {
             weight: 0.1,
         };
         assert!(p.validate().is_err());
+
+        let mut p = minimal_profile();
+        p.ranking.static_rank_weight = f64::NAN;
+        assert!(p.validate().is_err(), "NaN static_rank_weight");
+
+        let mut p = minimal_profile();
+        p.ranking.proximity_weight = f64::INFINITY;
+        assert!(p.validate().is_err(), "infinite proximity_weight");
+
+        let mut p = minimal_profile();
+        p.ranking.recency = RecencyMode::Boost {
+            half_life_secs: 60,
+            weight: f64::NAN,
+        };
+        assert!(p.validate().is_err(), "NaN recency weight");
     }
 }

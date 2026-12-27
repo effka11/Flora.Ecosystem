@@ -46,16 +46,16 @@ use flora_client_fscp::TransportError;
 use flora_client_fscp::v2::{
     AccountIdentityPublicV2, ActiveDeviceBundleV2, DeviceApproveApproverStatusV2,
     DeviceApproveApproverV2, DeviceApproveError, DeviceApproveInputV2, DeviceApproveRecordV2,
-    DeviceApproveTargetV2, DeviceKeyRefV2, EnvelopeRecipientPolicyV2, FscpV2CheckedReceiveError,
-    FscpV2FirstContactError, FscpV2IdentityAnchorSourceV2, FscpV2OutboundError,
-    FscpV2ReceiveDmInputV2, FscpV2ReceiveError, FscpV2ReceiveOutcomeV2, FscpV2SendDmInputV2,
-    FscpV2SendError, FscpV2SendRecipientV2, FscpV2SendRetryV2, FscpV2StoredDeviceStatus,
-    HandshakeInputV2, IdentityBindingVerdictV2, IdentityVerdictActionV2, MlKem768Ciphertext,
-    OwnEnvelopeRecipientV2, PqxdhError, SecureRandom, SenderBundleError, SenderDeviceStatusV2,
-    SenderInboundStateV2, V2CryptoError, X25519PublicKey, answer_inbound_handshake_v2,
-    build_device_approve_v2, conversation_uuid_dm_v2, decode_base64url_strict_v2,
-    encode_base64url_v2, identity_verdict_action_v2, receive_dm_checked_v2, receive_dm_v2,
-    retry_outbound_send_v2, send_dm_v2,
+    DeviceApproveTargetV2, DeviceKeyRefV2, EnvelopeRecipientPolicyV2, ExpectedInboundSenderV2,
+    FscpV2CheckedReceiveError, FscpV2FirstContactError, FscpV2IdentityAnchorSourceV2,
+    FscpV2OutboundError, FscpV2ReceiveDmInputV2, FscpV2ReceiveError, FscpV2ReceiveOutcomeV2,
+    FscpV2SendDmInputV2, FscpV2SendError, FscpV2SendRecipientV2, FscpV2SendRetryV2,
+    FscpV2StoredDeviceStatus, HandshakeInputV2, IdentityBindingVerdictV2, IdentityVerdictActionV2,
+    MlKem768Ciphertext, OwnEnvelopeRecipientV2, PqxdhError, SecureRandom, SenderBundleError,
+    SenderDeviceStatusV2, SenderInboundStateV2, V2CryptoError, X25519PublicKey,
+    answer_inbound_handshake_v2, build_device_approve_v2, conversation_uuid_dm_v2,
+    decode_base64url_strict_v2, encode_base64url_v2, identity_verdict_action_v2,
+    receive_dm_checked_v2, receive_dm_v2, retry_outbound_send_v2, send_dm_v2,
 };
 // The outcome/action vocabulary is defined by the v2 kernel; the facade names those kernel types
 // directly, as `fscp_facade` already does for the v1/v2 wire helpers.
@@ -77,11 +77,12 @@ use flora_client_fscp::v2_material::{
 };
 use fscp_client::v2::{
     BackupAccountIdentityKeysV2, D2dBuildInputV2, D2dEpochInputV2, D2dSealParamsV2, D2dTargetV2,
-    D2dUserConfirmationV2, OutboundError, SendAttemptOutcomeV2, SendRetryActionV2,
-    build_d2d_recovery_v2,
+    D2dUserConfirmationV2, FSCP_V2_MAX_ONE_TIME_PREKEYS, OutboundError, SendAttemptOutcomeV2,
+    SendRetryActionV2, build_d2d_recovery_v2,
 };
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
+use zeroize::Zeroize;
 
 use super::WebSecureRandom;
 use super::fscp_transport::{
@@ -128,6 +129,9 @@ pub enum WebFscpV2FacadeError {
     /// The fresh envelope's sender bundle did not verify or rebinds the account identity (D54).
     #[error(transparent)]
     SenderIdentityRebind(#[from] SenderBundleError),
+    /// The wire names another sender than the sender pair the receive request pinned.
+    #[error("web FCS-2 facade: the wire sender does not match the requested sender")]
+    SenderMismatch,
     /// A device approve v2 build or sign was refused.
     #[error(transparent)]
     Approve(#[from] DeviceApproveError),
@@ -174,6 +178,21 @@ pub enum WebFscpV2FacadeErrorCode {
     D2d = 13,
     /// [`WebFscpV2FacadeError::Backup`].
     Backup = 14,
+    /// A transient platform failure while opening the durable store (IndexedDB or WebCrypto
+    /// unavailable): the stored document is kept, never wiped.
+    StoreUnavailable = 15,
+    /// [`WebFscpV2FacadeError::SenderMismatch`]: the wire names another sender than the request
+    /// pinned.
+    SenderMismatch = 16,
+}
+
+/// The code of a raw store failure; a transient persistence failure must stay distinct from the
+/// foreign/corrupt document code that makes the host drop the namespace on an account switch.
+fn store_error_code(error: &WebFscpV2StoreError) -> WebFscpV2FacadeErrorCode {
+    match error {
+        WebFscpV2StoreError::Persistence(_) => WebFscpV2FacadeErrorCode::StoreUnavailable,
+        _ => WebFscpV2FacadeErrorCode::Store,
+    }
 }
 
 impl WebFscpV2FacadeError {
@@ -181,7 +200,7 @@ impl WebFscpV2FacadeError {
     #[must_use]
     pub fn code(&self) -> WebFscpV2FacadeErrorCode {
         match self {
-            Self::Store(_) => WebFscpV2FacadeErrorCode::Store,
+            Self::Store(error) => store_error_code(error),
             Self::Material(_) => WebFscpV2FacadeErrorCode::Material,
             Self::Session(_) => WebFscpV2FacadeErrorCode::Session,
             Self::Send(_) => WebFscpV2FacadeErrorCode::Send,
@@ -192,6 +211,7 @@ impl WebFscpV2FacadeError {
             Self::MissingDeviceMaterial => WebFscpV2FacadeErrorCode::MissingDeviceMaterial,
             Self::Bootstrap(_) => WebFscpV2FacadeErrorCode::Bootstrap,
             Self::SenderIdentityRebind(_) => WebFscpV2FacadeErrorCode::SenderIdentityRebind,
+            Self::SenderMismatch => WebFscpV2FacadeErrorCode::SenderMismatch,
             Self::Approve(_) => WebFscpV2FacadeErrorCode::Approve,
             Self::D2d(_) => WebFscpV2FacadeErrorCode::D2d,
             Self::Backup(_) => WebFscpV2FacadeErrorCode::Backup,
@@ -724,14 +744,16 @@ impl From<WebV2SenderDeviceStatus> for SenderDeviceStatusV2 {
 
 /// Everything the web host hands over to receive one DM.
 ///
-/// [`Debug`] redacts the `fscp2:` wire.
+/// `sender_user_uuid`/`sender_device_uuid` are the sender pins of the rendered row: the wire must
+/// name the same pair or the receive fails with [`WebFscpV2FacadeError::SenderMismatch`] before
+/// any replay lookup or decrypt. [`Debug`] redacts the `fscp2:` wire.
 #[derive(Clone)]
 pub struct WebV2ReceiveRequest {
     /// Exact `fscp2:` wire received from the transport.
     pub wire: String,
-    /// Sender user from the verified sender bundle.
+    /// Expected sender user: the wire must name the same sender.
     pub sender_user_uuid: Uuid,
-    /// Sender device from the verified sender bundle.
+    /// Expected sender device: the wire must name the same device.
     pub sender_device_uuid: Uuid,
     /// Registry status of the sender device.
     pub sender_device_status: WebV2SenderDeviceStatus,
@@ -967,7 +989,11 @@ impl WebV2MaterialSpec {
             ],
             "material_spec",
         )?;
-        let one_time_pre_key_ids = required_array(object, "oneTimePreKeyIds")?
+        let entries = required_array(object, "oneTimePreKeyIds")?;
+        if entries.len() > FSCP_V2_MAX_ONE_TIME_PREKEYS {
+            return Err(WebFscpV2FacadeError::Malformed("oneTimePreKeyIds"));
+        }
+        let one_time_pre_key_ids = entries
             .iter()
             .map(|value| {
                 value
@@ -1224,6 +1250,8 @@ impl WebV2D2dTargetRequest {
 }
 
 /// Closed request to build one §10.4 D2D recovery envelope.
+///
+/// The optional approval token is wiped on drop.
 #[derive(Clone)]
 pub struct WebV2D2dSendRequest {
     /// Target fields shared with [`WebV2D2dTargetRequest`].
@@ -1252,6 +1280,20 @@ impl WebV2D2dSendRequest {
             confirmation_hex: required_string(object, "confirmationHex")?,
             trusted_device_approval_token: optional_string(object, "trustedDeviceApprovalToken")?,
         })
+    }
+
+    /// Wipe the approval token in place; [`Drop`] calls this so a parsed request never leaves it
+    /// behind in freed memory.
+    fn wipe_secrets(&mut self) {
+        if let Some(token) = self.trusted_device_approval_token.as_mut() {
+            token.zeroize();
+        }
+    }
+}
+
+impl Drop for WebV2D2dSendRequest {
+    fn drop(&mut self) {
+        self.wipe_secrets();
     }
 }
 
@@ -1310,6 +1352,15 @@ impl WebV2ApplyD2dRequest {
             source_bundle,
         })
     }
+}
+
+/// Overwrite the caller-supplied `nowUnixSeconds` with the platform clock.
+///
+/// The local TTL check must use the platform time, never a timestamp the JS caller supplies;
+/// the reading is passed in so a host test exercises the same boundary seam.
+#[cfg(any(target_arch = "wasm32", test))]
+fn stamp_platform_time(request: &mut WebV2ApplyD2dRequest, platform_now_unix_seconds: i64) {
+    request.now_unix_seconds = platform_now_unix_seconds;
 }
 
 /// Result of one applied D2D recovery envelope.
@@ -1699,77 +1750,68 @@ fn parse_put_watermark(key_backup: &Value) -> Result<BackupWatermarkV2, Transpor
 }
 
 impl<T: JsTransport> FscpV2BackupApi for WebV2BackupApi<T> {
-    fn get_key_backup(
-        &self,
-    ) -> impl Future<Output = Result<Option<FscpV2BackupSnapshotV2>, TransportError>> {
-        async move {
-            match self
-                .exchange(FscpTransportOperation::KeyBackupGet, None)
-                .await
-            {
-                Ok(body) => parse_backup_snapshot(&body).map(Some),
-                Err(TransportError::Status { status: 404 }) => Ok(None),
-                Err(error) => Err(error),
-            }
+    async fn get_key_backup(&self) -> Result<Option<FscpV2BackupSnapshotV2>, TransportError> {
+        match self
+            .exchange(FscpTransportOperation::KeyBackupGet, None)
+            .await
+        {
+            Ok(body) => parse_backup_snapshot(&body).map(Some),
+            Err(TransportError::Status { status: 404 }) => Ok(None),
+            Err(error) => Err(error),
         }
     }
 
-    fn put_key_backup(
+    async fn put_key_backup(
         &self,
         key_backup: &Value,
         epoch_set_manifest: &Value,
-    ) -> impl Future<Output = Result<FscpV2BackupWriteOutcomeV2, TransportError>> {
+    ) -> Result<FscpV2BackupWriteOutcomeV2, TransportError> {
         let payload = json!({
             "keyBackup": key_backup,
             "epochSetManifest": epoch_set_manifest,
         });
-        async move {
-            match self
-                .exchange(FscpTransportOperation::KeyBackupPut, Some(&payload))
-                .await
-            {
-                Ok(_) => Ok(FscpV2BackupWriteOutcomeV2::Accepted(
-                    FscpV2BackupSnapshotV2 {
-                        record: key_backup.clone(),
-                        watermark: parse_put_watermark(key_backup)?,
-                    },
-                )),
-                Err(TransportError::Status { status: 409 }) => {
-                    Ok(FscpV2BackupWriteOutcomeV2::RevisionConflict { stored_revision: 0 })
-                }
-                Err(TransportError::Status { status: 413 }) => Ok(
-                    FscpV2BackupWriteOutcomeV2::Rejected(FscpV2BackupRejectReasonV2::TooLarge),
-                ),
-                Err(TransportError::Status { status: 400 }) => Ok(
-                    FscpV2BackupWriteOutcomeV2::Rejected(FscpV2BackupRejectReasonV2::KdfNotAllowed),
-                ),
-                Err(error) => Err(error),
+        match self
+            .exchange(FscpTransportOperation::KeyBackupPut, Some(&payload))
+            .await
+        {
+            Ok(_) => Ok(FscpV2BackupWriteOutcomeV2::Accepted(
+                FscpV2BackupSnapshotV2 {
+                    record: key_backup.clone(),
+                    watermark: parse_put_watermark(key_backup)?,
+                },
+            )),
+            Err(TransportError::Status { status: 409 }) => {
+                Ok(FscpV2BackupWriteOutcomeV2::RevisionConflict { stored_revision: 0 })
             }
+            Err(TransportError::Status { status: 413 }) => Ok(
+                FscpV2BackupWriteOutcomeV2::Rejected(FscpV2BackupRejectReasonV2::TooLarge),
+            ),
+            Err(TransportError::Status { status: 400 }) => Ok(
+                FscpV2BackupWriteOutcomeV2::Rejected(FscpV2BackupRejectReasonV2::KdfNotAllowed),
+            ),
+            Err(error) => Err(error),
         }
     }
 
-    fn get_recovery_backup(
-        &self,
-    ) -> impl Future<Output = Result<Option<FscpV2BackupSnapshotV2>, TransportError>> {
-        async { Err(TransportError::Protocol) }
+    async fn get_recovery_backup(&self) -> Result<Option<FscpV2BackupSnapshotV2>, TransportError> {
+        Err(TransportError::Protocol)
     }
 
-    fn put_recovery_backup(
+    async fn put_recovery_backup(
         &self,
         _recovery_backup: &Value,
-    ) -> impl Future<Output = Result<FscpV2BackupWriteOutcomeV2, TransportError>> {
-        async { Err(TransportError::Protocol) }
+    ) -> Result<FscpV2BackupWriteOutcomeV2, TransportError> {
+        Err(TransportError::Protocol)
     }
 
-    fn put_unlock_complete(
-        &self,
-        _request: &Value,
-    ) -> impl Future<Output = Result<Value, TransportError>> {
-        async { Err(TransportError::Protocol) }
+    async fn put_unlock_complete(&self, _request: &Value) -> Result<Value, TransportError> {
+        Err(TransportError::Protocol)
     }
 }
 
 /// Closed input of the password-based backup restore.
+///
+/// The account password is wiped on drop.
 #[derive(Clone)]
 pub struct WebV2RestoreBackupRequest {
     /// Account password that opens the backup record.
@@ -1779,6 +1821,8 @@ pub struct WebV2RestoreBackupRequest {
 }
 
 const RESTORE_BACKUP_REQUEST_KEYS: &[&str] = &["password", "primaryKeyEpochId"];
+/// Upper bound of a backup-password field accepted from the JS boundary.
+const MAX_BACKUP_PASSWORD_BYTES: usize = 1024;
 
 impl WebV2RestoreBackupRequest {
     /// Parse the closed camelCase object.
@@ -1795,13 +1839,25 @@ impl WebV2RestoreBackupRequest {
             "restore_backup_request",
         )?;
         let password = required_string(object, "password")?;
-        if password.trim().is_empty() {
+        if password.trim().is_empty() || password.len() > MAX_BACKUP_PASSWORD_BYTES {
             return Err(WebFscpV2FacadeError::Malformed("password"));
         }
         Ok(Self {
             password,
             primary_key_epoch_id: required_uuid(object, "primaryKeyEpochId")?,
         })
+    }
+
+    /// Wipe the password in place; [`Drop`] calls this so a parsed request never leaves it behind
+    /// in freed memory.
+    fn wipe_secrets(&mut self) {
+        self.password.zeroize();
+    }
+}
+
+impl Drop for WebV2RestoreBackupRequest {
+    fn drop(&mut self) {
+        self.wipe_secrets();
     }
 }
 
@@ -1815,6 +1871,8 @@ impl core::fmt::Debug for WebV2RestoreBackupRequest {
 }
 
 /// Closed input of the backup passphrase rotation.
+///
+/// Both passphrases are wiped on drop.
 #[derive(Clone)]
 pub struct WebV2RotateBackupRequest {
     /// Current passphrase opening the stored record.
@@ -1839,7 +1897,11 @@ impl WebV2RotateBackupRequest {
         reject_unknown(object, ROTATE_BACKUP_REQUEST_KEYS, "rotate_backup_request")?;
         let old_password = required_string(object, "oldPassword")?;
         let new_password = required_string(object, "newPassword")?;
-        if old_password.trim().is_empty() || new_password.trim().is_empty() {
+        if old_password.trim().is_empty()
+            || new_password.trim().is_empty()
+            || old_password.len() > MAX_BACKUP_PASSWORD_BYTES
+            || new_password.len() > MAX_BACKUP_PASSWORD_BYTES
+        {
             return Err(WebFscpV2FacadeError::Malformed("passphrase"));
         }
         Ok(Self {
@@ -1847,6 +1909,19 @@ impl WebV2RotateBackupRequest {
             new_password,
             updated_at: required_string(object, "updatedAt")?,
         })
+    }
+
+    /// Wipe both passphrases in place; [`Drop`] calls this so a parsed request never leaves them
+    /// behind in freed memory.
+    fn wipe_secrets(&mut self) {
+        self.old_password.zeroize();
+        self.new_password.zeroize();
+    }
+}
+
+impl Drop for WebV2RotateBackupRequest {
+    fn drop(&mut self) {
+        self.wipe_secrets();
     }
 }
 
@@ -2689,14 +2764,17 @@ impl WebFscpV2Store {
     ///
     /// This device's recipient view is built from the stored material ids, so the host never
     /// names its own key. The kernel owns the replay gate, verification, unwrap and both
-    /// persistence writes. A wire announcing a session this device does not hold yet is a first
-    /// contact: its PQXDH handshake is answered from the verified envelope, then the same wire is
-    /// opened.
+    /// persistence writes. The request sender pair is pinned: a wire that names another
+    /// `senderUserUuid`/`senderDeviceUuid` is refused before any replay lookup or decrypt. A wire
+    /// announcing a session this device does not hold yet is a first contact: its PQXDH handshake
+    /// is answered from the verified envelope, then the same wire is opened.
     ///
     /// # Errors
     ///
-    /// [`WebFscpV2FacadeError::MissingDeviceMaterial`] when the store holds no material and
-    /// [`WebFscpV2FacadeError::Receive`] wrapping every kernel receive refusal.
+    /// [`WebFscpV2FacadeError::MissingDeviceMaterial`] when the store holds no material,
+    /// [`WebFscpV2FacadeError::SenderMismatch`] when the wire names another sender than the
+    /// request pinned, and [`WebFscpV2FacadeError::Receive`] wrapping every other kernel receive
+    /// refusal.
     pub async fn receive_dm(
         &self,
         request: WebV2ReceiveRequest,
@@ -2741,6 +2819,10 @@ impl WebFscpV2Store {
             owner_user_uuid: &owner,
             own: &own,
             sender: &sender,
+            expected_sender: Some(ExpectedInboundSenderV2 {
+                user_uuid: sender_user_uuid,
+                device_uuid: sender_device_uuid,
+            }),
             received_at_unix_seconds: request.received_at_unix_seconds,
         };
 
@@ -2760,9 +2842,11 @@ impl WebFscpV2Store {
                 )
                 .await
                 .map_err(map_first_contact_error)?;
-                receive_dm_v2(&mut store, &input, rng).await?
+                receive_dm_v2(&mut store, &input, rng)
+                    .await
+                    .map_err(map_receive_facade_error)?
             }
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(map_receive_facade_error(error)),
         };
         let outcome = match outcome {
             FscpV2ReceiveOutcomeV2::Opened(opened) => WebV2ReceiveOutcome {
@@ -2796,16 +2880,19 @@ impl WebFscpV2Store {
     /// the sender bundle's account identity with this store's in-memory anchor cache. On a fresh
     /// `Opened` that carried a verified bundle, the extracted account identity is recorded as the
     /// anchor for the next receive; `Stored`/`Dropped` never touch the cache. A rebind or a
-    /// rejected bundle is [`WebFscpV2FacadeError::SenderIdentityRebind`]. First-contact recovery
-    /// matches [`Self::receive_dm`]: a wire announcing an unknown session is answered through its
-    /// PQXDH handshake, then the checked receive is retried.
+    /// rejected bundle is [`WebFscpV2FacadeError::SenderIdentityRebind`]. The request sender pair
+    /// is pinned: a wire that names another sender is [`WebFscpV2FacadeError::SenderMismatch`]
+    /// before any replay lookup or anchor check. First-contact recovery matches
+    /// [`Self::receive_dm`]: a wire announcing an unknown session is answered through its PQXDH
+    /// handshake, then the checked receive is retried.
     ///
     /// # Errors
     ///
     /// [`WebFscpV2FacadeError::MissingDeviceMaterial`] when the store holds no material,
-    /// [`WebFscpV2FacadeError::Receive`] wrapping every kernel receive refusal, and
-    /// [`WebFscpV2FacadeError::SenderIdentityRebind`] when the fresh sender bundle does not verify
-    /// or rebinds the cached account identity.
+    /// [`WebFscpV2FacadeError::SenderMismatch`] when the wire names another sender than the
+    /// request pinned, [`WebFscpV2FacadeError::Receive`] wrapping every other kernel receive
+    /// refusal, and [`WebFscpV2FacadeError::SenderIdentityRebind`] when the fresh sender bundle
+    /// does not verify or rebinds the cached account identity.
     pub async fn receive_dm_checked(
         &self,
         request: WebV2ReceiveRequest,
@@ -2862,6 +2949,10 @@ impl WebFscpV2Store {
             owner_user_uuid: &owner,
             own: &own,
             sender: &sender,
+            expected_sender: Some(ExpectedInboundSenderV2 {
+                user_uuid: sender_user_uuid,
+                device_uuid: sender_device_uuid,
+            }),
             received_at_unix_seconds: request.received_at_unix_seconds,
         };
 
@@ -3023,15 +3114,33 @@ fn map_first_contact_error(
     }
 }
 
+/// Map one kernel receive refusal onto the facade error.
+///
+/// A wire that names another sender than the request pinned keeps its own
+/// [`WebFscpV2FacadeError::SenderMismatch`] category; every other refusal stays
+/// [`WebFscpV2FacadeError::Receive`].
+fn map_receive_facade_error(
+    error: FscpV2ReceiveError<WebFscpV2StoreError>,
+) -> WebFscpV2FacadeError {
+    match error {
+        FscpV2ReceiveError::SenderMismatch => WebFscpV2FacadeError::SenderMismatch,
+        other => other.into(),
+    }
+}
+
 /// Map the kernel checked-receive refusal onto the facade error.
 ///
 /// Every replay/session/store failure keeps the [`WebFscpV2FacadeError::Receive`] mapping
-/// [`WebFscpV2Store::receive_dm`] already uses; a rejected or rebinding sender bundle is the
-/// checked path's own category.
+/// [`WebFscpV2Store::receive_dm`] already uses; a sender-pin mismatch keeps its
+/// [`WebFscpV2FacadeError::SenderMismatch`] category, and a rejected or rebinding sender bundle
+/// is the checked path's own category.
 fn map_checked_receive_error(
     error: FscpV2CheckedReceiveError<WebFscpV2StoreError>,
 ) -> WebFscpV2FacadeError {
     match error {
+        FscpV2CheckedReceiveError::Receive(FscpV2ReceiveError::SenderMismatch) => {
+            WebFscpV2FacadeError::SenderMismatch
+        }
         FscpV2CheckedReceiveError::Receive(error) => WebFscpV2FacadeError::Receive(error),
         FscpV2CheckedReceiveError::SenderBundle(error) => {
             WebFscpV2FacadeError::SenderIdentityRebind(error)
@@ -3095,6 +3204,14 @@ mod wasm {
     /// Used after the durable `open` for another owner failed: the namespace holds one envelope,
     /// cryptographically bound to its owner, so a foreign document is dropped before the current
     /// account opens an empty store (the v1 profile store resets on account switch the same way).
+    ///
+    /// # Trust boundary
+    ///
+    /// Any script of the same origin can call this export and can already delete the state
+    /// database or its `CryptoKey` handles directly, so this is not an authorization gate; a
+    /// caller-supplied owner could not authenticate the call either. The host calls it only after
+    /// `open` failed with the foreign/unreadable/corrupt `Store` code, never on
+    /// `StoreUnavailable` (`documents/known/security.md` `fscp-web-clear-exports`).
     ///
     /// # Errors
     ///
@@ -3232,8 +3349,10 @@ mod wasm {
         ///
         /// Throws the `D2d`/`Malformed`/`MissingDeviceMaterial`/`Store` code.
         pub fn apply_d2d_envelope(&self, request_json: &str) -> Result<String, JsValue> {
-            let request = parse_request(request_json, WebV2ApplyD2dRequest::from_json)
+            let mut request = parse_request(request_json, WebV2ApplyD2dRequest::from_json)
                 .map_err(|error| js_error(&error))?;
+            // The local TTL check uses the platform clock, never a caller-supplied timestamp.
+            super::stamp_platform_time(&mut request, (js_sys::Date::now() / 1000.0).floor() as i64);
             let applied = self
                 .inner
                 .apply_d2d_envelope(&request)
@@ -3598,6 +3717,20 @@ pub use wasm::FscpV2Handle;
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+    use uuid::Uuid;
+
+    use super::{
+        FSCP_V2_MAX_ONE_TIME_PREKEYS, MAX_BACKUP_PASSWORD_BYTES, WebFscpV2FacadeError,
+        WebFscpV2FacadeErrorCode, WebFscpV2StoreError, WebV2ApplyD2dRequest, WebV2D2dSendRequest,
+        WebV2MaterialSpec, WebV2RestoreBackupRequest, WebV2RotateBackupRequest,
+        stamp_platform_time, store_error_code,
+    };
+
+    fn uuid_string(value: u128) -> String {
+        Uuid::from_u128(value).to_string()
+    }
+
     /// The browser artifact exposes exactly these methods; an unlisted export must fail the
     /// review instead of silently widening the Stage 2B allowlist.
     ///
@@ -3659,6 +3792,7 @@ mod tests {
             "retry_pending_send",
             "send_d2d_recovery",
             "send_dm",
+            "sign_device_proof",
         ];
         if cfg!(feature = "bindings") {
             expected.push("bootstrap_discard");
@@ -3675,6 +3809,7 @@ mod tests {
     #[test]
     fn the_v2_facade_error_codes_are_frozen() {
         use super::WebFscpV2FacadeErrorCode as Code;
+        let _ = Code::StoreUnavailable;
         for (code, expected) in [
             (Code::Store, 1),
             (Code::Material, 2),
@@ -3690,8 +3825,169 @@ mod tests {
             (Code::Approve, 12),
             (Code::Backup, 14),
             (Code::D2d, 13),
+            (Code::StoreUnavailable, 15),
         ] {
             assert_eq!(code as u32, expected);
         }
+    }
+
+    #[test]
+    fn a_transient_store_failure_has_its_own_code() {
+        assert!(matches!(
+            store_error_code(&WebFscpV2StoreError::Persistence(Box::new(std::fmt::Error))),
+            WebFscpV2FacadeErrorCode::StoreUnavailable
+        ));
+        assert_eq!(
+            WebFscpV2FacadeError::Store(WebFscpV2StoreError::Persistence(Box::new(
+                std::fmt::Error
+            )))
+            .code(),
+            WebFscpV2FacadeErrorCode::StoreUnavailable
+        );
+        for error in [
+            WebFscpV2StoreError::EmptyOwner,
+            WebFscpV2StoreError::ForeignOwner,
+            WebFscpV2StoreError::Unreadable,
+            WebFscpV2StoreError::Corrupt,
+            WebFscpV2StoreError::UnsupportedVersion { found: 99 },
+        ] {
+            assert!(matches!(
+                store_error_code(&error),
+                WebFscpV2FacadeErrorCode::Store
+            ));
+        }
+    }
+
+    #[test]
+    fn the_material_spec_refuses_a_pre_key_pool_above_the_protocol_cap() {
+        let ids_at_cap: Vec<String> = (0..FSCP_V2_MAX_ONE_TIME_PREKEYS)
+            .map(|index| uuid_string(0x1000 + index as u128))
+            .collect();
+        let spec = |ids: &[String]| {
+            json!({
+                "ownerUserUuid": uuid_string(1),
+                "deviceUuid": uuid_string(2),
+                "keyEpochId": uuid_string(3),
+                "signedPreKeyId": uuid_string(4),
+                "oneTimePreKeyIds": ids,
+            })
+        };
+        let parsed = WebV2MaterialSpec::from_json(&spec(&ids_at_cap)).expect("pool at the cap");
+        assert_eq!(
+            parsed.one_time_pre_key_ids.len(),
+            FSCP_V2_MAX_ONE_TIME_PREKEYS
+        );
+
+        let mut ids_over_cap = ids_at_cap;
+        ids_over_cap.push(uuid_string(0x1000 + FSCP_V2_MAX_ONE_TIME_PREKEYS as u128));
+        assert_eq!(ids_over_cap.len(), FSCP_V2_MAX_ONE_TIME_PREKEYS + 1);
+        assert!(matches!(
+            WebV2MaterialSpec::from_json(&spec(&ids_over_cap)),
+            Err(WebFscpV2FacadeError::Malformed("oneTimePreKeyIds"))
+        ));
+    }
+
+    #[test]
+    fn backup_password_fields_are_capped_at_the_boundary() {
+        let at_cap = "p".repeat(MAX_BACKUP_PASSWORD_BYTES);
+        let over_cap = "p".repeat(MAX_BACKUP_PASSWORD_BYTES + 1);
+        let epoch = uuid_string(0x42);
+
+        let restore = |password: &str| {
+            json!({
+                "password": password,
+                "primaryKeyEpochId": epoch.as_str(),
+            })
+        };
+        assert!(WebV2RestoreBackupRequest::from_json(&restore(&at_cap)).is_ok());
+        assert!(matches!(
+            WebV2RestoreBackupRequest::from_json(&restore(&over_cap)),
+            Err(WebFscpV2FacadeError::Malformed("password"))
+        ));
+
+        let rotate = |old_password: &str, new_password: &str| {
+            json!({
+                "oldPassword": old_password,
+                "newPassword": new_password,
+                "updatedAt": "2026-01-01T00:00:00Z",
+            })
+        };
+        assert!(WebV2RotateBackupRequest::from_json(&rotate(&at_cap, &at_cap)).is_ok());
+        for (old_password, new_password) in [
+            (over_cap.as_str(), at_cap.as_str()),
+            (at_cap.as_str(), over_cap.as_str()),
+        ] {
+            assert!(matches!(
+                WebV2RotateBackupRequest::from_json(&rotate(old_password, new_password)),
+                Err(WebFscpV2FacadeError::Malformed("passphrase"))
+            ));
+        }
+    }
+
+    #[test]
+    fn request_secret_fields_are_wiped_in_place() {
+        let epoch = uuid_string(0x42);
+        let mut restore = WebV2RestoreBackupRequest::from_json(&json!({
+            "password": "account password",
+            "primaryKeyEpochId": epoch,
+        }))
+        .expect("restore request");
+        restore.wipe_secrets();
+        assert!(restore.password.is_empty());
+
+        let mut rotate = WebV2RotateBackupRequest::from_json(&json!({
+            "oldPassword": "old passphrase",
+            "newPassword": "new passphrase",
+            "updatedAt": "2026-01-01T00:00:00Z",
+        }))
+        .expect("rotate request");
+        rotate.wipe_secrets();
+        assert!(rotate.old_password.is_empty());
+        assert!(rotate.new_password.is_empty());
+
+        let mut d2d = WebV2D2dSendRequest::from_json(&json!({
+            "userUuid": uuid_string(0x50),
+            "keyEpochId": uuid_string(0x51),
+            "targetDeviceUuid": uuid_string(0x52),
+            "targetDeviceKeyId": uuid_string(0x53),
+            "targetBundle": {},
+            "targetStatus": "active",
+            "approveRecord": null,
+            "approverBundle": null,
+            "approverStatus": null,
+            "recoveryRequestId": uuid_string(0x54),
+            "confirmationHex": "00",
+            "trustedDeviceApprovalToken": "approval-token",
+        }))
+        .expect("d2d send request");
+        assert_eq!(
+            d2d.trusted_device_approval_token.as_deref(),
+            Some("approval-token")
+        );
+        d2d.wipe_secrets();
+        assert!(
+            d2d.trusted_device_approval_token
+                .as_deref()
+                .is_none_or(str::is_empty)
+        );
+    }
+
+    #[test]
+    fn apply_d2d_envelope_overrides_the_caller_supplied_clock() {
+        let forged = json!({
+            "recoveryRequestId": uuid_string(0x10),
+            "sourceDeviceUuid": uuid_string(0x11),
+            "expiresAtUnixSeconds": 1_800_000_000_i64,
+            "nowUnixSeconds": 1_i64,
+            "envelope": {},
+            "sourceBundle": {},
+        });
+        let mut request =
+            WebV2ApplyD2dRequest::from_json(&forged).expect("well-formed forged request");
+        assert_eq!(request.now_unix_seconds, 1);
+
+        let platform_now_unix_seconds = 1_750_000_000_i64;
+        stamp_platform_time(&mut request, platform_now_unix_seconds);
+        assert_eq!(request.now_unix_seconds, platform_now_unix_seconds);
     }
 }

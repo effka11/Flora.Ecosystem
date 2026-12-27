@@ -13,6 +13,9 @@ use fscp_crypto::CryptoError;
 use fscp_crypto::aead::AeadKey;
 use fscp_crypto::base64url;
 use fscp_crypto::ed25519::Ed25519PublicKey;
+use fscp_crypto::franking::{
+    FSCP_FRANKING_DISCLOSURE_MAX_BASE64URL_CHARS, FSCP_FRANKING_DISCLOSURE_MAX_PLAINTEXT_BYTES,
+};
 use fscp_crypto::x25519::X25519SecretKey;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -21,12 +24,13 @@ use crate::{
     BuildFscpWireEnvelopeParams, DecryptFscpWireEnvelopeParams, FrankReceiptContextV1,
     FrankedPlaintextError, FrankingComplaintDisclosureInputV1, FrankingComplaintDisclosureV1,
     FrankingComplaintMissingFieldV1, FrankingComplaintReviewV1, FrankingComplaintVerdictV1,
-    FrankingWrapTarget, FscpDecryptedWire, FscpEnvelopeWire, FscpMessageBlock,
+    FrankingError, FrankingWrapTarget, FscpDecryptedWire, FscpEnvelopeWire, FscpMessageBlock,
     FscpMessagePlaintext, FscpWireClock, PlaintextError, ServerFrankReceiptV1,
     assemble_franking_report_v1, build_fscp_wire_envelope, decode_franking_complaint_disclosure_v1,
     decrypt_fscp_wire_envelope, decrypt_fscp_wire_envelope_detailed,
     encode_franking_complaint_disclosure_v1, frank_receipt_payload_v1, franking_public_key,
-    pad_plaintext_json_v1, parse_franked_plaintext_v1, review_franking_complaint_disclosure_v1,
+    pad_plaintext_json_v1, parse_franked_plaintext_v1,
+    review_franking_complaint_bundle_v2_from_base64_url, review_franking_complaint_disclosure_v1,
     review_franking_complaint_disclosure_v1_from_base64_url, review_franking_complaint_record_v1,
     seal_franking_complaint_disclosure_v1, seal_franking_disclosure_v1, sign_frank_receipt,
     unwrap_report_content_key_v1,
@@ -941,5 +945,54 @@ fn a_foreign_report_content_key_does_not_open_the_complaint() {
         )
         .is_err(),
         "a foreign report content key must fail the AEAD"
+    );
+}
+
+#[test]
+fn the_base64url_facade_caps_the_ciphertext_before_decode() {
+    let key = AeadKey::from_bytes([0x11_u8; 32]);
+    let server_key = Ed25519PublicKey::from_bytes([0x22_u8; 32]);
+    let oversized = "A".repeat(FSCP_FRANKING_DISCLOSURE_MAX_BASE64URL_CHARS + 1);
+    let expected = FrankingError::TooLong {
+        field: "franking disclosure base64url",
+        maximum: FSCP_FRANKING_DISCLOSURE_MAX_BASE64URL_CHARS,
+        actual: oversized.len(),
+    };
+
+    let error =
+        review_franking_complaint_disclosure_v1_from_base64_url(&oversized, &key, &server_key)
+            .expect_err("an oversized ciphertext must be rejected");
+    assert_eq!(error, expected);
+
+    let error = review_franking_complaint_bundle_v2_from_base64_url(&oversized, &key, &server_key)
+        .expect_err("an oversized bundle ciphertext must be rejected");
+    assert_eq!(error, expected);
+
+    let boundary = "A".repeat(FSCP_FRANKING_DISCLOSURE_MAX_BASE64URL_CHARS);
+    let error =
+        review_franking_complaint_disclosure_v1_from_base64_url(&boundary, &key, &server_key)
+            .expect_err("a max-size ciphertext reaches the AEAD check");
+    assert_eq!(
+        error,
+        FrankingError::Crypto(CryptoError::AeadAuthentication)
+    );
+}
+
+#[test]
+fn the_plaintext_parser_rejects_oversized_bytes() {
+    let oversized = vec![b' '; FSCP_FRANKING_DISCLOSURE_MAX_PLAINTEXT_BYTES + 1];
+    assert_eq!(
+        parse_franked_plaintext_v1(&oversized),
+        Err(FrankedPlaintextError::InvalidJson)
+    );
+    let mut boundary =
+        br#"{"type":"blocks","version":1,"blocks":[{"kind":"text","body":"x"}]}"#.to_vec();
+    boundary.resize(FSCP_FRANKING_DISCLOSURE_MAX_PLAINTEXT_BYTES, b' ');
+    let parsed = parse_franked_plaintext_v1(&boundary).expect("the max-size plaintext parses");
+    assert_eq!(
+        parsed.blocks,
+        vec![FscpMessageBlock::Text {
+            body: "x".to_string()
+        }]
     );
 }

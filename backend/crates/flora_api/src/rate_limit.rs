@@ -1,4 +1,5 @@
-//! Path-aware fixed-window rate limit для native public `POST /fscp/epoch-check`.
+//! Path-aware fixed-window rate limit для `POST /fscp/epoch-check` и его
+//! shell-internal алиаса `POST /_internal/fscp/epoch-check`.
 //!
 //! ADR-16 rev 20.2: native public маршрут живёт на Bearer + rate-limit до DPoP gate
 //! (W9a), после — DPoP-bound. Ключ — нормализованный `ClientIp` (host выставляет его
@@ -17,8 +18,11 @@ use axum::response::{IntoResponse, Response};
 
 use crate::client_ip::ClientIp;
 
-/// Единственный путь под этой политикой (§4.5 architecture.md).
+/// Единственный публичный путь под этой политикой (§4.5 architecture.md).
 pub const EPOCH_CHECK_PATH: &str = "/fscp/epoch-check";
+/// Shell-internal алиас того же handler-а. Guard `/_internal/*` может быть выключен
+/// конфигом, поэтому abuse-лимит обязан покрывать оба пути.
+pub const INTERNAL_EPOCH_CHECK_PATH: &str = "/_internal/fscp/epoch-check";
 pub const EPOCH_CHECK_LIMIT_PER_MINUTE: u32 = 60;
 pub const EPOCH_CHECK_WINDOW: Duration = Duration::from_secs(60);
 const ANONYMOUS_KEY: &str = "anon";
@@ -98,17 +102,24 @@ impl Default for EpochCheckRateLimit {
     }
 }
 
-/// Middleware: лимитирует только `POST /fscp/epoch-check`, остальные пути пропускает.
+/// Middleware: лимитирует только `POST /fscp/epoch-check` (и его internal-алиас),
+/// остальные пути пропускает.
+///
+/// Shell (`flora-shell`) ходит на internal-алиас по loopback без `X-Forwarded-For`
+/// и держит собственный per-client лимитер, поэтому loopback-запросы к алиасу
+/// не сводятся в общий `127.0.0.1` bucket (иначе 60/мин на весь инстанс).
 pub async fn epoch_check_fixed_window(
     State(limiter): State<EpochCheckRateLimit>,
     request: Request,
     next: Next,
 ) -> Response {
-    if request.uri().path() == EPOCH_CHECK_PATH {
-        let key = request
-            .extensions()
-            .get::<ClientIp>()
-            .map(|ip| ip.0)
+    let path = request.uri().path();
+    if path == EPOCH_CHECK_PATH || path == INTERNAL_EPOCH_CHECK_PATH {
+        let ip = request.extensions().get::<ClientIp>().map(|ip| ip.0);
+        if path == INTERNAL_EPOCH_CHECK_PATH && ip.is_some_and(|ip| ip.is_loopback()) {
+            return next.run(request).await;
+        }
+        let key = ip
             .map(|ip| ip.to_string())
             .unwrap_or_else(|| ANONYMOUS_KEY.to_string());
         if !limiter.check(&key) {
@@ -135,6 +146,7 @@ mod tests {
     fn limiter_router(limit: u32) -> Router {
         Router::new()
             .route(EPOCH_CHECK_PATH, get(|| async { StatusCode::OK }))
+            .route(INTERNAL_EPOCH_CHECK_PATH, get(|| async { StatusCode::OK }))
             .route("/health", get(|| async { StatusCode::OK }))
             .layer(axum::middleware::from_fn_with_state(
                 EpochCheckRateLimit::new(limit, EPOCH_CHECK_WINDOW),
@@ -143,9 +155,13 @@ mod tests {
     }
 
     fn epoch_check_request(ip: Option<IpAddr>) -> HttpRequest<Body> {
+        epoch_check_request_at(EPOCH_CHECK_PATH, ip)
+    }
+
+    fn epoch_check_request_at(path: &str, ip: Option<IpAddr>) -> HttpRequest<Body> {
         let mut request = HttpRequest::builder()
             .method(Method::GET)
-            .uri(EPOCH_CHECK_PATH)
+            .uri(path)
             .body(Body::empty())
             .expect("request");
         if let Some(ip) = ip {
@@ -248,6 +264,49 @@ mod tests {
                 .expect("request");
             assert_eq!(status(&router, request).await, StatusCode::OK);
         }
+    }
+
+    #[tokio::test]
+    async fn internal_epoch_check_alias_shares_the_ip_bucket() {
+        let router = limiter_router(1);
+        let ip = Some("203.0.113.9".parse::<IpAddr>().expect("ip"));
+        assert_eq!(
+            status(&router, epoch_check_request(ip)).await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            status(
+                &router,
+                epoch_check_request_at(INTERNAL_EPOCH_CHECK_PATH, ip)
+            )
+            .await,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+    }
+
+    #[tokio::test]
+    async fn internal_epoch_check_over_loopback_is_left_to_the_shell_limiter() {
+        let router = limiter_router(1);
+        let loopback = Some("127.0.0.1".parse::<IpAddr>().expect("ip"));
+        for _ in 0..3 {
+            assert_eq!(
+                status(
+                    &router,
+                    epoch_check_request_at(INTERNAL_EPOCH_CHECK_PATH, loopback)
+                )
+                .await,
+                StatusCode::OK
+            );
+        }
+        // Публичный путь с loopback-адресом по-прежнему лимитируется.
+        assert_eq!(
+            status(&router, epoch_check_request(loopback)).await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            status(&router, epoch_check_request(loopback)).await,
+            StatusCode::TOO_MANY_REQUESTS
+        );
     }
 
     #[tokio::test]

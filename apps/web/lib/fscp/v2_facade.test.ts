@@ -13,6 +13,7 @@ import type { FscpWasmGlue, FscpWasmV2Handle } from "@flora/client-core/fscp/was
 import { FscpFacadeProfileError } from "./facade.js";
 import {
   FSCP_V2_PROFILE_ID,
+  clearV2FacadeStore,
   drainV2IdentityWarnings,
   ensureV2Material,
   forgetV2Facades,
@@ -80,9 +81,9 @@ type FakeOptions = Readonly<{
   /** Errors thrown by successive static `open` calls; an absent slot opens successfully. */
   openErrors?: ReadonlyArray<unknown>;
   material?: (specJson: string) => string;
-  send?: (requestJson: string) => string;
+  send?: (requestJson: string) => string | Promise<string>;
   receive?: (requestJson: string) => string;
-  checkedReceive?: (requestJson: string) => string;
+  checkedReceive?: (requestJson: string) => string | Promise<string>;
   previewReceive?: (requestJson: string) => string;
   retry?: (
     messageUuid: string,
@@ -110,6 +111,13 @@ function checkedReceiveOutcome(
 
 function freshCalls(): FakeCalls {
   return { opened: [], cleared: [], order: [], persistCalls: 0, freeCalls: 0, retries: [] };
+}
+
+/** Predicate for the typed fail-closed error of a facade released by forget/clear. */
+function isReleasedFacadeError(error: unknown): boolean {
+  assert.ok(error instanceof FscpV2FacadeError);
+  assert.equal(error.code, null);
+  return true;
 }
 
 /**
@@ -341,6 +349,20 @@ test("getV2Facade keeps a non-store open failure and does not clear the store", 
   await assert.rejects(getV2Facade(OWNER), (error: unknown) => {
     assert.ok(error instanceof FscpV2FacadeError);
     assert.equal(error.code, FSCP_V2_FACADE_ERROR_CODES.material);
+    return true;
+  });
+  assert.equal(calls.opened.length, 1);
+  assert.deepEqual(calls.cleared, []);
+});
+
+test("getV2Facade keeps a transient StoreUnavailable failure and does not clear the store", async () => {
+  const calls = install(freshCalls(), {
+    openErrors: [FSCP_V2_FACADE_ERROR_CODES.storeUnavailable],
+  });
+
+  await assert.rejects(getV2Facade(OWNER), (error: unknown) => {
+    assert.ok(error instanceof FscpV2FacadeError);
+    assert.equal(error.code, FSCP_V2_FACADE_ERROR_CODES.storeUnavailable);
     return true;
   });
   assert.equal(calls.opened.length, 1);
@@ -579,6 +601,336 @@ test("the identity warning queue keeps the newest 100 entries", async () => {
   assert.equal(warnings.length, 100);
   assert.equal(warnings[0]?.senderDeviceUuid, "device-1");
   assert.equal(warnings[99]?.senderDeviceUuid, "device-100");
+});
+
+test("clearV2FacadeStore frees a cached handle and clears the durable namespace", async () => {
+  const calls = install(freshCalls());
+
+  await getV2Facade(OWNER);
+  await clearV2FacadeStore();
+  await Promise.resolve();
+
+  assert.deepEqual(calls.cleared, [FSCP_V2_PROFILE_ID]);
+  assert.equal(calls.freeCalls, 1, "the cached handle is freed");
+
+  // The cache is dropped: a later open creates a fresh handle.
+  await getV2Facade(OWNER);
+  assert.equal(calls.opened.length, 2);
+});
+
+test("clearV2FacadeStore propagates a failed namespace clear as a typed error", async () => {
+  const calls = freshCalls();
+  const glue = {
+    ...makeGlue(makeV2Class(calls, {}), calls),
+    fscp_v2_store_clear: async () => {
+      throw 1;
+    },
+  };
+  setFscpV2FacadeHarnessForTests({ loadGlue: async () => glue });
+
+  await getV2Facade(OWNER);
+  await assert.rejects(clearV2FacadeStore(), (error: unknown) => {
+    assert.ok(error instanceof FscpV2FacadeError);
+    assert.equal(error.code, FSCP_V2_FACADE_ERROR_CODES.store);
+    return true;
+  });
+  await Promise.resolve();
+  assert.equal(calls.freeCalls, 1, "the cached handle is freed even when the clear fails");
+});
+
+test("a rebind settling after forgetV2Facades does not queue a warning", async () => {
+  const rebind = new FscpV2FacadeError("rebind", FSCP_V2_FACADE_ERROR_CODES.senderIdentityRebind);
+  let rejectReceive!: (error: unknown) => void;
+  let markStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    markStarted = resolve;
+  });
+  const calls = install(freshCalls(), {
+    checkedReceive: () => {
+      markStarted();
+      return new Promise<string>((_resolve, reject) => {
+        rejectReceive = reject;
+      });
+    },
+  });
+
+  const receiving = receiveV2(OWNER, RECEIVE_REQUEST);
+  await started;
+  forgetV2Facades();
+  rejectReceive(rebind);
+
+  await assert.rejects(receiving, (error: unknown) => error === rebind);
+  assert.deepEqual(drainV2IdentityWarnings(OWNER), []);
+  assert.equal(calls.freeCalls, 1);
+});
+
+test("repeated forget with queued opens never deadlocks the clear", async () => {
+  let releaseSend!: (wire: string) => void;
+  let markStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    markStarted = resolve;
+  });
+  const calls = install(freshCalls(), {
+    send: () => {
+      markStarted();
+      return new Promise<string>((resolve) => {
+        releaseSend = resolve;
+      });
+    },
+  });
+
+  const sending = sendV2(OWNER, SEND_REQUEST);
+  await started;
+  forgetV2Facades();
+  const openingA = getV2Facade(OWNER);
+  const openingARejection = assert.rejects(openingA, isReleasedFacadeError);
+  await new Promise((resolve) => setImmediate(resolve));
+  forgetV2Facades();
+  const openingC = getV2Facade(OWNER);
+  const openingCRejection = assert.rejects(openingC, isReleasedFacadeError);
+  await new Promise((resolve) => setImmediate(resolve));
+  forgetV2Facades();
+  const clearing = clearV2FacadeStore();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.freeCalls, 0, "nothing is freed while the first call is in flight");
+
+  releaseSend("fscp2:AAAA");
+  await assert.rejects(sending, isReleasedFacadeError);
+  await openingARejection;
+  await openingCRejection;
+  await clearing;
+
+  assert.deepEqual(calls.cleared, [FSCP_V2_PROFILE_ID]);
+  assert.equal(calls.freeCalls, 1);
+  const afterClear = await getV2Facade(OWNER);
+  assert.equal(afterClear.isDurable(), true);
+  assert.equal(calls.opened.length, 2, "the store opens again after the clear");
+});
+
+test("forgetV2Facades defers free until an in-flight call settles", async () => {
+  let releaseSend!: (wire: string) => void;
+  let markStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    markStarted = resolve;
+  });
+  const calls = install(freshCalls(), {
+    send: () => {
+      markStarted();
+      return new Promise<string>((resolve) => {
+        releaseSend = resolve;
+      });
+    },
+  });
+
+  const sending = sendV2(OWNER, SEND_REQUEST);
+  await started;
+  forgetV2Facades();
+  assert.equal(calls.freeCalls, 0, "the handle stays alive while the send is in flight");
+
+  releaseSend("fscp2:AAAA");
+  await assert.rejects(sending, (error: unknown) => {
+    assert.ok(error instanceof FscpV2FacadeError);
+    assert.equal(error.code, null);
+    return true;
+  });
+  assert.equal(calls.freeCalls, 1, "the retired handle is freed after the call settled");
+  assert.deepEqual(calls.order, ["send"], "the persist follow-up is refused on the retired handle");
+  assert.equal(calls.persistCalls, 0);
+});
+
+test("a dropped facade fails closed and is freed once", async () => {
+  const calls = install(freshCalls(), { send: () => "fscp2:AAAA" });
+  const facade = await getV2Facade(OWNER);
+
+  forgetV2Facades();
+  forgetV2Facades();
+  assert.equal(calls.freeCalls, 1, "repeated forget frees the handle exactly once");
+
+  await assert.rejects(facade.persist(), (error: unknown) => {
+    assert.ok(error instanceof FscpV2FacadeError);
+    assert.equal(error.code, null);
+    return true;
+  });
+  await assert.rejects(facade.sendDm(SEND_REQUEST), (error: unknown) => {
+    assert.ok(error instanceof FscpV2FacadeError);
+    assert.equal(error.code, null);
+    return true;
+  });
+  assert.throws(
+    () => facade.isDurable(),
+    (error: unknown) => error instanceof FscpV2FacadeError && error.code === null,
+  );
+  facade.free();
+  assert.deepEqual(calls.order, [], "no call reached the released handle");
+  assert.equal(calls.freeCalls, 1);
+});
+
+test("forgetV2Facades during a pending open frees the fresh handle after it resolves", async () => {
+  const calls = freshCalls();
+  const glue = makeGlue(makeV2Class(calls, {}), calls);
+  let releaseLoad!: () => void;
+  let markLoadStarted!: () => void;
+  const loadStarted = new Promise<void>((resolve) => {
+    markLoadStarted = resolve;
+  });
+  const loadGate = new Promise<void>((resolve) => {
+    releaseLoad = resolve;
+  });
+  setFscpV2FacadeHarnessForTests({
+    loadGlue: async () => {
+      markLoadStarted();
+      await loadGate;
+      return glue;
+    },
+  });
+
+  const pending = getV2Facade(OWNER);
+  await loadStarted;
+  forgetV2Facades();
+  releaseLoad();
+
+  await assert.rejects(pending, (error: unknown) => {
+    assert.ok(error instanceof FscpV2FacadeError);
+    assert.equal(error.code, null);
+    return true;
+  });
+  assert.equal(calls.opened.length, 1, "the open finished before the release");
+  assert.equal(calls.freeCalls, 1, "the fresh handle is freed once after the open resolved");
+});
+
+test("a new open waits for a retired handle with an in-flight call to settle", async () => {
+  let releaseSend!: (wire: string) => void;
+  let markStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    markStarted = resolve;
+  });
+  const calls = install(freshCalls(), {
+    send: () => {
+      markStarted();
+      return new Promise<string>((resolve) => {
+        releaseSend = resolve;
+      });
+    },
+  });
+
+  const sending = sendV2(OWNER, SEND_REQUEST);
+  await started;
+  forgetV2Facades();
+  const opening = getV2Facade(OWNER);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.opened.length, 1, "the new open waits for the retired handle to settle");
+
+  releaseSend("fscp2:AAAA");
+  await assert.rejects(sending, (error: unknown) => {
+    assert.ok(error instanceof FscpV2FacadeError);
+    assert.equal(error.code, null);
+    return true;
+  });
+  const facade = await opening;
+  assert.equal(facade.isDurable(), true);
+  assert.equal(calls.opened.length, 2, "the queued open runs after the retired handle released");
+});
+
+test("clearV2FacadeStore waits for an in-flight call before wiping the namespace", async () => {
+  let releaseSend!: (wire: string) => void;
+  let markStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    markStarted = resolve;
+  });
+  const calls = install(freshCalls(), {
+    send: () => {
+      markStarted();
+      return new Promise<string>((resolve) => {
+        releaseSend = resolve;
+      });
+    },
+  });
+
+  const sending = sendV2(OWNER, SEND_REQUEST);
+  await started;
+  const clearing = clearV2FacadeStore();
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(calls.freeCalls, 0, "the handle is not freed under the in-flight send");
+  assert.deepEqual(calls.cleared, [], "the namespace is not wiped before the call settles");
+
+  releaseSend("fscp2:AAAA");
+  await assert.rejects(sending, (error: unknown) => {
+    assert.ok(error instanceof FscpV2FacadeError);
+    assert.equal(error.code, null);
+    return true;
+  });
+  await clearing;
+
+  assert.deepEqual(calls.cleared, [FSCP_V2_PROFILE_ID]);
+  assert.equal(calls.freeCalls, 1, "the retired handle is freed once after the call settled");
+});
+
+test("clearV2FacadeStore also waits for a handle dropped while its call was in flight", async () => {
+  let releaseSend!: (wire: string) => void;
+  let markStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    markStarted = resolve;
+  });
+  const calls = install(freshCalls(), {
+    send: () => {
+      markStarted();
+      return new Promise<string>((resolve) => {
+        releaseSend = resolve;
+      });
+    },
+  });
+
+  const sending = sendV2(OWNER, SEND_REQUEST);
+  await started;
+  forgetV2Facades();
+  const clearing = clearV2FacadeStore();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.freeCalls, 0, "the dropped handle is not freed under the in-flight send");
+  assert.deepEqual(calls.cleared, [], "the namespace is not wiped before the call settles");
+
+  releaseSend("fscp2:AAAA");
+  await assert.rejects(sending, (error: unknown) => {
+    assert.ok(error instanceof FscpV2FacadeError);
+    assert.equal(error.code, null);
+    return true;
+  });
+  await clearing;
+
+  assert.deepEqual(calls.cleared, [FSCP_V2_PROFILE_ID]);
+  assert.equal(calls.freeCalls, 1);
+});
+
+test("clearV2FacadeStore holds a new open until the namespace wipe finishes", async () => {
+  const calls = freshCalls();
+  let releaseClear!: () => void;
+  const clearGate = new Promise<void>((resolve) => {
+    releaseClear = resolve;
+  });
+  const glue = {
+    ...makeGlue(makeV2Class(calls, {}), calls),
+    fscp_v2_store_clear: async (profileId: string) => {
+      await clearGate;
+      calls.cleared.push(profileId);
+    },
+  };
+  setFscpV2FacadeHarnessForTests({ loadGlue: async () => glue });
+
+  await getV2Facade(OWNER);
+  const clearing = clearV2FacadeStore();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.freeCalls, 1, "the cached handle is freed before the wipe");
+
+  const opening = getV2Facade(OWNER);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.opened.length, 1, "no handle opens while the wipe is in flight");
+
+  releaseClear();
+  await clearing;
+  const facade = await opening;
+  assert.equal(facade.isDurable(), true);
+  assert.equal(calls.opened.length, 2, "the queued open runs after the wipe");
+  assert.deepEqual(calls.cleared, [FSCP_V2_PROFILE_ID]);
 });
 
 test("forgetV2Facades and the harness reset clear queued identity warnings", async () => {

@@ -38,7 +38,8 @@ test("CSP baseline directives stay locked in next.config.ts", () => {
   assert.match(source, /isProd/);
 
   // Stage 2B nonce/strict-dynamic is intentionally deferred: the baseline still
-  // permits Next.js inline bootstrap/eval and must not be tightened here.
+  // permits Next.js inline bootstrap; eval stays dev-only (Next dev / React Refresh).
   assert.match(source, /'unsafe-inline'/);
-  assert.match(source, /'unsafe-eval'/);
+  assert.match(source, /'wasm-unsafe-eval'/);
+  assert.ok(source.includes(`\${isProd ? "" : " 'unsafe-eval'"}`));
 });

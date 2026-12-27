@@ -76,7 +76,12 @@ pub async fn store_recovery_envelope(
     trusted_device_approval_token: Option<&str>,
 ) -> Result<OffsetDateTime, E2eEpochRepoError> {
     let body_hash = compute_body_hash(envelope_canonical_json);
+    // PostgreSQL timestamptz keeps microseconds: normalizing `now` keeps the
+    // returned `expires_at` identical to the persisted value on replay.
     let now = OffsetDateTime::now_utc();
+    let now = now
+        .replace_nanosecond((now.nanosecond() / 1_000) * 1_000)
+        .unwrap_or(now);
 
     let mut tx = pool
         .begin()

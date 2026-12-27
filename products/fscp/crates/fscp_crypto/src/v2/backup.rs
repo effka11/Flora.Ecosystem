@@ -11,8 +11,9 @@
 
 use argon2::{Algorithm, Argon2, Params, Version};
 use fscp_core::v2::backup::{
-    ARGON2_OUTPUT_BYTES_V2, ARGON2_SALT_BYTES_V2, BACKUP_KDF_MIN_ITERATIONS_V2,
-    BACKUP_KDF_MIN_MEMORY_KIB_V2, KDF_MIN_PARALLELISM_V2, RECOVERY_KDF_MIN_ITERATIONS_V2,
+    ARGON2_OUTPUT_BYTES_V2, ARGON2_SALT_BYTES_V2, BACKUP_KDF_MAX_ITERATIONS_V2,
+    BACKUP_KDF_MAX_MEMORY_KIB_V2, BACKUP_KDF_MIN_ITERATIONS_V2, BACKUP_KDF_MIN_MEMORY_KIB_V2,
+    KDF_MIN_PARALLELISM_V2, RECOVERY_KDF_MIN_ITERATIONS_V2,
 };
 use unicode_normalization::UnicodeNormalization;
 use zeroize::Zeroizing;
@@ -53,13 +54,19 @@ fn derive_argon2id_v2(
     if memory_kib < BACKUP_KDF_MIN_MEMORY_KIB_V2 {
         return Err(V2CryptoError::KdfParameters("memoryKiB is below 65536"));
     }
+    if memory_kib > BACKUP_KDF_MAX_MEMORY_KIB_V2 {
+        return Err(V2CryptoError::KdfParameters("memoryKiB is above 262144"));
+    }
     if iterations < minimum_iterations {
         return Err(V2CryptoError::KdfParameters(
             "iterations is below the v2 minimum",
         ));
     }
-    if parallelism < KDF_MIN_PARALLELISM_V2 {
-        return Err(V2CryptoError::KdfParameters("parallelism is below 1"));
+    if iterations > BACKUP_KDF_MAX_ITERATIONS_V2 {
+        return Err(V2CryptoError::KdfParameters("iterations is above 16"));
+    }
+    if parallelism != KDF_MIN_PARALLELISM_V2 {
+        return Err(V2CryptoError::KdfParameters("parallelism must be 1"));
     }
     let params = Params::new(
         memory_kib,

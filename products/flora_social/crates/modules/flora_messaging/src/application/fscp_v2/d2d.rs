@@ -34,6 +34,7 @@ use crate::application::fscp_v2::registry;
 use crate::application::fscp_v2::types::{
     FscpV2D2dEnvelopeWrite, FscpV2D2dStoreError, FscpV2DeviceRecord, FscpV2Store,
 };
+use crate::infrastructure::E2eProofTokens;
 
 /// Salt wrap-ключа §10.4 — 32 B.
 const D2D_SALT_BYTES: usize = 32;
@@ -41,11 +42,12 @@ const D2D_SALT_BYTES: usize = 32;
 /// D2D recovery v2.
 pub struct FscpV2D2dService {
     store: Arc<dyn FscpV2Store>,
+    tokens: Arc<E2eProofTokens>,
 }
 
 impl FscpV2D2dService {
-    pub fn new(store: Arc<dyn FscpV2Store>) -> Self {
-        Self { store }
+    pub fn new(store: Arc<dyn FscpV2Store>, tokens: Arc<E2eProofTokens>) -> Self {
+        Self { store, tokens }
     }
 
     /// `POST .../recover-key` v2: source публикует opaque envelope для target.
@@ -178,6 +180,26 @@ impl FscpV2D2dService {
         // Подпись конверта — против сохранённого hybrid signing key source (не из конверта).
         verify_source_signature(&value, &envelope, source_record)?;
 
+        // Errata-8: source ретранслирует approval token, полученный от `approve`;
+        // сервер проверяет привязку к path-epoch/target прежде чем хранить токен
+        // рядом с конвертом для target-устройства.
+        let approval_token = request
+            .trusted_device_approval_token
+            .as_deref()
+            .map(str::trim)
+            .filter(|token| !token.is_empty());
+        if let Some(token) = approval_token {
+            let claims = self
+                .tokens
+                .verify_device_approval_claims(token, user_uuid)
+                .map_err(FscpV2LifecycleReject::Forbidden)?;
+            if claims.key_epoch_id != key_epoch_id || claims.new_device_uuid != target_device_uuid {
+                return Err(FscpV2LifecycleReject::Forbidden(
+                    "Approval token is bound to another epoch or device.".into(),
+                ));
+            }
+        }
+
         let expires_at = self
             .store
             .store_recovery_envelope_v2(FscpV2D2dEnvelopeWrite {
@@ -190,6 +212,7 @@ impl FscpV2D2dService {
                 envelope_canonical_json: String::from_utf8(canonical)
                     .map_err(|error| lifecycle_internal(error.to_string()))?,
                 subset_index: envelope.subset_index,
+                trusted_device_approval_token: approval_token.map(str::to_owned),
             })
             .await
             .map_err(|error| match error {
@@ -269,8 +292,7 @@ impl FscpV2D2dService {
                 .map_err(|error| lifecycle_internal(error.to_string()))?,
             expires_at: format_utc_millis(stored.expires_at)
                 .map_err(|error| lifecycle_internal(error.to_string()))?,
-            // v2: approve-запись (D30) авторитетна; v1 token-relay не переносится.
-            trusted_device_approval_token: None,
+            trusted_device_approval_token: stored.trusted_device_approval_token,
         })
     }
 

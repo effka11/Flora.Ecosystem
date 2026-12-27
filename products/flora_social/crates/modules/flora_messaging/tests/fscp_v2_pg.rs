@@ -23,11 +23,12 @@ use std::path::PathBuf;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use flora_auth_contracts::TrustedDeviceVerifier as _;
+use flora_messaging::application::fscp_v2::EPOCHS_V2_IDEMPOTENCY_SCOPE;
 use flora_messaging::application::fscp_v2::types::{
     FscpV2ApproveOutcome, FscpV2ApproveWrite, FscpV2D2dEnvelopeWrite, FscpV2D2dStoreError,
     FscpV2DeviceBundleOutcome, FscpV2DeviceBundleWrite, FscpV2EpochIdentity,
     FscpV2EpochIdentityWrite, FscpV2EpochWrite, FscpV2EpochWriteOutcome, FscpV2GenesisDevice,
-    FscpV2KeyBackupWrite, FscpV2StateTransition, FscpV2Store, FscpV2UnlockWrite,
+    FscpV2Idempotency, FscpV2KeyBackupWrite, FscpV2StateTransition, FscpV2Store, FscpV2UnlockWrite,
     FscpV2UnlockWriteOutcome, FscpV2WriteOutcome,
 };
 use flora_messaging::infrastructure::{
@@ -140,6 +141,7 @@ async fn cleanup(pool: &PgPool, user: Uuid) {
         "DELETE FROM flora_core.user_e2e_key_epochs_v2 WHERE user_uuid = $1",
         "DELETE FROM flora_core.user_device_recovery_envelopes WHERE user_uuid = $1",
         "DELETE FROM flora_core.user_e2e_idempotency_records WHERE user_uuid = $1",
+        "DELETE FROM flora_core.user_e2e_unlock_challenges WHERE user_uuid = $1",
         "DELETE FROM flora_core.user_e2e_account_states WHERE user_uuid = $1",
     ] {
         let _ = sqlx::query(statement).bind(user).execute(pool).await;
@@ -603,6 +605,101 @@ async fn create_epoch_applies_the_not_initialized_to_active_transition() {
 }
 
 #[tokio::test]
+async fn expired_idempotency_record_is_not_seen_and_is_replaced_by_a_new_write() {
+    if !enabled() {
+        eprintln!("skip: set FLORA_FCS2_PG=1");
+        return;
+    }
+    let pool = connect().await;
+    let user = Uuid::now_v7();
+    cleanup(&pool, user).await;
+    let store = FscpV2PgStore::new(pool.clone());
+    let now = OffsetDateTime::now_utc();
+    let key = Uuid::now_v7();
+    let new_hash = "cc".repeat(32);
+    sqlx::query(
+        r#"
+        INSERT INTO flora_core.user_e2e_idempotency_records
+            (idempotency_key, user_uuid, operation, request_body_hash, created_at, expires_at)
+        VALUES ($1, $2, $3, $4, $5, $6)
+        "#,
+    )
+    .bind(key)
+    .bind(user)
+    .bind(EPOCHS_V2_IDEMPOTENCY_SCOPE)
+    .bind("aa".repeat(32))
+    .bind(now - time::Duration::hours(25))
+    .bind(now - time::Duration::hours(1))
+    .execute(&pool)
+    .await
+    .expect("expired idempotency row");
+
+    // The pre-check treats the expired row as absent (U3-005-R1).
+    assert_eq!(
+        store
+            .idempotency(user, key, EPOCHS_V2_IDEMPOTENCY_SCOPE, &new_hash, now)
+            .await
+            .expect("idempotency pre-check"),
+        FscpV2Idempotency::NotSeen,
+        "expired row is absent",
+    );
+
+    // A write with the same key replaces the expired row instead of leaving it stale.
+    let mut write = epoch_write(user, EPOCH, identity(EPOCH, EpochStatusV2::Active, 71));
+    write.state_transition = Some(FscpV2StateTransition {
+        from: None,
+        to: "Active",
+    });
+    write.idempotency_key = key;
+    write.idempotency_body_hash = new_hash.clone();
+    write.now = now;
+    let outcome = store.create_epoch(write).await.expect("create epoch");
+    assert!(matches!(outcome, FscpV2EpochWriteOutcome::Created));
+
+    let (stored_hash, expires_at): (String, OffsetDateTime) = sqlx::query_as(
+        r#"
+        SELECT request_body_hash, expires_at
+        FROM flora_core.user_e2e_idempotency_records
+        WHERE idempotency_key = $1
+        "#,
+    )
+    .bind(key)
+    .fetch_one(&pool)
+    .await
+    .expect("replaced idempotency row");
+    assert_eq!(
+        stored_hash, new_hash,
+        "expired row replaced by the new write"
+    );
+    assert!(
+        expires_at > now + time::Duration::hours(23),
+        "fresh record carries the 24h TTL"
+    );
+    assert_eq!(
+        store
+            .idempotency(user, key, EPOCHS_V2_IDEMPOTENCY_SCOPE, &new_hash, now)
+            .await
+            .expect("idempotency replay"),
+        FscpV2Idempotency::Replay,
+    );
+    assert_eq!(
+        store
+            .idempotency(
+                user,
+                key,
+                EPOCHS_V2_IDEMPOTENCY_SCOPE,
+                &"dd".repeat(32),
+                now,
+            )
+            .await
+            .expect("idempotency conflict"),
+        FscpV2Idempotency::Conflict,
+    );
+
+    cleanup(&pool, user).await;
+}
+
+#[tokio::test]
 async fn create_epoch_state_cas_miss_rolls_back_the_epoch_and_backup() {
     if !enabled() {
         eprintln!("skip: set FLORA_FCS2_PG=1");
@@ -682,11 +779,32 @@ async fn unlock_complete_without_an_epoch_row_creates_the_primary_and_moves_the_
     let user = Uuid::now_v7();
     cleanup(&pool, user).await;
     set_state(&pool, user, "Recovering", false).await;
+    let challenge_id = Uuid::now_v7();
+    let reset_request_id = Uuid::now_v7();
+    let now = OffsetDateTime::now_utc();
+    sqlx::query(
+        r#"
+        INSERT INTO flora_core.user_e2e_unlock_challenges
+            (challenge_id, user_uuid, reset_request_id, canonical_payload_preview,
+             expires_at, is_used, created_at)
+        VALUES ($1, $2, $3, '', $4, false, $5)
+        "#,
+    )
+    .bind(challenge_id)
+    .bind(user)
+    .bind(reset_request_id)
+    .bind(now + time::Duration::minutes(15))
+    .bind(now)
+    .execute(&pool)
+    .await
+    .expect("unlock challenge");
     let store = FscpV2PgStore::new(pool.clone());
 
     let outcome = store
         .unlock_complete(FscpV2UnlockWrite {
             user_uuid: user,
+            challenge_id,
+            reset_request_id,
             backup: key_backup_write(user, EPOCH, 1, 1, Vec::new()),
             identities: vec![identity(EPOCH, EpochStatusV2::Active, 61)],
             state_transition: Some(FscpV2StateTransition {
@@ -695,7 +813,7 @@ async fn unlock_complete_without_an_epoch_row_creates_the_primary_and_moves_the_
             }),
             idempotency_key: Uuid::now_v7(),
             idempotency_body_hash: "bb".repeat(32),
-            now: OffsetDateTime::now_utc(),
+            now,
         })
         .await
         .expect("unlock without epoch row");
@@ -735,6 +853,15 @@ async fn unlock_complete_without_an_epoch_row_creates_the_primary_and_moves_the_
         .expect("row");
     assert_eq!(stored.backup_revision, 1);
 
+    let used: bool = sqlx::query_scalar(
+        "SELECT is_used FROM flora_core.user_e2e_unlock_challenges WHERE challenge_id = $1",
+    )
+    .bind(challenge_id)
+    .fetch_one(&pool)
+    .await
+    .expect("challenge consumed");
+    assert!(used, "the challenge is consumed in the unlock transaction");
+
     cleanup(&pool, user).await;
 }
 
@@ -761,6 +888,7 @@ async fn d2d_single_envelope_replay_conflicts_and_keeps_one_slot() {
         transferred_key_epoch_ids: vec![EPOCH],
         envelope_canonical_json: body.to_string(),
         subset_index: 0,
+        trusted_device_approval_token: None,
     };
 
     let first = store
@@ -783,8 +911,10 @@ async fn d2d_single_envelope_replay_conflicts_and_keeps_one_slot() {
 
     // Один slot на (user, epoch, target): новый request id заменяет конверт.
     let second_id = Uuid::now_v7();
+    let mut second = write(r#"{"subsetIndex":0,"x":2}"#, second_id);
+    second.trusted_device_approval_token = Some("fet1.relay.token".into());
     store
-        .store_recovery_envelope_v2(write(r#"{"subsetIndex":0,"x":2}"#, second_id))
+        .store_recovery_envelope_v2(second)
         .await
         .expect("second envelope");
     let stored = store
@@ -795,6 +925,10 @@ async fn d2d_single_envelope_replay_conflicts_and_keeps_one_slot() {
     assert_eq!(stored.recovery_request_id, second_id);
     assert_eq!(stored.source_device_uuid, source);
     assert_eq!(stored.transferred_key_epoch_ids, vec![EPOCH]);
+    assert_eq!(
+        stored.trusted_device_approval_token.as_deref(),
+        Some("fet1.relay.token")
+    );
     assert!(stored.expires_at > OffsetDateTime::now_utc());
 
     cleanup(&pool, user).await;
@@ -1063,18 +1197,17 @@ async fn normal_rotation_cas_miss_rolls_back_the_lock_and_the_revocation() {
         .expect("pending device");
     assert!(matches!(pending, FscpV2DeviceBundleOutcome::Written));
 
-    let outcome = store
-        .create_epoch(rotation_write(
-            user,
-            EPOCH,
-            EPOCH_ROTATED,
-            FscpV2StateTransition {
-                from: Some("Locked".into()),
-                to: "ActiveNewEpoch",
-            },
-        ))
-        .await
-        .expect("rotation");
+    let rotation = rotation_write(
+        user,
+        EPOCH,
+        EPOCH_ROTATED,
+        FscpV2StateTransition {
+            from: Some("Locked".into()),
+            to: "ActiveNewEpoch",
+        },
+    );
+    let rotation_idempotency_key = rotation.idempotency_key;
+    let outcome = store.create_epoch(rotation).await.expect("rotation");
     assert!(matches!(outcome, FscpV2EpochWriteOutcome::NotAllowed));
 
     let (status, is_primary): (String, bool) = sqlx::query_as(
@@ -1148,13 +1281,16 @@ async fn normal_rotation_cas_miss_rolls_back_the_lock_and_the_revocation() {
     .expect("backups");
     assert_eq!(backups, 0, "no new backup row");
     let idempotency: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM flora_core.user_e2e_idempotency_records WHERE user_uuid = $1",
+        "SELECT count(*) FROM flora_core.user_e2e_idempotency_records WHERE idempotency_key = $1",
     )
-    .bind(user)
+    .bind(rotation_idempotency_key)
     .fetch_one(&pool)
     .await
     .expect("idempotency");
-    assert_eq!(idempotency, 0, "no idempotency record");
+    assert_eq!(
+        idempotency, 0,
+        "the rolled-back rotation records no idempotency key"
+    );
 
     let state: String = sqlx::query_scalar(
         "SELECT state FROM flora_core.user_e2e_account_states WHERE user_uuid = $1",

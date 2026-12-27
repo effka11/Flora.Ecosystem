@@ -5,7 +5,9 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
+import social.flora.ffi.ApiDownloadSandbox
 import social.flora.ffi.ApiOutcome
+import social.flora.ffi.ApiUploadSandbox
 import social.flora.ffi.FfiAbi
 import social.flora.ffi.FfiClient
 import social.flora.ffi.FloraApiPath
@@ -17,15 +19,9 @@ import social.flora.ffi.contracts.BridgeHttpMethod
 import social.flora.platform.AndroidHostServices
 
 /** Opaque sandbox handle seam over `AndroidHostServices` so the loader stays JVM-testable. */
-interface MediaSandbox {
-    fun register(name: String): String?
+interface MediaSandbox : ApiDownloadSandbox
 
-    fun resolve(handle: String): File?
-
-    fun unregister(handle: String) = Unit
-}
-
-object AndroidHostServicesSandbox : MediaSandbox {
+object AndroidHostServicesSandbox : MediaSandbox, ApiUploadSandbox {
     override fun register(name: String): String? = AndroidHostServices.registerSandboxFile(name)
 
     override fun resolve(handle: String): File? = AndroidHostServices.resolveSandboxFile(handle)
@@ -92,9 +88,10 @@ sealed interface MediaUploadResult {
  *
  * Downloads stream into a host sandbox file (bytes never cross the FFI bridge),
  * are bounded by [maxDownloadBytes] and published into [cacheDir]. A small
- * in-memory [MediaLruCache] remembers recently loaded paths. The loader maps
- * every [ApiOutcome] to a closed error and cancels the active FFI request when
- * its coroutine is cancelled.
+ * in-memory [MediaLruCache] remembers recently loaded paths. Uploads accept only
+ * local files inside [uploadRoots] (default: [cacheDir]) and reject paths that
+ * escape them. The loader maps every [ApiOutcome] to a closed error and cancels
+ * the active FFI request when its coroutine is cancelled.
  */
 class AuthMediaLoader(
     private val cacheDir: File,
@@ -114,6 +111,7 @@ class AuthMediaLoader(
         weigh = { it.sizeBytes },
     ),
     private val prefix: String = "media",
+    private val uploadRoots: List<File> = listOf(cacheDir),
 ) {
     private val activeRequests = ConcurrentHashMap.newKeySet<Long>()
 
@@ -233,8 +231,9 @@ class AuthMediaLoader(
         if (!FloraApiPath.isValid(pathAndQuery)) {
             return MediaUploadResult.Failure(MediaLoadError(MediaLoadErrorKind.INVALID_REQUEST))
         }
-        val source = MediaLogic.normalizeFilePath(localPath)?.let(::File)
-        if (source == null || !source.isFile) {
+        val source = MediaLogic.resolveConfinedPath(localPath, uploadRoots)
+            ?: return MediaUploadResult.Failure(MediaLoadError(MediaLoadErrorKind.INVALID_REQUEST))
+        if (!source.isFile) {
             return MediaUploadResult.Failure(MediaLoadError(MediaLoadErrorKind.FILE_MISSING))
         }
         val sizeBytes = source.length()

@@ -23,6 +23,7 @@
 use fscp_crypto::base64url;
 use fscp_crypto::ed25519::Ed25519PublicKey;
 use fscp_crypto::franking::{
+    FSCP_FRANKING_DISCLOSURE_MAX_BASE64URL_CHARS, FSCP_FRANKING_WRAP_MAX_BASE64URL_CHARS,
     FrankingComplaintMissingFieldV1, FrankingComplaintVerdictV1, unwrap_report_content_key_v1,
 };
 use fscp_crypto::x25519::X25519SecretKey;
@@ -30,6 +31,17 @@ use fscp_crypto::x25519::X25519SecretKey;
 use crate::franking_disclosure::review_franking_complaint_disclosure_v1_from_base64_url;
 use crate::local_material::{FscpLocalMaterial, agreement_public_key_base64_url};
 use crate::plaintext::FscpMessageBlock;
+
+/// Cap on `wraps[]` rows one review accepts (reporter devices, viewers and forwards).
+pub const FSCP_FRANKING_MAX_WRAP_ROWS: usize = 256;
+/// Cap on `wrapTargets.ownItems` rows one review accepts.
+pub const FSCP_FRANKING_MAX_OWN_ITEM_ROWS: usize = 256;
+/// Cap on UUID-shaped review fields; a UUID is 36 chars, and the device compare trims and
+/// case-folds, so the cap leaves headroom for surrounding whitespace.
+pub const FSCP_FRANKING_MAX_UUID_CHARS: usize = 64;
+/// Cap on base64url public-key fields; a 32-byte key encodes to 43 chars, and the matched
+/// roster key is trimmed before the compare.
+pub const FSCP_FRANKING_MAX_PUBLIC_KEY_BASE64URL_CHARS: usize = 64;
 
 /// One disclosure wrap as the API returns it (`wraps[].deviceUuid` / `.wrappedKey`).
 #[derive(Debug, Clone, Copy)]
@@ -96,6 +108,9 @@ pub enum FrankingReviewError {
     /// The disclosure did not open with the recovered report key or violated its schema.
     #[error("the franking disclosure did not open or review")]
     InvalidDisclosure,
+    /// The review input exceeds the roster row or field length caps.
+    #[error("the franking review input exceeds its size caps")]
+    InputTooLarge,
 }
 
 /// Match the profile's agreement key against `ownItems`, unwrap the own wrap and review the
@@ -105,13 +120,17 @@ pub enum FrankingReviewError {
 ///
 /// [`FrankingReviewError::NoDeviceWrap`] when the roster carries no matching public key or no wrap
 /// for the matched device, [`FrankingReviewError::WrapRejected`] when the wrap does not open,
-/// [`FrankingReviewError::InvalidServerKey`] for a malformed server key and
+/// [`FrankingReviewError::InvalidServerKey`] for a malformed server key,
 /// [`FrankingReviewError::InvalidDisclosure`] when the sealed disclosure or its plaintext is
-/// rejected.
+/// rejected, and [`FrankingReviewError::InputTooLarge`] when the roster rows or fields exceed the
+/// caps in this module.
 pub fn review_franking_disclosure(
     material: &FscpLocalMaterial,
     params: &FrankingReviewParams<'_>,
 ) -> Result<FrankingReviewResult, FrankingReviewError> {
+    if !review_params_in_bounds(params) {
+        return Err(FrankingReviewError::InputTooLarge);
+    }
     let identity_public_key = agreement_public_key_base64_url(material);
     let own_item = params
         .own_items
@@ -153,6 +172,25 @@ pub fn review_franking_disclosure(
         blocks: reviewed.plaintext.map(|plaintext| plaintext.blocks),
         verdict: review_verdict(reviewed.verification),
     })
+}
+
+fn review_params_in_bounds(params: &FrankingReviewParams<'_>) -> bool {
+    params.persisted_message_uuid.len() <= FSCP_FRANKING_MAX_UUID_CHARS
+        && params.viewer_user_uuid.len() <= FSCP_FRANKING_MAX_UUID_CHARS
+        && params.server_franking_public_key_base64_url.len()
+            <= FSCP_FRANKING_MAX_PUBLIC_KEY_BASE64URL_CHARS
+        && params.disclosure_ciphertext.len() <= FSCP_FRANKING_DISCLOSURE_MAX_BASE64URL_CHARS
+        && params.wraps.len() <= FSCP_FRANKING_MAX_WRAP_ROWS
+        && params.own_items.len() <= FSCP_FRANKING_MAX_OWN_ITEM_ROWS
+        && params.wraps.iter().all(|row| {
+            row.device_uuid.len() <= FSCP_FRANKING_MAX_UUID_CHARS
+                && row.wrapped_key.len() <= FSCP_FRANKING_WRAP_MAX_BASE64URL_CHARS
+        })
+        && params.own_items.iter().all(|item| {
+            item.device_uuid.len() <= FSCP_FRANKING_MAX_UUID_CHARS
+                && item.agreement_public_key_base64_url.len()
+                    <= FSCP_FRANKING_MAX_PUBLIC_KEY_BASE64URL_CHARS
+        })
 }
 
 fn same_device_uuid(left: &str, right: &str) -> bool {

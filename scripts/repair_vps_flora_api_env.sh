@@ -1,15 +1,19 @@
 #!/bin/bash
 set -euo pipefail
+umask 077
 ENV=/etc/flora-ecosystem/flora-api.env
 TOKEN=$(openssl rand -hex 32)
+NEW=$(mktemp "${ENV}.XXXXXX")
+trap 'rm -f "$NEW"' EXIT
 {
-  grep '^ConnectionStrings__' "$ENV" | head -1
-  grep '^Jwt__' "$ENV"
-  grep '^Smtp__' "$ENV"
-  grep '^Push__' "$ENV"
+  grep '^ConnectionStrings__' "$ENV" | head -1 || true
+  grep '^Jwt__' "$ENV" || true
+  grep '^Smtp__' "$ENV" || true
+  grep '^Push__' "$ENV" || true
   printf 'Flora__AdminBroadcastToken=%s\n' "$TOKEN"
-} > /tmp/flora-api.env.clean
-mv /tmp/flora-api.env.clean "$ENV"
+} > "$NEW"
+mv "$NEW" "$ENV"
+trap - EXIT
 chmod 600 "$ENV"
 printf '%s' "$TOKEN" >/root/flora-broadcast-token-once.txt
 chmod 600 /root/flora-broadcast-token-once.txt

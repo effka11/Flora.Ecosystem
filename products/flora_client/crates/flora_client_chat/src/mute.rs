@@ -28,7 +28,7 @@ pub fn is_conversation_mute_active(entry: ConversationMuteEntry, now_ms: i64) ->
 }
 
 fn plural_ru(n: i64, forms: [&'static str; 3]) -> &'static str {
-    let abs = n.abs() % 100;
+    let abs = n.unsigned_abs() % 100;
     let last = abs % 10;
     if abs > 10 && abs < 20 {
         return forms[2];
@@ -49,12 +49,12 @@ pub fn format_conversation_mute_tooltip(entry: ConversationMuteEntry, now_ms: i6
         ConversationMuteEntry::Forever => return "бессрочно".to_string(),
         ConversationMuteEntry::Until { until_ms } => until_ms,
     };
-    let remaining_ms = until_ms - now_ms;
+    let remaining_ms = until_ms.saturating_sub(now_ms);
     if remaining_ms <= 0 {
         return "Заглушение истекает".to_string();
     }
 
-    let total_sec = (remaining_ms + 999) / 1_000;
+    let total_sec = remaining_ms.saturating_add(999) / 1_000;
     let days = total_sec / 86_400;
     let hours = (total_sec % 86_400) / 3_600;
     let mins = (total_sec % 3_600) / 60;
@@ -172,6 +172,8 @@ mod tests {
 
     #[test]
     fn plural_edge_cases_match_the_russian_rules() {
+        assert_eq!(plural_ru(i64::MIN, ["день", "дня", "дней"]), "дней");
+        assert_eq!(plural_ru(i64::MAX, ["день", "дня", "дней"]), "дней");
         for (value, expected) in [
             (1, "день"),
             (2, "дня"),
@@ -188,5 +190,23 @@ mod tests {
         ] {
             assert_eq!(plural_ru(value, ["день", "дня", "дней"]), expected);
         }
+    }
+
+    #[test]
+    fn extreme_deadlines_do_not_overflow_or_panic() {
+        assert_eq!(
+            format_conversation_mute_tooltip(
+                ConversationMuteEntry::Until { until_ms: i64::MAX },
+                0
+            ),
+            "Осталось 106751991167 дней"
+        );
+        assert_eq!(
+            format_conversation_mute_tooltip(
+                ConversationMuteEntry::Until { until_ms: i64::MIN },
+                1
+            ),
+            "Заглушение истекает"
+        );
     }
 }

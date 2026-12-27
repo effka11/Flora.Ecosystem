@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -33,14 +34,24 @@ import social.flora.i18n.LocalFloraStrings
 import social.flora.mobile.app.FloraRuntime
 import social.flora.mobile.app.FloraScreenProvider
 import social.flora.mobile.app.FloraScreenRegistry
+import social.flora.mobile.feature.profile.ProfileApi
+import social.flora.mobile.feature.profile.ProfileMe
 import social.flora.mobile.feature.shell.LocalFloraShellMenu
+import social.flora.mobile.preload.FloraDataCache
+import social.flora.mobile.preload.FloraPreloadKeys
+import social.flora.mobile.preload.FloraPreloadTtl
+import social.flora.mobile.preload.LocalFloraDataCache
 import social.flora.mobile.shell.FloraShellFixture
 import social.flora.mobile.shell.LocalFloraShellFixture
 import social.flora.navigation.FloraDeepLinks
 import social.flora.navigation.FloraRoute
 import social.flora.navigation.FloraSurface
+import social.flora.ui.FloraListScrollActivity
+import social.flora.ui.FloraSearchSwap
 import social.flora.ui.FloraSurfaceScaffold
 import social.flora.ui.FloraTabBar
+import social.flora.ui.FloraTabPager
+import social.flora.ui.rememberFloraTabPagerState
 
 private data class HubListState(
     val items: List<CommunityItem> = emptyList(),
@@ -65,13 +76,23 @@ fun CommunitiesScreen(runtime: FloraRuntime) {
     val fixture = LocalFloraShellFixture.current
     val fixtureMode = CommunitiesFixture.isHubFixture(fixture)
     val api = remember(runtime) { CommunitiesApi(runtime.apiClient) }
+    val profileApi = remember(runtime) { ProfileApi(runtime.apiClient) }
+    val dataCache = if (fixtureMode) null else LocalFloraDataCache.current
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val listPaddingBottom = sPx(59).dp + maxOf(navBottom, sPx(8).dp) + sPx(15).dp
 
-    var activeTab by remember(fixture) { mutableStateOf(CommunitiesFixture.initialTab(fixture)) }
+    val initialTab = remember(fixture) { CommunitiesFixture.initialTab(fixture) }
+    var activeTab by remember(fixture) { mutableStateOf(initialTab) }
+    val pager = rememberFloraTabPagerState(
+        pageCount = CommunityTab.entries.size,
+        initialIndex = CommunityTab.entries.indexOf(initialTab).coerceAtLeast(0),
+        onCommitIndex = { index ->
+            CommunityTab.entries.getOrNull(index)?.let { tab -> activeTab = tab }
+        },
+    )
     var search by remember(fixture) {
         mutableStateOf(if (fixtureMode) CommunitiesFixture.initialSearch(fixture) else "")
     }
@@ -85,11 +106,20 @@ fun CommunitiesScreen(runtime: FloraRuntime) {
     }
     var localJoined by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
     var busyCommunityId by remember { mutableStateOf<String?>(null) }
-    var ownedItems by remember { mutableStateOf<List<CommunityItem>>(emptyList()) }
-    var recommendedState by remember { mutableStateOf(HubListState()) }
-    var subscriptionsState by remember { mutableStateOf(HubListState()) }
+    val seededMe = if (fixtureMode) null else dataCache?.peek<ProfileMe>(FloraPreloadKeys.AUTH_ME)
+    val seeds = if (fixtureMode) {
+        null
+    } else {
+        readCommunitiesCacheSeeds(dataCache, seededMe?.username)
+    }
+    var ownedItems by remember { mutableStateOf(seeds?.owned.orEmpty()) }
+    var recommendedState by remember { mutableStateOf(HubListState(items = seeds?.recommended.orEmpty())) }
+    var subscriptionsState by remember {
+        mutableStateOf(HubListState(items = seeds?.subscriptions.orEmpty()))
+    }
     var searchState by remember { mutableStateOf(HubListState()) }
     var reloadToken by remember { mutableIntStateOf(0) }
+    var lastAppliedReload by remember { mutableIntStateOf(0) }
 
     val queryText = search.trim()
     val hasSearch = queryText.isNotEmpty()
@@ -102,18 +132,28 @@ fun CommunitiesScreen(runtime: FloraRuntime) {
             searchState = HubListState()
             return@LaunchedEffect
         }
+        val force = reloadToken != lastAppliedReload
+        lastAppliedReload = reloadToken
         recommendedState = recommendedState.copy(
             loading = recommendedState.items.isEmpty(),
             error = false,
         )
-        val recommended = api.recommended(30)
+        val recommended = loadCommunitiesList(
+            dataCache,
+            FloraPreloadKeys.COMMUNITIES_RECOMMENDED,
+            force,
+        ) { api.recommended(30) }
         recommendedState = if (recommended == null) {
             HubListState(items = recommendedState.items, error = true)
         } else {
             HubListState(items = recommended)
         }
-        ownedItems = api.owned().orEmpty()
-        val username = api.myUsername().orEmpty()
+        ownedItems = loadCommunitiesList(
+            dataCache,
+            FloraPreloadKeys.COMMUNITIES_OWNED,
+            force,
+        ) { api.owned() }.orEmpty()
+        val username = loadCommunitiesMe(profileApi, dataCache, force)?.username.orEmpty()
         if (username.isEmpty()) {
             subscriptionsState = HubListState()
             return@LaunchedEffect
@@ -122,7 +162,11 @@ fun CommunitiesScreen(runtime: FloraRuntime) {
             loading = subscriptionsState.items.isEmpty(),
             error = false,
         )
-        val subscriptions = api.subscriptions(username)
+        val subscriptions = loadCommunitiesList(
+            dataCache,
+            FloraPreloadKeys.communitiesSubscriptions(username),
+            force,
+        ) { api.subscriptions(username) }
         subscriptionsState = if (subscriptions == null) {
             HubListState(items = subscriptionsState.items, error = true)
         } else {
@@ -192,6 +236,7 @@ fun CommunitiesScreen(runtime: FloraRuntime) {
             }
             val ok = result is CommunityMembershipResult.Joined || result is CommunityMembershipResult.Left
             if (ok) {
+                invalidateCommunitiesCache(dataCache)
                 reloadToken += 1
             } else {
                 localJoined = previous
@@ -230,8 +275,8 @@ fun CommunitiesScreen(runtime: FloraRuntime) {
 
     fun selectTab(tab: CommunityTab) {
         if (tab != activeTab) {
-            activeTab = tab
             closeSearch()
+            pager.selectIndex(CommunityTab.entries.indexOf(tab))
         }
     }
 
@@ -239,6 +284,7 @@ fun CommunitiesScreen(runtime: FloraRuntime) {
         if (fixtureMode) {
             CommunitiesFixture.createdCommunity = community
         } else {
+            invalidateCommunitiesCache(dataCache)
             reloadToken += 1
         }
         openCommunity(community)
@@ -250,27 +296,52 @@ fun CommunitiesScreen(runtime: FloraRuntime) {
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             Column(modifier = Modifier.fillMaxSize()) {
-                CommunitiesHeader(
-                    search = search,
-                    onSearchChange = { search = it },
+                FloraSearchSwap(
                     searchActive = searchActive,
-                    onSearchOpen = { openSearch() },
-                    onSearchClose = { closeSearch() },
-                    focusToken = focusToken,
-                    searchTagIndex = searchTagIndex,
-                    onSearchTagSelect = { index -> searchTagIndex = index },
-                    activeTab = activeTab,
-                    onSelectTab = { tab -> selectTab(tab) },
-                    onMenu = menu?.let { state -> { state.open() } },
-                    onCreate = { createOpen = true },
-                    strings = strings,
+                    modifier = Modifier.fillMaxWidth(),
+                    idle = {
+                        CommunitiesHeader(
+                            search = search,
+                            onSearchChange = { search = it },
+                            searchActive = false,
+                            onSearchOpen = { openSearch() },
+                            onSearchClose = { closeSearch() },
+                            focusToken = focusToken,
+                            searchTagIndex = searchTagIndex,
+                            onSearchTagSelect = { index -> searchTagIndex = index },
+                            activeTab = activeTab,
+                            onSelectTab = { tab -> selectTab(tab) },
+                            onMenu = menu?.let { state -> { state.open() } },
+                            onCreate = { createOpen = true },
+                            strings = strings,
+                            pager = pager,
+                        )
+                    },
+                    search = {
+                        CommunitiesHeader(
+                            search = search,
+                            onSearchChange = { search = it },
+                            searchActive = true,
+                            onSearchOpen = { openSearch() },
+                            onSearchClose = { closeSearch() },
+                            focusToken = focusToken,
+                            searchTagIndex = searchTagIndex,
+                            onSearchTagSelect = { index -> searchTagIndex = index },
+                            activeTab = activeTab,
+                            onSelectTab = { tab -> selectTab(tab) },
+                            onMenu = menu?.let { state -> { state.open() } },
+                            onCreate = { createOpen = true },
+                            strings = strings,
+                            pager = pager,
+                        )
+                    },
                 )
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                ) {
-                    if (hasSearch) {
+                if (hasSearch) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                    ) {
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
@@ -289,34 +360,32 @@ fun CommunitiesScreen(runtime: FloraRuntime) {
                                 onLeave = { toggleMembership(it, false) },
                             )
                         }
-                    } else {
-                        when (activeTab) {
-                            CommunityTab.RECOMMENDED -> CommunityPane(
-                                tab = CommunityTab.RECOMMENDED,
-                                state = recommendedState,
-                                searching = false,
-                                rowActions = rowActions(CommunityTab.RECOMMENDED, false),
-                                busyCommunityId = busyCommunityId,
-                                listPaddingBottom = listPaddingBottom,
-                                strings = strings,
-                                onOpen = { openCommunity(it) },
-                                onJoin = { toggleMembership(it, true) },
-                                onLeave = { toggleMembership(it, false) },
-                            )
-
-                            CommunityTab.SUBSCRIPTIONS -> CommunityPane(
-                                tab = CommunityTab.SUBSCRIPTIONS,
-                                state = subscriptionsState,
-                                searching = false,
-                                rowActions = rowActions(CommunityTab.SUBSCRIPTIONS, false),
-                                busyCommunityId = busyCommunityId,
-                                listPaddingBottom = listPaddingBottom,
-                                strings = strings,
-                                onOpen = { openCommunity(it) },
-                                onJoin = { toggleMembership(it, true) },
-                                onLeave = { toggleMembership(it, false) },
-                            )
+                    }
+                } else {
+                    FloraTabPager(
+                        state = pager,
+                        enabled = !searchActive && !hasSearch,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                    ) { index ->
+                        val tab = CommunityTab.entries.getOrNull(index) ?: CommunityTab.RECOMMENDED
+                        val tabState = when (tab) {
+                            CommunityTab.RECOMMENDED -> recommendedState
+                            CommunityTab.SUBSCRIPTIONS -> subscriptionsState
                         }
+                        CommunityPane(
+                            tab = tab,
+                            state = tabState,
+                            searching = false,
+                            rowActions = rowActions(tab, false),
+                            busyCommunityId = busyCommunityId,
+                            listPaddingBottom = listPaddingBottom,
+                            strings = strings,
+                            onOpen = { openCommunity(it) },
+                            onJoin = { toggleMembership(it, true) },
+                            onLeave = { toggleMembership(it, false) },
+                        )
                     }
                 }
             }
@@ -367,6 +436,9 @@ private fun CommunityPane(
     onJoin: (CommunityItem) -> Unit,
     onLeave: (CommunityItem) -> Unit,
 ) {
+    val listState = rememberLazyListState()
+    val scrollOwner = remember { Any() }
+    FloraListScrollActivity(listState, scrollOwner)
     if (state.items.isEmpty()) {
         CommunityPaneEmpty(
             tab = tab,
@@ -377,6 +449,7 @@ private fun CommunityPane(
         )
     } else {
         LazyColumn(
+            state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = listPaddingBottom),
         ) {
@@ -396,6 +469,66 @@ private fun CommunityPane(
         }
     }
 }
+
+private val CommunitiesCachePrefix: String =
+    FloraPreloadKeys.COMMUNITIES_RECOMMENDED.substringBefore(":") + ":"
+
+/** Cache entries the communities hub can seed from; value types match `FloraPreloadRuntime.kt` loaders. */
+internal data class CommunitiesCacheSeeds(
+    val recommended: List<CommunityItem>? = null,
+    val owned: List<CommunityItem>? = null,
+    val subscriptions: List<CommunityItem>? = null,
+)
+
+internal fun readCommunitiesCacheSeeds(
+    cache: FloraDataCache?,
+    username: String?,
+): CommunitiesCacheSeeds {
+    if (cache == null) return CommunitiesCacheSeeds()
+    val handle = username?.takeIf { it.isNotBlank() }
+    return CommunitiesCacheSeeds(
+        recommended = cache.peek<List<CommunityItem>>(FloraPreloadKeys.COMMUNITIES_RECOMMENDED),
+        owned = cache.peek<List<CommunityItem>>(FloraPreloadKeys.COMMUNITIES_OWNED),
+        subscriptions = handle?.let {
+            cache.peek<List<CommunityItem>>(FloraPreloadKeys.communitiesSubscriptions(it))
+        },
+    )
+}
+
+internal fun invalidateCommunitiesCache(cache: FloraDataCache?) {
+    cache?.invalidatePrefix(CommunitiesCachePrefix)
+}
+
+private suspend fun loadCommunitiesMe(
+    api: ProfileApi,
+    cache: FloraDataCache?,
+    force: Boolean,
+): ProfileMe? {
+    if (cache == null) return api.getMe()
+    return cache.fetch(
+        key = FloraPreloadKeys.AUTH_ME,
+        ttlMs = FloraPreloadTtl.DEFAULT_MS,
+        force = force,
+        loader = { api.getMe() },
+    ) ?: cache.peek<ProfileMe>(FloraPreloadKeys.AUTH_ME)
+}
+
+private suspend fun loadCommunitiesList(
+    cache: FloraDataCache?,
+    key: String,
+    force: Boolean,
+    loader: suspend () -> List<CommunityItem>?,
+): List<CommunityItem>? =
+    if (cache == null) {
+        loader()
+    } else {
+        cache.fetch(
+            key = key,
+            ttlMs = FloraPreloadTtl.DEFAULT_MS,
+            force = force,
+            loader = loader,
+        )
+    }
 
 /** Registers the three communities surfaces on [registry]. */
 fun registerCommunitiesScreens(registry: FloraScreenRegistry) {

@@ -206,7 +206,7 @@ pub struct FscpResolvePorts<'a, A, S, Ser, C, Sl, R, O> {
 }
 
 /// The inputs of one resolve that are not ports.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct FscpResolveOptions<'a> {
     /// Owner account id, normalised inside the resolve (`trim().to_lowercase()`, the TS rule).
     pub owner_user_uuid: &'a str,
@@ -218,6 +218,24 @@ pub struct FscpResolveOptions<'a> {
     pub force_restore_from_backup_on_login: bool,
     /// Shared wall-clock budget; `None` builds the default *inside* the owner gate.
     pub deadline: Option<FscpDeadline<'a>>,
+}
+
+impl core::fmt::Debug for FscpResolveOptions<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("FscpResolveOptions")
+            .field("owner_user_uuid", &self.owner_user_uuid)
+            .field(
+                "account_password",
+                &self.account_password.map(|_| "<redacted>"),
+            )
+            .field("prefer_backup_over_local", &self.prefer_backup_over_local)
+            .field(
+                "force_restore_from_backup_on_login",
+                &self.force_restore_from_backup_on_login,
+            )
+            .field("deadline", &self.deadline)
+            .finish()
+    }
 }
 
 /// `resolveFscpMaterialOnDevice`: decide what this device should do about the account's E2E keys.
@@ -380,27 +398,33 @@ where
             };
 
             if let Some(raw) = fetched {
-                let restored =
-                    match restore_from_password_backup(self.api, password, Some(&raw)).await {
-                        Ok(restored) => {
-                            reads.backup = Some(FscpKnownBackup::Classified {
-                                raw,
-                                state: FscpBackupState::Healthy,
-                            });
-                            restored
+                let restored = match restore_from_password_backup(
+                    self.api,
+                    self.owner_norm,
+                    password,
+                    Some(&raw),
+                )
+                .await
+                {
+                    Ok(restored) => {
+                        reads.backup = Some(FscpKnownBackup::Classified {
+                            raw,
+                            state: FscpBackupState::Healthy,
+                        });
+                        restored
+                    }
+                    Err(error) => {
+                        if let Some(state) = backup_state_of(&error) {
+                            reads.backup = Some(FscpKnownBackup::Classified { raw, state });
                         }
-                        Err(error) => {
-                            if let Some(state) = backup_state_of(&error) {
-                                reads.backup = Some(FscpKnownBackup::Classified { raw, state });
-                            }
-                            let error: FscpBootstrapError<S::Error> =
-                                FscpBootstrapError::Operation(error);
-                            return Ok(FscpResolveOutcome {
-                                bootstrap: restore_failure_result(&error, local, None),
-                                reads,
-                            });
-                        }
-                    };
+                        let error: FscpBootstrapError<S::Error> =
+                            FscpBootstrapError::Operation(error);
+                        return Ok(FscpResolveOutcome {
+                            bootstrap: restore_failure_result(&error, local, None),
+                            reads,
+                        });
+                    }
+                };
 
                 let soft = duplicate_material(&restored);
                 return match self
@@ -445,7 +469,9 @@ where
             };
 
             if let Some(raw) = fetched {
-                match restore_from_password_backup(self.api, password, Some(&raw)).await {
+                match restore_from_password_backup(self.api, self.owner_norm, password, Some(&raw))
+                    .await
+                {
                     Ok(restored) => {
                         reads.backup = Some(FscpKnownBackup::Classified {
                             raw,
@@ -673,25 +699,28 @@ where
             });
         };
 
-        let restored = match restore_from_password_backup(self.api, password, Some(&raw)).await {
-            Ok(restored) => {
-                reads.backup = Some(FscpKnownBackup::Classified {
-                    raw,
-                    state: FscpBackupState::Healthy,
-                });
-                restored
-            }
-            Err(error) => {
-                if let Some(state) = backup_state_of(&error) {
-                    reads.backup = Some(FscpKnownBackup::Classified { raw, state });
+        let restored =
+            match restore_from_password_backup(self.api, self.owner_norm, password, Some(&raw))
+                .await
+            {
+                Ok(restored) => {
+                    reads.backup = Some(FscpKnownBackup::Classified {
+                        raw,
+                        state: FscpBackupState::Healthy,
+                    });
+                    restored
                 }
-                let error: FscpBootstrapError<S::Error> = FscpBootstrapError::Operation(error);
-                return Ok(FscpResolveOutcome {
-                    bootstrap: restore_failure_result(&error, None, server_pub_key),
-                    reads,
-                });
-            }
-        };
+                Err(error) => {
+                    if let Some(state) = backup_state_of(&error) {
+                        reads.backup = Some(FscpKnownBackup::Classified { raw, state });
+                    }
+                    let error: FscpBootstrapError<S::Error> = FscpBootstrapError::Operation(error);
+                    return Ok(FscpResolveOutcome {
+                        bootstrap: restore_failure_result(&error, None, server_pub_key),
+                        reads,
+                    });
+                }
+            };
 
         let soft = duplicate_material(&restored);
         match self

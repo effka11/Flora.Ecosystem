@@ -51,6 +51,10 @@ pub const BACKUP_KDF_MIN_ITERATIONS_V2: u32 = 3;
 pub const RECOVERY_KDF_MIN_ITERATIONS_V2: u32 = 4;
 /// KDF minimum parallelism (`fscp_v2.md` §10.1).
 pub const KDF_MIN_PARALLELISM_V2: u32 = 1;
+/// Upper bound of `kdf.memoryKiB` accepted from a backup record (256 MiB).
+pub const BACKUP_KDF_MAX_MEMORY_KIB_V2: u32 = 262_144;
+/// Upper bound of `kdf.iterations` accepted from a backup record.
+pub const BACKUP_KDF_MAX_ITERATIONS_V2: u32 = 16;
 /// Maximum outer backup/recovery record bytes (§10.1, D62).
 pub const MAX_BACKUP_BYTES_V2: usize = 12 * 1024 * 1024;
 /// Maximum canonical plaintext bytes of all epochs (§10.1, D62).
@@ -173,17 +177,19 @@ pub struct BackupKdfParamsV2<'a> {
 }
 
 impl BackupKdfParamsV2<'_> {
-    /// Enforce the §10.1/§10.2 minimums and return the salt bytes.
+    /// Enforce the §10.1/§10.2 bounded KDF window and return the salt bytes.
     ///
     /// # Errors
     ///
-    /// [`BackupErrorV2::KdfNotAllowed`] for a wrong name, below-minimum
+    /// [`BackupErrorV2::KdfNotAllowed`] for a wrong name, an out-of-window
     /// parameter or a salt that is not 16 base64url bytes.
     pub fn validate(&self, recovery: bool) -> Result<Vec<u8>, BackupErrorV2> {
         if self.name != BACKUP_KDF_NAME_V2 {
             return Err(BackupErrorV2::KdfNotAllowed("kdf.name"));
         }
-        if self.memory_kib < BACKUP_KDF_MIN_MEMORY_KIB_V2 {
+        if self.memory_kib < BACKUP_KDF_MIN_MEMORY_KIB_V2
+            || self.memory_kib > BACKUP_KDF_MAX_MEMORY_KIB_V2
+        {
             return Err(BackupErrorV2::KdfNotAllowed("kdf.memoryKiB"));
         }
         let minimum_iterations = if recovery {
@@ -191,10 +197,10 @@ impl BackupKdfParamsV2<'_> {
         } else {
             BACKUP_KDF_MIN_ITERATIONS_V2
         };
-        if self.iterations < minimum_iterations {
+        if self.iterations < minimum_iterations || self.iterations > BACKUP_KDF_MAX_ITERATIONS_V2 {
             return Err(BackupErrorV2::KdfNotAllowed("kdf.iterations"));
         }
-        if self.parallelism < KDF_MIN_PARALLELISM_V2 {
+        if self.parallelism != KDF_MIN_PARALLELISM_V2 {
             return Err(BackupErrorV2::KdfNotAllowed("kdf.parallelism"));
         }
         let salt = decode_base64url_strict_v2(self.salt_base64_url)

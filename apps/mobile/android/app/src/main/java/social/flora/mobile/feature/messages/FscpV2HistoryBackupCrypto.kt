@@ -151,6 +151,10 @@ internal data class FscpHistoryBackupKeyMaterial(
         put("keyBase64Url", keyBase64Url)
         put("kdf", kdf.toJson())
     }
+
+    /** Never expose the derived key through logs or object interpolation. */
+    override fun toString(): String =
+        "FscpHistoryBackupKeyMaterial(keyBase64Url=<redacted>, kdf=$kdf)"
 }
 
 internal data class FscpHistoryBackupOpened(
@@ -422,6 +426,7 @@ internal fun validateKdf(raw: JsonObject?): FscpHistoryBackupKdf {
             "kdf.parallelism must be 1.",
         )
     }
+    val saltText = obj["saltBase64Url"].asJsonStringOrNull()
     val salt = decodeStrictHistoryBase64Url(
         obj["saltBase64Url"],
         "kdf.saltBase64Url",
@@ -433,12 +438,18 @@ internal fun validateKdf(raw: JsonObject?): FscpHistoryBackupKdf {
             "kdf.saltBase64Url must be 16 bytes.",
         )
     }
+    if (saltText == null || fscpHistoryBase64Url(salt) != saltText) {
+        throw FscpHistoryBackupException(
+            FscpHistoryBackupErrorCode.KDF_NOT_ALLOWED,
+            "kdf.saltBase64Url must be canonical unpadded base64url.",
+        )
+    }
     return FscpHistoryBackupKdf(
         name = FSCP_V2_HISTORY_KDF_NAME,
         memoryKiB = memoryKiB,
         iterations = iterations,
         parallelism = parallelism,
-        saltBase64Url = obj.stringValue("saltBase64Url")!!,
+        saltBase64Url = saltText,
     )
 }
 
@@ -928,18 +939,23 @@ internal suspend fun deriveHistoryBackupKeyV2(
         FscpHistoryBackupErrorCode.KDF_NOT_ALLOWED,
     )
     return withContext(Dispatchers.Default) {
-        val params = Argon2Parameters.Builder(Argon2Parameters.ARGON2_id)
-            .withVersion(Argon2Parameters.ARGON2_VERSION_13)
-            .withIterations(validated.iterations)
-            .withMemoryAsKB(validated.memoryKiB)
-            .withParallelism(validated.parallelism)
-            .withSalt(salt)
-            .build()
-        val generator = Argon2BytesGenerator()
-        generator.init(params)
-        val output = ByteArray(FSCP_V2_HISTORY_KEY_BYTES)
-        generator.generateBytes(password.toByteArray(Charsets.UTF_8), output)
-        output
+        val passwordBytes = password.toByteArray(Charsets.UTF_8)
+        try {
+            val params = Argon2Parameters.Builder(Argon2Parameters.ARGON2_id)
+                .withVersion(Argon2Parameters.ARGON2_VERSION_13)
+                .withIterations(validated.iterations)
+                .withMemoryAsKB(validated.memoryKiB)
+                .withParallelism(validated.parallelism)
+                .withSalt(salt)
+                .build()
+            val generator = Argon2BytesGenerator()
+            generator.init(params)
+            val output = ByteArray(FSCP_V2_HISTORY_KEY_BYTES)
+            generator.generateBytes(passwordBytes, output)
+            output
+        } finally {
+            passwordBytes.fill(0)
+        }
     }
 }
 

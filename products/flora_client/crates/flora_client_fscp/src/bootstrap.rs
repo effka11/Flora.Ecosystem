@@ -256,6 +256,7 @@ where
 /// the payload is malformed, the password is wrong, or the decrypted plaintext is inconsistent.
 pub async fn restore_from_password_backup<A>(
     api: &A,
+    owner_user_uuid: &str,
     password: &str,
     known_backup: Option<&Value>,
 ) -> Result<FscpLocalMaterial, FscpOperationError>
@@ -275,6 +276,13 @@ where
     };
 
     let payload = parse_key_backup_payload(raw).map_err(FscpOperationError::Backup)?;
+    let owner_norm = normalize_owner(owner_user_uuid);
+    if owner_norm.is_empty() || payload.user_uuid.trim().to_lowercase() != owner_norm {
+        return Err(FscpOperationError::Backup(FscpBackupError::new(
+            FscpBackupErrorKind::Malformed,
+            "Резервная копия принадлежит другому аккаунту.",
+        )));
+    }
     let plaintext = decrypt_key_backup(&payload, password).map_err(FscpOperationError::Backup)?;
     let restored =
         restore_local_material_from_backup_plaintext(&plaintext).map_err(malformed_restore)?;

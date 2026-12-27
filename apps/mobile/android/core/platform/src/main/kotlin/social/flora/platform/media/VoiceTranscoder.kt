@@ -18,12 +18,14 @@ sealed interface VoiceTranscodeOutcome {
 /**
  * Android adapter over `voice_transcode.ts`: native AAC-LC recordings pass
  * through, oversized files run the FFmpeg AAC-LC command through
- * [FfmpegRunner] on a background dispatcher with timeout/cancellation.
+ * [FfmpegRunner] on a background dispatcher with timeout/cancellation. Input
+ * paths must resolve inside [inputRoots] (default: [cacheDir]).
  */
 class VoiceTranscoder(
     private val cacheDir: File,
     private val runner: FfmpegRunner = FfmpegKitRunner,
     private val clock: () -> Long = { System.currentTimeMillis() },
+    private val inputRoots: List<File> = listOf(cacheDir),
 ) {
     fun isFfmpegAvailable(): Boolean = runner.isAvailable()
 
@@ -31,9 +33,8 @@ class VoiceTranscoder(
         inputUri: String,
         timeoutMs: Long = VoiceTranscodeLogic.TRANSCODE_TIMEOUT_MS,
     ): VoiceTranscodeOutcome {
-        val path = MediaLogic.normalizeFilePath(inputUri)
+        val inputFile = MediaLogic.resolveConfinedPath(inputUri, inputRoots)
             ?: return VoiceTranscodeOutcome.Failed(VoiceTranscodeLogic.DAMAGED_MESSAGE)
-        val inputFile = File(path)
         if (!inputFile.isFile) {
             return VoiceTranscodeOutcome.Failed(VoiceTranscodeLogic.EMPTY_MESSAGE)
         }

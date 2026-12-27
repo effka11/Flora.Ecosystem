@@ -64,11 +64,15 @@ internal class FscpV2HistoryBackupSession(
         var keyLoaded = false
     }
 
+    private val sessionLock = Any()
     private val states = mutableMapOf<String, OwnerState>()
 
-    private fun stateOf(owner: String): OwnerState = synchronized(states) {
+    private fun stateOf(owner: String): OwnerState = synchronized(sessionLock) {
         states.getOrPut(owner) { OwnerState() }
     }
+
+    private fun isCurrentState(owner: String, state: OwnerState): Boolean =
+        synchronized(sessionLock) { states[owner] === state }
 
     private suspend fun loadStoredKey(owner: String, state: OwnerState): FscpHistoryBackupKeyMaterial? {
         synchronized(state) {
@@ -101,15 +105,20 @@ internal class FscpV2HistoryBackupSession(
         keyMaterial: FscpHistoryBackupKeyMaterial,
     ) {
         val parsed = parseHistoryBackupKeyMaterialV2(keyMaterial.toJson()) ?: return
-        synchronized(state) {
-            state.keyMaterial = parsed
-            state.keyLoaded = true
-        }
-        if (keyStore != null) {
-            try {
-                keyStore.save(owner, parsed)
-            } catch (_: Exception) {
-                // An unavailable vault keeps the in-memory key usable for this process.
+        synchronized(sessionLock) {
+            // A reset (logout/account switch) drops the state registration; a late in-flight
+            // pass must not write its key back after the store was wiped.
+            if (states[owner] !== state) return
+            synchronized(state) {
+                state.keyMaterial = parsed
+                state.keyLoaded = true
+            }
+            if (keyStore != null) {
+                try {
+                    keyStore.save(owner, parsed)
+                } catch (_: Exception) {
+                    // An unavailable vault keeps the in-memory key usable for this process.
+                }
             }
         }
     }
@@ -278,7 +287,7 @@ internal class FscpV2HistoryBackupSession(
     }
 
     private suspend fun flushLocked(owner: String, state: OwnerState) {
-        while (synchronized(state) { state.pending.isNotEmpty() }) {
+        while (isCurrentState(owner, state) && synchronized(state) { state.pending.isNotEmpty() }) {
             val deviceUuid = runCatching { getDeviceUuid(owner) }.getOrDefault("").trim()
             if (deviceUuid.isEmpty()) return
             val epoch = resolveEpoch(owner, state)
@@ -369,7 +378,7 @@ internal class FscpV2HistoryBackupSession(
         val owner = normalizeHistoryBackupOwner(ownerUserUuid)
         if (owner.isEmpty()) return null
         return try {
-            val state = synchronized(states) { states[owner] } ?: return null
+            val state = synchronized(sessionLock) { states[owner] } ?: return null
             val entry = synchronized(state) { state.entries[historyWireHashV2(wire)] }
                 ?: return null
             normalizeFscpMessagePlaintextV2(entry.plaintext)
@@ -519,19 +528,18 @@ internal class FscpV2HistoryBackupSession(
 
     /** Drops the process-local cache, queue and in-memory keys (logout / account switch). */
     fun reset() {
-        val snapshot = synchronized(states) {
-            val copy = states.values.toList()
+        synchronized(sessionLock) {
+            val snapshot = states.values.toList()
             states.clear()
-            copy
-        }
-        for (state in snapshot) {
-            synchronized(state) {
-                state.entries.clear()
-                state.pending.clear()
-                state.keyMaterial = null
-                state.keyLoaded = false
-                state.contextEpochId = null
-                state.lastLookupSyncAtMs = null
+            for (state in snapshot) {
+                synchronized(state) {
+                    state.entries.clear()
+                    state.pending.clear()
+                    state.keyMaterial = null
+                    state.keyLoaded = false
+                    state.contextEpochId = null
+                    state.lastLookupSyncAtMs = null
+                }
             }
         }
     }

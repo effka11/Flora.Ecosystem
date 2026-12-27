@@ -10,6 +10,7 @@ import {
   FLORA_GRID_TEMPLATES,
   FLORA_GRID_WEB_BASE_HEIGHT,
   FLORA_GRID_WEB_BASE_WIDTH,
+  FLORA_WEB_GRID_SIDE_CROP_COLS,
   gridCanvasSize,
   pickGridTemplate,
   type GridCanvasSize,
@@ -132,7 +133,8 @@ function nextHint(chosen: GridTemplate, width: number, height: number): string {
   const next = nextTemplate(chosen);
   if (!next) return "максимум шкалы";
   if (chosen.family === "web") {
-    const needW = FLORA_GRID_WEB_BASE_WIDTH * next.s;
+    const step = FLORA_GRID_PRIMARY_PX * next.s;
+    const needW = FLORA_GRID_WEB_BASE_WIDTH * next.s - 2 * FLORA_WEB_GRID_SIDE_CROP_COLS * step;
     const needH = FLORA_GRID_WEB_BASE_HEIGHT * next.s;
     const dW = Math.max(0, Math.ceil(needW - width));
     const dH = Math.max(0, Math.ceil(needH - height));

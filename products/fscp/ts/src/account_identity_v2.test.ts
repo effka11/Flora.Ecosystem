@@ -5,6 +5,7 @@ import {
   readV2WireSenderIdentity,
   type V2AccountIdentityPublic,
 } from "./account_identity_v2.js";
+import { FSCP_V2_MAX_WIRE_CHARS } from "./wire_v2.js";
 
 const USER_UUID = "11111111-1111-4111-8111-11111111111a";
 const KEY_EPOCH_ID = "22222222-2222-4222-8222-22222222222b";
@@ -34,6 +35,20 @@ function bundleOf(overrides: Record<string, unknown> = {}): Record<string, unkno
 
 function wireOf(envelope: unknown): string {
   return `fscp2:${Buffer.from(JSON.stringify(envelope)).toString("base64url")}`;
+}
+
+/** An `fscp2:` wire of exactly `targetChars` characters around a valid sender bundle. */
+function wireOfLength(targetChars: number): string {
+  const base = JSON.stringify({ senderDeviceKeyBundle: bundleOf() });
+  const bodyChars = targetChars - "fscp2:".length;
+  const firstLength = Math.max(base.length, Math.floor((bodyChars * 3) / 4));
+  for (let jsonLength = firstLength; jsonLength < bodyChars; jsonLength += 1) {
+    const json = base + " ".repeat(jsonLength - base.length);
+    const wire = `fscp2:${Buffer.from(json).toString("base64url")}`;
+    if (wire.length === targetChars) return wire;
+    if (wire.length > targetChars) break;
+  }
+  throw new Error(`no fscp2 wire of exactly ${targetChars} chars`);
 }
 
 describe("readV2WireSenderIdentity", () => {
@@ -191,6 +206,18 @@ describe("readV2WireSenderIdentity", () => {
       expect(() => readV2WireSenderIdentity(wire as string)).not.toThrow();
       expect(readV2WireSenderIdentity(wire as string)).toBeNull();
     }
+  });
+
+  it("rejects a wire over the 300000-character cap before decode", () => {
+    expect(FSCP_V2_MAX_WIRE_CHARS).toBe(300_000);
+
+    const atLimit = wireOfLength(FSCP_V2_MAX_WIRE_CHARS);
+    expect(atLimit.length).toBe(FSCP_V2_MAX_WIRE_CHARS);
+    expect(readV2WireSenderIdentity(atLimit)).toEqual(IDENTITY);
+
+    const overLimit = wireOfLength(FSCP_V2_MAX_WIRE_CHARS + 1);
+    expect(overLimit.length).toBe(FSCP_V2_MAX_WIRE_CHARS + 1);
+    expect(readV2WireSenderIdentity(overLimit)).toBeNull();
   });
 });
 

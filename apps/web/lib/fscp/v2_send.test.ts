@@ -9,6 +9,7 @@ import type { FscpWasmGlue, FscpWasmV2Handle } from "@flora/client-core/fscp/was
 import { FscpFacadeProfileError } from "./facade.js";
 import { FSCP_V2_PROFILE_ID, setFscpV2FacadeHarnessForTests } from "./v2_facade.js";
 import {
+  FSCP_V2_SEND_SESSION_CACHE_MAX,
   forgetV2SendSessions,
   sendV2Message,
   type FscpV2SendParams,
@@ -127,8 +128,8 @@ type FakeCalls = {
 };
 
 type FakeOptions = Readonly<{
-  establish?: (bundleJson: string, oneTimePreKeyId: string | null) => string;
-  send?: (requestJson: string) => string;
+  establish?: (bundleJson: string, oneTimePreKeyId: string | null) => string | Promise<string>;
+  send?: (requestJson: string) => string | Promise<string>;
 }>;
 
 function freshCalls(): FakeCalls {
@@ -707,4 +708,75 @@ test("fails closed when the sender device cannot be resolved", async () => {
 
   assert.equal(calls.establishes.length, 0);
   assert.equal(calls.sends.length, 0);
+});
+
+/** One recipient plan on a unique device key id, so every call would establish its own session. */
+function uniqueRecipient(index: number): FscpV2SendRecipientPlan {
+  const deviceKeyId = `device-key-${index}`;
+  return {
+    userUuid: PEER,
+    deviceUuid: PEER_DEVICE_A,
+    deviceKeyId,
+    bundle: { ...PEER_BUNDLE_A, deviceKeyId },
+    oneTimePreKeyId: null,
+  };
+}
+
+test("the session cache keeps at most its cap and evicts the least recently used entry", async () => {
+  const calls = install();
+  const cap = FSCP_V2_SEND_SESSION_CACHE_MAX;
+  assert.ok(cap > 0);
+
+  for (let index = 0; index < cap; index += 1) {
+    await sendV2Message(sendParams({ recipients: [uniqueRecipient(index)] }));
+  }
+  assert.equal(calls.establishes.length, cap);
+
+  // Touching the oldest entry makes it the most recent; the second oldest is evicted next.
+  await sendV2Message(sendParams({ recipients: [uniqueRecipient(0)] }));
+  assert.equal(calls.establishes.length, cap, "the cached entry is reused");
+  assert.equal(sentRequest(calls, cap).recipients[0]?.handshake, null);
+
+  await sendV2Message(sendParams({ recipients: [uniqueRecipient(cap)] }));
+  assert.equal(calls.establishes.length, cap + 1, "a new entry is established and evicts one");
+
+  await sendV2Message(sendParams({ recipients: [uniqueRecipient(0)] }));
+  assert.equal(calls.establishes.length, cap + 1, "the refreshed entry survived eviction");
+  assert.equal(sentRequest(calls, cap + 2).recipients[0]?.handshake, null);
+
+  await sendV2Message(sendParams({ recipients: [uniqueRecipient(1)] }));
+  assert.equal(calls.establishes.length, cap + 2, "the evicted entry is established again");
+  assert.notEqual(sentRequest(calls, cap + 3).recipients[0]?.handshake, null);
+});
+
+test("an establish in flight across forgetV2SendSessions is not cached", async () => {
+  let attempts = 0;
+  let releaseEstablish!: (answer: string) => void;
+  let markStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    markStarted = resolve;
+  });
+  const calls = install({
+    establish: (bundleJson, oneTimePreKeyId) => {
+      attempts += 1;
+      if (attempts === 1) {
+        markStarted();
+        return new Promise<string>((resolve) => {
+          releaseEstablish = resolve;
+        });
+      }
+      return establishedAnswer(bundleJson, oneTimePreKeyId);
+    },
+  });
+
+  const pending = sendV2Message(sendParams({ recipients: [RECIPIENT_A] }));
+  await started;
+  forgetV2SendSessions();
+  releaseEstablish(establishedAnswer(JSON.stringify(PEER_BUNDLE_A), "otpk-a"));
+  await pending;
+
+  await sendV2Message(sendParams({ recipients: [RECIPIENT_A] }));
+
+  assert.equal(calls.establishes.length, 2, "the stale establish did not populate the cache");
+  assert.notEqual(sentRequest(calls, 1).recipients[0]?.handshake, null);
 });

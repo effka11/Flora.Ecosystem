@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { getApiClientConfig } from "@flora/client-core/api";
-import { initWebApiClient, isAuthRefreshRequest, webApiFetch } from "./api_client";
+import { csrfCookieNamesForEnv, initWebApiClient, isAuthRefreshRequest, webApiFetch } from "./api_client";
 
 test("refresh timeout matching parses pathname for every fetch input shape", () => {
   assert.equal(isAuthRefreshRequest("/api/auth/refresh?attempt=2"), true);
@@ -27,6 +27,11 @@ test("refresh timeout matching parses pathname for every fetch input shape", () 
 test("initWebApiClient enables retry-safe refresh", () => {
   initWebApiClient();
   assert.equal(getApiClientConfig().retrySafeRefreshBackend, true);
+});
+
+test("production reads only the __Host- CSRF cookie", () => {
+  assert.deepEqual(csrfCookieNamesForEnv(true), ["__Host-flora_csrf"]);
+  assert.deepEqual(csrfCookieNamesForEnv(false), ["__Host-flora_csrf", "flora_csrf"]);
 });
 
 test("webApiFetch injects the double-submit CSRF header on state-changing requests", async () => {

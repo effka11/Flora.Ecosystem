@@ -6,6 +6,7 @@ import type { FscpWasmGlue } from "@flora/client-core/fscp/wasm";
 import type { ConversationListItemDto } from "@/lib/social_api";
 import { FSCP_BOOTSTRAP_DEVICE_UUID, setFscpFacadeHarnessForTests } from "@/lib/fscp/facade";
 import { setFscpV2FacadeHarnessForTests } from "@/lib/fscp/v2_facade";
+import { setV2SenderFactsForTests } from "@/lib/fscp/v2_sender_facts";
 import { previewSenderUserUuid } from "@/app/(dashboard)/messages/use_messages_list_preview_decrypt";
 import {
   scheduleMessagesListPreviewBatch,
@@ -17,8 +18,26 @@ const PEER = "22222222-2222-4222-8222-222222222222";
 const OTHER_PEER = "99999999-9999-4999-8999-999999999999";
 const CONVERSATION = "33333333-3333-4333-8333-333333333333";
 
-const OWN_WIRE = "fscp2:OWN-ROW";
-const PEER_WIRE = "fscp2:PEER-ROW";
+const OWN_DEVICE = "77777777-7777-4777-8777-777777777777";
+const PEER_DEVICE = "88888888-8888-4888-8888-888888888888";
+
+function v2WireOf(senderUserUuid: string, senderDeviceUuid: string): string {
+  const json = JSON.stringify({ senderUserUuid, senderDeviceUuid });
+  return `fscp2:${btoa(json).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "")}`;
+}
+
+const OWN_WIRE = v2WireOf(VIEWER, OWN_DEVICE);
+const PEER_WIRE = v2WireOf(OTHER_PEER, PEER_DEVICE);
+
+// Deterministic registry answer for the preview credential gate: both sender devices are active
+// in their current epoch, so the production `getUserDevicesV2` read is never attempted here.
+setV2SenderFactsForTests(async () => ({
+  primaryKeyEpochId: "00000000-0000-4000-8000-0000000000e1",
+  devices: [
+    { deviceUuid: OWN_DEVICE, deviceKeyId: "own-device-key" },
+    { deviceUuid: PEER_DEVICE, deviceKeyId: "peer-device-key" },
+  ],
+}));
 
 const V2_PLAINTEXT_JSON = JSON.stringify({
   type: "blocks",
@@ -207,7 +226,7 @@ function runJobs(jobs: MessagesListPreviewJob[]): Recorded {
   return { successes, failures, cancel };
 }
 
-test("an fscp2 preview carries the row sender and the bootstrap sentinel device", async () => {
+test("an fscp2 preview carries the row sender and the wire sender device", async () => {
   const store = installV2Store();
   const own: MessagesListPreviewJob = {
     peerUuid: PEER,
@@ -234,12 +253,29 @@ test("an fscp2 preview carries the row sender and the bootstrap sentinel device"
     const ownRequest = requests.find((request) => request.wire === OWN_WIRE);
     const peerRequest = requests.find((request) => request.wire === PEER_WIRE);
     assert.equal(ownRequest?.senderUserUuid, VIEWER);
+    assert.equal(ownRequest?.senderDeviceUuid, OWN_DEVICE);
     assert.equal(peerRequest?.senderUserUuid, OTHER_PEER);
-    for (const request of requests) {
-      assert.equal(request.senderDeviceUuid, FSCP_BOOTSTRAP_DEVICE_UUID);
-    }
+    assert.equal(peerRequest?.senderDeviceUuid, PEER_DEVICE);
     // The preview decrypt is read-only and must never persist.
     assert.equal(store.persists(), 0);
+  } finally {
+    run.cancel();
+    resetHarnesses();
+  }
+});
+
+test("a peer-row fscp2 preview of a wire naming another sender fails without a store call", async () => {
+  const store = installV2Store();
+  // The row says the peer wrote last, but the wire is signed by a third account.
+  const run = runJobs([
+    { peerUuid: OTHER_PEER, enc: PEER_WIRE, msgKey: "spoof-key", senderUserUuid: PEER },
+  ]);
+  try {
+    await waitFor(() => run.successes.length + run.failures.length === 1, "the spoofed preview");
+
+    assert.deepEqual(run.failures, [`${OTHER_PEER}:spoof-key`]);
+    assert.equal(run.successes.length, 0);
+    assert.equal(store.receives.length, 0, "a mismatching sender never reaches the store");
   } finally {
     run.cancel();
     resetHarnesses();

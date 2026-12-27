@@ -1439,8 +1439,34 @@ pub struct FscpV2UnlockCompleteV2<'a, S: ?Sized> {
     pub new_device_key_id: Uuid,
     /// This device's full active `UserDeviceKey` v2 bundle.
     pub new_device_key_bundle: &'a Value,
+    /// Optional `recoveryUnlockToken` proof from `GET .../recovery-backup`.
+    pub recovery_unlock_token: Option<&'a str>,
+    /// Optional `trustedDeviceApprovalToken` proof from `approve` or the D2D envelope.
+    pub trusted_device_approval_token: Option<&'a str>,
     /// Signer over the account identities unsealed by the host.
     pub signer: &'a S,
+}
+
+impl<S: ?Sized> core::fmt::Debug for FscpV2UnlockCompleteV2<'_, S> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("FscpV2UnlockCompleteV2")
+            .field("opened", &self.opened)
+            .field("reset_request_id", &self.reset_request_id)
+            .field("challenge_id", &self.challenge_id)
+            .field("recovered_key_epoch_ids", &self.recovered_key_epoch_ids)
+            .field("idempotency_key", &self.idempotency_key)
+            .field("new_device_key_id", &self.new_device_key_id)
+            .field("new_device_key_bundle", &self.new_device_key_bundle)
+            .field(
+                "recovery_unlock_token",
+                &self.recovery_unlock_token.map(|_| "<redacted>"),
+            )
+            .field(
+                "trusted_device_approval_token",
+                &self.trusted_device_approval_token.map(|_| "<redacted>"),
+            )
+            .finish_non_exhaustive()
+    }
 }
 
 /// A `POST .../unlock-complete` request body plus the values it was built from.
@@ -1534,6 +1560,26 @@ where
         "newDeviceKeyBundle".to_owned(),
         params.new_device_key_bundle.clone(),
     );
+    if let Some(token) = params
+        .recovery_unlock_token
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+    {
+        body.insert(
+            "recoveryUnlockToken".to_owned(),
+            Value::String(token.to_owned()),
+        );
+    }
+    if let Some(token) = params
+        .trusted_device_approval_token
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+    {
+        body.insert(
+            "trustedDeviceApprovalToken".to_owned(),
+            Value::String(token.to_owned()),
+        );
+    }
     let body = Value::Object(body);
     let response = api.put_unlock_complete(&body).await?;
     Ok(json!({

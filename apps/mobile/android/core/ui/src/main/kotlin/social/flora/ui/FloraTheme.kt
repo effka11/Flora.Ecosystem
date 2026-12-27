@@ -67,14 +67,24 @@ fun FloraTheme(
 /**
  * Theme switch crossfade: interpolates the token palette over
  * [FloraMotion.THEME_CROSSFADE_MS] with the shared [FloraEasing.Close] curve;
- * the resting palette is always the exact generated one.
+ * the resting palette is always the exact generated one. When
+ * `shouldSkipFloraMotion` is true (reduce motion on or not yet resolved) the
+ * palette switches directly with no interpolation, matching the RN
+ * `shouldSkipFloraMotion` gate.
  */
 @Composable
 private fun rememberAnimatedPalette(themeId: FloraThemeId): FloraPalette {
+    val skipMotion = shouldSkipFloraMotion(LocalFloraReduceMotion.current)
     val from = remember { mutableStateOf(themeId) }
     val to = remember { mutableStateOf(themeId) }
     val progress = remember { Animatable(1f) }
-    LaunchedEffect(themeId) {
+    LaunchedEffect(themeId, skipMotion) {
+        if (skipMotion) {
+            from.value = themeId
+            to.value = themeId
+            progress.snapTo(1f)
+            return@LaunchedEffect
+        }
         if (themeId != to.value) {
             from.value = to.value
             to.value = themeId
@@ -88,9 +98,9 @@ private fun rememberAnimatedPalette(themeId: FloraThemeId): FloraPalette {
             )
         }
     }
-    val fraction = progress.value
-    val fromTheme = from.value
-    val toTheme = to.value
+    val fraction = if (skipMotion) 1f else progress.value
+    val fromTheme = if (skipMotion) themeId else from.value
+    val toTheme = if (skipMotion) themeId else to.value
     return remember(fromTheme, toTheme, fraction) {
         when {
             fraction >= 1f || fromTheme == toTheme -> FloraPalette.forTheme(toTheme)

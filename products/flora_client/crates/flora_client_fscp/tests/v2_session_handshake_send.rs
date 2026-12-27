@@ -691,6 +691,7 @@ impl Fixture {
             owner_user_uuid: OWNER_RESPONDER,
             own,
             sender: &self.sender_inbound_state,
+            expected_sender: None,
             received_at_unix_seconds: RECEIVED_AT,
         }
     }

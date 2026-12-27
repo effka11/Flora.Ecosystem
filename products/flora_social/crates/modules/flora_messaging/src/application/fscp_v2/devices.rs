@@ -646,7 +646,8 @@ impl FscpV2DeviceService {
         })
     }
 
-    /// FSM аккаунта для enroll/approve/update: `active`/`active_new_epoch`.
+    /// FSM аккаунта для enroll/approve/update: `active`/`active_new_epoch`/
+    /// `recovering` (trusted-device recovery flow одобряет pending bundle в recovering).
     async fn require_write_state(&self, user_uuid: Uuid) -> Result<(), FscpV2LifecycleReject> {
         let state = self
             .store
@@ -654,7 +655,11 @@ impl FscpV2DeviceService {
             .await
             .map_err(lifecycle_internal)?;
         let allowed = state.as_ref().is_some_and(|state| {
-            !state.freeze && matches!(state.state.as_str(), "Active" | "ActiveNewEpoch")
+            !state.freeze
+                && matches!(
+                    state.state.as_str(),
+                    "Active" | "ActiveNewEpoch" | "Recovering"
+                )
         });
         if !allowed {
             return Err(FscpV2LifecycleReject::LegacyCode {
