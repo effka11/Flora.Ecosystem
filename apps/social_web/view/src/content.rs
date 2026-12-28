@@ -575,15 +575,21 @@ pub const COMPOSE_MAX_CHARS: usize = 5000;
 /// recorded catalog; data-plane parity with the live channel remains a W7b2a1
 /// residual. Tuple fields: version, published label (`ru-RU`), size label, APK URL.
 const DOWNLOAD_LATEST: (&str, &str, &str, &str) = (
-    "0.15.0-alpha",
-    "8 ноября 2026 г.",
-    "~140 МБ",
-    "https://social.flora-s.net/apk/flora-v0.15.0-alpha.apk",
+    "0.16.0-alpha",
+    "28 декабря 2026 г.",
+    "~118 МБ",
+    "https://social.flora-s.net/apk/flora-v0.16.0-alpha.apk",
 );
 
 /// Older Flora APK channel releases, newest first (same snapshot as
 /// [`DOWNLOAD_LATEST`]).
-const DOWNLOAD_OLDER: [(&str, &str, &str, &str); 17] = [
+const DOWNLOAD_OLDER: [(&str, &str, &str, &str); 18] = [
+    (
+        "0.15.0-alpha",
+        "8 ноября 2026 г.",
+        "~140 МБ",
+        "https://social.flora-s.net/apk/flora-v0.15.0-alpha.apk",
+    ),
     (
         "0.14.0-alpha",
         "9 октября 2026 г.",
@@ -3352,14 +3358,14 @@ mod tests {
         assert_eq!(body.primary_label, "Скачать для Android");
         assert_eq!(body.older_heading, "Другие версии");
         assert_eq!(body.download_label, "Скачать");
-        assert_eq!(body.latest.version, "0.15.0-alpha");
+        assert_eq!(body.latest.version, "0.16.0-alpha");
         assert_eq!(
             body.latest.meta,
-            "Версия 0.15.0-alpha · 8 ноября 2026 г. · ~140 МБ"
+            "Версия 0.16.0-alpha · 28 декабря 2026 г. · ~118 МБ"
         );
-        assert_eq!(body.older.len(), 17);
-        assert_eq!(body.older[0].version, "0.14.0-alpha");
-        assert_eq!(body.older[16].version, "0.1.0-alpha");
+        assert_eq!(body.older.len(), 18);
+        assert_eq!(body.older[0].version, "0.15.0-alpha");
+        assert_eq!(body.older[17].version, "0.1.0-alpha");
         assert!(
             body.older
                 .iter()

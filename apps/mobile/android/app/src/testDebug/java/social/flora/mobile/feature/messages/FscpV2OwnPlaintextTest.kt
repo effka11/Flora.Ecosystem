@@ -1,11 +1,14 @@
 package social.flora.mobile.feature.messages
 
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FscpV2OwnPlaintextTest {
@@ -99,5 +102,129 @@ class FscpV2OwnPlaintextTest {
         assertNotNull(FscpV2OwnPlaintext.read(otherOwner, messageUuid = "m2"))
         FscpV2OwnPlaintext.clear()
         assertNull(FscpV2OwnPlaintext.read(otherOwner, messageUuid = "m2"))
+    }
+
+    @Test
+    fun `records own voice plaintext and rebuilds voice blocks for history`() {
+        FscpV2OwnPlaintext.clear()
+        val plaintext = Json.parseToJsonElement(
+            """
+            {
+              "type": "blocks",
+              "version": 2,
+              "clientCreatedAt": "2026-12-28T11:30:00.000Z",
+              "frankingKeyBase64Url": null,
+              "blocks": [
+                {
+                  "kind": "voice",
+                  "assetUuid": "01a2bc65-862d-5273-a383-c99e75d4a77a",
+                  "durationMs": 2345,
+                  "waveform": [0.15, 0.5],
+                  "contentType": "audio/mp4",
+                  "encryption": {
+                    "version": 2,
+                    "algorithm": "xchacha20-poly1305-stream",
+                    "keyBase64Url": "k",
+                    "headerBase64Url": "h",
+                    "chunkSize": 65536,
+                    "size": 66
+                  }
+                }
+              ]
+            }
+            """.trimIndent(),
+        ) as JsonObject
+        val record = FscpV2OwnPlaintext.record(
+            ownerUserUuid = owner,
+            messageUuid = "m-voice",
+            wire = "fscp2:VOICE",
+            plaintext = plaintext,
+            createdAt = "2026-12-28T11:30:00.000Z",
+        )
+        assertNotNull(record)
+        assertNull(record!!.text)
+        assertTrue(record.images.isEmpty())
+        val voice = record.voices.single()
+        assertEquals("01a2bc65-862d-5273-a383-c99e75d4a77a", voice.assetUuid)
+        assertEquals("audio/mp4", voice.contentType)
+        assertEquals(2345L, voice.durationMs)
+        assertEquals(listOf(0.15f, 0.5f), voice.waveform)
+        assertEquals(record, FscpV2OwnPlaintext.read(owner, wire = "fscp2:VOICE"))
+
+        val message = FscpV2OwnPlaintext.toMessage(record)
+        val block = (message["blocks"] as JsonArray).single() as JsonObject
+        assertEquals("voice", (block["kind"] as JsonPrimitive).content)
+        assertEquals("2345", (block["durationMs"] as JsonPrimitive).content)
+        assertEquals("audio/mp4", (block["contentType"] as JsonPrimitive).content)
+        assertEquals(2, (block["waveform"] as JsonArray).size)
+
+        val normalized = normalizeFscpMessagePlaintextV2(message)
+        val normalizedBlock = (normalized["blocks"] as JsonArray).single() as JsonObject
+        assertEquals("voice", (normalizedBlock["kind"] as JsonPrimitive).content)
+        assertEquals("2345", (normalizedBlock["durationMs"] as JsonPrimitive).content)
+        assertEquals("audio/mp4", (normalizedBlock["contentType"] as JsonPrimitive).content)
+        assertEquals(2, (normalizedBlock["waveform"] as JsonArray).size)
+        assertNotNull(normalizedBlock["encryption"] as? JsonObject)
+    }
+
+    @Test
+    fun `records own image plaintext and rebuilds image blocks for history`() {
+        FscpV2OwnPlaintext.clear()
+        val plaintext = Json.parseToJsonElement(
+            """
+            {
+              "type": "blocks",
+              "version": 2,
+              "clientCreatedAt": "2026-12-28T11:24:51.232Z",
+              "frankingKeyBase64Url": null,
+              "blocks": [
+                {
+                  "kind": "image",
+                  "assetUuid": "01a2bc65-862d-7273-a383-c99e75d4a77a",
+                  "encryption": {
+                    "version": 2,
+                    "algorithm": "xchacha20-poly1305-stream",
+                    "keyBase64Url": "k",
+                    "headerBase64Url": "h",
+                    "chunkSize": 65536,
+                    "size": 66
+                  }
+                }
+              ]
+            }
+            """.trimIndent(),
+        ) as JsonObject
+        val record = FscpV2OwnPlaintext.record(
+            ownerUserUuid = owner,
+            messageUuid = "m-img",
+            wire = "fscp2:IMG",
+            plaintext = plaintext,
+            createdAt = "2026-12-28T11:24:51.232Z",
+        )
+        assertNotNull(record)
+        assertNull(record!!.text)
+        val image = record.images.single()
+        assertEquals("01a2bc65-862d-7273-a383-c99e75d4a77a", image.assetUuid)
+        assertEquals("image/x-flora-frc-i", image.contentType)
+        assertEquals(record, FscpV2OwnPlaintext.read(owner, wire = "fscp2:IMG"))
+
+        val message = FscpV2OwnPlaintext.toMessage(record)
+        val block = (message["blocks"] as JsonArray).single() as JsonObject
+        assertEquals("image", (block["kind"] as JsonPrimitive).content)
+        assertEquals("image/x-flora-frc-i", (block["contentType"] as JsonPrimitive).content)
+        val normalized = normalizeFscpMessagePlaintextV2(message)
+        val normalizedBlock = (normalized["blocks"] as JsonArray).single() as JsonObject
+        assertEquals("image", (normalizedBlock["kind"] as JsonPrimitive).content)
+        assertNotNull(normalizedBlock["encryption"] as? JsonObject)
+
+        assertNull(
+            FscpV2OwnPlaintext.record(
+                ownerUserUuid = owner,
+                messageUuid = "m-empty",
+                wire = "fscp2:EMPTY",
+                plaintext = buildJsonObject {},
+                createdAt = "2026-12-28T11:24:51.232Z",
+            ),
+        )
     }
 }

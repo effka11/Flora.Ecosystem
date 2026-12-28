@@ -202,6 +202,63 @@ mod tests {
     }
 
     #[test]
+    fn legacy_ef_tables_are_backfilled_by_module_migrations() {
+        let modules = registry();
+        let expected: [(&str, &[&str]); 4] = [
+            (
+                "content",
+                &[
+                    "community_avatars",
+                    "post_comments",
+                    "post_drafts",
+                    "post_likes",
+                    "post_reposts",
+                    "post_views",
+                ],
+            ),
+            (
+                "music",
+                &[
+                    "music_artists",
+                    "music_favorites",
+                    "music_playlist_tracks",
+                    "music_playlists",
+                    "music_track_artists",
+                    "music_tracks",
+                ],
+            ),
+            ("notifications", &["user_client_platforms"]),
+            (
+                "messaging",
+                &[
+                    "key_epoch_public_identities",
+                    "user_device_keys",
+                    "user_e2e_key_backups",
+                    "user_e2e_recovery_backups",
+                ],
+            ),
+        ];
+        for (module_name, tables) in expected {
+            let module = modules
+                .iter()
+                .find(|m| m.module == module_name)
+                .unwrap_or_else(|| panic!("{module_name} missing from registry"));
+            let migrator = module.migrator.expect("registered migrator");
+            let sql = migrator
+                .iter()
+                .map(|migration| migration.sql.as_ref())
+                .collect::<Vec<_>>()
+                .join("\n");
+            for table in tables {
+                assert!(
+                    sql.contains(&format!("flora_core.{table}")),
+                    "{module_name}: expected legacy table {table}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn notifications_migration_alters_quoted_legacy_push_table() {
         let modules = registry();
         let notifications = modules

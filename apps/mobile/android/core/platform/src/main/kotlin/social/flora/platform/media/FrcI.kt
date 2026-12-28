@@ -1,5 +1,7 @@
 package social.flora.platform.media
 
+import expo.modules.florafrci.FloraFrcINative as FrcINative
+
 /** Result of one FRC-I native call, closed and token-free. */
 sealed interface FrcIOutcome<out T> {
     data class Success<T>(val value: T) : FrcIOutcome<T>
@@ -13,30 +15,6 @@ data class FrcIInfo(
     val width: Int,
     val height: Int,
 )
-
-private object FrcINative {
-    val loaded: Boolean = try {
-        System.loadLibrary("frc_i_mobile_ffi")
-        true
-    } catch (_: UnsatisfiedLinkError) {
-        false
-    } catch (_: SecurityException) {
-        false
-    }
-
-    external fun encodeFile(inputPath: String, outputPath: String, quality: Int): Int
-
-    external fun decodeFile(inputPath: String, outputPath: String): Int
-
-    external fun decodeFileScaled(
-        inputPath: String,
-        outputPath: String,
-        maxDimension: Int,
-        quality: Int,
-    ): Int
-
-    external fun readInfo(inputPath: String, out: IntArray): Int
-}
 
 /**
  * Kotlin wrapper over `libfrc_i_mobile_ffi.so` (`products/frc/crates/frc_i_mobile_ffi`),

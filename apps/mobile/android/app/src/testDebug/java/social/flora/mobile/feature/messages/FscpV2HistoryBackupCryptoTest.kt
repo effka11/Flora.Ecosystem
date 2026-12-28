@@ -429,4 +429,39 @@ class FscpV2HistoryBackupCryptoTest {
         assertEquals("poll", (blocks[1] as JsonObject).getValue("originalKind").let { (it as JsonPrimitive).content })
         assertEquals("image", (blocks[2] as JsonObject).getValue("kind").let { (it as JsonPrimitive).content })
     }
+
+    @Test
+    fun `applies reader defaults to wire media blocks without display fields`() {
+        val normalized = normalizeFscpMessagePlaintextV2(
+            Json.parseToJsonElement(
+                """
+                {
+                  "type": "blocks",
+                  "version": 2,
+                  "clientCreatedAt": "2025-12-20T12:00:00.000Z",
+                  "frankingKeyBase64Url": null,
+                  "blocks": [
+                    {"kind": "image", "assetUuid": "a", "encryption": {"algorithm": "aes-gcm", "keyBase64Url": "k", "nonceBase64Url": "n"}},
+                    {"kind": "voice", "assetUuid": "b", "encryption": {"algorithm": "aes-gcm", "keyBase64Url": "k", "nonceBase64Url": "n"}},
+                    {"kind": "video", "assetUuid": "c", "encryption": {"algorithm": "aes-gcm", "keyBase64Url": "k", "nonceBase64Url": "n"}}
+                  ]
+                }
+                """.trimIndent(),
+            ),
+        )
+        val blocks = normalized.getValue("blocks") as JsonArray
+        assertEquals(3, blocks.size)
+        val image = blocks[0] as JsonObject
+        assertEquals("image", image.getValue("kind").let { (it as JsonPrimitive).content })
+        assertEquals("image/x-flora-frc-i", image.getValue("contentType").let { (it as JsonPrimitive).content })
+        val voice = blocks[1] as JsonObject
+        assertEquals("voice", voice.getValue("kind").let { (it as JsonPrimitive).content })
+        assertEquals("application/octet-stream", voice.getValue("contentType").let { (it as JsonPrimitive).content })
+        assertEquals(0L, voice.getValue("durationMs").let { (it as JsonPrimitive).content.toLong() })
+        val video = blocks[2] as JsonObject
+        assertEquals("video", video.getValue("kind").let { (it as JsonPrimitive).content })
+        assertEquals("application/octet-stream", video.getValue("contentType").let { (it as JsonPrimitive).content })
+        assertEquals(0L, video.getValue("width").let { (it as JsonPrimitive).content.toLong() })
+        assertEquals(0L, video.getValue("height").let { (it as JsonPrimitive).content.toLong() })
+    }
 }

@@ -1,5 +1,8 @@
 package social.flora.mobile.feature.messages
 
+import android.content.ContentResolver
+import android.graphics.BitmapFactory
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -31,10 +34,12 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,8 +60,9 @@ import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.io.File
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -69,6 +75,9 @@ import social.flora.i18n.format
 import social.flora.mobile.app.FloraRuntime
 import social.flora.mobile.feature.feed.ComposeEmojiPanel
 import social.flora.mobile.feature.profile.ProfileApi
+import social.flora.mobile.media.FSCP_MEDIA_IMAGE_CONTENT_TYPE
+import social.flora.mobile.media.FSCP_MEDIA_IMAGE_STREAM_CAP
+import social.flora.mobile.media.fscpMediaFitsStreamCapV2
 import social.flora.mobile.preload.FloraPreloadKeys
 import social.flora.mobile.preload.FloraPreloadTtl
 import social.flora.mobile.preload.LocalFloraDataCache
@@ -78,8 +87,12 @@ import social.flora.mobile.push.FloraPushRuntime
 import social.flora.mobile.shell.FloraShellFixture
 import social.flora.mobile.shell.LocalFloraShellFixture
 import social.flora.platform.audio.AudioLogic
+import social.flora.platform.audio.AudioPlayer
 import social.flora.platform.audio.AudioRecorder
 import social.flora.platform.audio.RecordedAudio
+import social.flora.platform.media.FrcI
+import social.flora.platform.media.FrcIOutcome
+import social.flora.platform.media.MediaLogic
 import social.flora.platform.media.TranscodedVoice
 import social.flora.platform.media.VoiceTranscodeOutcome
 import social.flora.platform.media.VoiceTranscoder
@@ -129,6 +142,7 @@ fun MessagesThreadScreen(runtime: FloraRuntime, route: FloraRoute) {
     val nowMillis = remember(fixture, conversationUuid) { System.currentTimeMillis() }
     val api = remember(runtime) { MessagesApi(runtime.apiClient) }
     val profileApi = remember(runtime) { ProfileApi(runtime.apiClient) }
+    val imageStore = if (fixtureMode) null else runtime.imageStore
     val dataCache = if (fixture == FloraShellFixture.None) LocalFloraDataCache.current else null
     val preloadController = LocalFloraPreloadController.current
     val copy = rememberThreadCopy(strings)
@@ -234,6 +248,9 @@ fun MessagesThreadScreen(runtime: FloraRuntime, route: FloraRoute) {
     val hostContext = LocalContext.current
     val appContext = hostContext.applicationContext ?: hostContext
     val systemClipboard = remember(appContext) { SystemClipboard(appContext) }
+    val audioPlayer = remember(fixtureMode, appContext) {
+        if (fixtureMode) null else AudioPlayer(appContext)
+    }
     val audioRecorder = remember(fixtureMode) {
         if (fixtureMode) null else AudioRecorder(appContext)
     }
@@ -246,12 +263,35 @@ fun MessagesThreadScreen(runtime: FloraRuntime, route: FloraRoute) {
     var voicePollJob by remember { mutableStateOf<Job?>(null) }
     var voiceSending by remember { mutableStateOf(false) }
     var playingVoiceId by remember { mutableStateOf<String?>(null) }
+    var voicePlayerId by remember { mutableStateOf<String?>(null) }
+    var voicePlayerMessageId by remember { mutableStateOf<String?>(null) }
+    var voicePlayPollJob by remember { mutableStateOf<Job?>(null) }
+    var voicePlayRequest by remember { mutableIntStateOf(0) }
+    var mediaNotice by remember { mutableStateOf<String?>(null) }
     var pendingDeleteMessageId by remember { mutableStateOf<String?>(null) }
     var pendingDeleteChat by remember { mutableStateOf(false) }
 
     fun deleteVoiceFile(voice: TranscodedVoice?) {
         val path = voice?.uri?.let { it.toUri().path } ?: return
         runCatching { File(path).delete() }
+    }
+
+    DisposableEffect(audioPlayer) {
+        onDispose {
+            voicePlayPollJob?.cancel()
+            voicePlayPollJob = null
+            audioPlayer?.releaseAll()
+        }
+    }
+
+    val draftImagesForCleanup by rememberUpdatedState(draftImages)
+    DisposableEffect(Unit) {
+        onDispose {
+            for (image in draftImagesForCleanup) {
+                runCatching { image.previewPath?.let { File(it).delete() } }
+                runCatching { image.preparedPath?.let { File(it).delete() } }
+            }
+        }
     }
 
     DisposableEffect(audioRecorder) {
@@ -304,10 +344,33 @@ fun MessagesThreadScreen(runtime: FloraRuntime, route: FloraRoute) {
                     messageUuid = dto.messageUuid,
                 )
                 mapped += when (outcome) {
-                    is FscpReceiveUiOutcome.Opened -> if (outcome.text != null) {
-                        base.copy(text = outcome.text, decryptState = ThreadDecryptState.OK)
-                    } else {
-                        base.copy(decryptState = ThreadDecryptState.FAILED)
+                    is FscpReceiveUiOutcome.Opened -> {
+                        val images = outcome.images.map { image ->
+                            ThreadImageBlock(
+                                ratio = THREAD_DEFAULT_IMAGE_RATIO,
+                                assetUuid = image.assetUuid,
+                                contentType = image.contentType,
+                                encryption = image.encryption,
+                            )
+                        }
+                        val voice = outcome.voices.firstOrNull()
+                        if (outcome.text != null || images.isNotEmpty() || voice != null) {
+                            base.copy(
+                                text = outcome.text.orEmpty(),
+                                kind = when {
+                                    images.isNotEmpty() -> ThreadMessageKind.PHOTO
+                                    voice != null -> ThreadMessageKind.VOICE
+                                    else -> ThreadMessageKind.TEXT
+                                },
+                                images = images,
+                                voiceDurationMs = voice?.durationMs,
+                                voiceWaveform = voice?.waveform.orEmpty(),
+                                voice = voice,
+                                decryptState = ThreadDecryptState.OK,
+                            )
+                        } else {
+                            base.copy(decryptState = ThreadDecryptState.FAILED)
+                        }
                     }
                     else -> base.copy(decryptState = ThreadDecryptState.FAILED)
                 }
@@ -484,6 +547,94 @@ fun MessagesThreadScreen(runtime: FloraRuntime, route: FloraRoute) {
         val trimmed = draft.trim()
         val hasImages = draftImages.isNotEmpty()
         if (!fixtureMode) {
+            if (hasImages) {
+                val draftSnapshot = draftImages
+                if (draftSnapshot.any { it.preparing || it.preparedPath == null }) return
+                val messageId = newFscpV2UuidV7()
+                val messageKeyId = newFscpV2UuidV7()
+                val createdAt = formatThreadIsoUtc(now)
+                val message = ThreadMessage(
+                    id = messageId,
+                    isFromMe = true,
+                    text = trimmed,
+                    createdAt = createdAt,
+                    kind = ThreadMessageKind.PHOTO,
+                    images = draftSnapshot.map { draftImage ->
+                        ThreadImageBlock(
+                            ratio = draftImage.ratio ?: THREAD_DEFAULT_IMAGE_RATIO,
+                            localPath = draftImage.previewPath,
+                        )
+                    },
+                    sendStatus = ThreadSendStatus.SENDING,
+                    replyTo = replyDraft,
+                )
+                draft = ""
+                draftImages = emptyList()
+                replyDraft = null
+                mediaNotice = null
+                messages = messages + message
+                scope.launch { listState.animateScrollToItem(0) }
+                scope.launch {
+                    val preparePlaintext: suspend () -> FscpOutgoingPlaintext? = prepare@{
+                        val uploadedImages = ArrayList<FscpPlaintextImage>(draftSnapshot.size)
+                        for (draftImage in draftSnapshot) {
+                            val path = draftImage.preparedPath ?: return@prepare null
+                            val bytes = withContext(Dispatchers.IO) {
+                                runCatching {
+                                    val file = File(path)
+                                    if (!file.isFile || file.length() <= 0L) null else file.readBytes()
+                                }.getOrNull()
+                            } ?: return@prepare null
+                            val uploaded = runtime.mediaV2Uploader.uploadImage(
+                                toUserUuid = peer.userUuid,
+                                friBytes = bytes,
+                            ) ?: return@prepare null
+                            uploadedImages += FscpPlaintextImage(
+                                assetUuid = uploaded.assetUuid,
+                                contentType = FSCP_MEDIA_IMAGE_CONTENT_TYPE,
+                                encryption = uploaded.encryption,
+                            )
+                        }
+                        fscpBuildOutgoingBlockPlaintext(
+                            text = trimmed.takeIf { it.isNotEmpty() },
+                            images = uploadedImages,
+                            clientCreatedAt = createdAt,
+                        )
+                    }
+                    val result = controller.sendMessage(
+                        conversationUuid = conversationUuid,
+                        recipientUserUuid = peer.userUuid,
+                        messageUuid = messageId,
+                        messageKeyId = messageKeyId,
+                        clientCreatedAt = createdAt,
+                        uploadWire = { wire ->
+                            if (api.sendMessage(conversationUuid, wire) != null) {
+                                FscpSendAttemptOutcome.ACKED
+                            } else {
+                                FscpSendAttemptOutcome.TRANSPORT_FAILURE
+                            }
+                        },
+                        regeneratedMessageUuid = newFscpV2UuidV7(),
+                        preparePlaintext = preparePlaintext,
+                    )
+                    messages = messages.map { current ->
+                        if (current.id != messageId) {
+                            current
+                        } else {
+                            when (result) {
+                                is FscpSendUiState.Sent -> current.copy(sendStatus = null)
+                                is FscpSendUiState.Sending -> current
+                                else -> current.copy(sendStatus = ThreadSendStatus.FAILED)
+                            }
+                        }
+                    }
+                    if (result is FscpSendUiState.Sent) {
+                        dataCache?.invalidate(FloraPreloadKeys.threadFirst(conversationUuid))
+                        dataCache?.invalidate(FloraPreloadKeys.MESSAGES_CONVERSATIONS)
+                    }
+                }
+                return
+            }
             val messageId = newFscpV2UuidV7()
             val messageKeyId = newFscpV2UuidV7()
             val createdAt = formatThreadIsoUtc(now)
@@ -492,17 +643,11 @@ fun MessagesThreadScreen(runtime: FloraRuntime, route: FloraRoute) {
                 isFromMe = true,
                 text = trimmed,
                 createdAt = createdAt,
-                kind = if (hasImages) ThreadMessageKind.PHOTO else ThreadMessageKind.TEXT,
-                images = if (hasImages) {
-                    draftImages.map { ThreadImageBlock(ratio = THREAD_DEFAULT_IMAGE_RATIO) }
-                } else {
-                    emptyList()
-                },
+                kind = ThreadMessageKind.TEXT,
                 sendStatus = ThreadSendStatus.SENDING,
                 replyTo = replyDraft,
             )
             draft = ""
-            draftImages = emptyList()
             replyDraft = null
             messages = messages + message
             scope.launch { listState.animateScrollToItem(0) }
@@ -633,6 +778,62 @@ fun MessagesThreadScreen(runtime: FloraRuntime, route: FloraRoute) {
         draftImages = threadDraftImageAdd(draftImages, ThreadDraftImage(id = id))
     }
 
+    fun removeDraftImage(index: Int) {
+        val target = draftImages.getOrNull(index) ?: return
+        target.previewPath?.let { path -> runCatching { File(path).delete() } }
+        target.preparedPath?.let { path -> runCatching { File(path).delete() } }
+        draftImages = threadDraftImageRemove(draftImages, index)
+    }
+
+    fun preparePickedImage(uri: Uri) {
+        if (fixtureMode) return
+        if (!threadCanAddDraftImage(draftImages)) {
+            mediaNotice = strings.format(
+                "mobile.chat.photo_limit",
+                "max" to THREAD_MAX_DRAFT_IMAGES.toString(),
+            )
+            return
+        }
+        val id = threadDraftImageNextId(draftImages, System.currentTimeMillis())
+        draftImages = threadDraftImageAdd(draftImages, ThreadDraftImage(id = id, preparing = true))
+        mediaNotice = null
+        scope.launch {
+            val stem = newFscpV2UuidV7()
+            val prepared = prepareDraftImageFile(
+                cacheDir = appContext.cacheDir,
+                contentResolver = appContext.contentResolver,
+                uri = uri,
+                fileNameStem = stem,
+            )
+            if (draftImages.none { it.id == id }) {
+                prepared.previewPath?.let { path -> runCatching { File(path).delete() } }
+                prepared.preparedPath?.let { path -> runCatching { File(path).delete() } }
+                return@launch
+            }
+            if (prepared.errorKey != null) {
+                draftImages = draftImages.filterNot { it.id == id }
+                mediaNotice = strings.get(prepared.errorKey)
+            } else {
+                draftImages = draftImages.map { image ->
+                    if (image.id == id) {
+                        image.copy(
+                            preparing = false,
+                            previewPath = prepared.previewPath,
+                            preparedPath = prepared.preparedPath,
+                            ratio = prepared.ratio,
+                        )
+                    } else {
+                        image
+                    }
+                }
+            }
+        }
+    }
+
+    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) preparePickedImage(uri)
+    }
+
     fun discardRealVoice() {
         voicePollJob?.cancel()
         voicePollJob = null
@@ -666,7 +867,7 @@ fun MessagesThreadScreen(runtime: FloraRuntime, route: FloraRoute) {
         if (transcoder != null) {
             voiceTranscodeJob = scope.launch {
                 val outcome = withContext(Dispatchers.IO) { transcoder.transcode(audio.uri) }
-                if (outcome is VoiceTranscodeOutcome.Ready && outcome.transcoded) {
+                if (outcome is VoiceTranscodeOutcome.Ready) {
                     preparedVoice = outcome.voice
                 }
             }
@@ -793,17 +994,49 @@ fun MessagesThreadScreen(runtime: FloraRuntime, route: FloraRoute) {
         val attachedVoice = preparedVoice ?: recordedVoice?.let {
             TranscodedVoice(it.uri, it.mimeType)
         }
-        voiceSending = true
+        if (fixtureMode) {
+            voiceSending = true
+            val message = ThreadMessage(
+                id = "local-voice-$now",
+                isFromMe = true,
+                createdAt = formatThreadIsoUtc(now),
+                kind = ThreadMessageKind.VOICE,
+                voiceDurationMs = state.elapsedMs,
+                voiceWaveform = state.waveform,
+                sendStatus = ThreadSendStatus.SENDING,
+                localMediaUri = attachedVoice?.uri,
+                mediaContentType = attachedVoice?.contentType,
+            )
+            voicePollJob?.cancel()
+            voicePollJob = null
+            voiceTranscodeJob?.cancel()
+            voiceTranscodeJob = null
+            preparedVoice = null
+            recordedVoice = null
+            voiceState = ThreadVoiceState()
+            voiceSending = false
+            appendOutgoing(message)
+            return
+        }
+        if (attachedVoice == null) return
+        val durationMs = maxOf(1L, state.elapsedMs)
+        val contentType = attachedVoice.contentType.trim().ifEmpty { AudioLogic.MIME_TYPE }
+        val waveform = state.waveform
+        val localPath = attachedVoice.uri.toUri().path
+        val messageId = newFscpV2UuidV7()
+        val messageKeyId = newFscpV2UuidV7()
+        val createdAt = formatThreadIsoUtc(now)
         val message = ThreadMessage(
-            id = "local-voice-$now",
+            id = messageId,
             isFromMe = true,
-            createdAt = formatThreadIsoUtc(now),
+            createdAt = createdAt,
             kind = ThreadMessageKind.VOICE,
-            voiceDurationMs = state.elapsedMs,
-            voiceWaveform = state.waveform,
+            voiceDurationMs = durationMs,
+            voiceWaveform = waveform,
             sendStatus = ThreadSendStatus.SENDING,
-            localMediaUri = attachedVoice?.uri,
-            mediaContentType = attachedVoice?.contentType,
+            localMediaUri = attachedVoice.uri,
+            mediaContentType = contentType,
+            replyTo = replyDraft,
         )
         voicePollJob?.cancel()
         voicePollJob = null
@@ -812,8 +1045,198 @@ fun MessagesThreadScreen(runtime: FloraRuntime, route: FloraRoute) {
         preparedVoice = null
         recordedVoice = null
         voiceState = ThreadVoiceState()
-        voiceSending = false
-        appendOutgoing(message)
+        replyDraft = null
+        voiceSending = true
+        mediaNotice = null
+        messages = messages + message
+        scope.launch { listState.animateScrollToItem(0) }
+        scope.launch {
+            try {
+                val preparePlaintext: suspend () -> FscpOutgoingPlaintext? = prepare@{
+                    val path = localPath ?: return@prepare null
+                    val bytes = withContext(Dispatchers.IO) {
+                        runCatching {
+                            val file = File(path)
+                            if (!file.isFile || file.length() <= 0L ||
+                                file.length() > AudioLogic.MAX_UPLOAD_BYTES
+                            ) {
+                                null
+                            } else {
+                                file.readBytes()
+                            }
+                        }.getOrNull()
+                    } ?: return@prepare null
+                    val uploaded = runtime.mediaV2Uploader.uploadVoice(
+                        toUserUuid = peer.userUuid,
+                        audioBytes = bytes,
+                        durationMs = durationMs,
+                    ) ?: return@prepare null
+                    val voice = FscpPlaintextVoice(
+                        assetUuid = uploaded.assetUuid,
+                        contentType = contentType,
+                        encryption = uploaded.encryption,
+                        durationMs = durationMs,
+                        waveform = waveform,
+                    )
+                    fscpBuildOutgoingBlockPlaintext(
+                        text = null,
+                        voices = listOf(voice),
+                        clientCreatedAt = createdAt,
+                    )
+                }
+                val result = controller.sendMessage(
+                    conversationUuid = conversationUuid,
+                    recipientUserUuid = peer.userUuid,
+                    messageUuid = messageId,
+                    messageKeyId = messageKeyId,
+                    clientCreatedAt = createdAt,
+                    uploadWire = { wire ->
+                        if (api.sendMessage(conversationUuid, wire) != null) {
+                            FscpSendAttemptOutcome.ACKED
+                        } else {
+                            FscpSendAttemptOutcome.TRANSPORT_FAILURE
+                        }
+                    },
+                    regeneratedMessageUuid = newFscpV2UuidV7(),
+                    preparePlaintext = preparePlaintext,
+                )
+                messages = messages.map { current ->
+                    if (current.id != messageId) {
+                        current
+                    } else {
+                        when (result) {
+                            is FscpSendUiState.Sent -> current.copy(sendStatus = null)
+                            is FscpSendUiState.Sending -> current
+                            else -> current.copy(sendStatus = ThreadSendStatus.FAILED)
+                        }
+                    }
+                }
+                if (result is FscpSendUiState.Sent) {
+                    dataCache?.invalidate(FloraPreloadKeys.threadFirst(conversationUuid))
+                    dataCache?.invalidate(FloraPreloadKeys.MESSAGES_CONVERSATIONS)
+                }
+            } finally {
+                voiceSending = false
+            }
+        }
+    }
+
+    fun releaseVoicePlayer() {
+        voicePlayRequest += 1
+        voicePlayPollJob?.cancel()
+        voicePlayPollJob = null
+        audioPlayer?.let { player ->
+            voicePlayerId?.let { id -> runCatching { player.releasePlayer(id) } }
+        }
+        voicePlayerId = null
+        voicePlayerMessageId = null
+        playingVoiceId = null
+    }
+
+    fun startVoicePolling(playerId: String, messageId: String) {
+        voicePlayPollJob?.cancel()
+        voicePlayPollJob = scope.launch {
+            while (true) {
+                delay(200L)
+                val player = audioPlayer ?: break
+                val status = runCatching { player.status(playerId) }.getOrNull() ?: break
+                if (!status.playing) {
+                    if (voicePlayerId == playerId) releaseVoicePlayer()
+                    break
+                }
+                if ((messages.firstOrNull { it.id == messageId }?.voiceDurationMs ?: 0L) <= 0L &&
+                    status.durationMs > 0L
+                ) {
+                    val duration = status.durationMs
+                    messages = messages.map { current ->
+                        if (current.id == messageId && (current.voiceDurationMs ?: 0L) <= 0L) {
+                            current.copy(voiceDurationMs = duration)
+                        } else {
+                            current
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun resolveVoiceSource(message: ThreadMessage): String? {
+        val localUri = message.localMediaUri?.trim().orEmpty()
+        if (localUri.isNotEmpty()) {
+            val localPath = localUri.toUri().path
+            if (!localPath.isNullOrEmpty() && File(localPath).isFile) return localUri
+        }
+        val voice = message.voice ?: return null
+        return runtime.voiceStore.cachedVoiceUri(voice.assetUuid)
+            ?: runtime.voiceStore.loadMessageVoice(
+                assetUuid = voice.assetUuid,
+                contentType = voice.contentType,
+                encryption = voice.encryption,
+            )
+    }
+
+    fun toggleVoicePlayback(message: ThreadMessage) {
+        if (fixtureMode) {
+            playingVoiceId = if (playingVoiceId == message.id) null else message.id
+            return
+        }
+        val player = audioPlayer ?: return
+        val activePlayerId = voicePlayerId
+        if (playingVoiceId == message.id && activePlayerId != null) {
+            voicePlayPollJob?.cancel()
+            voicePlayPollJob = null
+            runCatching { player.pause(activePlayerId) }
+            playingVoiceId = null
+            return
+        }
+        if (voicePlayerMessageId == message.id && activePlayerId != null) {
+            val resumed = runCatching {
+                player.play(activePlayerId)
+                playingVoiceId = message.id
+                startVoicePolling(activePlayerId, message.id)
+            }.isSuccess
+            if (!resumed) {
+                releaseVoicePlayer()
+                mediaNotice = strings.get("mobile.chat.voice.failed_play")
+            }
+            return
+        }
+        releaseVoicePlayer()
+        val request = voicePlayRequest
+        mediaNotice = null
+        scope.launch {
+            try {
+                val source = resolveVoiceSource(message)
+                if (source == null) {
+                    mediaNotice = strings.get("mobile.chat.voice.failed_play")
+                    return@launch
+                }
+                val handle = player.createPlayer(source)
+                if (request != voicePlayRequest) {
+                    runCatching { player.releasePlayer(handle.playerId) }
+                    return@launch
+                }
+                voicePlayerId = handle.playerId
+                voicePlayerMessageId = message.id
+                if ((message.voiceDurationMs ?: 0L) <= 0L && handle.durationMs > 0L) {
+                    messages = messages.map { current ->
+                        if (current.id == message.id) {
+                            current.copy(voiceDurationMs = handle.durationMs)
+                        } else {
+                            current
+                        }
+                    }
+                }
+                player.play(handle.playerId)
+                playingVoiceId = message.id
+                startVoicePolling(handle.playerId, message.id)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (request == voicePlayRequest) releaseVoicePlayer()
+                mediaNotice = strings.get("mobile.chat.voice.failed_play")
+            }
+        }
     }
 
     fun openSafety() {
@@ -1017,6 +1440,7 @@ fun MessagesThreadScreen(runtime: FloraRuntime, route: FloraRoute) {
                                     nowMillis = nowMillis,
                                     screenWidthDp = screenWidthDp,
                                     measurer = measurer,
+                                    imageStore = imageStore,
                                     playingVoiceId = playingVoiceId,
                                     onBubbleClick = { message ->
                                         bubbleTargetId = message.id
@@ -1024,13 +1448,7 @@ fun MessagesThreadScreen(runtime: FloraRuntime, route: FloraRoute) {
                                         moreMenuOpen = false
                                         pendingDeleteMessageId = null
                                     },
-                                    onVoicePlay = { message ->
-                                        playingVoiceId = if (playingVoiceId == message.id) {
-                                            null
-                                        } else {
-                                            message.id
-                                        }
-                                    },
+                                    onVoicePlay = { message -> toggleVoicePlayback(message) },
                                     onBubbleRect = { id, rect ->
                                         val previous = bubbleRects[id]
                                         if (previous == null || previous != rect) {
@@ -1097,6 +1515,12 @@ fun MessagesThreadScreen(runtime: FloraRuntime, route: FloraRoute) {
                         )
                     }
                 }
+                mediaNotice?.let { notice ->
+                    ThreadMediaNotice(
+                        text = notice,
+                        onDismiss = { mediaNotice = null },
+                    )
+                }
                 ThreadComposer(
                     draft = draft,
                     onDraftChange = { draft = it },
@@ -1109,12 +1533,14 @@ fun MessagesThreadScreen(runtime: FloraRuntime, route: FloraRoute) {
                     hasPendingImages = draftImages.any { it.preparing },
                     imagesCount = draftImages.size,
                     onEmojiClick = { emojiOpen = !emojiOpen },
-                    onAttachClick = if (fixtureMode) ({ addDraftImage() }) else null,
+                    onAttachClick = if (fixtureMode) {
+                        ({ addDraftImage() })
+                    } else {
+                        ({ runCatching { photoPicker.launch("image/*") } })
+                    },
                     onVoiceClick = { startVoice() },
                     images = draftImages,
-                    onRemoveImage = { index ->
-                        draftImages = threadDraftImageRemove(draftImages, index)
-                    },
+                    onRemoveImage = { index -> removeDraftImage(index) },
                     emojiActive = emojiOpen,
                     voiceState = voiceState,
                     onVoiceDiscard = {
@@ -1282,6 +1708,95 @@ fun MessagesThreadScreen(runtime: FloraRuntime, route: FloraRoute) {
             }
         }
     }
+    }
+}
+
+private data class PreparedDraftImage(
+    val previewPath: String?,
+    val preparedPath: String?,
+    val ratio: Float?,
+    val errorKey: String?,
+)
+
+/**
+ * Copies the picked image into the app cache (preview input for the optimistic bubble) and
+ * encodes the outgoing §11 media payload as FRI. Files stay in [cacheDir] until the composer
+ * removes the draft or the screen disposes; failures clean both files and return a copy key.
+ */
+private suspend fun prepareDraftImageFile(
+    cacheDir: File,
+    contentResolver: ContentResolver,
+    uri: Uri,
+    fileNameStem: String,
+): PreparedDraftImage = withContext(Dispatchers.IO) {
+    val preview = File(cacheDir, "msg_draft_${fileNameStem}.img")
+    val encoded = File(cacheDir, "msg_draft_${fileNameStem}.fri")
+    var keepFiles = false
+    try {
+        val source = contentResolver.openInputStream(uri)
+            ?: return@withContext PreparedDraftImage(
+                null,
+                null,
+                null,
+                "mobile.chat.message.photo_error",
+            )
+        source.use { input ->
+            preview.outputStream().use { output -> input.copyTo(output, 64 * 1024) }
+        }
+        if (!preview.isFile || preview.length() <= 0L) {
+            return@withContext PreparedDraftImage(
+                null,
+                null,
+                null,
+                "mobile.chat.message.photo_error",
+            )
+        }
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(preview.path, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+            return@withContext PreparedDraftImage(
+                null,
+                null,
+                null,
+                "mobile.chat.message.photo_error",
+            )
+        }
+        val ratio = bounds.outWidth.toFloat() / bounds.outHeight.toFloat()
+        val outcome = FrcI.encodeFile(
+            inputPath = preview.path,
+            outputPath = encoded.path,
+            quality = MediaLogic.MESSAGE_IMAGE_QUALITY,
+        )
+        if (outcome !is FrcIOutcome.Success || !encoded.isFile || encoded.length() <= 0L) {
+            return@withContext PreparedDraftImage(
+                null,
+                null,
+                null,
+                "mobile.chat.message.photo_error",
+            )
+        }
+        if (!fscpMediaFitsStreamCapV2(encoded.length(), FSCP_MEDIA_IMAGE_STREAM_CAP)) {
+            return@withContext PreparedDraftImage(
+                null,
+                null,
+                null,
+                "mobile.chat.photo_too_big",
+            )
+        }
+        keepFiles = true
+        PreparedDraftImage(
+            previewPath = preview.path,
+            preparedPath = encoded.path,
+            ratio = ratio,
+            errorKey = null,
+        )
+    } catch (_: Exception) {
+        PreparedDraftImage(null, null, null, "mobile.chat.message.photo_error")
+    } finally {
+        if (!keepFiles) {
+            runCatching { preview.delete() }
+            runCatching { encoded.delete() }
+        }
     }
 }
 

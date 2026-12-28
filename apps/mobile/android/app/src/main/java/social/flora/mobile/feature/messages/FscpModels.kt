@@ -1,6 +1,7 @@
 package social.flora.mobile.feature.messages
 
 import androidx.compose.runtime.Immutable
+import social.flora.mobile.media.FscpMediaEncryption
 
 /** Closed FSCP bootstrap statuses (mirror of `BridgeFscpBootstrapStatus` wire values). */
 enum class FscpBootstrapStatus(val wire: String) {
@@ -140,6 +141,12 @@ sealed interface FscpPreviewUiState {
 
     data class Ready(val text: String) : FscpPreviewUiState
 
+    /** Decrypted content with images and no text block (list preview uses a photo label). */
+    data object Media : FscpPreviewUiState
+
+    /** Decrypted content with a voice block and no text/image (list preview uses a voice label). */
+    data object Voice : FscpPreviewUiState
+
     data object Unavailable : FscpPreviewUiState
 
     data object Failed : FscpPreviewUiState
@@ -150,6 +157,8 @@ sealed interface FscpPreviewUiState {
     val placeholderKey: String?
         get() = when (this) {
             Decrypting -> "mobile.messages.decrypting"
+            Media -> "mobile.common.photo"
+            Voice -> "mobile.chat.composer.voice"
             Unavailable -> "mobile.chat.decrypt_unavailable"
             Failed -> "mobile.messages.decrypt_failed"
             OwnOtherDevice -> "mobile.chat.message.own_other_device"
@@ -161,7 +170,7 @@ sealed interface FscpPreviewUiState {
         get() = when (this) {
             Passthrough -> FscpPreviewStatus.PASSTHROUGH
             Decrypting -> FscpPreviewStatus.DECRYPTING
-            is Ready -> FscpPreviewStatus.READY
+            is Ready, Media, Voice -> FscpPreviewStatus.READY
             Unavailable -> FscpPreviewStatus.UNAVAILABLE
             Failed -> FscpPreviewStatus.FAILED
             OwnOtherDevice -> FscpPreviewStatus.OWN_OTHER_DEVICE
@@ -248,12 +257,32 @@ enum class FscpDeviceApprovalEvent {
     RESET,
 }
 
+/** One decrypted image block of an FSCP message plaintext. */
+@Immutable
+data class FscpPlaintextImage(
+    val assetUuid: String,
+    val contentType: String,
+    val encryption: FscpMediaEncryption,
+)
+
+/** One decrypted voice block of an FSCP message plaintext. */
+@Immutable
+data class FscpPlaintextVoice(
+    val assetUuid: String,
+    val contentType: String,
+    val encryption: FscpMediaEncryption,
+    val durationMs: Long = 0L,
+    val waveform: List<Float> = emptyList(),
+)
+
 /** Verdict of one inbound v2 wire for the thread UI; plaintext never enters state. */
 sealed interface FscpReceiveUiOutcome {
     data class Opened(
         val text: String?,
         val senderUserUuid: String?,
         val senderDeviceUuid: String?,
+        val images: List<FscpPlaintextImage> = emptyList(),
+        val voices: List<FscpPlaintextVoice> = emptyList(),
     ) : FscpReceiveUiOutcome
 
     data object Dropped : FscpReceiveUiOutcome

@@ -42,10 +42,11 @@ You need a commercial license if, in particular, you want to:
 ## 3. What a commercial agreement may cover
 
 The scope is defined individually in each written agreement and may include: the source code (all or
-selected modules), non-code materials, enterprise builds, support, and maintenance. Use of the
-trademarks and names listed in [`notice.md`](notice.md) §5 is licensed **only** if expressly stated
-in the agreement. A commercial license to the code does **not** by itself grant the right to call
-a product Flora, Flora Ecosystem, or Flora Social.
+selected modules), non-code materials, enterprise builds, support, and maintenance. Brand assets
+(logos, brand graphics, brand identity) and use of the names and marks listed in
+[`notice.md`](notice.md) §5 are licensed **only** if expressly stated in the agreement. A commercial
+license to the code does **not** by itself grant the right to call a product Flora, Flora Ecosystem,
+or Flora Social.
 
 ## 4. What a commercial agreement cannot cover
 

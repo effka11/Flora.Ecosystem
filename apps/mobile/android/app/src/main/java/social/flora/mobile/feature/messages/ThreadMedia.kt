@@ -1,5 +1,8 @@
 package social.flora.mobile.feature.messages
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -16,12 +19,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -33,6 +40,9 @@ import social.flora.design.LocalFloraPalette
 import social.flora.design.sPx
 import social.flora.i18n.FloraStrings
 import social.flora.i18n.format
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import social.flora.mobile.media.FloraImageStore
 import social.flora.ui.Ionicon
 import social.flora.ui.floraClickable
 import social.flora.ui.rnTextStyle
@@ -235,7 +245,42 @@ internal fun ThreadComposeEditBar(
     )
 }
 
-/** RN `ChatComposeImageStrip`: horizontal 56 dp thumb placeholders with remove buttons. */
+/** Dismissible inline notice above the composer (photo/voice preparation or playback failures). */
+@Composable
+internal fun ThreadMediaNotice(
+    text: String,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalFloraPalette.current
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(palette.bg)
+            .floraClickable(
+                role = Role.Button,
+                onClick = onDismiss,
+            )
+            .padding(horizontal = sPx(15).dp, vertical = sPx(8).dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = text,
+            modifier = Modifier.weight(1f),
+            style = rnTextStyle(
+                fontSize = 13,
+                weight = FontWeight.Normal,
+                color = palette.gray,
+                lineHeight = 18,
+                includeFontPadding = false,
+            ),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** RN `ChatComposeImageStrip`: horizontal 56 dp thumbnails with remove buttons. */
 @Composable
 internal fun ThreadComposeImageStrip(
     images: List<ThreadDraftImage>,
@@ -266,6 +311,15 @@ internal fun ThreadComposeImageStrip(
                         .matchParentSize()
                         .background(palette.overlay(0.05f)),
                 )
+                val thumbnail = rememberDraftThumbnail(image.previewPath)
+                if (thumbnail != null) {
+                    Image(
+                        bitmap = thumbnail.asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.matchParentSize(),
+                    )
+                }
                 if (image.preparing) {
                     Box(
                         modifier = Modifier
@@ -328,6 +382,9 @@ internal fun ThreadImageCollage(
     widthDp: Float,
     imageCount: Int,
     modifier: Modifier = Modifier,
+    images: List<ThreadImageBlock> = emptyList(),
+    imageStore: FloraImageStore? = null,
+    contentDescription: String? = null,
 ) {
     val palette = LocalFloraPalette.current
     val heightDp = threadCollageHeightDp(imageCount)
@@ -337,13 +394,93 @@ internal fun ThreadImageCollage(
             .width(widthDp.dp)
             .height(heightDp.dp),
     ) {
-        cells.forEach { cell ->
-            Box(
-                modifier = Modifier
-                    .offset(x = cell.xDp.dp, y = cell.yDp.dp)
-                    .size(width = cell.widthDp.dp, height = cell.heightDp.dp)
-                    .background(palette.overlay(0.05f)),
+        cells.forEachIndexed { index, cell ->
+            val block = images.getOrNull(index)
+            val bitmap = rememberThreadImageBitmap(imageStore, block)
+            val cellModifier = Modifier
+                .offset(x = cell.xDp.dp, y = cell.yDp.dp)
+                .size(width = cell.widthDp.dp, height = cell.heightDp.dp)
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap.asImageBitmap(),
+                    contentDescription = contentDescription,
+                    contentScale = ContentScale.Crop,
+                    modifier = cellModifier,
+                )
+            } else {
+                Box(modifier = cellModifier.background(palette.overlay(0.05f)))
+            }
+        }
+    }
+}
+
+/** Decoded bitmap of one encrypted message image block; `null` keeps the placeholder. */
+@Composable
+internal fun rememberThreadImageBitmap(
+    imageStore: FloraImageStore?,
+    block: ThreadImageBlock?,
+): Bitmap? {
+    if (imageStore == null || block == null) return null
+    val localPath = block.localPath?.takeIf { it.isNotBlank() }
+    if (localPath != null) {
+        val localBitmap by produceState(
+            initialValue = imageStore.cachedLocalImage(localPath),
+            key1 = imageStore,
+            key2 = localPath,
+        ) {
+            if (value == null) {
+                value = imageStore.loadLocalImage(localPath)
+            }
+        }
+        return localBitmap
+    }
+    val assetUuid = block.assetUuid
+    val encryption = block.encryption
+    if (assetUuid.isNullOrBlank() || encryption == null) {
+        return null
+    }
+    val bitmap by produceState(
+        initialValue = imageStore.cachedMessageImage(assetUuid),
+        key1 = imageStore,
+        key2 = block,
+    ) {
+        if (value == null) {
+            value = imageStore.loadMessageImage(
+                assetUuid = assetUuid,
+                contentType = block.contentType,
+                encryption = encryption,
             )
         }
     }
+    return bitmap
+}
+
+/** Small decoded preview of a picked composer photo (56 dp tile); `null` keeps the box. */
+@Composable
+private fun rememberDraftThumbnail(path: String?): Bitmap? {
+    if (path.isNullOrBlank()) return null
+    val bitmap by produceState<Bitmap?>(initialValue = null, key1 = path) {
+        if (value == null) {
+            value = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(path, bounds)
+                    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) {
+                        return@runCatching null
+                    }
+                    var sample = 1
+                    val target = 160
+                    while (
+                        bounds.outWidth / (sample * 2) >= target &&
+                        bounds.outHeight / (sample * 2) >= target
+                    ) {
+                        sample *= 2
+                    }
+                    val options = BitmapFactory.Options().apply { inSampleSize = sample }
+                    BitmapFactory.decodeFile(path, options)
+                }.getOrNull()
+            }
+        }
+    }
+    return bitmap
 }

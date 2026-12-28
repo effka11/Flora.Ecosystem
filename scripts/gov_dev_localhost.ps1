@@ -1,5 +1,8 @@
 # Flora Gov - local Next on :3001 against Rust flora-api :5290.
 # Does NOT stop Social (:3000) or restart a healthy API. Only frees :3001.
+#
+# Zed task: "Flora Gov Web: Debug"
+# VS Code:  "Flora Government: Web Dev"
 
 $ErrorActionPreference = "Stop"
 

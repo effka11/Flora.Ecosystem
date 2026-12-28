@@ -1,9 +1,7 @@
 #![forbid(unsafe_code)]
 //! Gov route table and SSR handlers for the W8 shell.
 //!
-//! The committed route list is recorded in
-//! [`documents/plan/committed_routes.md`](../../../../documents/plan/committed_routes.md)
-//! §Gov. [`COMMITTED_ROUTES`] is its machine-checked mirror: a test pins every
+//! [`COMMITTED_ROUTES`] is the committed Gov route list: a test pins every
 //! recorded path, its route group and its slice status, so a mounted or dropped
 //! route cannot go unnoticed.
 //!

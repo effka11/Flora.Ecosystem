@@ -4,4 +4,4 @@ Social desktop shell. **Не разрабатывается** в target rev 21 (
 
 Каталог reserved: содержит только этот README. Код, Desktop-крейты, волны `W3/W4/W5a/W5b/W6` и product cutover не создаются до future ADR.
 
-Запуск — только отдельным ADR after `W7c`/`W9e`, с named-сценарием, ёмкостью и отдельными оценками. Future reference — [`documents/plan/desktop_track.md`](../../documents/plan/desktop_track.md).
+Запуск — только отдельным ADR after `W7c`/`W9e`, с named-сценарием, ёмкостью и отдельными оценками.

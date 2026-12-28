@@ -64,6 +64,11 @@ internal interface FscpV2RecipientsApi {
     suspend fun getUserDevices(userUuid: String): FscpV2RecipientDevices
 
     suspend fun leasePreKey(request: FscpV2PreKeyLeaseRequest): FscpV2PreKeyLeaseResult
+
+    suspend fun publishedDeviceBundle(
+        userUuid: String,
+        deviceUuid: String,
+    ): FscpV2PublishedBundleRead
 }
 
 /** Verified recipient plan passed to `fscp.v2.establishOutbound` / `fscp.v2.sendDm`. */
@@ -72,7 +77,7 @@ internal data class FscpV2HostRecipientPlan(
     val deviceUuid: String,
     val deviceKeyId: String,
     val bundleJson: String,
-    val oneTimePreKeyId: String,
+    val oneTimePreKeyId: String?,
 )
 
 internal enum class FscpV2RecipientsStage { DEVICES, LEASE }
@@ -120,6 +125,7 @@ internal class FscpV2SendRecipients(private val api: FscpV2RecipientsApi) {
         senderDeviceUuid: String,
         senderKeyEpochId: String,
         newIdempotencyKey: () -> String,
+        hasEstablishedSession: (String) -> Boolean = { false },
         nowMillis: () -> Long = { System.currentTimeMillis() },
     ): FscpV2RecipientsOutcome {
         if (!recipientUserUuid.hasFscpV2Text() || !senderUserUuid.hasFscpV2Text() ||
@@ -146,14 +152,41 @@ internal class FscpV2SendRecipients(private val api: FscpV2RecipientsApi) {
         }
         val keyEpochId = normalizeFscpV2Id(primary)
 
-        val plans = ArrayList<FscpV2HostRecipientPlan>(devices.devices.size)
-        val receiverDevices = ArrayList<FscpV2DeviceRefDto>(devices.devices.size)
+        // Validate the whole list before the first lease so a malformed entry later in the
+        // list cannot burn one-time pre-keys on the entries before it.
+        val verifiedDevices = ArrayList<FscpV2RecipientDeviceRef>(devices.devices.size)
         for (device in devices.devices) {
             if (!device.deviceUuid.hasFscpV2Text() || !device.deviceKeyId.hasFscpV2Text()) {
                 return FscpV2RecipientsOutcome.Bundle(FscpV2RecipientsBundleReason.DEVICE)
             }
-            val deviceUuid = normalizeFscpV2Id(device.deviceUuid)
-            val deviceKeyId = normalizeFscpV2Id(device.deviceKeyId)
+            verifiedDevices += FscpV2RecipientDeviceRef(
+                deviceUuid = normalizeFscpV2Id(device.deviceUuid),
+                deviceKeyId = normalizeFscpV2Id(device.deviceKeyId),
+            )
+        }
+
+        val plans = ArrayList<FscpV2HostRecipientPlan>(verifiedDevices.size)
+        val receiverDevices = ArrayList<FscpV2DeviceRefDto>(verifiedDevices.size)
+        for (device in verifiedDevices) {
+            val deviceUuid = device.deviceUuid
+            val deviceKeyId = device.deviceKeyId
+            receiverDevices += FscpV2DeviceRefDto(
+                userUuid = recipient,
+                deviceUuid = deviceUuid,
+                deviceKeyId = deviceKeyId,
+            )
+            // A device with an established directed session is not leased: its send carries no
+            // handshake, so leasing would only burn the recipient's one-time pre-key pool.
+            if (hasEstablishedSession(deviceKeyId)) {
+                plans += FscpV2HostRecipientPlan(
+                    userUuid = recipient,
+                    deviceUuid = deviceUuid,
+                    deviceKeyId = deviceKeyId,
+                    bundleJson = "{}",
+                    oneTimePreKeyId = null,
+                )
+                continue
+            }
             val leased = api.leasePreKey(
                 FscpV2PreKeyLeaseRequest(
                     keyEpochId = senderEpoch,
@@ -165,13 +198,41 @@ internal class FscpV2SendRecipients(private val api: FscpV2RecipientsApi) {
                 ),
             )
             if (leased is FscpV2PreKeyLeaseResult.Failed) {
-                return FscpV2RecipientsOutcome.Rejected(
-                    stage = FscpV2RecipientsStage.LEASE,
-                    status = leased.status,
-                    code = leased.code,
+                if (!fscpPreKeyLeaseDenied(leased.status, leased.code)) {
+                    return FscpV2RecipientsOutcome.Rejected(
+                        stage = FscpV2RecipientsStage.LEASE,
+                        status = leased.status,
+                        code = leased.code,
+                    )
+                }
+                // Exhausted pool or rate limit: read the published active bundle once and fall
+                // back to its signed pre-key (`oneTimePreKeyId = null`).
+                val fallback = api.publishedDeviceBundle(recipient, deviceUuid)
+                if (fallback !is FscpV2PublishedBundleRead.Ok) {
+                    return FscpV2RecipientsOutcome.Rejected(
+                        stage = FscpV2RecipientsStage.LEASE,
+                        status = leased.status,
+                        code = leased.code,
+                    )
+                }
+                fscpVerifyBundleIdentity(
+                    bundle = fallback.bundle,
+                    recipient = recipient,
+                    deviceUuid = deviceUuid,
+                    deviceKeyId = deviceKeyId,
+                    keyEpochId = keyEpochId,
+                )?.let { return FscpV2RecipientsOutcome.Bundle(it) }
+                plans += FscpV2HostRecipientPlan(
+                    userUuid = recipient,
+                    deviceUuid = deviceUuid,
+                    deviceKeyId = deviceKeyId,
+                    bundleJson = Json.encodeToString(JsonElement.serializer(), fallback.bundle),
+                    oneTimePreKeyId = null,
                 )
+                continue
             }
-            val lease = (leased as FscpV2PreKeyLeaseResult.Ok).lease
+            val ok = leased as FscpV2PreKeyLeaseResult.Ok
+            val lease = ok.lease
             if (normalizeFscpV2Id(lease.reservedByDeviceUuid) != senderDevice) {
                 return FscpV2RecipientsOutcome.Bundle(FscpV2RecipientsBundleReason.LEASE_OWNER)
             }
@@ -182,30 +243,20 @@ internal class FscpV2SendRecipients(private val api: FscpV2RecipientsApi) {
             if (!lease.preKeyId.hasFscpV2Text()) {
                 return FscpV2RecipientsOutcome.Bundle(FscpV2RecipientsBundleReason.PRE_KEY)
             }
-            val bundle = leased.deviceKeyBundle
-            if (fscpV2BundleNormalizedId(bundle, "userUuid") != recipient) {
-                return FscpV2RecipientsOutcome.Bundle(FscpV2RecipientsBundleReason.BUNDLE_OWNER)
-            }
-            if (fscpV2BundleNormalizedId(bundle, "deviceUuid") != deviceUuid) {
-                return FscpV2RecipientsOutcome.Bundle(FscpV2RecipientsBundleReason.BUNDLE_DEVICE)
-            }
-            if (fscpV2BundleNormalizedId(bundle, "deviceKeyId") != deviceKeyId) {
-                return FscpV2RecipientsOutcome.Bundle(FscpV2RecipientsBundleReason.BUNDLE_DEVICE_KEY)
-            }
-            if (fscpV2BundleNormalizedId(bundle, "keyEpochId") != keyEpochId) {
-                return FscpV2RecipientsOutcome.Bundle(FscpV2RecipientsBundleReason.BUNDLE_EPOCH)
-            }
+            val bundle = ok.deviceKeyBundle
+            fscpVerifyBundleIdentity(
+                bundle = bundle,
+                recipient = recipient,
+                deviceUuid = deviceUuid,
+                deviceKeyId = deviceKeyId,
+                keyEpochId = keyEpochId,
+            )?.let { return FscpV2RecipientsOutcome.Bundle(it) }
             plans += FscpV2HostRecipientPlan(
                 userUuid = recipient,
                 deviceUuid = deviceUuid,
                 deviceKeyId = deviceKeyId,
                 bundleJson = Json.encodeToString(JsonElement.serializer(), bundle),
                 oneTimePreKeyId = lease.preKeyId,
-            )
-            receiverDevices += FscpV2DeviceRefDto(
-                userUuid = recipient,
-                deviceUuid = deviceUuid,
-                deviceKeyId = deviceKeyId,
             )
         }
         return FscpV2RecipientsOutcome.Prepared(
@@ -270,12 +321,48 @@ internal class FscpV2SendPlanner(
         messageUuid: String,
         messageKeyId: String,
         clientCreatedAt: String,
+    ): FscpSendPlanOutcome = planSafely(
+        ownerUserUuid = ownerUserUuid,
+        conversationUuid = conversationUuid,
+        recipientUserUuid = recipientUserUuid,
+        plaintext = fscpTextPlaintextJson(text, clientCreatedAt),
+        messageUuid = messageUuid,
+        messageKeyId = messageKeyId,
+        clientCreatedAt = clientCreatedAt,
+    )
+
+    override suspend fun planPlaintext(
+        ownerUserUuid: String,
+        conversationUuid: String,
+        recipientUserUuid: String,
+        plaintext: JsonObject,
+        messageUuid: String,
+        messageKeyId: String,
+        clientCreatedAt: String,
+    ): FscpSendPlanOutcome = planSafely(
+        ownerUserUuid = ownerUserUuid,
+        conversationUuid = conversationUuid,
+        recipientUserUuid = recipientUserUuid,
+        plaintext = plaintext,
+        messageUuid = messageUuid,
+        messageKeyId = messageKeyId,
+        clientCreatedAt = clientCreatedAt,
+    )
+
+    private suspend fun planSafely(
+        ownerUserUuid: String,
+        conversationUuid: String,
+        recipientUserUuid: String,
+        plaintext: JsonObject,
+        messageUuid: String,
+        messageKeyId: String,
+        clientCreatedAt: String,
     ): FscpSendPlanOutcome = try {
         planOrOutcome(
             ownerUserUuid = ownerUserUuid,
             conversationUuid = conversationUuid,
             recipientUserUuid = recipientUserUuid,
-            text = text,
+            plaintext = plaintext,
             messageUuid = messageUuid,
             messageKeyId = messageKeyId,
             clientCreatedAt = clientCreatedAt,
@@ -290,7 +377,7 @@ internal class FscpV2SendPlanner(
         ownerUserUuid: String,
         conversationUuid: String,
         recipientUserUuid: String,
-        text: String,
+        plaintext: JsonObject,
         messageUuid: String,
         messageKeyId: String,
         clientCreatedAt: String,
@@ -370,6 +457,14 @@ internal class FscpV2SendPlanner(
             override suspend fun leasePreKey(
                 request: FscpV2PreKeyLeaseRequest,
             ): FscpV2PreKeyLeaseResult = api.leasePreKey(request)
+
+            override suspend fun publishedDeviceBundle(
+                userUuid: String,
+                deviceUuid: String,
+            ): FscpV2PublishedBundleRead = api.publishedDeviceBundle(userUuid, deviceUuid)
+        }
+        val hasEstablishedSession: (String) -> Boolean = { deviceKeyId ->
+            sessionCache.get(owner + SESSION_CACHE_SEPARATOR + deviceKeyId) != null
         }
         val peer = when (
             val prepared = FscpV2SendRecipients(recipientApi).prepare(
@@ -378,6 +473,7 @@ internal class FscpV2SendPlanner(
                 senderDeviceUuid = senderDeviceUuid,
                 senderKeyEpochId = ownEpoch,
                 newIdempotencyKey = newIdempotencyKey,
+                hasEstablishedSession = hasEstablishedSession,
                 nowMillis = nowMillis,
             )
         ) {
@@ -404,6 +500,11 @@ internal class FscpV2SendPlanner(
                 override suspend fun leasePreKey(
                     request: FscpV2PreKeyLeaseRequest,
                 ): FscpV2PreKeyLeaseResult = api.leasePreKey(request)
+
+                override suspend fun publishedDeviceBundle(
+                    userUuid: String,
+                    deviceUuid: String,
+                ): FscpV2PublishedBundleRead = api.publishedDeviceBundle(userUuid, deviceUuid)
             }
             val selfCopy = when (
                 val prepared = FscpV2SendRecipients(selfCopyApi).prepare(
@@ -412,6 +513,7 @@ internal class FscpV2SendPlanner(
                     senderDeviceUuid = senderDeviceUuid,
                     senderKeyEpochId = ownEpoch,
                     newIdempotencyKey = newIdempotencyKey,
+                    hasEstablishedSession = hasEstablishedSession,
                     nowMillis = nowMillis,
                 )
             ) {
@@ -438,7 +540,7 @@ internal class FscpV2SendPlanner(
                 senderUserUuid = owner,
                 senderDeviceUuid = senderDeviceUuid,
                 createdAt = clientCreatedAt,
-                plaintext = fscpTextPlaintextJson(text, clientCreatedAt),
+                plaintext = plaintext,
                 recipients = recipients,
                 senderDeviceKeyBundle = null,
                 frankTagBase64Url = null,
@@ -551,6 +653,37 @@ internal class FscpV2SendPlanner(
 private fun fscpV2BundleNormalizedId(bundle: JsonObject, field: String): String? {
     val value = bundle.nonBlankString(field) ?: return null
     return normalizeFscpV2Id(value)
+}
+
+/** Stable server refusal of a lease request: invalid target or exhausted OPK pool (§3.3/§16). */
+private const val FSCP_V2_PREKEY_LEASE_REQUEST_INVALID_CODE: String =
+    "messaging.e2e.devices.prekey_lease_request_invalid"
+
+/** Lease denial that allows the signed-pre-key fallback: exhausted/invalid target or rate limit. */
+private fun fscpPreKeyLeaseDenied(status: Int, code: String?): Boolean =
+    code == FSCP_V2_PREKEY_LEASE_REQUEST_INVALID_CODE || status == 429
+
+/** First identity mismatch of a recipient bundle, or `null` when it belongs to the target. */
+private fun fscpVerifyBundleIdentity(
+    bundle: JsonObject,
+    recipient: String,
+    deviceUuid: String,
+    deviceKeyId: String,
+    keyEpochId: String,
+): FscpV2RecipientsBundleReason? {
+    if (fscpV2BundleNormalizedId(bundle, "userUuid") != recipient) {
+        return FscpV2RecipientsBundleReason.BUNDLE_OWNER
+    }
+    if (fscpV2BundleNormalizedId(bundle, "deviceUuid") != deviceUuid) {
+        return FscpV2RecipientsBundleReason.BUNDLE_DEVICE
+    }
+    if (fscpV2BundleNormalizedId(bundle, "deviceKeyId") != deviceKeyId) {
+        return FscpV2RecipientsBundleReason.BUNDLE_DEVICE_KEY
+    }
+    if (fscpV2BundleNormalizedId(bundle, "keyEpochId") != keyEpochId) {
+        return FscpV2RecipientsBundleReason.BUNDLE_EPOCH
+    }
+    return null
 }
 
 private fun recipientStage(stage: FscpV2RecipientsStage): String = when (stage) {

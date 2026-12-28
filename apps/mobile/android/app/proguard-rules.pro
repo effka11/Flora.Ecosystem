@@ -13,6 +13,7 @@
 -keep class social.flora.ffi.FloraClientFfiNative { *; }
 -keep class social.flora.platform.FscpPreviewNative { *; }
 -keep class social.flora.platform.media.FrcI { *; }
+-keep class expo.modules.florafrci.FloraFrcINative { *; }
 
 # Dagger annotations referenced by firebase/datatransport are compile-time only.
 -dontwarn javax.inject.**

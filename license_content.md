@@ -27,15 +27,18 @@ Legal code: <https://creativecommons.org/licenses/by-sa/4.0/legalcode>
 
 If you need to use covered non-code materials without the standard CC BY-SA 4.0 conditions, including
 without ShareAlike, inside closed commercial products, with separate warranties, support, or expanded
-copyright rights for design and brand materials, contact **Egor Ozerskikh**:
+copyright rights for design materials, contact **Egor Ozerskikh**:
 
 > **e.ozerskikh@gmail.com**
 
 ## Covered Materials
 
 This license notice covers non-code materials in this repository, including documentation,
-specifications, explanatory texts, protocol and algorithm descriptions, design-system materials as
-creative or descriptive works, UI/UX concepts, illustrations, brand graphics, and media assets.
+specifications, explanatory texts, protocol and algorithm descriptions, design-system documentation
+(rules, tokens, UI/UX concepts), illustrations, and media assets. Design-system implementations and
+generated token files remain source code under the source-code license (see [`license`](license) and
+[`notice.md`](notice.md) §1). Brand assets (logos, brand graphics, brand identity) are not covered —
+see Exclusions and [`legal.md`](legal.md) §6.
 
 ## Mixed Materials
 
@@ -54,18 +57,22 @@ documentation file.
 
 This notice does **not** apply to:
 
-- source code or code-like implementation files, including `.cs`, `.ts`, `.tsx`, `.css`, scripts,
+- source code or code-like implementation files, including `.rs`, `.kt`, `.ts`, `.tsx`, `.css`, scripts,
   build files, and configuration files;
 - generated build artifacts;
 - third-party dependencies;
 - third-party fonts, images, icons, media, or other assets with their own license terms;
-- trademarks, trade names, service marks, project names, logos, and brand identity rights as marks.
+- project names and other designations and marks listed in [`notice.md`](notice.md) §5 — no rights
+  are granted; see [`legal.md`](legal.md) §6 and [`notice.md`](notice.md) §5;
+- brand assets: logos, brand graphics, brand identity and other brand-designated visual materials —
+  all rights reserved; see [`legal.md`](legal.md) §6 and [`notice.md`](notice.md) §5 (copyright in
+  the underlying works is not licensed under this notice).
 
 The source code remains licensed under [`license`](license) (GNU AGPLv3, version 3 only) or a
 separate commercial code license for Flora Ecosystem from the copyright holder (see
-[`license_commercial.md`](license_commercial.md)). Copyright permission for brand graphics does not
-grant trademark, endorsement, affiliation, or product-origin rights. Trademark and identity rules
-are described in [`legal.md`](legal.md) and [`notice.md`](notice.md).
+[`license_commercial.md`](license_commercial.md)). No rights to names, marks, or brand identity are
+granted by this notice, and no trademark registration is claimed or implied — see [`legal.md`](legal.md)
+§6 and [`notice.md`](notice.md) §5.
 
 ---
 

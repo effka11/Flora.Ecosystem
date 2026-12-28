@@ -1,6 +1,8 @@
 package social.flora.mobile.feature.feed
 
+import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -34,8 +36,10 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.layout
@@ -58,6 +62,8 @@ import social.flora.design.kegl
 import social.flora.design.sPx
 import social.flora.i18n.FloraStrings
 import social.flora.mobile.feature.common.stripLeadingAt
+import social.flora.mobile.media.FloraImageStore
+import social.flora.mobile.media.rememberPostImageBitmap
 import social.flora.ui.Ionicon
 import social.flora.ui.floraClickable
 import social.flora.ui.rnTextStyle
@@ -107,6 +113,7 @@ internal fun FeedPostCard(
     moreMenuOpen: Boolean = false,
     commentsOpen: Boolean = false,
     singleImageRatio: Float? = null,
+    imageStore: FloraImageStore? = null,
     textCollapsedLines: Int? = null,
     onImageClick: ((Int) -> Unit)? = null,
     onToggleLike: () -> Unit = {},
@@ -166,8 +173,9 @@ internal fun FeedPostCard(
                     }
                     if (post.imageUuids.isNotEmpty()) {
                         FeedPostMedia(
-                            imageCount = post.imageUuids.size,
+                            imageUuids = post.imageUuids,
                             singleImageRatio = singleImageRatio,
+                            imageStore = imageStore,
                             contentDescription = strings.get("mobile.feed.photo_a11y"),
                             onImageClick = onImageClick,
                             modifier = Modifier.padding(bottom = sPx(15).dp),
@@ -516,8 +524,9 @@ private fun FeedExpandablePostText(
  */
 @Composable
 private fun FeedPostMedia(
-    imageCount: Int,
+    imageUuids: List<String>,
     singleImageRatio: Float?,
+    imageStore: FloraImageStore?,
     contentDescription: String,
     onImageClick: ((Int) -> Unit)?,
     modifier: Modifier = Modifier,
@@ -525,8 +534,9 @@ private fun FeedPostMedia(
     val palette = LocalFloraPalette.current
     val density = LocalDensity.current
     val cellShape = RoundedCornerShape(sPx(10).dp)
-    if (imageCount == 2) {
+    if (imageUuids.size == 2) {
         val gapDp = FeedFixture.AfterScrollMediaCollageGapDp
+        val bitmaps = imageUuids.map { uuid -> rememberPostImageBitmap(imageStore, uuid) }
         BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
             val cellWidthDp = feedCollageCellWidthDp(
                 totalWidthDp = maxWidth.value,
@@ -541,6 +551,7 @@ private fun FeedPostMedia(
                         shape = cellShape,
                         color = palette.overlay(0.05f),
                         contentDescription = contentDescription,
+                        bitmap = bitmaps.getOrNull(index),
                         onClick = onImageClick?.let { click -> { click(index) } },
                     )
                 }
@@ -548,10 +559,14 @@ private fun FeedPostMedia(
         }
         return
     }
+    val bitmap = rememberPostImageBitmap(imageStore, imageUuids.firstOrNull())
+    val effectiveRatio = singleImageRatio ?: bitmap?.let { loaded ->
+        if (loaded.height > 0) loaded.width.toFloat() / loaded.height.toFloat() else null
+    }
     BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
         val size = feedSingleImageSizeDp(
             containerWidthDp = maxWidth.value,
-            ratio = singleImageRatio,
+            ratio = effectiveRatio,
             density = density.density,
         )
         FeedMediaCell(
@@ -560,6 +575,7 @@ private fun FeedPostMedia(
             shape = cellShape,
             color = palette.overlay(0.05f),
             contentDescription = contentDescription,
+            bitmap = bitmap,
             onClick = onImageClick?.let { click -> { click(0) } },
         )
     }
@@ -573,6 +589,7 @@ private fun FeedMediaCell(
     color: Color,
     contentDescription: String,
     onClick: (() -> Unit)?,
+    bitmap: Bitmap? = null,
 ) {
     Box(
         modifier = Modifier
@@ -591,7 +608,16 @@ private fun FeedMediaCell(
                     Modifier
                 },
             ),
-    )
+    ) {
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.matchParentSize(),
+            )
+        }
+    }
 }
 
 /** RN `PostCard` video pill placeholder for video posts. */

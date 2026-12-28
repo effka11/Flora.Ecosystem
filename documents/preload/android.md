@@ -3,7 +3,6 @@
 **Статус:** active (проектная система и реализованная база; 2026-12-27). Реализованное, зазоры и целевое разведены в тексте и сведены в §13; целевые звенья помечены «целевое».
 **Общие правила и словарь:** [`readme.md`](./readme.md).
 **Бюджеты:** [`documents/perf/budgets.md`](../perf/budgets.md).
-**Журнал реализации данных/чатов/ленты:** [`documents/plan/android_motion_preload.md`](../plan/android_motion_preload.md) (Part 2, волны 1–4).
 
 Зона кода: `apps/mobile/android/app/src/main/java/social/flora/mobile/preload/**`, `apps/mobile/android/core/ui/src/main/kotlin/social/flora/ui/FloraActivity.kt`, `apps/mobile/android/core/platform/src/main/kotlin/social/flora/platform/system/cache/**`, `apps/mobile/android/core/platform/src/main/kotlin/social/flora/platform/media/**`, `apps/mobile/android/app/src/main/java/social/flora/mobile/push/**`, потребители кэша в `feature/**`.
 
@@ -734,8 +733,6 @@ cd apps/mobile/android
 
 - [`readme.md`](./readme.md) — общие правила и словарь предзагрузки.
 - [`documents/perf/budgets.md`](../perf/budgets.md) — профили и бюджеты производительности.
-- [`documents/plan/android_motion_preload.md`](../plan/android_motion_preload.md) — план и журнал реализации preload-части.
-- [`documents/plan/android_kotlin_migration.md`](../plan/android_kotlin_migration.md) — целевая архитектура нативного Android-клиента.
 - [`documents/codecs/frc_i.md`](../codecs/frc_i.md), [`documents/codecs/codecs.md`](../codecs/codecs.md) — формат и политика медиа FRC.
 - [`documents/media/signed_urls.md`](../media/signed_urls.md) — подписанные URL медиа.
 - [`documents/security/client_state_envelope.md`](../security/client_state_envelope.md) — at-rest envelope (согласование D2 на security-ревью).

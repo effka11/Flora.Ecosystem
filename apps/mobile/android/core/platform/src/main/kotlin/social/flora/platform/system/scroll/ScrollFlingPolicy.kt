@@ -14,7 +14,7 @@ import kotlin.math.sign
  * the scroller). Compose `LazyColumn`/`Modifier.verticalScroll` own their
  * platform `OverScroller` and have no Fabric commit step between input and
  * draw, so no custom `NestedScrollConnection`/`FlingBehavior`/reflection guard
- * is installed (`documents/plan/android_kotlin_migration.md` §3.5).
+ * is installed.
  *
  * The module constants and velocity/edge predicates stay ported below as a
  * testable record of the RN behaviour for the D8 motion decision. The D8

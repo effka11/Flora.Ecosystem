@@ -1,5 +1,7 @@
 package social.flora.platform.media
 
+import java.lang.reflect.Modifier
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -18,6 +20,19 @@ class FrcITest {
             FrcI.decodeFileScaled("/tmp/a.fri", "/tmp/a.jpg", 1024, 85) is FrcIOutcome.Unavailable,
         )
         assertTrue(FrcI.readInfo("/tmp/a.fri") is FrcIOutcome.Unavailable)
+    }
+
+    @Test
+    fun `native bridge keeps the jni package class and method names`() {
+        val type = Class.forName("expo.modules.florafrci.FloraFrcINative")
+        val nativeNames = type.declaredMethods
+            .filter { Modifier.isNative(it.modifiers) }
+            .map { it.name }
+            .toSet()
+        assertEquals(
+            setOf("encodeFile", "decodeFile", "decodeFileScaled", "readInfo"),
+            nativeNames,
+        )
     }
 
     @Test

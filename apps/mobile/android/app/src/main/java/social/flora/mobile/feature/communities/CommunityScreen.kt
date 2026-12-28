@@ -445,6 +445,7 @@ fun CommunityScreen(runtime: FloraRuntime, route: FloraRoute) {
                         repostPending = engagement.isRepostPending(post.postUuid),
                         moreMenuOpen = openMenuPost,
                         commentsOpen = commentsOpenPostUuid == post.postUuid,
+                        imageStore = if (fixtureMode) null else runtime.imageStore,
                         onImageClick = { imageIndex ->
                             openFeedLightbox(post, imageIndex)?.let { target ->
                                 lightbox = target
@@ -512,12 +513,16 @@ fun CommunityScreen(runtime: FloraRuntime, route: FloraRoute) {
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
 
-            if (lightbox != null) {
+            val lightboxTarget = lightbox
+            if (lightboxTarget != null) {
+                val lightboxPost = posts.firstOrNull { it.postUuid == lightboxTarget.postUuid }
                 FeedLightboxOverlay(
                     strings = strings,
                     statusTop = statusTop,
                     navBottom = navBottom,
                     onClose = { lightbox = null },
+                    imageStore = if (fixtureMode) null else runtime.imageStore,
+                    imageUuid = lightboxPost?.imageUuids?.getOrNull(lightboxTarget.imageIndex),
                 )
             }
 

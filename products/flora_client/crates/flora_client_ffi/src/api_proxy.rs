@@ -304,7 +304,10 @@ fn perform_transfer(
             token,
         )
     })?;
-    build_response(request_id, response, false)
+    // Upload responses carry a small JSON body (for example the created media asset id);
+    // download responses stream into a sandbox file and stay body-less on the bridge.
+    let include_body = matches!(direction, HostTransferDirection::Upload);
+    build_response(request_id, response, include_body)
 }
 
 /// Execute one API proxy command on the worker.

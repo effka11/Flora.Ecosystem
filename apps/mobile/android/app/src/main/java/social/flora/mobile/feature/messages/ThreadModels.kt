@@ -2,6 +2,7 @@ package social.flora.mobile.feature.messages
 
 import androidx.compose.runtime.Immutable
 import kotlinx.serialization.Serializable
+import social.flora.mobile.media.FscpMediaEncryption
 
 /** Bubble content kind of a thread message (RN `ThreadBubbleItem` blocks). */
 enum class ThreadMessageKind { TEXT, PHOTO, VOICE }
@@ -23,6 +24,10 @@ enum class ThreadTimePlacement { INLINE, BELOW }
 data class ThreadImageBlock(
     val ratio: Float = 0.75f,
     val assetUuid: String? = null,
+    val contentType: String? = null,
+    val encryption: FscpMediaEncryption? = null,
+    /** Local raster preview of an optimistic outgoing photo (before/without a server asset). */
+    val localPath: String? = null,
 )
 
 /** Reply quote preview attached to a bubble (`ChatMessageReplyQuote`). */
@@ -56,6 +61,8 @@ data class ThreadMessage(
     /** Local prepared/transcoded attachment path for the native (non-fixture) composer. */
     val localMediaUri: String? = null,
     val mediaContentType: String? = null,
+    /** Decrypted voice block of a v2 message (asset download input for playback). */
+    val voice: FscpPlaintextVoice? = null,
 ) {
     val author: String get() = if (isFromMe) AUTHOR_ME else AUTHOR_PEER
     val caption: String get() = if (kind == ThreadMessageKind.PHOTO) text else ""
@@ -145,6 +152,9 @@ data class ThreadPushPreview(
 data class ThreadDraftImage(
     val id: String,
     val preparing: Boolean = false,
+    val previewPath: String? = null,
+    val preparedPath: String? = null,
+    val ratio: Float? = null,
 )
 
 /** One row of the group members sheet (`GroupMember` subset). */

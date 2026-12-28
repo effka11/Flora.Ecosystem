@@ -8,7 +8,7 @@
 
 `apps/gov` **не** входит в root npm workspaces — нужен свой `npm install` / `npm ci` в этом каталоге (свой `package-lock.json`).
 
-В Cursor/VS Code: задача **Flora Government: Web Dev** (`scripts/gov_dev_localhost.ps1`) — поднимает API если его нет, не трогает Social на `:3000`.
+В Zed: задача **Flora Gov Web: Debug**, в Cursor/VS Code: задача **Flora Government: Web Dev** — обе запускают `scripts/gov_dev_localhost.ps1`: поднимает API если его нет, не трогает Social на `:3000`.
 
 ```bash
 cd apps/gov

@@ -392,7 +392,12 @@ class AndroidHostServicesHttpTest {
                 "/api/upload" -> {
                     uploaded = request.body
                     seenContentType = request.headers["content-type"]
-                    HttpResponseData(status = 201, reason = "Created")
+                    HttpResponseData(
+                        status = 201,
+                        reason = "Created",
+                        headers = listOf("Content-Type" to "application/json"),
+                        body = "{\"mediaAssetUuid\":\"asset-1\"}".toByteArray(),
+                    )
                 }
                 "/api/download" -> HttpResponseData(
                     status = 200,
@@ -421,7 +426,10 @@ class AndroidHostServicesHttpTest {
                 )
                 val uploadParsed = parseResponse(uploadResponse)
                 assertEquals(201, uploadParsed.getValue("status").jsonPrimitive.content.toInt())
-                assertTrue(uploadParsed.getValue("body") is JsonNull)
+                assertEquals(
+                    "{\"mediaAssetUuid\":\"asset-1\"}",
+                    uploadParsed.getValue("body").jsonPrimitive.content,
+                )
 
                 val downloadHandle = requireNotNull(
                     AndroidHostServices.registerSandboxFile("download.bin"),

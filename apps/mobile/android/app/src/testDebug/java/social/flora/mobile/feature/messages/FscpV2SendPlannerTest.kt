@@ -195,6 +195,52 @@ class FscpV2SendPlannerTest {
         ) as? FscpSendPlanOutcome.Ready)?.request
 
     @Test
+    fun `planPlaintext keeps the prepared media plaintext untouched`() = runBlocking {
+        val harness = Harness()
+        val plaintext = buildJsonObject {
+            put("type", "blocks")
+            put("version", 2)
+            put(
+                "blocks",
+                buildJsonArray {
+                    add(
+                        buildJsonObject {
+                            put("kind", "voice")
+                            put("assetUuid", "01a2bc65-862d-5273-a383-c99e75d4a77a")
+                            put(
+                                "encryption",
+                                buildJsonObject {
+                                    put("version", 2)
+                                    put("algorithm", "xchacha20-poly1305-stream")
+                                    put("keyBase64Url", "k")
+                                    put("headerBase64Url", "h")
+                                    put("chunkSize", 65536)
+                                    put("size", 66)
+                                },
+                            )
+                        },
+                    )
+                },
+            )
+            put("clientCreatedAt", createdAt)
+            put("frankingKeyBase64Url", JsonNull)
+        }
+        val outcome = harness.planner.planPlaintext(
+            ownerUserUuid = owner,
+            conversationUuid = conversation,
+            recipientUserUuid = peer,
+            plaintext = plaintext,
+            messageUuid = message,
+            messageKeyId = messageKey,
+            clientCreatedAt = createdAt,
+        )
+        val request = (outcome as FscpSendPlanOutcome.Ready).request
+        assertEquals(plaintext, request.plaintext)
+        assertEquals(createdAt, request.createdAt)
+        assertEquals(message, request.messageUuid)
+    }
+
+    @Test
     fun `composes non-self send with peer devices, self copy and canonical recipients`() = runBlocking {
         val harness = Harness()
         val planned = plan(harness.planner)
@@ -306,12 +352,127 @@ class FscpV2SendPlannerTest {
         val second = plan(harness.planner)
         assertNotNull(second)
         assertEquals(3, harness.commands.establishRequests.size)
-        assertEquals(6, harness.api.leaseRequests.size)
+        assertEquals(3, harness.api.leaseRequests.size)
         assertTrue(second!!.recipients.all { it.handshake == null })
         assertEquals(
             first!!.recipients.map { it.sessionId },
             second.recipients.map { it.sessionId },
         )
+    }
+
+    @Test
+    fun `falls back to the published bundle with the signed pre-key when the lease is denied`() = runBlocking {
+        val harness = Harness()
+        harness.leaseHandler = { request ->
+            if (request.recipientDeviceUuid == peerDeviceA) {
+                FscpV2PreKeyLeaseResult.Failed(
+                    400,
+                    "messaging.e2e.devices.prekey_lease_request_invalid",
+                )
+            } else {
+                defaultLease(request)
+            }
+        }
+        val fallbackBundle = bundle(peer, peerDeviceA, peerEpoch, peerDeviceAKey)
+        harness.api.publishedBundleHandler = { user, device ->
+            if (user == peer && device == peerDeviceA) {
+                FscpV2PublishedBundleRead.Ok(fallbackBundle)
+            } else {
+                FscpV2PublishedBundleRead.Failed(404, "not_found")
+            }
+        }
+
+        val request = plan(harness.planner)
+
+        assertNotNull(request)
+        assertEquals(3, harness.api.leaseRequests.size)
+        assertEquals(listOf(peer to peerDeviceA), harness.api.publishedBundleRequests)
+        assertEquals(3, harness.commands.establishRequests.size)
+        val fallbackEstablish = harness.commands.establishRequests.first {
+            it.recipientOneTimePreKeyId == null
+        }
+        assertNull(fallbackEstablish.recipientOneTimePreKeyId)
+        assertEquals(
+            fallbackBundle,
+            Json.parseToJsonElement(fallbackEstablish.recipientDeviceBundleJson),
+        )
+        val recipientA = request!!.recipients.first { it.deviceUuid == peerDeviceA }
+        assertEquals("session-null", recipientA.sessionId)
+        assertNull(recipientA.handshake!!.recipientOneTimePreKeyId)
+    }
+
+    @Test
+    fun `falls back on a 429 lease rate limit without a code`() = runBlocking {
+        val harness = Harness()
+        harness.leaseHandler = { request ->
+            if (request.recipientDeviceUuid == peerDeviceA) {
+                FscpV2PreKeyLeaseResult.Failed(429, null)
+            } else {
+                defaultLease(request)
+            }
+        }
+        harness.api.publishedBundleHandler = { _, device ->
+            if (device == peerDeviceA) {
+                FscpV2PublishedBundleRead.Ok(bundle(peer, peerDeviceA, peerEpoch, peerDeviceAKey))
+            } else {
+                FscpV2PublishedBundleRead.Failed(404, "not_found")
+            }
+        }
+
+        val request = plan(harness.planner)
+
+        assertNotNull(request)
+        assertTrue(harness.commands.establishRequests.any { it.recipientOneTimePreKeyId == null })
+    }
+
+    @Test
+    fun `propagates the lease rejection unchanged when the fallback bundle read fails`() = runBlocking {
+        val harness = Harness()
+        harness.leaseHandler = { request ->
+            if (request.recipientDeviceUuid == peerDeviceA) {
+                FscpV2PreKeyLeaseResult.Failed(
+                    400,
+                    "messaging.e2e.devices.prekey_lease_request_invalid",
+                )
+            } else {
+                defaultLease(request)
+            }
+        }
+        harness.api.publishedBundleResult = FscpV2PublishedBundleRead.Failed(404, "not_found")
+
+        val outcome = planOutcome(harness.planner)
+
+        assertEquals(
+            FscpSendPlanOutcome.Failed(
+                "fscp.v2.rejected",
+                "recipient-lease:400:messaging.e2e.devices.prekey_lease_request_invalid",
+            ),
+            outcome,
+        )
+        assertTrue(harness.commands.establishRequests.isEmpty())
+    }
+
+    @Test
+    fun `rejects a fallback bundle that names another device`() = runBlocking {
+        val harness = Harness()
+        harness.leaseHandler = { request ->
+            if (request.recipientDeviceUuid == peerDeviceA) {
+                FscpV2PreKeyLeaseResult.Failed(
+                    400,
+                    "messaging.e2e.devices.prekey_lease_request_invalid",
+                )
+            } else {
+                defaultLease(request)
+            }
+        }
+        harness.api.publishedBundleHandler = { _, _ ->
+            FscpV2PublishedBundleRead.Ok(bundle(peer, peerDeviceB, peerEpoch, peerDeviceAKey))
+        }
+
+        val outcome = planOutcome(harness.planner)
+
+        assertEquals(FscpSendPlanOutcome.Failed("fscp.v2.bundle", "bundle-device"), outcome)
+        assertTrue(harness.commands.establishRequests.isEmpty())
     }
 
     @Test

@@ -27,6 +27,9 @@ import org.bouncycastle.crypto.modes.ChaCha20Poly1305
 import org.bouncycastle.crypto.params.AEADParameters
 import org.bouncycastle.crypto.params.Argon2Parameters
 import org.bouncycastle.crypto.params.KeyParameter
+import social.flora.mobile.media.FSCP_MEDIA_BINARY_CONTENT_TYPE
+import social.flora.mobile.media.FSCP_MEDIA_IMAGE_CONTENT_TYPE
+import social.flora.mobile.media.fscpHChaCha20
 
 /** AAD domain of the history backup v2 outer record (`fscp_v2.md` §10.5). */
 internal const val FSCP_V2_HISTORY_BACKUP_DOMAIN: String = "flora.messaging.history-backup.v2"
@@ -208,6 +211,9 @@ private fun JsonElement?.asJsonStringOrNull(): String? {
 }
 
 private fun JsonObject.stringValue(name: String): String? = this[name].asJsonStringOrNull()
+
+private fun JsonObject.mediaContentTypeOr(default: String): String =
+    stringValue("contentType")?.trim()?.takeIf { it.isNotEmpty() } ?: default
 
 private fun JsonElement?.asJsonLongOrNull(): Long? {
     val primitive = this as? JsonPrimitive ?: return null
@@ -623,12 +629,13 @@ internal fun normalizeFscpMessagePlaintextV2(
             }
             continue
         }
+        // §6.2 strips display fields from the wire, so a wire-captured media block carries only
+        // `kind`, `assetUuid` and `encryption`; the reader defaults match the web normalize (an
+        // image is FRI by construction, voice/video are opaque media with neutral display values).
         val encryption = normalizeMediaEncryption(block["encryption"])
         if (kind == "voice" &&
             encryption != null &&
-            block["assetUuid"].asJsonStringOrNull() != null &&
-            block["durationMs"].asJsonNumberOrNull() != null &&
-            block["contentType"].asJsonStringOrNull() != null
+            block["assetUuid"].asJsonStringOrNull() != null
         ) {
             val waveform = (block["waveform"] as? JsonArray)
                 ?.mapNotNull { it.asJsonNumberOrNull() }
@@ -636,35 +643,33 @@ internal fun normalizeFscpMessagePlaintextV2(
             blocks += buildJsonObject {
                 put("kind", "voice")
                 put("assetUuid", block["assetUuid"].asJsonStringOrNull()!!)
-                put("durationMs", block["durationMs"].asJsonNumberOrNull()!!)
+                put("durationMs", block["durationMs"].asJsonNumberOrNull() ?: JsonPrimitive(0))
                 put("waveform", buildJsonArray { waveform.forEach { add(it) } })
-                put("contentType", block["contentType"].asJsonStringOrNull()!!)
+                put("contentType", block.mediaContentTypeOr(FSCP_MEDIA_BINARY_CONTENT_TYPE))
                 put("encryption", encryption)
             }
             continue
         }
         if (kind == "image" &&
             encryption != null &&
-            block["assetUuid"].asJsonStringOrNull() != null &&
-            block["contentType"].asJsonStringOrNull() != null
+            block["assetUuid"].asJsonStringOrNull() != null
         ) {
             blocks += buildJsonObject {
                 put("kind", "image")
                 put("assetUuid", block["assetUuid"].asJsonStringOrNull()!!)
-                put("contentType", block["contentType"].asJsonStringOrNull()!!)
+                put("contentType", block.mediaContentTypeOr(FSCP_MEDIA_IMAGE_CONTENT_TYPE))
                 put("encryption", encryption)
             }
             continue
         }
         if (kind == "video" &&
             encryption != null &&
-            block["assetUuid"].asJsonStringOrNull() != null &&
-            block["contentType"].asJsonStringOrNull() != null
+            block["assetUuid"].asJsonStringOrNull() != null
         ) {
             blocks += buildJsonObject {
                 put("kind", "video")
                 put("assetUuid", block["assetUuid"].asJsonStringOrNull()!!)
-                put("contentType", block["contentType"].asJsonStringOrNull()!!)
+                put("contentType", block.mediaContentTypeOr(FSCP_MEDIA_BINARY_CONTENT_TYPE))
                 put("durationMs", block["durationMs"].asJsonNumberOrNull() ?: JsonPrimitive(0))
                 put("width", block["width"].asJsonNumberOrNull() ?: JsonPrimitive(0))
                 put("height", block["height"].asJsonNumberOrNull() ?: JsonPrimitive(0))
@@ -1037,59 +1042,6 @@ internal fun buildHistoryBackupEntryV2(
     )
 }
 
-private fun hChaCha20(key: ByteArray, nonce16: ByteArray): ByteArray {
-    require(key.size == 32)
-    require(nonce16.size == 16)
-    fun leInt(bytes: ByteArray, offset: Int): Int =
-        (bytes[offset].toInt() and 0xFF) or
-            ((bytes[offset + 1].toInt() and 0xFF) shl 8) or
-            ((bytes[offset + 2].toInt() and 0xFF) shl 16) or
-            ((bytes[offset + 3].toInt() and 0xFF) shl 24)
-
-    fun writeLe(bytes: ByteArray, offset: Int, value: Int) {
-        bytes[offset] = (value and 0xFF).toByte()
-        bytes[offset + 1] = ((value ushr 8) and 0xFF).toByte()
-        bytes[offset + 2] = ((value ushr 16) and 0xFF).toByte()
-        bytes[offset + 3] = ((value ushr 24) and 0xFF).toByte()
-    }
-
-    val state = IntArray(16)
-    state[0] = 0x61707865
-    state[1] = 0x3320646e
-    state[2] = 0x79622d32
-    state[3] = 0x6b206574
-    for (index in 0 until 8) state[4 + index] = leInt(key, index * 4)
-    for (index in 0 until 4) state[12 + index] = leInt(nonce16, index * 4)
-
-    fun quarterRound(a: Int, b: Int, c: Int, d: Int) {
-        state[a] += state[b]
-        state[d] = Integer.rotateLeft(state[d] xor state[a], 16)
-        state[c] += state[d]
-        state[b] = Integer.rotateLeft(state[b] xor state[c], 12)
-        state[a] += state[b]
-        state[d] = Integer.rotateLeft(state[d] xor state[a], 8)
-        state[c] += state[d]
-        state[b] = Integer.rotateLeft(state[b] xor state[c], 7)
-    }
-
-    repeat(10) {
-        quarterRound(0, 4, 8, 12)
-        quarterRound(1, 5, 9, 13)
-        quarterRound(2, 6, 10, 14)
-        quarterRound(3, 7, 11, 15)
-        quarterRound(0, 5, 10, 15)
-        quarterRound(1, 6, 11, 12)
-        quarterRound(2, 7, 8, 13)
-        quarterRound(3, 4, 9, 14)
-    }
-    val output = ByteArray(32)
-    for (index in 0 until 4) {
-        writeLe(output, index * 4, state[index])
-        writeLe(output, 16 + index * 4, state[12 + index])
-    }
-    return output
-}
-
 internal fun xChaCha20Poly1305(
     encrypt: Boolean,
     key: ByteArray,
@@ -1099,7 +1051,7 @@ internal fun xChaCha20Poly1305(
 ): ByteArray {
     require(key.size == FSCP_V2_HISTORY_KEY_BYTES)
     require(nonce.size == FSCP_V2_HISTORY_NONCE_BYTES)
-    val subkey = hChaCha20(key, nonce.copyOfRange(0, 16))
+    val subkey = fscpHChaCha20(key, nonce.copyOfRange(0, 16))
     val ietfNonce = ByteArray(12)
     System.arraycopy(nonce, 16, ietfNonce, 4, 8)
     val cipher = ChaCha20Poly1305()

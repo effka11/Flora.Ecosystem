@@ -1,9 +1,11 @@
 package social.flora.mobile.feature.messages
 
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import social.flora.mobile.media.fscpMediaEncryptionJson
 
 /**
  * Process-local cache of this device's own v2 send plaintexts (port of
@@ -11,7 +13,7 @@ import kotlinx.serialization.json.put
  *
  * A v2 send is sealed for the recipient devices only: the sending device keeps the body key
  * locally and is not a recipient of its own wire (`fscp_v2.md` §6.3). Reading that wire back
- * through `receiveDm` therefore cannot open it, so the text composed on this device is
+ * through `receiveDm` therefore cannot open it, so the content composed on this device is
  * remembered at upload time and answered locally for own rows.
  *
  * The cache is memory only (no disk, no logs), scoped by the normalized owner on every
@@ -22,12 +24,14 @@ import kotlinx.serialization.json.put
 internal const val FSCP_V2_OWN_PLAINTEXT_LIMIT: Int = 256
 internal const val FSCP_V2_OWN_PLAINTEXT_WIRE_PREFIX_CHARS: Int = 96
 
-/** One cached own send as the reader sees it: the text and the wire index it came from. */
+/** One cached own send as the reader sees it: text/media blocks, plus the wire index. */
 internal data class FscpV2OwnPlaintextRecord(
     val messageUuid: String,
     val wirePrefix: String,
-    val text: String,
+    val text: String?,
     val createdAt: String,
+    val images: List<FscpPlaintextImage> = emptyList(),
+    val voices: List<FscpPlaintextVoice> = emptyList(),
 )
 
 internal object FscpV2OwnPlaintext {
@@ -58,7 +62,7 @@ internal object FscpV2OwnPlaintext {
     }
 
     /**
-     * Remember one own send; a repeated `(owner, messageUuid)` replaces the earlier record.
+     * Remember one own text send; a repeated `(owner, messageUuid)` replaces the earlier record.
      *
      * All string fields are trimmed. A blank owner, messageUuid, text, createdAt or wire is
      * ignored: such a record could never answer a lookup and must not evict a usable one.
@@ -71,22 +75,63 @@ internal object FscpV2OwnPlaintext {
         text: String,
         createdAt: String,
     ) {
+        store(ownerUserUuid, messageUuid, wire, text.trim(), emptyList(), emptyList(), createdAt)
+    }
+
+    /**
+     * Remember one own send of any content: text, image blocks or both.
+     *
+     * Returns the stored record (for the caller's history capture) or `null` when the plaintext
+     * holds no renderable block or an index field is blank.
+     */
+    @Synchronized
+    fun record(
+        ownerUserUuid: String,
+        messageUuid: String,
+        wire: String,
+        plaintext: JsonObject,
+        createdAt: String,
+    ): FscpV2OwnPlaintextRecord? {
+        val content = fscpPlaintextContent(plaintext) ?: return null
+        return store(
+            ownerUserUuid,
+            messageUuid,
+            wire,
+            content.text,
+            content.images,
+            content.voices,
+            createdAt,
+        )
+    }
+
+    private fun store(
+        ownerUserUuid: String,
+        messageUuid: String,
+        wire: String,
+        text: String?,
+        images: List<FscpPlaintextImage>,
+        voices: List<FscpPlaintextVoice>,
+        createdAt: String,
+    ): FscpV2OwnPlaintextRecord? {
         val owner = normalizeId(ownerUserUuid)
         val message = messageUuid.trim()
-        val body = text.trim()
+        val body = text?.trim()?.takeIf { it.isNotEmpty() }
         val stamp = createdAt.trim()
         val prefix = wirePrefixOf(wire)
-        if (owner.isEmpty() || message.isEmpty() || body.isEmpty() || stamp.isEmpty() || prefix.isEmpty()) {
-            return
-        }
+        if (owner.isEmpty() || message.isEmpty() || stamp.isEmpty() || prefix.isEmpty()) return null
+        if (body == null && images.isEmpty() && voices.isEmpty()) return null
         val records = byOwner.getOrPut(owner) { linkedMapOf() }
-        records[normalizeId(message)] = FscpV2OwnPlaintextRecord(
+        val record = FscpV2OwnPlaintextRecord(
             messageUuid = message,
             wirePrefix = prefix,
             text = body,
             createdAt = stamp,
+            images = images.toList(),
+            voices = voices.toList(),
         )
+        records[normalizeId(message)] = record
         pruneOwner(owner, records)
+        return record
     }
 
     /**
@@ -128,7 +173,7 @@ internal object FscpV2OwnPlaintext {
         byOwner.remove(normalizeId(ownerUserUuid))
     }
 
-    /** The message plaintext shape the thread row expects: one text block with the cached body. */
+    /** The message plaintext shape the thread row and history entry expect. */
     fun toMessage(record: FscpV2OwnPlaintextRecord): JsonObject =
         buildJsonObject {
             put("type", "blocks")
@@ -136,10 +181,30 @@ internal object FscpV2OwnPlaintext {
             put(
                 "blocks",
                 buildJsonArray {
-                    add(buildJsonObject {
-                        put("kind", "text")
-                        put("body", record.text)
-                    })
+                    record.text?.let { body ->
+                        add(buildJsonObject {
+                            put("kind", "text")
+                            put("body", body)
+                        })
+                    }
+                    for (image in record.images) {
+                        add(buildJsonObject {
+                            put("kind", "image")
+                            put("assetUuid", image.assetUuid)
+                            put("contentType", image.contentType)
+                            put("encryption", fscpMediaEncryptionJson(image.encryption))
+                        })
+                    }
+                    for (voice in record.voices) {
+                        add(buildJsonObject {
+                            put("kind", "voice")
+                            put("assetUuid", voice.assetUuid)
+                            put("durationMs", voice.durationMs)
+                            put("waveform", buildJsonArray { voice.waveform.forEach { add(JsonPrimitive(it)) } })
+                            put("contentType", voice.contentType)
+                            put("encryption", fscpMediaEncryptionJson(voice.encryption))
+                        })
+                    }
                 },
             )
             put("clientCreatedAt", record.createdAt)

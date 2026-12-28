@@ -560,6 +560,7 @@ fun ProfileScreen(runtime: FloraRuntime, route: FloraRoute) {
                         } else {
                             null
                         },
+                        imageStore = if (fixtureMode) null else runtime.imageStore,
                         textCollapsedLines = if (
                             fixtureMode && post.postUuid == ProfileFixture.OtherPostUuid
                         ) {
@@ -634,12 +635,16 @@ fun ProfileScreen(runtime: FloraRuntime, route: FloraRoute) {
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
 
-            if (lightbox != null) {
+            val lightboxTarget = lightbox
+            if (lightboxTarget != null) {
+                val lightboxPost = posts.firstOrNull { it.postUuid == lightboxTarget.postUuid }
                 FeedLightboxOverlay(
                     strings = strings,
                     statusTop = statusTop,
                     navBottom = navBottom,
                     onClose = { lightbox = null },
+                    imageStore = if (fixtureMode) null else runtime.imageStore,
+                    imageUuid = lightboxPost?.imageUuids?.getOrNull(lightboxTarget.imageIndex),
                 )
             }
 

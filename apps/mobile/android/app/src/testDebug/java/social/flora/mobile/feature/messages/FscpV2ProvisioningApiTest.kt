@@ -141,6 +141,31 @@ class FscpV2ProvisioningApiTest {
     }
 
     @Test
+    fun `published device bundle reads the owner-scoped fallback route`() = runBlocking {
+        val transport = FakeTransport()
+        val api = FscpV2HttpApi(transport)
+        val bundle = buildJsonObject { put("deviceUuid", device) }
+
+        transport.handler = { _, _, _ -> FscpV2HttpResponse(200, bundle) }
+        assertEquals(FscpV2PublishedBundleRead.Ok(bundle), api.publishedDeviceBundle(owner, device))
+        val call = transport.calls.last()
+        assertEquals(BridgeHttpMethod.GET, call.method)
+        assertEquals("/api/messaging/e2e/users/$owner/devices/$device/bundle", call.path)
+
+        transport.handler = { _, _, _ -> FscpV2HttpResponse(404, buildJsonObject { put("code", "not_found") }) }
+        assertEquals(
+            FscpV2PublishedBundleRead.Failed(404, "not_found"),
+            api.publishedDeviceBundle(owner, device),
+        )
+
+        transport.handler = { _, _, _ -> FscpV2HttpResponse(200, null) }
+        assertEquals(
+            FscpV2PublishedBundleRead.Failed(200, "malformed"),
+            api.publishedDeviceBundle(owner, device),
+        )
+    }
+
+    @Test
     fun `put bundle sends the exact bundle to the bundle route`() = runBlocking {
         val transport = FakeTransport()
         val api = FscpV2HttpApi(transport)

@@ -188,7 +188,7 @@ mod tests {
         assert_eq!(
             body.matches("class=\"flora-download__row flora-trellis-web-download-version\"")
                 .count(),
-            17,
+            18,
             "one generated box class per older release"
         );
         assert!(body.contains("Скачать Flora Social"));

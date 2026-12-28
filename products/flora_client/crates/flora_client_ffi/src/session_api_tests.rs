@@ -1658,8 +1658,11 @@ fn api_upload_and_download_stream_through_host_transfer() {
 
         host.push_transfer(
             201,
-            &[("content-type", "image/png"), ("x-request-id", "up-1")],
-            Some("upload-response-body-dropped"),
+            &[
+                ("content-type", "application/json"),
+                ("x-request-id", "up-1"),
+            ],
+            Some("{\"mediaAssetUuid\":\"asset-1\"}"),
         );
         let upload = send(
             command_kind::API_UPLOAD,
@@ -1683,11 +1686,12 @@ fn api_upload_and_download_stream_through_host_transfer() {
         let response = frames_of(&upload, event_kind::API_RESPONSE)[0];
         assert_eq!(response["requestId"], 121);
         assert_eq!(response["status"], 201);
-        assert!(response["body"].is_null());
-        assert_eq!(response["headers"]["contentType"], "image/png");
+        assert_eq!(
+            response["body"].as_str(),
+            Some("{\"mediaAssetUuid\":\"asset-1\"}")
+        );
+        assert_eq!(response["headers"]["contentType"], "application/json");
         assert_eq!(response["headers"]["requestId"], "up-1");
-        let serialized = serde_json::to_string(response).expect("response JSON");
-        assert!(!serialized.contains("upload-response-body-dropped"));
         let transfers = host.transfers();
         assert_eq!(transfers.len(), 1);
         let transfer = &transfers[0];

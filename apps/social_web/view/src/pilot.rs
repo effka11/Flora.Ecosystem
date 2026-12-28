@@ -5,7 +5,7 @@
 //! loading (`/_internal/upstream/*` / `flora-api`) is P4-1b/P6-1; this module is
 //! not a second data path. The authenticated `/notifications` shell reads the
 //! fixture only as a recorded non-production P6-1 slice until its closed wire
-//! contract lands (see `documents/plan/p6_1_evidence.md`).
+//! contract lands.
 
 /// One pilot post.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,8 +120,7 @@ pub struct Notification {
 ///
 /// The viewer/profile contract (`/api/auth/me`) is not part of
 /// `artifacts/contracts` yet, so the own-profile route renders this fixed pilot
-/// profile until that contract lands (P6-1 residual, recorded in
-/// `documents/plan/p6_1_evidence.md`). It is a recorded non-production fixture,
+/// profile until that contract lands (P6-1 residual). It is a recorded non-production fixture,
 /// not a second data path.
 pub const VIEWER: &Profile = &PROFILES[0];
 

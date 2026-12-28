@@ -383,7 +383,7 @@ class AuthMediaLoader(
             "image/jpeg" -> "jpg"
             "image/png" -> "png"
             "image/webp" -> "webp"
-            "image/x-frc-i", "image/frc-i" -> "fri"
+            "image/x-frc-i", "image/frc-i", "image/x-flora-frc-i" -> "fri"
             "video/mp4" -> "mp4"
             "video/quicktime" -> "mov"
             "video/webm" -> "webm"

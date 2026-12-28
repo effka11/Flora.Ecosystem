@@ -63,6 +63,13 @@ internal sealed interface FscpV2DeviceListRead {
     data class Failed(val status: Int, val code: String?) : FscpV2DeviceListRead
 }
 
+/** Published active bundle of one device in its owner's primary epoch (signed-pre-key fallback). */
+internal sealed interface FscpV2PublishedBundleRead {
+    data class Ok(val bundle: JsonObject) : FscpV2PublishedBundleRead
+
+    data class Failed(val status: Int, val code: String?) : FscpV2PublishedBundleRead
+}
+
 /** One published device bundle read (`GET /api/messaging/e2e/epochs/{epoch}/devices/{device}`). */
 internal sealed interface FscpV2DeviceBundleRead {
     data object NotFound : FscpV2DeviceBundleRead
@@ -107,6 +114,11 @@ internal interface FscpV2Api {
     suspend fun deviceList(ownerUserUuid: String): FscpV2DeviceListRead
 
     suspend fun deviceBundle(keyEpochId: String, deviceUuid: String): FscpV2DeviceBundleRead
+
+    suspend fun publishedDeviceBundle(
+        userUuid: String,
+        deviceUuid: String,
+    ): FscpV2PublishedBundleRead
 
     suspend fun putBundle(
         keyEpochId: String,
@@ -189,6 +201,21 @@ internal class FscpV2HttpApi(
             return FscpV2DeviceBundleRead.Failed(response.status, FSCP_V2_PARSE_MALFORMED)
         }
         return FscpV2DeviceBundleRead.Found(status = status, bundle = bundle)
+    }
+
+    override suspend fun publishedDeviceBundle(
+        userUuid: String,
+        deviceUuid: String,
+    ): FscpV2PublishedBundleRead {
+        val path = "/api/messaging/e2e/users/${encodeMessagesSegment(userUuid)}" +
+            "/devices/${encodeMessagesSegment(deviceUuid)}/bundle"
+        val response = transport.request(BridgeHttpMethod.GET, path, null)
+        if (response.status !in 200..299) {
+            return FscpV2PublishedBundleRead.Failed(response.status, readErrorCode(response.body))
+        }
+        val body = response.body as? JsonObject
+            ?: return FscpV2PublishedBundleRead.Failed(response.status, FSCP_V2_PARSE_MALFORMED)
+        return FscpV2PublishedBundleRead.Ok(body)
     }
 
     override suspend fun putBundle(

@@ -131,3 +131,9 @@ polygon-*.log
 **/.playwright-mcp/
 # Дев-лог проверки темы apps/web
 theme-dev.log
+# Локальные логи dev-сервера apps/web
+apps/web/.dev.log
+apps/web/.dev.err.log
+# Next.js dev auto-generates uppercase AGENTS.md; repo convention is lowercase agents.md (ADR-25)
+apps/web/AGENTS.md
+apps/gov/AGENTS.md

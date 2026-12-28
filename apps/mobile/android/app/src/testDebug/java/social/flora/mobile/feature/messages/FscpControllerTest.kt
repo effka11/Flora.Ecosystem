@@ -10,8 +10,12 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
@@ -67,6 +71,7 @@ import social.flora.ffi.contracts.FscpV2SendRetryRequest
 import social.flora.ffi.contracts.FscpV2SentDto
 import social.flora.ffi.contracts.FscpV2SessionDto
 import social.flora.ffi.contracts.FscpV2SignDeviceApprovalRequest
+import social.flora.mobile.media.FscpMediaEncryption
 
 class FscpControllerTest {
     private val owner = "00000000-0000-4000-8000-000000000599"
@@ -462,6 +467,35 @@ class FscpControllerTest {
         flushDelayMs = 0L,
     )
 
+    private fun imagePlaintext(): JsonObject = buildJsonObject {
+        put("type", "blocks")
+        put("version", 2)
+        put(
+            "blocks",
+            buildJsonArray {
+                add(
+                    buildJsonObject {
+                        put("kind", "image")
+                        put("assetUuid", "01a2bc65-862d-7273-a383-c99e75d4a77a")
+                        put("contentType", "image/x-flora-frc-i")
+                        put(
+                            "encryption",
+                            buildJsonObject {
+                                put("version", 2)
+                                put("algorithm", "xchacha20-poly1305-stream")
+                                put("keyBase64Url", "aMbdu1a1h548v7ZXc_bqMGHOXu1EBRmVLDX7RiFbPs4")
+                                put("headerBase64Url", "AHQYm23Jl1wn4Zy165Cp8OOqUCMBf0VM")
+                                put("chunkSize", 65536)
+                                put("size", 66)
+                            },
+                        )
+                    },
+                )
+            },
+        )
+        put("clientCreatedAt", "2025-12-20T12:00:00.000Z")
+    }
+
     private fun historyRecord(
         entries: List<FscpHistoryBackupEntry>,
         revision: Long = 1L,
@@ -699,6 +733,76 @@ class FscpControllerTest {
         assertEquals(FscpReceiveUiOutcome.Failed, controller.receiveWire(owner, "plain"))
         assertEquals(FscpReceiveUiOutcome.Unavailable, controller.receiveWire(" ", wire))
         assertEquals(calls, gateway.receiveRequests.size)
+    }
+
+    @Test
+    fun `receive wire exposes image blocks and image-only preview state`() = runBlocking {
+        val gateway = FakeGateway()
+        val plaintext = imagePlaintext().toString()
+        gateway.receiveResult = FscpOutcome.Completed(
+            receivedDto(outcome = FscpV2ReceiveOutcome.Opened, plaintext = plaintext),
+        )
+        val controller = controller(gateway)
+        val opened = controller.receiveWire(owner, factsWire(), nowUnixSeconds = 50L)
+        assertTrue(opened is FscpReceiveUiOutcome.Opened)
+        opened as FscpReceiveUiOutcome.Opened
+        assertNull(opened.text)
+        val image = opened.images.single()
+        assertEquals("01a2bc65-862d-7273-a383-c99e75d4a77a", image.assetUuid)
+        assertEquals("image/x-flora-frc-i", image.contentType)
+        val encryption = image.encryption
+        assertTrue(encryption is FscpMediaEncryption.XChaCha20StreamV2)
+        assertEquals(66L, (encryption as FscpMediaEncryption.XChaCha20StreamV2).size)
+
+        gateway.previewResult = FscpOutcome.Completed(
+            receivedDto(outcome = FscpV2ReceiveOutcome.Opened, plaintext = plaintext),
+        )
+        assertEquals(FscpPreviewUiState.Media, controller.loadPreview(owner, factsWire()))
+        assertEquals(FscpPreviewStatus.READY, controller.state.value.preview)
+    }
+
+    @Test
+    fun `receive wire opens v2 image block stripped of display fields`() = runBlocking {
+        val gateway = FakeGateway()
+        val wirePlaintext = buildJsonObject {
+            put("type", "blocks")
+            put("version", 2)
+            put(
+                "blocks",
+                buildJsonArray {
+                    add(
+                        buildJsonObject {
+                            put("kind", "image")
+                            put("assetUuid", "01a2bc65-862d-7273-a383-c99e75d4a77a")
+                            put(
+                                "encryption",
+                                buildJsonObject {
+                                    put("version", 2)
+                                    put("algorithm", "xchacha20-poly1305-stream")
+                                    put("keyBase64Url", "aMbdu1a1h548v7ZXc_bqMGHOXu1EBRmVLDX7RiFbPs4")
+                                    put("headerBase64Url", "AHQYm23Jl1wn4Zy165Cp8OOqUCMBf0VM")
+                                    put("chunkSize", 65536)
+                                    put("size", 66)
+                                },
+                            )
+                        },
+                    )
+                },
+            )
+            put("clientCreatedAt", "2025-12-20T12:00:00.000Z")
+        }.toString()
+        gateway.receiveResult = FscpOutcome.Completed(
+            receivedDto(outcome = FscpV2ReceiveOutcome.Opened, plaintext = wirePlaintext),
+        )
+        val controller = controller(gateway)
+        val opened = controller.receiveWire(owner, factsWire(), nowUnixSeconds = 50L)
+        assertTrue(opened is FscpReceiveUiOutcome.Opened)
+        opened as FscpReceiveUiOutcome.Opened
+        assertNull(opened.text)
+        val image = opened.images.single()
+        assertEquals("01a2bc65-862d-7273-a383-c99e75d4a77a", image.assetUuid)
+        assertEquals("image/x-flora-frc-i", image.contentType)
+        assertTrue(image.encryption is FscpMediaEncryption.XChaCha20StreamV2)
     }
 
     @Test
@@ -995,6 +1099,243 @@ class FscpControllerTest {
         )
         assertEquals(FscpSendUiState.Failed("missing", "no_wire", "mobile.chat.send.retry_failed"), state)
         assertTrue(gateway.retryRequests.isEmpty())
+    }
+
+    private fun mediaEncryptionJson() = buildJsonObject {
+        put("version", 2)
+        put("algorithm", "xchacha20-poly1305-stream")
+        put("keyBase64Url", "k")
+        put("headerBase64Url", "h")
+        put("chunkSize", 65536)
+        put("size", 66)
+    }
+
+    @Test
+    fun `sendMessage plans strict wire plaintext and records local voice display fields`() = runBlocking {
+        FscpV2OwnPlaintext.clear()
+        val gateway = FakeGateway().apply {
+            sendResult = FscpOutcome.Completed(
+                FscpV2SentDto(requestId = 1L, messageUuid = "m-media", wire = "fscp2:media-wire"),
+            )
+            retryResults.add(
+                FscpOutcome.Completed(
+                    FscpV2SendRetryDto(
+                        requestId = 1L,
+                        action = FscpV2SendRetryAction.ClearStored,
+                        code = null,
+                        messageUuid = "m-media",
+                        newMessageUuid = null,
+                        wire = null,
+                    ),
+                ),
+            )
+        }
+        val createdAt = "2025-12-20T12:00:00.000Z"
+        val wirePlaintext = buildJsonObject {
+            put("type", "blocks")
+            put("version", 2)
+            put(
+                "blocks",
+                buildJsonArray {
+                    add(
+                        buildJsonObject {
+                            put("kind", "voice")
+                            put("assetUuid", "01a2bc65-862d-5273-a383-c99e75d4a77a")
+                            put("encryption", mediaEncryptionJson())
+                        },
+                    )
+                },
+            )
+            put("clientCreatedAt", createdAt)
+            put("frankingKeyBase64Url", JsonNull)
+        }
+        val localPlaintext = buildJsonObject {
+            put("type", "blocks")
+            put("version", 2)
+            put(
+                "blocks",
+                buildJsonArray {
+                    add(
+                        buildJsonObject {
+                            put("kind", "voice")
+                            put("assetUuid", "01a2bc65-862d-5273-a383-c99e75d4a77a")
+                            put("durationMs", 2345)
+                            put("waveform", buildJsonArray { add(JsonPrimitive(0.15)); add(JsonPrimitive(0.5)) })
+                            put("contentType", "audio/mp4")
+                            put("encryption", mediaEncryptionJson())
+                        },
+                    )
+                },
+            )
+            put("clientCreatedAt", createdAt)
+            put("frankingKeyBase64Url", JsonNull)
+        }
+        val plannedPlaintexts = mutableListOf<JsonObject>()
+        val planner = object : FscpSendRequestPlanner {
+            override suspend fun plan(
+                ownerUserUuid: String,
+                conversationUuid: String,
+                recipientUserUuid: String,
+                text: String,
+                messageUuid: String,
+                messageKeyId: String,
+                clientCreatedAt: String,
+            ): FscpSendPlanOutcome = FscpSendPlanOutcome.Failed("unexpected-text-plan")
+
+            override suspend fun planPlaintext(
+                ownerUserUuid: String,
+                conversationUuid: String,
+                recipientUserUuid: String,
+                plaintext: JsonObject,
+                messageUuid: String,
+                messageKeyId: String,
+                clientCreatedAt: String,
+            ): FscpSendPlanOutcome {
+                plannedPlaintexts += plaintext
+                return FscpSendPlanOutcome.Ready(
+                    sendDmRequest(messageUuid).copy(
+                        conversationUuid = conversationUuid,
+                        messageKeyId = messageKeyId,
+                        createdAt = clientCreatedAt,
+                        plaintext = plaintext,
+                    ),
+                )
+            }
+        }
+        var prepareCalls = 0
+        val uploads = mutableListOf<String>()
+        val controller = controller(gateway, sendPlanner = planner)
+        val state = controller.sendMessage(
+            conversationUuid = conversation,
+            recipientUserUuid = peer,
+            messageUuid = "m-media",
+            messageKeyId = "m-media-key",
+            clientCreatedAt = createdAt,
+            uploadWire = { wire ->
+                uploads += wire
+                FscpSendAttemptOutcome.ACKED
+            },
+            regeneratedMessageUuid = "m2",
+            preparePlaintext = {
+                prepareCalls += 1
+                FscpOutgoingPlaintext(wire = wirePlaintext, local = localPlaintext)
+            },
+        )
+        assertEquals(FscpSendUiState.Sent("m-media"), state)
+        assertEquals(1, prepareCalls)
+        assertEquals(listOf(wirePlaintext), plannedPlaintexts)
+        assertEquals(listOf("fscp2:media-wire"), uploads)
+        val sent = gateway.sendRequests.single()
+        assertEquals(wirePlaintext, sent.plaintext)
+        assertEquals(conversation, sent.conversationUuid)
+        assertEquals("m-media-key", sent.messageKeyId)
+
+        val record = FscpV2OwnPlaintext.read(owner, wire = "fscp2:media-wire")
+        assertNotNull(record)
+        assertNull(record!!.text)
+        val voice = record.voices.single()
+        assertEquals(2345L, voice.durationMs)
+        assertEquals("audio/mp4", voice.contentType)
+        assertEquals(listOf(0.15f, 0.5f), voice.waveform)
+    }
+
+    @Test
+    fun `sendMessage fails on media preparation failure and retries the stored attempt`() = runBlocking {
+        val gateway = FakeGateway().apply {
+            sendResult = FscpOutcome.Completed(
+                FscpV2SentDto(requestId = 1L, messageUuid = "m-media", wire = "fscp2:media-wire"),
+            )
+            retryResults.add(
+                FscpOutcome.Completed(
+                    FscpV2SendRetryDto(
+                        requestId = 1L,
+                        action = FscpV2SendRetryAction.ClearStored,
+                        code = null,
+                        messageUuid = "m-media",
+                        newMessageUuid = null,
+                        wire = null,
+                    ),
+                ),
+            )
+        }
+        val createdAt = "2025-12-20T12:00:00.000Z"
+        val plaintext = buildJsonObject {
+            put("type", "blocks")
+            put("version", 2)
+            put(
+                "blocks",
+                buildJsonArray {
+                    add(
+                        buildJsonObject {
+                            put("kind", "image")
+                            put("assetUuid", "01a2bc65-862d-4273-a383-c99e75d4a77a")
+                            put("encryption", mediaEncryptionJson())
+                        },
+                    )
+                },
+            )
+            put("clientCreatedAt", createdAt)
+            put("frankingKeyBase64Url", JsonNull)
+        }
+        var planned = 0
+        val planner = object : FscpSendRequestPlanner {
+            override suspend fun plan(
+                ownerUserUuid: String,
+                conversationUuid: String,
+                recipientUserUuid: String,
+                text: String,
+                messageUuid: String,
+                messageKeyId: String,
+                clientCreatedAt: String,
+            ): FscpSendPlanOutcome = FscpSendPlanOutcome.Failed("unexpected-text-plan")
+
+            override suspend fun planPlaintext(
+                ownerUserUuid: String,
+                conversationUuid: String,
+                recipientUserUuid: String,
+                plaintext: JsonObject,
+                messageUuid: String,
+                messageKeyId: String,
+                clientCreatedAt: String,
+            ): FscpSendPlanOutcome {
+                planned += 1
+                return FscpSendPlanOutcome.Ready(sendDmRequest(messageUuid).copy(plaintext = plaintext))
+            }
+        }
+        var prepareCalls = 0
+        var prepared: FscpOutgoingPlaintext? = null
+        val controller = controller(gateway, sendPlanner = planner)
+        val failed = controller.sendMessage(
+            conversationUuid = conversation,
+            recipientUserUuid = peer,
+            messageUuid = "m-media",
+            messageKeyId = "m-media-key",
+            clientCreatedAt = createdAt,
+            uploadWire = { FscpSendAttemptOutcome.ACKED },
+            regeneratedMessageUuid = "m2",
+            preparePlaintext = {
+                prepareCalls += 1
+                prepared
+            },
+        )
+        assertEquals(
+            FscpSendUiState.Failed("m-media", "media", "mobile.chat.send.retry_failed"),
+            failed,
+        )
+        assertEquals(0, planned)
+        assertTrue(gateway.sendRequests.isEmpty())
+
+        prepared = FscpOutgoingPlaintext(wire = plaintext)
+        val retried = controller.retryPendingSend(
+            ownerUserUuid = owner,
+            messageUuid = "m-media",
+            uploadWire = { FscpSendAttemptOutcome.ACKED },
+            regeneratedMessageUuid = "m2",
+        )
+        assertEquals(FscpSendUiState.Sent("m-media"), retried)
+        assertEquals(2, prepareCalls)
+        assertEquals(1, planned)
+        assertEquals(plaintext, gateway.sendRequests.single().plaintext)
     }
 
     @Test
@@ -2346,6 +2687,34 @@ class FscpControllerTest {
     }
 
     @Test
+    fun `receiveWire history fallback returns image blocks`() = runBlocking {
+        FscpV2OwnPlaintext.clear()
+        val gateway = FakeGateway()
+        val transport = HistoryTransport()
+        val wire = factsWire()
+        val storedEntry = buildHistoryBackupEntryV2(
+            wire = wire,
+            plaintext = imagePlaintext(),
+            createdAt = "2025-12-20T12:00:00.000Z",
+        )
+        val stored = historyRecord(listOf(storedEntry))
+        transport.responder = { method ->
+            if (method == BridgeHttpMethod.GET) {
+                FscpV2HttpResponse(200, buildJsonObject { put("historyBackup", stored.toJson()) })
+            } else {
+                FscpV2HttpResponse(204, null)
+            }
+        }
+        val controller = controller(gateway, historyBackup = historySession(transport))
+        gateway.receiveResult = FscpOutcome.Rejected(FfiAbi.FSCP_ERROR, "cannot open")
+        val fallback = controller.receiveWire(owner, wire)
+        assertTrue(fallback is FscpReceiveUiOutcome.Opened)
+        fallback as FscpReceiveUiOutcome.Opened
+        assertNull(fallback.text)
+        assertEquals("01a2bc65-862d-7273-a383-c99e75d4a77a", fallback.images.single().assetUuid)
+    }
+
+    @Test
     fun `sendDm records own plaintext and captures history on upload ack`() = runBlocking {
         FscpV2OwnPlaintext.clear()
         val gateway = FakeGateway()
@@ -2390,6 +2759,68 @@ class FscpControllerTest {
         assertEquals(1L, uploaded.historyRevision)
         val opened = openHistoryBackupRecordWithKeyV2(owner, uploaded, historyMaterial)
         assertEquals(historyWireHashV2(wire), opened.plaintext.entries.single().wireHashBase64Url)
+        FscpV2OwnPlaintext.clear()
+    }
+
+    @Test
+    fun `sendDm records own image plaintext and answers own rows locally`() = runBlocking {
+        FscpV2OwnPlaintext.clear()
+        val gateway = FakeGateway()
+        val wire = wireOf(
+            buildJsonObject {
+                put("senderUserUuid", owner)
+                put("senderDeviceUuid", device)
+            },
+        )
+        gateway.sendResult = FscpOutcome.Completed(
+            FscpV2SentDto(requestId = 1L, messageUuid = "m-img", wire = wire),
+        )
+        gateway.retryResults.add(
+            FscpOutcome.Completed(
+                FscpV2SendRetryDto(
+                    requestId = 1L,
+                    action = FscpV2SendRetryAction.ClearStored,
+                    code = null,
+                    messageUuid = "m-img",
+                    newMessageUuid = null,
+                    wire = null,
+                ),
+            ),
+        )
+        val transport = HistoryTransport()
+        transport.responder = { method ->
+            if (method == BridgeHttpMethod.GET) FscpV2HttpResponse(404, null) else FscpV2HttpResponse(204, null)
+        }
+        val session = historySession(transport)
+        val controller = controller(gateway, historyBackup = session)
+        val request = sendDmRequest("m-img").copy(
+            plaintext = imagePlaintext(),
+            createdAt = "2025-12-20T12:00:00.000Z",
+        )
+        val state = controller.sendDm(
+            request = request,
+            uploadWire = { FscpSendAttemptOutcome.ACKED },
+            regeneratedMessageUuid = "m-next",
+        )
+        assertEquals(FscpSendUiState.Sent("m-img"), state)
+        val own = FscpV2OwnPlaintext.read(owner, wire = wire)
+        assertNotNull(own)
+        assertNull(own!!.text)
+        assertEquals("image/x-flora-frc-i", own.images.single().contentType)
+
+        assertEquals(FscpPreviewUiState.Media, controller.loadPreview(owner, wire))
+        val opened = controller.receiveWire(owner, wire) as FscpReceiveUiOutcome.Opened
+        assertNull(opened.text)
+        assertEquals("image/x-flora-frc-i", opened.images.single().contentType)
+        assertTrue(gateway.receiveRequests.isEmpty())
+
+        session.flush(owner)
+        val post = transport.requests.last { it.first == BridgeHttpMethod.POST }
+        val uploaded = parseHistoryBackupRecordV2(post.third)
+        val history = openHistoryBackupRecordWithKeyV2(owner, uploaded, historyMaterial)
+        val saved = history.plaintext.entries.single().plaintext
+        val savedBlock = (saved["blocks"] as JsonArray).single() as JsonObject
+        assertEquals("image", (savedBlock["kind"] as JsonPrimitive).content)
         FscpV2OwnPlaintext.clear()
     }
 

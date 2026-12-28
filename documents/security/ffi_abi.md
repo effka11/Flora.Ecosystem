@@ -505,8 +505,7 @@ Schema — `artifacts/contracts/bridge/bridge.schema.json` (`x-bridge-version: 1
   `keyBackup.get|put` несли тот же proof; FFI_ABI_VERSION остаётся 1, `BRIDGE_SCHEMA_VERSION` на
   срезе v14 — 14.
 - **v15 (контракт; `BRIDGE_ABI_VERSION = 2`)** добавляет token-free session/auth и
-  аутентифицированный API-proxy контуры (D1, `documents/plan/android_kotlin_migration.md`
-  §3.3/§9):
+  аутентифицированный API-proxy контуры (D1, §3.3/§9):
   - Session: `SessionSignInRequest` (`identifier` + `password`),
     `SessionTwoFactorPasswordRequest`/`SessionTwoFactorCodeRequest` (зеркала `flora-auth`
     вариантов 2FA), `SessionRegisterRequest`/`SessionRegisterVerifyRequest`/

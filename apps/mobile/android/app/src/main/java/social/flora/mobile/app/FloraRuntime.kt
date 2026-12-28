@@ -60,10 +60,14 @@ import social.flora.mobile.push.FloraPushTokenSync
 import social.flora.mobile.preload.FloraBackgroundPreload
 import social.flora.mobile.shell.shellUiBuildId
 import social.flora.navigation.FloraNavController
+import social.flora.mobile.media.FloraImageStore
+import social.flora.mobile.media.FloraMediaV2Uploader
+import social.flora.mobile.media.FloraVoiceStore
 import social.flora.platform.AndroidHostServices
 import social.flora.platform.StoredSessionIdentity
 import social.flora.platform.AndroidStateStore
 import social.flora.platform.media.AndroidHostServicesSandbox
+import social.flora.platform.media.AuthMediaLoader
 import social.flora.platform.system.cache.DiskCachePolicy
 import social.flora.platform.system.cache.PlatformDiskCache
 import social.flora.platform.system.connectivity.ConnectivitySnapshot
@@ -97,6 +101,18 @@ class FloraRuntime(
         uploadSandbox = AndroidHostServicesSandbox,
     )
     val sessionStore: FloraSessionStore = FloraSessionStore(ffiClient, scope)
+    val mediaLoader: AuthMediaLoader by lazy {
+        AuthMediaLoader.fromFfiClient(applicationContext.cacheDir, ffiClient)
+    }
+    val imageStore: FloraImageStore by lazy {
+        FloraImageStore(applicationContext.cacheDir, mediaLoader)
+    }
+    val mediaV2Uploader: FloraMediaV2Uploader by lazy {
+        FloraMediaV2Uploader(applicationContext.cacheDir, mediaLoader)
+    }
+    val voiceStore: FloraVoiceStore by lazy {
+        FloraVoiceStore(applicationContext.cacheDir, mediaLoader)
+    }
     val navigator: FloraNavController = FloraNavController()
     val screens: FloraScreenRegistry = FloraScreenRegistry().also {
         registerDefaultScreens(it)
@@ -263,6 +279,8 @@ class FloraRuntime(
         // clearAll also drops the pending login handoff, atomically against a late bindPending.
         FscpV2AccountPasswordStore.shared.clearAll()
         FscpV2OwnPlaintext.clear()
+        runCatching { imageStore.clear() }
+        runCatching { voiceStore.clear() }
         v2HistoryBackup.reset()
         // Wipe cached history keys synchronously before any new session can persist one.
         runCatching { v2HistoryBackupKeyStore.clearAll() }

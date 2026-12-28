@@ -81,12 +81,15 @@ internal class FakeFscpV2Api : FscpV2Api {
     val putBundles = mutableListOf<FscpV2PutCall>()
     val deviceListRequests = mutableListOf<String>()
     val deviceBundleRequests = mutableListOf<Pair<String, String>>()
+    val publishedBundleRequests = mutableListOf<Pair<String, String>>()
     val recoveryRequests = mutableListOf<Pair<String, String>>()
     val leaseRequests = mutableListOf<FscpV2PreKeyLeaseRequest>()
 
     var deviceListResult: FscpV2DeviceListRead =
         FscpV2DeviceListRead.Ok(primaryKeyEpochId = null, devices = emptyList())
     var deviceBundleResult: FscpV2DeviceBundleRead = FscpV2DeviceBundleRead.NotFound
+    var publishedBundleResult: FscpV2PublishedBundleRead =
+        FscpV2PublishedBundleRead.Failed(404, "unconfigured")
     var putBundleResult: FscpV2PutResult = FscpV2PutResult.Ok
     var recoveryEnvelopeResult: FscpV2RecoveryEnvelopeRead = FscpV2RecoveryEnvelopeRead.NotFound
     var approvalResult: FscpV2ApprovalRead = FscpV2ApprovalRead.Ok
@@ -95,6 +98,7 @@ internal class FakeFscpV2Api : FscpV2Api {
 
     var deviceListHandler: (suspend (String) -> FscpV2DeviceListRead)? = null
     var deviceBundleHandler: (suspend (String, String) -> FscpV2DeviceBundleRead)? = null
+    var publishedBundleHandler: (suspend (String, String) -> FscpV2PublishedBundleRead)? = null
     var putBundleHandler: (suspend (String, String, JsonObject) -> FscpV2PutResult)? = null
     var recoveryEnvelopeHandler: (suspend (String, String) -> FscpV2RecoveryEnvelopeRead)? = null
     var leaseHandler: (suspend (FscpV2PreKeyLeaseRequest) -> FscpV2PreKeyLeaseResult)? = null
@@ -112,6 +116,15 @@ internal class FakeFscpV2Api : FscpV2Api {
         calls += "deviceBundle"
         deviceBundleRequests += keyEpochId to deviceUuid
         return deviceBundleHandler?.invoke(keyEpochId, deviceUuid) ?: deviceBundleResult
+    }
+
+    override suspend fun publishedDeviceBundle(
+        userUuid: String,
+        deviceUuid: String,
+    ): FscpV2PublishedBundleRead {
+        calls += "publishedDeviceBundle"
+        publishedBundleRequests += userUuid to deviceUuid
+        return publishedBundleHandler?.invoke(userUuid, deviceUuid) ?: publishedBundleResult
     }
 
     override suspend fun putBundle(

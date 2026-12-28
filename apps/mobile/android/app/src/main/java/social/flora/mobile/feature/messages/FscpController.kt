@@ -148,7 +148,13 @@ sealed interface FscpSendPlanOutcome {
     }
 }
 
-/** Optional planner that turns plain text into a prepared `fscp.v2.sendDm` request. */
+/** Strict wire plaintext plus the richer local copy (display fields kept for own/history rows). */
+data class FscpOutgoingPlaintext(
+    val wire: JsonObject,
+    val local: JsonObject = wire,
+)
+
+/** Optional planner that turns plain text or a prepared media plaintext into `fscp.v2.sendDm`. */
 fun interface FscpSendRequestPlanner {
     suspend fun plan(
         ownerUserUuid: String,
@@ -159,6 +165,17 @@ fun interface FscpSendRequestPlanner {
         messageKeyId: String,
         clientCreatedAt: String,
     ): FscpSendPlanOutcome
+
+    /** Plans a send around an already-built wire plaintext (v2 media blocks, text blocks). */
+    suspend fun planPlaintext(
+        ownerUserUuid: String,
+        conversationUuid: String,
+        recipientUserUuid: String,
+        plaintext: JsonObject,
+        messageUuid: String,
+        messageKeyId: String,
+        clientCreatedAt: String,
+    ): FscpSendPlanOutcome = FscpSendPlanOutcome.Failed("fscp.v2.unavailable")
 }
 
 /**
@@ -199,6 +216,7 @@ class FscpController private constructor(
         val messageUuid: String,
         val messageKeyId: String,
         val clientCreatedAt: String,
+        val preparePlaintext: (suspend () -> FscpOutgoingPlaintext?)? = null,
     )
 
     /** Starts collecting decoded FSCP events; idempotent and a no-op for fixtures. */
@@ -910,8 +928,13 @@ class FscpController private constructor(
     private suspend fun historyPreviewState(owner: String, wire: String): FscpPreviewUiState? {
         val backup = historyBackup ?: return null
         val plaintext = backup.lookupOrSync(owner, wire) ?: return null
-        val text = fscpPreviewText(plaintext.toString()) ?: return null
-        return FscpPreviewUiState.Ready(text)
+        val content = fscpPlaintextContent(plaintext) ?: return null
+        return when {
+            content.text != null -> FscpPreviewUiState.Ready(content.text)
+            content.images.isNotEmpty() -> FscpPreviewUiState.Media
+            content.voices.isNotEmpty() -> FscpPreviewUiState.Voice
+            else -> null
+        }
     }
 
     private suspend fun historyReceiveOutcome(
@@ -922,11 +945,14 @@ class FscpController private constructor(
     ): FscpReceiveUiOutcome? {
         val backup = historyBackup ?: return null
         val plaintext = backup.lookupOrSync(owner, wire) ?: return null
-        val text = fscpPreviewText(plaintext.toString()) ?: return null
+        val content = fscpPlaintextContent(plaintext) ?: return null
+        if (content.text == null && content.images.isEmpty() && content.voices.isEmpty()) return null
         return FscpReceiveUiOutcome.Opened(
-            text = text,
+            text = content.text,
             senderUserUuid = senderUserUuid,
             senderDeviceUuid = senderDeviceUuid,
+            images = content.images,
+            voices = content.voices,
         )
     }
 
@@ -938,7 +964,6 @@ class FscpController private constructor(
         createdAt: String?,
     ) {
         if (plaintext == null) return
-        val text = fscpPreviewText(plaintext.toString()) ?: return
         val stamp = createdAt?.trim()?.takeIf { it.isNotEmpty() }
             ?: ((plaintext["clientCreatedAt"] as? JsonPrimitive)
                 ?.takeIf { it.isString }
@@ -946,13 +971,13 @@ class FscpController private constructor(
                 ?.trim()
                 .orEmpty())
         if (stamp.isEmpty()) return
-        val record = FscpV2OwnPlaintextRecord(
+        val record = FscpV2OwnPlaintext.record(
+            ownerUserUuid = ownerUserUuid,
             messageUuid = messageUuid,
-            wirePrefix = wire.trim().take(FSCP_V2_OWN_PLAINTEXT_WIRE_PREFIX_CHARS),
-            text = text,
+            wire = wire,
+            plaintext = plaintext,
             createdAt = stamp,
-        )
-        FscpV2OwnPlaintext.record(ownerUserUuid, messageUuid, wire, text, stamp)
+        ) ?: return
         try {
             historyBackup?.capture(ownerUserUuid, wire, FscpV2OwnPlaintext.toMessage(record))
         } catch (_: Exception) {
@@ -979,7 +1004,12 @@ class FscpController private constructor(
         if (owner.isNotEmpty()) {
             val own = FscpV2OwnPlaintext.read(owner, wire = wire)
             if (own != null) {
-                val next = FscpPreviewUiState.Ready(own.text)
+                val next = when {
+                    own.text != null -> FscpPreviewUiState.Ready(own.text)
+                    own.images.isNotEmpty() -> FscpPreviewUiState.Media
+                    own.voices.isNotEmpty() -> FscpPreviewUiState.Voice
+                    else -> FscpPreviewUiState.Unavailable
+                }
                 _state.update { it.copy(preview = next.flowStatus) }
                 return next
             }
@@ -1064,6 +1094,8 @@ class FscpController private constructor(
                     text = own.text,
                     senderUserUuid = facts.senderUserUuid,
                     senderDeviceUuid = facts.senderDeviceUuid,
+                    images = own.images,
+                    voices = own.voices,
                 )
             }
         }
@@ -1081,10 +1113,13 @@ class FscpController private constructor(
                     FscpV2ReceiveOutcome.Stored,
                     -> {
                         captureHistoryPlaintext(owner, request.wire, dto.plaintextJson)
+                        val content = fscpPlaintextContent(dto.plaintextJson)
                         FscpReceiveUiOutcome.Opened(
-                            text = fscpPreviewText(dto.plaintextJson),
+                            text = content?.text,
                             senderUserUuid = dto.senderIdentity?.userUuid ?: request.senderUserUuid,
                             senderDeviceUuid = request.senderDeviceUuid,
+                            images = content?.images.orEmpty(),
+                            voices = content?.voices.orEmpty(),
                         )
                     }
                     FscpV2ReceiveOutcome.Dropped -> historyReceiveOutcome(
@@ -1198,6 +1233,7 @@ class FscpController private constructor(
         request: FscpV2SendDmRequest,
         uploadWire: suspend (String) -> FscpSendAttemptOutcome,
         regeneratedMessageUuid: String,
+        localPlaintext: JsonObject? = null,
     ): FscpSendUiState {
         if (fixtureMode) {
             val next = FscpSendUiState.Sent(request.messageUuid)
@@ -1216,14 +1252,15 @@ class FscpController private constructor(
         return when (val outcome = client.sendDm(request)) {
             is FscpOutcome.Completed -> {
                 pendingWireByMessage[messageUuid] = outcome.value.wire
-                sendPlaintextByMessage[messageUuid] = request.plaintext to request.createdAt
+                val storedPlaintext = localPlaintext ?: request.plaintext
+                sendPlaintextByMessage[messageUuid] = storedPlaintext to request.createdAt
                 uploadAndReport(
                     ownerUserUuid = owner,
                     messageUuid = messageUuid,
                     initialWire = outcome.value.wire,
                     uploadWire = uploadWire,
                     regeneratedMessageUuid = regeneratedMessageUuid,
-                    plaintext = request.plaintext,
+                    plaintext = storedPlaintext,
                     createdAt = request.createdAt,
                 )
             }
@@ -1287,6 +1324,45 @@ class FscpController private constructor(
         return planAndSend(attempt, owner, uploadWire, regeneratedMessageUuid)
     }
 
+    /**
+     * Composes a media/text DM through the injected planner. [preparePlaintext] runs before every
+     * (re)plan on the pre-wire path: it uploads media, seals the stream and returns the strict wire
+     * plaintext plus the local copy with display fields. `null` fails cleanly into the retry UI.
+     */
+    suspend fun sendMessage(
+        conversationUuid: String,
+        recipientUserUuid: String,
+        messageUuid: String,
+        messageKeyId: String,
+        clientCreatedAt: String,
+        uploadWire: suspend (String) -> FscpSendAttemptOutcome,
+        regeneratedMessageUuid: String,
+        preparePlaintext: suspend () -> FscpOutgoingPlaintext?,
+    ): FscpSendUiState {
+        if (fixtureMode) {
+            val next = FscpSendUiState.Sent(messageUuid)
+            _state.update { it.copy(send = next) }
+            return next
+        }
+        val owner = resolveOwner()
+        if (owner == null) {
+            val next = FscpSendUiState.Failed(messageUuid, "no_user", "mobile.chat.send.retry_failed")
+            _state.update { it.copy(send = next) }
+            return next
+        }
+        val attempt = SendAttempt(
+            conversationUuid = conversationUuid,
+            recipientUserUuid = recipientUserUuid,
+            text = "",
+            messageUuid = messageUuid,
+            messageKeyId = messageKeyId,
+            clientCreatedAt = clientCreatedAt,
+            preparePlaintext = preparePlaintext,
+        )
+        sendAttemptByMessage[messageUuid] = attempt
+        return planAndSend(attempt, owner, uploadWire, regeneratedMessageUuid)
+    }
+
     /** Plans one stored send attempt and hands a ready request to [sendDm]. */
     private suspend fun planAndSend(
         attempt: SendAttempt,
@@ -1296,8 +1372,31 @@ class FscpController private constructor(
     ): FscpSendUiState {
         val messageUuid = attempt.messageUuid
         val planner = sendPlanner ?: return failSend(messageUuid, "fscp.v2.unavailable")
-        return when (
-            val outcome = planner.plan(
+        val prepare = attempt.preparePlaintext
+        val prepared: FscpOutgoingPlaintext? = if (prepare != null) {
+            val value = try {
+                prepare()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+            value ?: return failSend(messageUuid, "media")
+        } else {
+            null
+        }
+        val outcome = if (prepared != null) {
+            planner.planPlaintext(
+                ownerUserUuid = owner,
+                conversationUuid = attempt.conversationUuid,
+                recipientUserUuid = attempt.recipientUserUuid,
+                plaintext = prepared.wire,
+                messageUuid = messageUuid,
+                messageKeyId = attempt.messageKeyId,
+                clientCreatedAt = attempt.clientCreatedAt,
+            )
+        } else {
+            planner.plan(
                 ownerUserUuid = owner,
                 conversationUuid = attempt.conversationUuid,
                 recipientUserUuid = attempt.recipientUserUuid,
@@ -1306,8 +1405,14 @@ class FscpController private constructor(
                 messageKeyId = attempt.messageKeyId,
                 clientCreatedAt = attempt.clientCreatedAt,
             )
-        ) {
-            is FscpSendPlanOutcome.Ready -> sendDm(outcome.request, uploadWire, regeneratedMessageUuid)
+        }
+        return when (outcome) {
+            is FscpSendPlanOutcome.Ready -> sendDm(
+                request = outcome.request,
+                uploadWire = uploadWire,
+                regeneratedMessageUuid = regeneratedMessageUuid,
+                localPlaintext = prepared?.local,
+            )
             is FscpSendPlanOutcome.Failed -> failSend(messageUuid, outcome.stateCode())
         }
     }

@@ -41,6 +41,8 @@ Onboarding для Zed Agent и внешних агентов (ACP). Общие �
 
 **Один клик:** `Flora Social Web: Debug` — DB + Rust `flora-api` `:5290` + Web `:3000` (`scripts/zed_dev_api_web.ps1`).
 
+**Gov:** `Flora Gov Web: Debug` — поднимает API при необходимости и запускает Gov Next на `:3001` (`scripts/gov_dev_localhost.ps1`); Social на `:3000` не трогает.
+
 **По шагам:**
 
 1. `Flora DB: start (Docker)`

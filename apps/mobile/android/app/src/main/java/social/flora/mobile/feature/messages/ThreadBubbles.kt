@@ -1,6 +1,7 @@
 package social.flora.mobile.feature.messages
 
 import android.annotation.SuppressLint
+import android.graphics.Bitmap
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.os.Build
@@ -8,6 +9,7 @@ import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Box
@@ -30,7 +32,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
@@ -45,6 +49,7 @@ import social.flora.design.LocalFloraPalette
 import social.flora.design.sPx
 import social.flora.i18n.LocalFloraStrings
 import social.flora.mobile.feature.feed.FeedAvatar
+import social.flora.mobile.media.FloraImageStore
 import social.flora.mobile.feature.feed.feedProfileInitials
 import social.flora.ui.Ionicon
 import social.flora.ui.rnTextStyle
@@ -129,6 +134,7 @@ internal fun ThreadMessageRowItem(
     nowMillis: Long,
     screenWidthDp: Float,
     measurer: ThreadTextMeasurer,
+    imageStore: FloraImageStore? = null,
     playingVoiceId: String? = null,
     onBubbleClick: (ThreadMessage) -> Unit = {},
     onVoicePlay: (ThreadMessage) -> Unit = {},
@@ -150,6 +156,14 @@ internal fun ThreadMessageRowItem(
     val timeLabel = if (message.edited) "$baseTimeLabel · ${copy.editedLabel}" else baseTimeLabel
     val timeWidthDp = remember(timeLabel, measurer) { measurer.measureTimeWidthDp(timeLabel) }
     val hasReplyQuote = message.replyTo != null
+    val singlePhotoBitmap = rememberThreadImageBitmap(
+        imageStore = imageStore,
+        block = if (message.kind == ThreadMessageKind.PHOTO) {
+            message.images.singleOrNull()
+        } else {
+            null
+        },
+    )
     val layout = remember(
         message,
         screenWidthDp,
@@ -159,6 +173,8 @@ internal fun ThreadMessageRowItem(
         delivery,
         hasReplyQuote,
         measurer,
+        singlePhotoBitmap?.width,
+        singlePhotoBitmap?.height,
     ) {
         val ctx = ThreadBubbleContext(
             screenWidthDp = screenWidthDp,
@@ -192,7 +208,13 @@ internal fun ThreadMessageRowItem(
                 }
                 layoutThreadPhotoBubble(
                     ctx = ctx,
-                    imageRatio = message.photoRatio,
+                    imageRatio = singlePhotoBitmap?.let { bitmap ->
+                        if (bitmap.height > 0) {
+                            bitmap.width.toFloat() / bitmap.height.toFloat()
+                        } else {
+                            message.photoRatio
+                        }
+                    } ?: message.photoRatio,
                     captionLines = captionLines,
                     timeLabelWidthDp = timeWidthDp,
                     hasReceipt = hasReceipt,
@@ -245,6 +267,8 @@ internal fun ThreadMessageRowItem(
             timeLabel = timeLabel,
             palette = palette,
             copy = copy,
+            imageStore = imageStore,
+            singleImageBitmap = singlePhotoBitmap,
             playingVoice = playingVoiceId == message.id,
             onMenu = { onBubbleClick(message) },
             onVoicePlay = { onVoicePlay(message) },
@@ -300,6 +324,8 @@ private fun ThreadBubble(
     timeLabel: String,
     palette: FloraPalette,
     copy: ThreadCopy,
+    imageStore: FloraImageStore?,
+    singleImageBitmap: Bitmap?,
     playingVoice: Boolean,
     onMenu: () -> Unit,
     onVoicePlay: () -> Unit,
@@ -395,15 +421,25 @@ private fun ThreadBubble(
                     ThreadImageCollage(
                         widthDp = layout.widthDp,
                         imageCount = message.images.size,
+                        images = message.images,
+                        imageStore = imageStore,
+                        contentDescription = copy.photo,
                     )
                 } else {
-                    // D7: decoded message photo is not reproduced; the placeholder
-                    // occupies the exact image area and is masked in baseline diff.
-                    Box(
-                        modifier = Modifier
-                            .matchParentSize()
-                            .background(palette.overlay(0.08f)),
-                    )
+                    if (singleImageBitmap != null) {
+                        Image(
+                            bitmap = singleImageBitmap.asImageBitmap(),
+                            contentDescription = copy.photo,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.matchParentSize(),
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .matchParentSize()
+                                .background(palette.overlay(0.08f)),
+                        )
+                    }
                 }
             }
             if (isCollageCaption) {

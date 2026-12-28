@@ -237,7 +237,8 @@ object AndroidHostServices : FfiHostServices {
                 }
                 val status = responseStatus(conn)
                 val headers = responseHeaders(conn)
-                return encodeHttpResponse(status, headers, null)
+                val body = readResponseBody(conn, status)
+                return encodeHttpResponse(status, headers, body)
             }
             if (request.direction != "download") {
                 throw FfiHostCallException(FfiHostStatus.PROTOCOL)

@@ -1,6 +1,6 @@
 # Visual parity — mobile (D7) и motion-референс (D8)
 
-**Статус:** действующий гейт с 2026-12-24 (P0-2). Нормативные источники: `documents/plan/android_kotlin_migration.md` §4.4, §4.6–4.8, D7/D8; `documents/design/client_trellis.md` §7; `documents/design/flora_grid.md`; `documents/perf/budgets.md`. Артефакты: `artifacts/visual_parity/baselines/` и `artifacts/visual_parity/motion/`.
+**Статус:** действующий гейт с 2026-12-24 (P0-2). Нормативные источники: `documents/design/client_trellis.md` §7; `documents/design/flora_grid.md`; `documents/perf/budgets.md`. Артефакты: `artifacts/visual_parity/baselines/` и `artifacts/visual_parity/motion/`.
 
 ## 1. Матрица
 

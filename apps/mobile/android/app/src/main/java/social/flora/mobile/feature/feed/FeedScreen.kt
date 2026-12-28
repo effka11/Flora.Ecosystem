@@ -8,6 +8,7 @@ import social.flora.ui.FloraCircularProgress
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -51,7 +52,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -77,6 +80,8 @@ import social.flora.mobile.app.FloraRuntime
 import social.flora.mobile.app.FloraScreenProvider
 import social.flora.mobile.app.FloraScreenRegistry
 import social.flora.mobile.feature.profile.ProfileApi
+import social.flora.mobile.media.FloraImageStore
+import social.flora.mobile.media.rememberPostImageBitmap
 import social.flora.mobile.feature.shell.LocalFloraShellMenu
 import social.flora.mobile.shell.FloraShellFixture
 import social.flora.mobile.shell.LocalFloraShellFixture
@@ -712,6 +717,7 @@ fun FeedScreen(runtime: FloraRuntime) {
             moreMenuOpen = openMenu?.postUuid == post.postUuid,
             commentsOpen = commentsOpenPostUuid == post.postUuid,
             singleImageRatio = FeedFixture.imageRatioFor(post.postUuid),
+            imageStore = if (isFixture) null else runtime.imageStore,
             onImageClick = { imageIndex ->
                 openFeedLightbox(post, imageIndex)?.let { target ->
                     lightbox = target
@@ -930,12 +936,20 @@ fun FeedScreen(runtime: FloraRuntime) {
             // RN `feed_lightbox_host.tsx`: the layer carries zIndex 2000, so it
             // dims the tab bar and every feed node despite the accessibility
             // tree listing the tab bar after the lightbox.
-            if (lightbox != null) {
+            val lightboxTarget = lightbox
+            if (lightboxTarget != null) {
+                val lightboxPost = searchDisplayedPosts.firstOrNull {
+                    it.postUuid == lightboxTarget.postUuid
+                } ?: FeedKind.entries.asSequence()
+                    .flatMap { feedKind -> feedStateFor(feedKind).items.asSequence() }
+                    .firstOrNull { it.postUuid == lightboxTarget.postUuid }
                 FeedLightboxOverlay(
                     strings = strings,
                     statusTop = statusTop,
                     navBottom = navBottom,
                     onClose = { lightbox = null },
+                    imageStore = if (isFixture) null else runtime.imageStore,
+                    imageUuid = lightboxPost?.imageUuids?.getOrNull(lightboxTarget.imageIndex),
                 )
             }
 
@@ -1115,9 +1129,12 @@ internal fun FeedLightboxOverlay(
     statusTop: Dp,
     navBottom: Dp,
     onClose: () -> Unit,
+    imageStore: FloraImageStore? = null,
+    imageUuid: String? = null,
 ) {
     val palette = LocalFloraPalette.current
     val closeLabel = strings.get("mobile.feed.lightbox_close")
+    val bitmap = rememberPostImageBitmap(imageStore, imageUuid)
     val fade = remember { Animatable(0f) }
     LaunchedEffect(Unit) {
         fade.animateTo(
@@ -1149,7 +1166,16 @@ internal fun FeedLightboxOverlay(
                 .fillMaxSize()
                 .clip(RoundedCornerShape(sPx(5).dp))
                 .background(palette.overlay(0.05f)),
-        )
+        ) {
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
     }
 }
 

@@ -28,6 +28,10 @@ import social.flora.ffi.contracts.FscpV2SendRetryDto
 import social.flora.ffi.contracts.FscpV2SendRetryRequest
 import social.flora.ffi.contracts.FscpV2SenderDeviceStatus
 import social.flora.i18n.FloraStrings
+import social.flora.mobile.media.FSCP_MEDIA_BINARY_CONTENT_TYPE
+import social.flora.mobile.media.FSCP_MEDIA_IMAGE_CONTENT_TYPE
+import social.flora.mobile.media.FSCP_MEDIA_STREAM_CHUNK_SIZE
+import social.flora.mobile.media.FscpMediaEncryption
 
 const val FSCP_WIRE_PREFIX: String = "fscp1:"
 const val FSCP_WIRE_PREFIX_V2: String = "fscp2:"
@@ -818,12 +822,142 @@ fun fscpPreviewText(plaintextJson: String?): String? {
     return null
 }
 
+/** Text, image and voice blocks of one decrypted compact plaintext JSON. */
+internal data class FscpPlaintextContent(
+    val text: String?,
+    val images: List<FscpPlaintextImage>,
+    val voices: List<FscpPlaintextVoice> = emptyList(),
+)
+
+internal fun fscpPlaintextContent(plaintextJson: String?): FscpPlaintextContent? {
+    val body = plaintextJson?.trim().orEmpty()
+    if (body.isEmpty()) return null
+    val parsed = try {
+        kotlinx.serialization.json.Json.parseToJsonElement(body)
+    } catch (_: IllegalArgumentException) {
+        return null
+    }
+    val obj = parsed as? JsonObject ?: return null
+    return fscpPlaintextContent(obj)
+}
+
+internal fun fscpPlaintextContent(obj: JsonObject): FscpPlaintextContent? {
+    val blocks = obj["blocks"] as? JsonArray
+    if (blocks != null) {
+        var text: String? = null
+        val images = ArrayList<FscpPlaintextImage>()
+        val voices = ArrayList<FscpPlaintextVoice>()
+        for (block in blocks) {
+            val blockObject = block as? JsonObject ?: continue
+            when (readStringField(blockObject, "kind")) {
+                "text" -> if (text == null) {
+                    val value = readStringField(blockObject, "body")?.trim().orEmpty()
+                    if (value.isNotEmpty()) text = value
+                }
+                "image" -> fscpReadPlaintextImage(blockObject)?.let { images += it }
+                "voice" -> fscpReadPlaintextVoice(blockObject)?.let { voices += it }
+            }
+        }
+        return FscpPlaintextContent(text = text, images = images, voices = voices)
+    }
+    if (readStringField(obj, "type") == "text") {
+        val value = readStringField(obj, "body")?.trim().orEmpty()
+        return FscpPlaintextContent(
+            text = value.ifEmpty { null },
+            images = emptyList(),
+            voices = emptyList(),
+        )
+    }
+    return null
+}
+
+private fun fscpReadPlaintextImage(obj: JsonObject): FscpPlaintextImage? {
+    val assetUuid = readStringField(obj, "assetUuid")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: return null
+    // §6.2 strips display fields from the wire: a v2 image block carries only `kind`,
+    // `assetUuid` and `encryption`. v2 images are FRI-encoded, so that is the reader default.
+    val contentType = readStringField(obj, "contentType")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: FSCP_MEDIA_IMAGE_CONTENT_TYPE
+    val encryption = fscpReadMediaEncryption(obj["encryption"]) ?: return null
+    return FscpPlaintextImage(
+        assetUuid = assetUuid,
+        contentType = contentType,
+        encryption = encryption,
+    )
+}
+
+private fun fscpReadPlaintextVoice(obj: JsonObject): FscpPlaintextVoice? {
+    val assetUuid = readStringField(obj, "assetUuid")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: return null
+    // §6.2 strips display fields from the wire: a v2 voice block carries only `kind`,
+    // `assetUuid` and `encryption`. Readers keep neutral display defaults; the player or
+    // the local own-copy supplies the real duration/content type.
+    val contentType = readStringField(obj, "contentType")?.trim()?.takeIf { it.isNotEmpty() }
+        ?: FSCP_MEDIA_BINARY_CONTENT_TYPE
+    val durationMs = (readNumberField(obj, "durationMs") ?: 0L).coerceAtLeast(0L)
+    val waveform = (obj["waveform"] as? JsonArray)
+        ?.mapNotNull { item ->
+            val primitive = item as? JsonPrimitive ?: return@mapNotNull null
+            if (primitive.isString) null else primitive.content.toFloatOrNull()
+        }
+        .orEmpty()
+    val encryption = fscpReadMediaEncryption(obj["encryption"]) ?: return null
+    return FscpPlaintextVoice(
+        assetUuid = assetUuid,
+        contentType = contentType,
+        encryption = encryption,
+        durationMs = durationMs,
+        waveform = waveform,
+    )
+}
+
+
+/** Port of `normalizeMediaEncryption` (`products/fscp/ts/src/envelope.ts`). */
+internal fun fscpReadMediaEncryption(raw: JsonElement?): FscpMediaEncryption? {
+    val obj = raw as? JsonObject ?: return null
+    return when (readStringField(obj, "algorithm")) {
+        "aes-gcm" -> {
+            val key = readStringField(obj, "keyBase64Url") ?: return null
+            val nonce = readStringField(obj, "nonceBase64Url") ?: return null
+            FscpMediaEncryption.AesGcm(keyBase64Url = key, nonceBase64Url = nonce)
+        }
+        "xchacha20-poly1305-stream" -> {
+            if (readNumberField(obj, "version") != 2L) return null
+            val key = readStringField(obj, "keyBase64Url") ?: return null
+            val header = readStringField(obj, "headerBase64Url") ?: return null
+            if (readNumberField(obj, "chunkSize") != FSCP_MEDIA_STREAM_CHUNK_SIZE.toLong()) return null
+            val size = readNumberField(obj, "size") ?: return null
+            if (size < 0L) return null
+            FscpMediaEncryption.XChaCha20StreamV2(
+                keyBase64Url = key,
+                headerBase64Url = header,
+                chunkSize = FSCP_MEDIA_STREAM_CHUNK_SIZE,
+                size = size,
+            )
+        }
+        else -> null
+    }
+}
+
+private fun readNumberField(element: JsonObject, field: String): Long? {
+    val primitive = element[field] as? JsonPrimitive ?: return null
+    if (primitive.isString) return null
+    return primitive.content.toLongOrNull()
+}
+
+private fun fscpPreviewStateFromPlaintext(plaintextJson: String?): FscpPreviewUiState? {
+    val content = fscpPlaintextContent(plaintextJson) ?: return null
+    if (content.text != null) return FscpPreviewUiState.Ready(content.text)
+    if (content.images.isNotEmpty()) return FscpPreviewUiState.Media
+    if (content.voices.isNotEmpty()) return FscpPreviewUiState.Voice
+    return null
+}
+
 /** The UI-safe preview state of one non-persisting receive verdict. */
 fun fscpPreviewStateFromReceived(dto: FscpV2ReceivedDto): FscpPreviewUiState = when (dto.outcome) {
     FscpV2ReceiveOutcome.Opened,
     FscpV2ReceiveOutcome.Stored,
-    -> fscpPreviewText(dto.plaintextJson)?.let { FscpPreviewUiState.Ready(it) }
-        ?: FscpPreviewUiState.Failed
+    -> fscpPreviewStateFromPlaintext(dto.plaintextJson) ?: FscpPreviewUiState.Failed
     FscpV2ReceiveOutcome.Dropped -> FscpPreviewUiState.Unavailable
     FscpV2ReceiveOutcome.Rejected -> FscpPreviewUiState.Failed
 }

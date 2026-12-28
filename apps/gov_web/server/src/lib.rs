@@ -6,8 +6,7 @@
 //! no-JS auth form, and eight read-only civic pages. Pages are SSR-only and
 //! carry no wasm entry: Gov content works without JavaScript by contract. The
 //! route list and its mounted/remaining status are recorded in
-//! [`routes::COMMITTED_ROUTES`] and
-//! [`documents/plan/committed_routes.md`](../../../../documents/plan/committed_routes.md).
+//! [`routes::COMMITTED_ROUTES`].
 //!
 //! Boundaries: this crate owns Gov content, the Gov route table and the page
 //! documents; `flora-shell` owns HTML escaping, CSP, cache headers, the form
