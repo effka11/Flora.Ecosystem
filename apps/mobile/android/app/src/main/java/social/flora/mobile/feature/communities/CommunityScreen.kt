@@ -421,6 +421,7 @@ fun CommunityScreen(runtime: FloraRuntime, route: FloraRoute) {
                         null
                     },
                     onShowMembers = { membersOpen = true },
+                    imageStore = if (fixtureMode) null else runtime.imageStore,
                 )
             }
             if (posts.isEmpty()) {
@@ -472,6 +473,7 @@ fun CommunityScreen(runtime: FloraRuntime, route: FloraRoute) {
                                 api = feedApi,
                                 nowMs = nowMs,
                                 strings = strings,
+                                imageStore = if (fixtureMode) null else runtime.imageStore,
                                 onCommentAdded = { uuid -> incrementCommentCount(uuid) },
                             )
                         },
@@ -597,6 +599,7 @@ fun CommunityScreen(runtime: FloraRuntime, route: FloraRoute) {
                 strings = strings,
                 onUpdated = { postUuid, content -> updatePostText(postUuid, content) },
                 onDismiss = { editPost = null },
+                imageStore = if (fixtureMode) null else runtime.imageStore,
             )
 
             if (membersOpen) {

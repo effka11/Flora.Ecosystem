@@ -49,7 +49,7 @@ class ComposeLogicTest {
 
     @Test
     fun `compose author resolves profile handle and community label`() {
-        val viewer = ComposeViewer("Эфа", "@effka")
+        val viewer = ComposeViewer("Эфа", "@effka", avatarUuid = "viewer-av")
         val profile = composeAuthor("primary", viewer, null)
         assertEquals("Эфа", profile.label)
         assertEquals("effka", profile.username)
@@ -57,20 +57,23 @@ class ComposeLogicTest {
         assertEquals("@effka", feedFormatAtHandle(profile.username))
         assertNull(profile.communityName)
         assertEquals("ЭФ", profile.initials)
+        assertEquals("viewer-av", profile.avatarUuid)
 
-        val studio = ComposeCommunity("c1", "Flora Studio", "flora-studio")
+        val studio = ComposeCommunity("c1", "Flora Studio", "flora-studio", avatarUuid = "studio-av")
         val community = composeAuthor(composeCommunityModeId("c1"), viewer, studio)
         assertEquals("Flora Studio", community.label)
         assertEquals("flora-studio", community.username)
         assertFalse(community.showHandle)
         assertEquals("Flora Studio", community.communityName)
         assertEquals("FL", community.initials)
+        assertEquals("studio-av", community.avatarUuid)
 
         val anonymous = composeAuthor("primary", null, null)
         assertEquals("Вы", anonymous.label)
         assertEquals("", anonymous.username)
         assertFalse(anonymous.showHandle)
         assertEquals("ВЫ", anonymous.initials)
+        assertNull(anonymous.avatarUuid)
 
         val usernameOnly = composeAuthor("primary", ComposeViewer("", "effka"), null)
         assertEquals("effka", usernameOnly.label)

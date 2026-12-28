@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -63,6 +64,7 @@ import social.flora.design.sPx
 import social.flora.i18n.FloraStrings
 import social.flora.mobile.feature.common.stripLeadingAt
 import social.flora.mobile.media.FloraImageStore
+import social.flora.mobile.media.rememberAvatarBitmap
 import social.flora.mobile.media.rememberPostImageBitmap
 import social.flora.ui.Ionicon
 import social.flora.ui.floraClickable
@@ -128,6 +130,7 @@ internal fun FeedPostCard(
     val showHandle = remember(post) { feedShowHandle(post) }
     val handleText = remember(post.authorUsername) { feedFormatAtHandle(post.authorUsername) }
     val initials = remember(post) { feedAvatarInitials(post) }
+    val avatarUuid = remember(post) { feedAvatarUuid(post) }
     val timeLabel = remember(post.createdAt, nowMs) { formatFeedTime(post.createdAt, nowMs) }
 
     Column(modifier = modifier.fillMaxWidth()) {
@@ -141,7 +144,7 @@ internal fun FeedPostCard(
                     bottom = sPx(32).dp,
                 ),
         ) {
-            FeedAvatar(initials)
+            FeedAvatar(initials, avatarUuid = avatarUuid, imageStore = imageStore)
             // RN cardRow gap 20 dp + contentColumn marginLeft contentNudgeX -5 dp.
             Spacer(Modifier.width(sPx(15).dp))
             Column(modifier = Modifier.weight(1f)) {
@@ -338,56 +341,73 @@ private fun FeedMoreGlyph(color: Color) {
     }
 }
 
-/** RN `FloraAvatar` default art: 45 dp graphite circle, hairline ring, initials. */
+/** RN `FloraAvatar` (photo or default art): 45 dp graphite circle, hairline ring, initials. */
 @Composable
-internal fun FeedAvatar(initials: String, avatarSizeDp: Int? = null) {
+internal fun FeedAvatar(
+    initials: String,
+    avatarSizeDp: Int? = null,
+    avatarUuid: String? = null,
+    imageStore: FloraImageStore? = null,
+) {
     val palette = LocalFloraPalette.current
     val density = LocalDensity.current
     val sizeDp = avatarSizeDp ?: sPx(45)
     val borderPx = with(density) { 1.dp.toPx() }
     val initialsSize = maxOf(kegl(12), (sizeDp * 0.36f).roundToInt())
     var textWidth by remember(initials) { mutableIntStateOf(-1) }
+    val bitmap = rememberAvatarBitmap(imageStore, avatarUuid)
     Box(modifier = Modifier.size(sizeDp.dp)) {
-        Box(
-            modifier = Modifier
-                .size(sizeDp.dp)
-                .drawBehind {
-                    val outerRadius = size.minDimension / 2f - 0.5f
-                    drawCircle(color = DefaultAvatarColor, radius = outerRadius)
-                    drawCircle(
-                        color = palette.overlay(0.08f),
-                        radius = outerRadius - borderPx / 2f,
-                        style = Stroke(width = borderPx),
-                    )
-                },
-        ) {
-            Text(
-                text = initials,
-                modifier = Modifier.layout { measurable, constraints ->
-                    val placeable = measurable.measure(constraints)
-                    val boxWidth = constraints.maxWidth
-                    val boxHeight = constraints.maxHeight
-                    // RN centers the glyph box on integer pixels: floor((box - width) / 2).
-                    val measuredWidth = if (textWidth < 0) placeable.width else textWidth
-                    layout(boxWidth, boxHeight) {
-                        placeable.place(
-                            (boxWidth - measuredWidth) / 2,
-                            (boxHeight - placeable.height) / 2,
-                        )
-                    }
-                },
-                style = rnTextStyle(
-                    fontSize = initialsSize,
-                    weight = FontWeight.Light,
-                    color = palette.greenLight,
-                    letterSpacing = 0.48,
-                ),
-                maxLines = 1,
-                onTextLayout = { result ->
-                    val width = result.getLineRight(0).roundToInt().coerceAtLeast(0)
-                    if (width != textWidth) textWidth = width
-                },
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .size(sizeDp.dp)
+                    .clip(CircleShape),
             )
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(sizeDp.dp)
+                    .drawBehind {
+                        val outerRadius = size.minDimension / 2f - 0.5f
+                        drawCircle(color = DefaultAvatarColor, radius = outerRadius)
+                        drawCircle(
+                            color = palette.overlay(0.08f),
+                            radius = outerRadius - borderPx / 2f,
+                            style = Stroke(width = borderPx),
+                        )
+                    },
+            ) {
+                Text(
+                    text = initials,
+                    modifier = Modifier.layout { measurable, constraints ->
+                        val placeable = measurable.measure(constraints)
+                        val boxWidth = constraints.maxWidth
+                        val boxHeight = constraints.maxHeight
+                        // RN centers the glyph box on integer pixels: floor((box - width) / 2).
+                        val measuredWidth = if (textWidth < 0) placeable.width else textWidth
+                        layout(boxWidth, boxHeight) {
+                            placeable.place(
+                                (boxWidth - measuredWidth) / 2,
+                                (boxHeight - placeable.height) / 2,
+                            )
+                        }
+                    },
+                    style = rnTextStyle(
+                        fontSize = initialsSize,
+                        weight = FontWeight.Light,
+                        color = palette.greenLight,
+                        letterSpacing = 0.48,
+                    ),
+                    maxLines = 1,
+                    onTextLayout = { result ->
+                        val width = result.getLineRight(0).roundToInt().coerceAtLeast(0)
+                        if (width != textWidth) textWidth = width
+                    },
+                )
+            }
         }
     }
 }
@@ -812,6 +832,14 @@ internal fun Modifier.feedVerticalMargins(top: androidx.compose.ui.unit.Dp, bott
         layout(placeable.width, flowHeight) {
             placeable.place(0, topPx)
         }
+    }
+
+/** RN `feedPostAuthor.avatarUuid`: community avatar on community posts, author avatar otherwise. */
+internal fun feedAvatarUuid(post: FeedPost): String? =
+    if (!post.communityName.isNullOrEmpty()) {
+        post.communityAvatarUuid
+    } else {
+        post.authorAvatarUuid?.takeIf { !post.authorAccountBlocked }
     }
 
 /** RN `communityInitials`: two-letter fallback chain from a community name. */

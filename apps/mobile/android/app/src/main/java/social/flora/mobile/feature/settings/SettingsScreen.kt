@@ -591,6 +591,7 @@ fun SettingsScreen(
                                 localError = null
                                 saveSuccess = null
                             },
+                            imageStore = if (fixtureMode) null else runtime.imageStore,
                         )
 
                         SettingsSectionId.CUSTOMIZATION -> SettingsCustomizationContent(

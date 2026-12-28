@@ -58,6 +58,7 @@ import social.flora.i18n.LocalFloraStrings
 import social.flora.i18n.format
 import social.flora.mobile.feature.feed.FeedAvatar
 import social.flora.mobile.feature.feed.feedProfileInitials
+import social.flora.mobile.media.FloraImageStore
 import social.flora.ui.Ionicon
 import social.flora.ui.floraClickable
 import social.flora.ui.rnActionTextStyle
@@ -77,6 +78,7 @@ internal fun MessagesCreateFolderSheet(
     conversations: List<MessagesConversation>,
     onClose: () -> Unit,
     onCreate: (name: String, icon: String, memberPeerUuids: List<String>) -> Unit,
+    imageStore: FloraImageStore? = null,
 ) {
     if (!visible) return
     val palette = LocalFloraPalette.current
@@ -335,6 +337,10 @@ internal fun MessagesCreateFolderSheet(
                                             candidate.otherUsername,
                                         ),
                                         avatarSizeDp = sPx(36),
+                                        avatarUuid = candidate.otherAvatarUuid?.takeIf {
+                                            !candidate.otherAccountBlocked
+                                        },
+                                        imageStore = imageStore,
                                     )
                                     Column(
                                         modifier = Modifier.weight(1f),
@@ -393,6 +399,7 @@ internal fun MessagesCreateGroupSheet(
     conversations: List<MessagesConversation>,
     onClose: () -> Unit,
     onCreated: (title: String, memberUuids: List<String>) -> Unit,
+    imageStore: FloraImageStore? = null,
 ) {
     if (!visible) return
     val palette = LocalFloraPalette.current
@@ -640,6 +647,10 @@ internal fun MessagesCreateGroupSheet(
                                     candidate.otherUsername,
                                 ),
                                 avatarSizeDp = sPx(40),
+                                avatarUuid = candidate.otherAvatarUuid?.takeIf {
+                                    !candidate.otherAccountBlocked
+                                },
+                                imageStore = imageStore,
                             )
                             Column(
                                 modifier = Modifier.weight(1f),

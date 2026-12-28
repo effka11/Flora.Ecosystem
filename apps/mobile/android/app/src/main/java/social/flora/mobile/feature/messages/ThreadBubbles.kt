@@ -298,6 +298,8 @@ internal fun ThreadMessageRowItem(
                         FeedAvatar(
                             initials = peerInitials,
                             avatarSizeDp = THREAD_PEER_AVATAR_DP.roundToInt(),
+                            avatarUuid = peer.avatarUuid?.takeIf { !peer.accountBlocked },
+                            imageStore = imageStore,
                         )
                     }
                 }

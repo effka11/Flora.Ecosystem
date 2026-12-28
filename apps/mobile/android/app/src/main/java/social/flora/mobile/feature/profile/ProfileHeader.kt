@@ -47,6 +47,7 @@ import social.flora.design.sPx
 import social.flora.i18n.FloraStrings
 import social.flora.mobile.feature.feed.FeedAvatar
 import social.flora.mobile.feature.feed.feedProfileInitials
+import social.flora.mobile.media.FloraImageStore
 import social.flora.ui.Ionicon
 import social.flora.ui.LocalFloraReduceMotion
 import social.flora.ui.floraClickable
@@ -82,6 +83,7 @@ internal fun ProfileHeader(
     onToggleFollow: () -> Unit,
     onDetailsClick: () -> Unit,
     onAvatarClick: (() -> Unit)?,
+    imageStore: FloraImageStore? = null,
 ) {
     val palette = LocalFloraPalette.current
     val scale = LocalFloraGrid.current.s
@@ -133,6 +135,8 @@ internal fun ProfileHeader(
                 ) {
                     ProfileAvatar(
                         initials = initials,
+                        avatarUuid = profile.avatarUuid?.takeIf { !profile.accountBlocked },
+                        imageStore = imageStore,
                         isOnline = profileShouldShowOnlineDot(
                             isOwn = actionVariant == ProfileActionVariant.OWN,
                             isOnline = profile.isOnline,
@@ -248,6 +252,8 @@ internal fun profileOnlineDotShouldSnap(identityChanged: Boolean, reduceMotion: 
 @Composable
 private fun ProfileAvatar(
     initials: String,
+    avatarUuid: String?,
+    imageStore: FloraImageStore?,
     isOnline: Boolean,
     identityKey: String,
     outerDp: androidx.compose.ui.unit.Dp,
@@ -314,7 +320,12 @@ private fun ProfileAvatar(
             modifier = shellModifier.padding(borderWidth),
             contentAlignment = Alignment.Center,
         ) {
-            FeedAvatar(initials = initials, avatarSizeDp = innerDp.value.toInt())
+            FeedAvatar(
+                initials = initials,
+                avatarSizeDp = innerDp.value.toInt(),
+                avatarUuid = avatarUuid,
+                imageStore = imageStore,
+            )
         }
         Box(
             modifier = Modifier

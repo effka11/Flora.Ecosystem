@@ -69,6 +69,7 @@ import social.flora.mobile.feature.common.decodeAvatarBitmap
 import social.flora.mobile.feature.feed.FeedAlertDialog
 import social.flora.mobile.feature.feed.FeedAvatar
 import social.flora.mobile.feature.feed.feedCommunityInitials
+import social.flora.mobile.media.FloraImageStore
 import social.flora.mobile.preload.LocalFloraDataCache
 import social.flora.mobile.shell.FloraShellFixture
 import social.flora.mobile.shell.LocalFloraShellFixture
@@ -315,6 +316,7 @@ fun CommunitySettingsScreen(runtime: FloraRuntime, route: FloraRoute) {
                             deleteError = null
                         },
                         onDelete = { deleteCommunity() },
+                        imageStore = if (fixtureMode) null else runtime.imageStore,
                     )
                 }
             }
@@ -431,6 +433,7 @@ private fun CommunitySettingsContent(
     onSave: () -> Unit,
     onDeleteConfirmChange: (String) -> Unit,
     onDelete: () -> Unit,
+    imageStore: FloraImageStore? = null,
 ) {
     val palette = LocalFloraPalette.current
     val hasChanges = communitySettingsDraftHasChanges(draft, community)
@@ -446,9 +449,11 @@ private fun CommunitySettingsContent(
         SettingsSection(title = strings.get("mobile.community_settings.section_main")) {
             AvatarRow(
                 name = draft.name,
+                avatarUuid = community.avatarUuid,
                 busy = avatarBusy,
                 preview = avatarPreview,
                 strings = strings,
+                imageStore = imageStore,
                 onPick = onPickAvatar,
             )
             SettingsField(label = strings.get("mobile.community_settings.name")) {
@@ -695,9 +700,11 @@ private fun SettingsInput(
 @Composable
 private fun AvatarRow(
     name: String,
+    avatarUuid: String?,
     busy: Boolean,
     preview: androidx.compose.ui.graphics.ImageBitmap?,
     strings: FloraStrings,
+    imageStore: FloraImageStore?,
     onPick: () -> Unit,
 ) {
     val palette = LocalFloraPalette.current
@@ -728,7 +735,12 @@ private fun AvatarRow(
                     .clip(CircleShape),
             )
         } else {
-            FeedAvatar(initials = initials, avatarSizeDp = avatarSize)
+            FeedAvatar(
+                initials = initials,
+                avatarSizeDp = avatarSize,
+                avatarUuid = avatarUuid,
+                imageStore = imageStore,
+            )
         }
         Text(
             text = strings.get(

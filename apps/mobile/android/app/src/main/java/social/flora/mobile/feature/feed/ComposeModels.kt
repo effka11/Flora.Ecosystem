@@ -93,6 +93,7 @@ data class ComposeAuthor(
     val showHandle: Boolean,
     val communityName: String?,
     val initials: String,
+    val avatarUuid: String? = null,
 )
 
 /** RN `modeTabs`: «Профиль» first, then every owned community. */
@@ -125,6 +126,7 @@ internal fun composeAuthor(
             showHandle = false,
             communityName = active.name,
             initials = feedCommunityInitials(active.name),
+            avatarUuid = active.avatarUuid,
         )
     }
     val displayName = viewer?.displayName?.trim().orEmpty()
@@ -139,6 +141,7 @@ internal fun composeAuthor(
             if (displayName.isEmpty() && username.isEmpty()) label else displayName,
             username,
         ),
+        avatarUuid = viewer?.avatarUuid,
     )
 }
 

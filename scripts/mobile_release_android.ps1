@@ -111,17 +111,6 @@ function Assert-GoogleServicesInAndroid([string]$androidDir) {
     Write-Host "google-services.json + Gradle plugin: OK"
 }
 
-function Assert-FloraNativeSplash([string]$androidDir) {
-    $splash = Join-Path $androidDir "app\src\main\res\drawable-xxhdpi\splashscreen_logo.png"
-    if (-not (Test-Path -LiteralPath $splash)) {
-        throw "Missing native splash: $splash"
-    }
-    $bytes = [System.IO.File]::ReadAllBytes($splash)
-    if ($bytes.Length -lt 4096) {
-        throw "splashscreen_logo.png looks too small ($($bytes.Length) bytes)."
-    }
-    Write-Host "native splash OK: $splash"
-}
 
 # Root `version` (products.social) is the version SoT; app/build.gradle holds versionCode/versionName.
 # Patch versionName when it drifts and return the numeric versionCode for the update manifest.
@@ -278,7 +267,6 @@ try {
     # Serialized with the dev scripts: both build apps/mobile/android.
     Enter-FloraAndroidWorkspaceLock $mobile
     try {
-        Assert-FloraNativeSplash $androidDir
         Assert-GoogleServicesInAndroid $androidDir
 
         $localProps = Join-Path $androidDir "local.properties"

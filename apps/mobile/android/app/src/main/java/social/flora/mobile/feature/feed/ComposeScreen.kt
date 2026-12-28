@@ -95,6 +95,7 @@ import social.flora.i18n.format
 import social.flora.mobile.app.FloraRuntime
 import social.flora.mobile.feature.profile.ProfileApi
 import social.flora.mobile.feature.profile.ProfileMe
+import social.flora.mobile.media.FloraImageStore
 import social.flora.mobile.preload.FloraPreloadKeys
 import social.flora.mobile.preload.LocalFloraDataCache
 import social.flora.mobile.preload.loadFloraAuthMe
@@ -523,6 +524,7 @@ fun ComposeScreen(
                         images = state.images,
                         video = state.video,
                         strings = strings,
+                        imageStore = if (isFixture) null else runtime.imageStore,
                         onTextChange = { value -> state = state.afterTextChange(value) },
                         onSelectionChange = { range ->
                             selection = range.coercedToLength(state.text.length)
@@ -902,6 +904,7 @@ private fun ComposePostCard(
     images: List<ComposeMediaItem>,
     video: ComposeMediaItem?,
     strings: FloraStrings,
+    imageStore: FloraImageStore?,
     onTextChange: (String) -> Unit,
     onSelectionChange: (TextRange) -> Unit,
     onRemoveImage: (Int) -> Unit,
@@ -935,7 +938,11 @@ private fun ComposePostCard(
                 bottom = sPx(32).dp,
             ),
     ) {
-        FeedAvatar(author.initials)
+        FeedAvatar(
+            author.initials,
+            avatarUuid = author.avatarUuid,
+            imageStore = imageStore,
+        )
         // RN cardRow gap 20 dp + contentColumn marginLeft contentNudgeX -5 dp.
         Spacer(Modifier.width(sPx(15).dp))
         Column(modifier = Modifier.weight(1f)) {

@@ -68,6 +68,7 @@ import social.flora.i18n.FloraStrings
 import social.flora.i18n.format
 import social.flora.mobile.feature.feed.FeedAvatar
 import social.flora.mobile.feature.feed.feedProfileInitials
+import social.flora.mobile.media.FloraImageStore
 import social.flora.ui.FloraCircularProgress
 import social.flora.ui.Ionicon
 import social.flora.ui.LocalFloraReduceMotion
@@ -807,6 +808,7 @@ internal fun ThreadGroupMembersSheet(
     initialDraftTitle: String,
     strings: FloraStrings,
     onClose: () -> Unit,
+    imageStore: FloraImageStore? = null,
 ) {
     if (!visible) return
     val palette = LocalFloraPalette.current
@@ -976,6 +978,8 @@ internal fun ThreadGroupMembersSheet(
                                 feedProfileInitials(label, member.username)
                             },
                             avatarSizeDp = sPx(40),
+                            avatarUuid = member.avatarUuid,
+                            imageStore = imageStore,
                         )
                         Column(
                             modifier = Modifier.weight(1f),
@@ -1075,6 +1079,8 @@ internal fun ThreadGroupMembersSheet(
                                         feedProfileInitials(label, candidate.username)
                                     },
                                     avatarSizeDp = sPx(40),
+                                    avatarUuid = candidate.avatarUuid,
+                                    imageStore = imageStore,
                                 )
                                 Column(
                                     modifier = Modifier.weight(1f),

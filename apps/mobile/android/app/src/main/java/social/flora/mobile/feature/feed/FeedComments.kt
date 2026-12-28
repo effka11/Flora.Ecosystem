@@ -41,6 +41,7 @@ import kotlinx.coroutines.launch
 import social.flora.design.LocalFloraPalette
 import social.flora.design.sPx
 import social.flora.i18n.FloraStrings
+import social.flora.mobile.media.FloraImageStore
 import social.flora.ui.floraClickable
 import social.flora.ui.rnCaptionStyle
 import social.flora.ui.rnNoteStyle
@@ -61,6 +62,7 @@ internal fun FeedCommentsPanel(
     api: FeedApi,
     nowMs: Long,
     strings: FloraStrings,
+    imageStore: FloraImageStore? = null,
     onCommentAdded: (String) -> Unit,
 ) {
     val palette = LocalFloraPalette.current
@@ -173,7 +175,12 @@ internal fun FeedCommentsPanel(
                 )
             }
             items.forEach { comment ->
-                FeedCommentRow(comment = comment, nested = false, nowMs = nowMs)
+                FeedCommentRow(
+                    comment = comment,
+                    nested = false,
+                    nowMs = nowMs,
+                    imageStore = imageStore,
+                )
             }
             CommentComposer(
                 draft = draft,
@@ -201,6 +208,7 @@ private fun FeedCommentRow(
     comment: FeedComment,
     nested: Boolean,
     nowMs: Long,
+    imageStore: FloraImageStore?,
 ) {
     val palette = LocalFloraPalette.current
     val author = remember(comment) {
@@ -243,6 +251,8 @@ private fun FeedCommentRow(
         FeedAvatar(
             initials = initials,
             avatarSizeDp = if (nested) sPx(28) else sPx(32),
+            avatarUuid = comment.authorAvatarUuid?.takeIf { !comment.authorAccountBlocked },
+            imageStore = imageStore,
         )
         Spacer(Modifier.width(sPx(10).dp))
         Column(
@@ -284,7 +294,12 @@ private fun FeedCommentRow(
                 style = textStyle,
             )
             comment.replies.forEach { reply ->
-                FeedCommentRow(comment = reply, nested = true, nowMs = nowMs)
+                FeedCommentRow(
+                    comment = reply,
+                    nested = true,
+                    nowMs = nowMs,
+                    imageStore = imageStore,
+                )
             }
         }
     }

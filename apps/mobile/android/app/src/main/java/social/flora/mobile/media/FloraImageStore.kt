@@ -32,6 +32,9 @@ internal fun canonicalFloraMediaUuid(raw: String?): String? {
 internal fun postImagePathAndQuery(imageUuid: String): String =
     "/api/auth/posts/images/$imageUuid?fmt=fri"
 
+internal fun avatarImagePathAndQuery(avatarUuid: String): String =
+    "/api/auth/avatar/$avatarUuid?fmt=fri"
+
 internal fun messageImageAssetPath(assetUuid: String): String =
     "/api/messaging/image-assets/$assetUuid"
 
@@ -65,6 +68,9 @@ class FloraImageStore(
     fun cachedPostImage(imageUuid: String): Bitmap? =
         canonicalFloraMediaUuid(imageUuid)?.let { bitmaps.get(postKey(it)) }
 
+    fun cachedAvatarImage(avatarUuid: String): Bitmap? =
+        canonicalFloraMediaUuid(avatarUuid)?.let { bitmaps.get(avatarKey(it)) }
+
     fun cachedMessageImage(assetUuid: String): Bitmap? =
         canonicalFloraMediaUuid(assetUuid)?.let { bitmaps.get(messageKey(it)) }
 
@@ -85,6 +91,19 @@ class FloraImageStore(
             )
             val path = (loaded as? MediaLoadResult.Success)?.path ?: return@loadBitmap null
             decodeImageFile(path, POST_IMAGE_MAX_DIMENSION)
+        }
+    }
+
+    suspend fun loadAvatarImage(avatarUuid: String): Bitmap? {
+        val id = canonicalFloraMediaUuid(avatarUuid) ?: return null
+        return loadBitmap(avatarKey(id)) {
+            val loaded = mediaLoader.load(
+                pathAndQuery = avatarImagePathAndQuery(id),
+                contentType = FRC_I_CONTENT_TYPE,
+                fileName = "$id.fri",
+            )
+            val path = (loaded as? MediaLoadResult.Success)?.path ?: return@loadBitmap null
+            decodeImageFile(path, MediaLogic.AVATAR_MAX_DIMENSION)
         }
     }
 
@@ -222,6 +241,8 @@ class FloraImageStore(
     }
 
     private fun postKey(id: String): String = "post:$id"
+
+    private fun avatarKey(id: String): String = "avatar:$id"
 
     private fun messageKey(id: String): String = "message:$id"
 

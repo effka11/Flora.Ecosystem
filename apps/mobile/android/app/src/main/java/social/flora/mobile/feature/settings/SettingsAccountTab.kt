@@ -48,6 +48,7 @@ import social.flora.i18n.FloraStrings
 import social.flora.mobile.feature.common.stripLeadingAt
 import social.flora.mobile.feature.feed.FeedAvatar
 import social.flora.mobile.feature.feed.feedProfileInitials
+import social.flora.mobile.media.FloraImageStore
 import social.flora.ui.floraClickable
 import social.flora.ui.rnTextStyle
 
@@ -67,6 +68,7 @@ internal fun SettingsAccountContent(
     onLogout: () -> Unit,
     onDraftChange: (SettingsAccountDraft) -> Unit,
     modifier: Modifier = Modifier,
+    imageStore: FloraImageStore? = null,
 ) {
     val palette = LocalFloraPalette.current
     val scrollState = rememberScrollState()
@@ -115,6 +117,10 @@ internal fun SettingsAccountContent(
                             FeedAvatar(
                                 initials = initials,
                                 avatarSizeDp = sPx(105),
+                                avatarUuid = me.avatarUuid?.takeIf {
+                                    serverHasAvatar && avatarPending != SettingsAvatarPendingKind.REMOVE
+                                },
+                                imageStore = imageStore,
                             )
                         }
                     }

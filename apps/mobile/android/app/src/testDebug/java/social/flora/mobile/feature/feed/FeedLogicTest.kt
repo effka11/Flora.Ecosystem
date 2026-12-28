@@ -443,6 +443,27 @@ class FeedLogicTest {
         assertEquals("AE", feedAvatarInitials(single))
     }
 
+    @Test
+    fun `avatar uuid picks the community photo and hides blocked authors`() {
+        val posts = FeedFixture.list(FeedKind.RECOMMENDATIONS)
+        val communityPost = posts[1].copy(
+            communityName = "Flora Studio",
+            communityAvatarUuid = "community-avatar",
+            authorAvatarUuid = "author-avatar",
+            authorAccountBlocked = false,
+        )
+        assertEquals("community-avatar", feedAvatarUuid(communityPost))
+        assertEquals("community-avatar", feedAvatarUuid(communityPost.copy(authorAccountBlocked = true)))
+
+        val person = communityPost.copy(
+            communityName = null,
+            communityAvatarUuid = null,
+        )
+        assertEquals("author-avatar", feedAvatarUuid(person))
+        assertNull(feedAvatarUuid(person.copy(authorAccountBlocked = true)))
+        assertNull(feedAvatarUuid(person.copy(authorAvatarUuid = null)))
+    }
+
     private fun explicitLineEnds(text: String): List<Int> = buildList {
         var offset = 0
         for (line in text.split("\n").dropLast(1)) {

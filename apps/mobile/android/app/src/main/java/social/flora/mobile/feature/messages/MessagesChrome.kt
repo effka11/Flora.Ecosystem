@@ -66,6 +66,7 @@ import social.flora.i18n.FloraStrings
 import social.flora.i18n.format
 import social.flora.mobile.feature.feed.FeedAvatar
 import social.flora.mobile.feature.feed.feedProfileInitials
+import social.flora.mobile.media.FloraImageStore
 import social.flora.ui.FloraHeaderIconButton
 import social.flora.ui.FloraSearchSwap
 import social.flora.ui.Ionicon
@@ -522,6 +523,7 @@ internal fun MessagesConversationRow(
     onToggleSelect: () -> Unit,
     onEnterSelect: () -> Unit,
     previewOverride: String? = null,
+    imageStore: FloraImageStore? = null,
 ) {
     val palette = LocalFloraPalette.current
     val interaction = remember(row.key) { MutableInteractionSource() }
@@ -529,6 +531,7 @@ internal fun MessagesConversationRow(
     val title: String
     val preview: String
     val initials: String
+    val avatarUuid: String?
     val receipt: MessagesReceiptState?
     val online: Boolean
     val onlineIdentity: String?
@@ -544,6 +547,7 @@ internal fun MessagesConversationRow(
                 messagesConversationRowPreview(item, copy)
             }
             initials = feedProfileInitials(item.displayName, item.otherUsername)
+            avatarUuid = item.otherAvatarUuid?.takeIf { !item.otherAccountBlocked }
             receipt = conversationLastMessageState(item.lastMessageIsFromMe, item.lastMessageIsRead)
             online = item.otherUserIsOnline
             onlineIdentity = item.otherUserUuid
@@ -568,6 +572,7 @@ internal fun MessagesConversationRow(
             title = group.title.trim().ifEmpty { strings.get("mobile.chat.group.default_title") }
             preview = messagesGroupRowPreview(group, row.preview, copy)
             initials = feedProfileInitials(title, "")
+            avatarUuid = null
             receipt = conversationLastMessageState(
                 isFromMe = group.lastMessageIsFromMe,
                 isRead = false,
@@ -627,7 +632,12 @@ internal fun MessagesConversationRow(
                 horizontalArrangement = Arrangement.spacedBy(sPx(15).dp),
             ) {
                 Box(modifier = Modifier.size(sPx(45).dp)) {
-                    FeedAvatar(initials = initials, avatarSizeDp = sPx(45))
+                    FeedAvatar(
+                        initials = initials,
+                        avatarSizeDp = sPx(45),
+                        avatarUuid = avatarUuid,
+                        imageStore = imageStore,
+                    )
                     if (selectionMode) {
                         if (selected) MessagesSelectionMark()
                     } else if (onlineIdentity != null) {

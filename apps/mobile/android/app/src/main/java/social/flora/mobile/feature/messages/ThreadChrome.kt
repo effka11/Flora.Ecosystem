@@ -35,6 +35,7 @@ import social.flora.design.sPx
 import social.flora.i18n.FloraStrings
 import social.flora.mobile.feature.feed.FeedAvatar
 import social.flora.mobile.feature.feed.feedProfileInitials
+import social.flora.mobile.media.FloraImageStore
 import social.flora.ui.RnRowText
 import social.flora.ui.floraClickable
 import social.flora.ui.rnRowSubtitleLineStyle
@@ -72,6 +73,7 @@ internal fun ThreadHeader(
     strings: FloraStrings,
     onBack: () -> Unit,
     onMore: () -> Unit,
+    imageStore: FloraImageStore? = null,
 ) {
     val palette = LocalFloraPalette.current
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -115,7 +117,12 @@ internal fun ThreadHeader(
                 }
                 Spacer(Modifier.width(sPx(15).dp))
                 Box(modifier = Modifier.size(sPx(45).dp)) {
-                    FeedAvatar(initials = initials, avatarSizeDp = sPx(45))
+                    FeedAvatar(
+                        initials = initials,
+                        avatarSizeDp = sPx(45),
+                        avatarUuid = peer.avatarUuid?.takeIf { !peer.accountBlocked },
+                        imageStore = imageStore,
+                    )
                     MessagesOnlineDot(online = peer.isOnline, identityKey = peer.userUuid)
                 }
                 Spacer(Modifier.width(sPx(15).dp))

@@ -1374,6 +1374,7 @@ fun MessagesThreadScreen(runtime: FloraRuntime, route: FloraRoute) {
                         moreMenuOpen = !moreMenuOpen
                         bubbleTargetId = null
                     },
+                    imageStore = imageStore,
                 )
                 val blockedKey = fscpThreadBlockedTextKey(fscpState, isGroupChat = false)
                 if (blockedKey != null) {
@@ -1629,6 +1630,7 @@ fun MessagesThreadScreen(runtime: FloraRuntime, route: FloraRoute) {
                 initialDraftTitle = remember(fixture) { ThreadFixture.membersDraftTitle(fixture) },
                 strings = strings,
                 onClose = { membersOpen = false },
+                imageStore = imageStore,
             )
 
             ThreadSafetyNumberModal(

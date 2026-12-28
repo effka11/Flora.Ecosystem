@@ -23,3 +23,22 @@ fun rememberPostImageBitmap(
     }
     return bitmap
 }
+
+/** Loads one public avatar for Compose; `null` until the bitmap is ready. */
+@Composable
+fun rememberAvatarBitmap(
+    imageStore: FloraImageStore?,
+    avatarUuid: String?,
+): Bitmap? {
+    if (imageStore == null || avatarUuid.isNullOrBlank()) return null
+    val bitmap by produceState(
+        initialValue = imageStore.cachedAvatarImage(avatarUuid),
+        key1 = imageStore,
+        key2 = avatarUuid,
+    ) {
+        if (value == null) {
+            value = imageStore.loadAvatarImage(avatarUuid)
+        }
+    }
+    return bitmap
+}

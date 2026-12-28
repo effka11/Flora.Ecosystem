@@ -744,6 +744,7 @@ fun FeedScreen(runtime: FloraRuntime) {
                     api = api,
                     nowMs = nowMs,
                     strings = strings,
+                    imageStore = if (isFixture) null else runtime.imageStore,
                     onCommentAdded = { uuid -> incrementCommentCount(uuid) },
                 )
             },
@@ -1024,6 +1025,7 @@ fun FeedScreen(runtime: FloraRuntime) {
                 strings = strings,
                 onUpdated = { postUuid, content -> updatePostText(postUuid, content) },
                 onDismiss = { editPost = null },
+                imageStore = if (isFixture) null else runtime.imageStore,
             )
         }
     }

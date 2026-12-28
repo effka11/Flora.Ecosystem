@@ -57,6 +57,7 @@ import social.flora.design.sPx
 import social.flora.i18n.FloraStrings
 import social.flora.mobile.feature.feed.FeedAvatar
 import social.flora.mobile.feature.feed.feedProfileInitials
+import social.flora.mobile.media.FloraImageStore
 import social.flora.platform.camera.PlatformCameraAssets
 import social.flora.platform.media.ImageAssetInput
 import social.flora.platform.media.MediaLogic
@@ -82,6 +83,7 @@ internal fun ProfileAvatarEditorModal(
     onDeleteAvatar: suspend () -> Boolean,
     onAvatarChanged: () -> Unit,
     onDismiss: () -> Unit,
+    imageStore: FloraImageStore? = null,
 ) {
     val palette = LocalFloraPalette.current
     val grid = sPx(15).dp
@@ -260,6 +262,8 @@ internal fun ProfileAvatarEditorModal(
                     FeedAvatar(
                         initials = initials,
                         avatarSizeDp = previewSize.value.toInt(),
+                        avatarUuid = if (hasAvatar) avatarUuid else null,
+                        imageStore = imageStore,
                     )
                 }
                 if (error != null) {

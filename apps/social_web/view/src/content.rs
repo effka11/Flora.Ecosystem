@@ -577,7 +577,7 @@ pub const COMPOSE_MAX_CHARS: usize = 5000;
 const DOWNLOAD_LATEST: (&str, &str, &str, &str) = (
     "0.16.0-alpha",
     "28 декабря 2026 г.",
-    "~118 МБ",
+    "~54 МБ",
     "https://social.flora-s.net/apk/flora-v0.16.0-alpha.apk",
 );
 
@@ -3361,7 +3361,7 @@ mod tests {
         assert_eq!(body.latest.version, "0.16.0-alpha");
         assert_eq!(
             body.latest.meta,
-            "Версия 0.16.0-alpha · 28 декабря 2026 г. · ~118 МБ"
+            "Версия 0.16.0-alpha · 28 декабря 2026 г. · ~54 МБ"
         );
         assert_eq!(body.older.len(), 18);
         assert_eq!(body.older[0].version, "0.15.0-alpha");

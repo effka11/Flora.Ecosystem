@@ -39,6 +39,7 @@ import social.flora.mobile.app.FloraScreenRegistry
 import social.flora.mobile.feature.profile.ProfileApi
 import social.flora.mobile.feature.profile.ProfileMe
 import social.flora.mobile.feature.shell.LocalFloraShellMenu
+import social.flora.mobile.media.FloraImageStore
 import social.flora.mobile.preload.FloraDataCache
 import social.flora.mobile.preload.FloraPreloadKeys
 import social.flora.mobile.preload.LocalFloraDataCache
@@ -81,6 +82,7 @@ fun CommunitiesScreen(runtime: FloraRuntime) {
     val menu = LocalFloraShellMenu.current
     val fixture = LocalFloraShellFixture.current
     val fixtureMode = CommunitiesFixture.isHubFixture(fixture)
+    val imageStore = if (fixtureMode) null else runtime.imageStore
     val api = remember(runtime) { CommunitiesApi(runtime.apiClient) }
     val profileApi = remember(runtime) { ProfileApi(runtime.apiClient) }
     val dataCache = if (fixtureMode) null else LocalFloraDataCache.current
@@ -351,6 +353,7 @@ fun CommunitiesScreen(runtime: FloraRuntime) {
                                 busyCommunityId = busyCommunityId,
                                 listPaddingBottom = listPaddingBottom,
                                 strings = strings,
+                                imageStore = imageStore,
                                 onOpen = { openCommunity(it) },
                                 onJoin = { toggleMembership(it, true) },
                                 onLeave = { toggleMembership(it, false) },
@@ -378,6 +381,7 @@ fun CommunitiesScreen(runtime: FloraRuntime) {
                             busyCommunityId = busyCommunityId,
                             listPaddingBottom = listPaddingBottom,
                             strings = strings,
+                            imageStore = imageStore,
                             onOpen = { openCommunity(it) },
                             onJoin = { toggleMembership(it, true) },
                             onLeave = { toggleMembership(it, false) },
@@ -428,6 +432,7 @@ private fun CommunityPane(
     busyCommunityId: String?,
     listPaddingBottom: androidx.compose.ui.unit.Dp,
     strings: social.flora.i18n.FloraStrings,
+    imageStore: FloraImageStore?,
     onOpen: (CommunityItem) -> Unit,
     onJoin: (CommunityItem) -> Unit,
     onLeave: (CommunityItem) -> Unit,
@@ -457,6 +462,7 @@ private fun CommunityPane(
                     showJoin = actions.showJoin,
                     actionBusy = busyCommunityId == community.communityId,
                     strings = strings,
+                    imageStore = imageStore,
                     onOpen = { onOpen(community) },
                     onJoin = { onJoin(community) },
                     onLeave = { onLeave(community) },

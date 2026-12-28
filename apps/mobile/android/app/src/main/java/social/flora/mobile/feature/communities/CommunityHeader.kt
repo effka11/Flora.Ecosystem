@@ -46,6 +46,7 @@ import social.flora.design.sPx
 import social.flora.i18n.FloraStrings
 import social.flora.mobile.feature.feed.FeedAvatar
 import social.flora.mobile.feature.feed.feedCommunityInitials
+import social.flora.mobile.media.FloraImageStore
 import social.flora.ui.Ionicon
 import social.flora.ui.floraClickable
 import social.flora.ui.rnActionTextStyle
@@ -75,6 +76,7 @@ internal fun CommunityCardHeader(
     onSubscribePress: (() -> Unit)?,
     onUnsubscribePress: (() -> Unit)?,
     onShowMembers: () -> Unit,
+    imageStore: FloraImageStore? = null,
 ) {
     val palette = LocalFloraPalette.current
     val grid = sPx(15).dp
@@ -125,7 +127,12 @@ internal fun CommunityCardHeader(
                             .padding(sPx(4).dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        FeedAvatar(initials = initials, avatarSizeDp = avatarInner)
+                        FeedAvatar(
+                            initials = initials,
+                            avatarSizeDp = avatarInner,
+                            avatarUuid = community.avatarUuid,
+                            imageStore = imageStore,
+                        )
                     }
                 }
                 Spacer(Modifier.height(gridFine))

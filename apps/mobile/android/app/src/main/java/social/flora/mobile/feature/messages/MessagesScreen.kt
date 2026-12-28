@@ -41,6 +41,7 @@ import social.flora.mobile.app.FloraScreenProvider
 import social.flora.mobile.app.FloraScreenRegistry
 import social.flora.mobile.feature.profile.ProfileApi
 import social.flora.mobile.feature.shell.LocalFloraShellMenu
+import social.flora.mobile.media.FloraImageStore
 import social.flora.mobile.preload.FloraPreloadKeys
 import social.flora.mobile.preload.LocalFloraDataCache
 import social.flora.mobile.preload.fetchOrLoad
@@ -73,6 +74,7 @@ fun MessagesScreen(runtime: FloraRuntime) {
     val menu = LocalFloraShellMenu.current
     val fixture = LocalFloraShellFixture.current
     val fixtureMode = MessagesFixture.isFixtureMode(fixture)
+    val imageStore = if (fixtureMode) null else runtime.imageStore
     val sessionState by runtime.sessionStore.state.collectAsStateWithLifecycle()
     val sessionAuthenticated = sessionState is FloraSessionState.Authenticated
     val api = remember(runtime) { MessagesApi(runtime.apiClient) }
@@ -779,6 +781,7 @@ fun MessagesScreen(runtime: FloraRuntime) {
                                     onToggleSelect = { uuid -> toggleSelection(uuid) },
                                     onEnterSelect = { uuid -> enterSelection(uuid) },
                                     previewFor = { row -> previewForRow(row) },
+                                    imageStore = imageStore,
                                 )
                             }
                         }
@@ -803,6 +806,7 @@ fun MessagesScreen(runtime: FloraRuntime) {
                                 onToggleSelect = {},
                                 onEnterSelect = { uuid -> enterSelection(uuid) },
                                 previewFor = { row -> previewForRow(row) },
+                                imageStore = imageStore,
                             )
                         }
                     }
@@ -875,6 +879,7 @@ fun MessagesScreen(runtime: FloraRuntime) {
                     onCreate = { name, icon, members ->
                         handleCreateFolder(name, icon, members)
                     },
+                    imageStore = imageStore,
                 )
             }
             if (createGroupOpen) {
@@ -884,6 +889,7 @@ fun MessagesScreen(runtime: FloraRuntime) {
                     conversations = conversations,
                     onClose = { createGroupOpen = false },
                     onCreated = { title, members -> handleCreateGroup(title, members) },
+                    imageStore = imageStore,
                 )
             }
             if (unlockOpen) {
@@ -963,6 +969,7 @@ private fun MessagesListBody(
     onToggleSelect: (String) -> Unit,
     onEnterSelect: (String) -> Unit,
     previewFor: (MessagesListRow) -> String? = { null },
+    imageStore: FloraImageStore? = null,
 ) {
     val listState = rememberLazyListState()
     FloraListScrollActivity(listState, listState)
@@ -992,6 +999,7 @@ private fun MessagesListBody(
                     onToggleSelect = { onToggleSelect(uuid) },
                     onEnterSelect = { onEnterSelect(uuid) },
                     previewOverride = previewFor(row),
+                    imageStore = imageStore,
                 )
             }
         }

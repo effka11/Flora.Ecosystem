@@ -21,6 +21,7 @@ class FloraImageStoreTest {
     fun `media paths target the authenticated endpoints`() {
         val uuid = "01a2bc65-862d-7273-a383-c99e75d4a77a"
         assertEquals("/api/auth/posts/images/$uuid?fmt=fri", postImagePathAndQuery(uuid))
+        assertEquals("/api/auth/avatar/$uuid?fmt=fri", avatarImagePathAndQuery(uuid))
         assertEquals("/api/messaging/image-assets/$uuid", messageImageAssetPath(uuid))
     }
 }

@@ -3,6 +3,7 @@ package social.flora.mobile.feature.feed
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.unit.Dp
 import social.flora.i18n.FloraStrings
+import social.flora.mobile.media.FloraImageStore
 import social.flora.ui.FloraConfirmDialog
 
 /** Delete confirmation for the post ⋮ menu action (feed, profile and community lists). */
@@ -52,6 +53,7 @@ internal fun FeedEditPostSheetHost(
     strings: FloraStrings,
     onUpdated: (postUuid: String, content: String) -> Unit,
     onDismiss: () -> Unit,
+    imageStore: FloraImageStore? = null,
 ) {
     val editingPost = post ?: return
     EditPostSheet(
@@ -60,6 +62,7 @@ internal fun FeedEditPostSheetHost(
         navBottom = navBottom,
         strings = strings,
         onDismiss = onDismiss,
+        imageStore = imageStore,
         onSave = { text ->
             if (fixtureMode) {
                 val clamped = clampFeedPostContent(text)

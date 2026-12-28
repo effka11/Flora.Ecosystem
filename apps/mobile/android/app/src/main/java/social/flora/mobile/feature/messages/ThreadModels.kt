@@ -164,6 +164,7 @@ data class ThreadGroupMember(
     val username: String,
     val displayName: String,
     val isMe: Boolean = false,
+    val avatarUuid: String? = null,
 )
 
 /** Group title + roster shown by the group members sheet. */

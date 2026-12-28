@@ -67,6 +67,7 @@ import social.flora.i18n.FloraStrings
 import social.flora.i18n.format
 import social.flora.mobile.feature.feed.FeedAvatar
 import social.flora.mobile.feature.feed.feedCommunityInitials
+import social.flora.mobile.media.FloraImageStore
 import social.flora.ui.FloraHeaderIconButton
 import social.flora.ui.Ionicon
 import social.flora.ui.FloraTabPagerState
@@ -365,6 +366,7 @@ internal fun CommunityRow(
     showJoin: Boolean,
     actionBusy: Boolean,
     strings: FloraStrings,
+    imageStore: FloraImageStore? = null,
     onOpen: () -> Unit,
     onJoin: () -> Unit,
     onLeave: () -> Unit,
@@ -408,6 +410,8 @@ internal fun CommunityRow(
                 FeedAvatar(
                     initials = remember(community.name) { feedCommunityInitials(community.name) },
                     avatarSizeDp = sPx(45),
+                    avatarUuid = community.avatarUuid,
+                    imageStore = imageStore,
                 )
                 Column(
                     modifier = Modifier.weight(1f),

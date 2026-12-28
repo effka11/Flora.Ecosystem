@@ -74,6 +74,7 @@ import social.flora.mobile.feature.feed.FeedAvatar
 import social.flora.mobile.feature.profile.ProfileApi
 import social.flora.mobile.feature.profile.ProfileMe
 import social.flora.mobile.feature.shell.LocalFloraShellMenu
+import social.flora.mobile.media.FloraImageStore
 import social.flora.mobile.preload.FloraDataCache
 import social.flora.mobile.preload.FloraPreloadKeys
 import social.flora.mobile.preload.LocalFloraDataCache
@@ -124,6 +125,7 @@ fun PeopleScreen(runtime: FloraRuntime) {
     val palette = LocalFloraPalette.current
     val menu = LocalFloraShellMenu.current
     val fixture = LocalFloraShellFixture.current == FloraShellFixture.People
+    val imageStore = if (fixture) null else runtime.imageStore
     val api = remember(runtime) { PeopleApi(runtime.apiClient) }
     val profileApi = remember(runtime) { ProfileApi(runtime.apiClient) }
     val dataCache = if (fixture) null else LocalFloraDataCache.current
@@ -334,6 +336,7 @@ fun PeopleScreen(runtime: FloraRuntime) {
             user = user,
             following = isFollowing(user),
             actionBusy = user.username in busyUsers,
+            imageStore = imageStore,
             onToggleFollow = { toggleFollow(user) },
             onOpen = {
                 runtime.navigator.navigate(
@@ -474,6 +477,7 @@ private fun PeopleRow(
     user: PeopleUser,
     following: Boolean,
     actionBusy: Boolean,
+    imageStore: FloraImageStore?,
     onToggleFollow: () -> Unit,
     onOpen: () -> Unit,
 ) {
@@ -523,7 +527,7 @@ private fun PeopleRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(sPx(15).dp),
             ) {
-                PeopleAvatar(user)
+                PeopleAvatar(user, imageStore)
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(sPx(5).dp),
@@ -601,7 +605,7 @@ private fun PeopleRow(
 }
 
 @Composable
-private fun PeopleAvatar(user: PeopleUser) {
+private fun PeopleAvatar(user: PeopleUser, imageStore: FloraImageStore?) {
     val palette = LocalFloraPalette.current
     val density = LocalDensity.current
     val sizeDp = sPx(45)
@@ -612,7 +616,12 @@ private fun PeopleAvatar(user: PeopleUser) {
         profileInitials(user.displayName, user.username)
     }
     Box(modifier = Modifier.size(sizeDp.dp)) {
-        FeedAvatar(initials = initials, avatarSizeDp = sizeDp)
+        FeedAvatar(
+            initials = initials,
+            avatarSizeDp = sizeDp,
+            avatarUuid = user.avatarUuid?.takeIf { !user.accountBlocked },
+            imageStore = imageStore,
+        )
         if (user.userUuid != null && user.isOnline) {
             OnlineDot(
                 modifier = Modifier

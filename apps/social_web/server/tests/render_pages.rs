@@ -442,7 +442,7 @@ async fn download_renders_the_channel_snapshot_with_trellis_scope() {
     assert!(html.contains("Скачать Flora Social"));
     assert!(html.contains("Официальный релиз от Flora."));
     assert!(html.contains("aria-label=\"Скачать для Android\""));
-    assert!(html.contains("Версия 0.16.0-alpha · 28 декабря 2026 г. · ~118 МБ"));
+    assert!(html.contains("Версия 0.16.0-alpha · 28 декабря 2026 г. · ~54 МБ"));
     assert!(html.contains("<h2 id=\"other-versions-heading\""));
     assert!(html.contains("aria-labelledby=\"other-versions-heading\""));
     assert!(html.contains("Другие версии"));

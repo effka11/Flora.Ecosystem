@@ -50,6 +50,7 @@ import social.flora.design.kegl
 import social.flora.design.sPx
 import social.flora.i18n.FloraStrings
 import social.flora.i18n.LocalFloraStrings
+import social.flora.mobile.media.FloraImageStore
 import social.flora.ui.Ionicon
 import social.flora.ui.floraClickable
 import social.flora.ui.floraPressable
@@ -71,6 +72,7 @@ internal fun EditPostSheet(
     onDismiss: () -> Unit,
     onSave: suspend (String) -> String?,
     onSaved: () -> Unit,
+    imageStore: FloraImageStore? = null,
 ) {
     val palette = LocalFloraPalette.current
     val grid = LocalFloraGrid.current
@@ -145,6 +147,7 @@ internal fun EditPostSheet(
                     text = text,
                     placeholder = placeholder,
                     error = error,
+                    imageStore = imageStore,
                     onTextChange = { value ->
                         text = clampFeedPostContent(value)
                         error = null
@@ -244,6 +247,7 @@ private fun EditPostCardBody(
     text: String,
     placeholder: String,
     error: String?,
+    imageStore: FloraImageStore?,
     onTextChange: (String) -> Unit,
 ) {
     val palette = LocalFloraPalette.current
@@ -279,7 +283,11 @@ private fun EditPostCardBody(
                 bottom = grid.cells(6) + sPx(2).dp,
             ),
     ) {
-        FeedAvatar(initials)
+        FeedAvatar(
+            initials,
+            avatarUuid = feedAvatarUuid(post),
+            imageStore = imageStore,
+        )
         Spacer(Modifier.width(sPx(15).dp))
         Column(modifier = Modifier.weight(1f)) {
             Box(

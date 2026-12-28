@@ -526,6 +526,7 @@ fun ProfileScreen(runtime: FloraRuntime, route: FloraRoute) {
                     } else {
                         null
                     },
+                    imageStore = if (fixtureMode) null else runtime.imageStore,
                 )
             }
             if (loading) {
@@ -594,6 +595,7 @@ fun ProfileScreen(runtime: FloraRuntime, route: FloraRoute) {
                                 api = feedApi,
                                 nowMs = nowMs,
                                 strings = strings,
+                                imageStore = if (fixtureMode) null else runtime.imageStore,
                                 onCommentAdded = { uuid -> incrementCommentCount(uuid) },
                             )
                         },
@@ -730,6 +732,7 @@ fun ProfileScreen(runtime: FloraRuntime, route: FloraRoute) {
                 strings = strings,
                 onUpdated = { postUuid, content -> updatePostText(postUuid, content) },
                 onDismiss = { editPost = null },
+                imageStore = if (fixtureMode) null else runtime.imageStore,
             )
 
             if (detailsOpen) {
@@ -770,6 +773,7 @@ fun ProfileScreen(runtime: FloraRuntime, route: FloraRoute) {
                             }
                         },
                         onDismiss = { avatarOpen = false },
+                        imageStore = if (fixtureMode) null else runtime.imageStore,
                     )
                 }
             }
