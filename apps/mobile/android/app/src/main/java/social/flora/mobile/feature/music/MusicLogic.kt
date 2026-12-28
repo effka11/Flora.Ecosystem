@@ -3,12 +3,12 @@ package social.flora.mobile.feature.music
 import kotlin.math.roundToLong
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
 import social.flora.i18n.FloraStrings
 import social.flora.i18n.format
+import social.flora.mobile.feature.common.floraBoolean
+import social.flora.mobile.feature.common.floraNumber
+import social.flora.mobile.feature.common.floraString
 
 /** RN `formatMusicDuration`: rounded seconds as `m:ss`. */
 internal fun formatMusicDuration(durationMs: Long): String {
@@ -166,40 +166,15 @@ internal fun musicQueueAfterProgress(
 
 private fun objectOrEmpty(raw: JsonElement?): JsonObject = raw as? JsonObject ?: JsonObject(emptyMap())
 
-private fun JsonObject.readStr(vararg names: String): String? {
-    for (name in names) {
-        val value = this[name] ?: continue
-        if (value is JsonNull) continue
-        val primitive = value as? JsonPrimitive ?: continue
-        if (primitive.isString) return primitive.content
-    }
-    return null
-}
+private fun JsonObject.readStr(vararg names: String): String? = floraString(*names)
 
-private fun JsonObject.readNum(vararg names: String): Long? {
-    for (name in names) {
-        val value = this[name] ?: continue
-        if (value is JsonNull) continue
-        val primitive = value as? JsonPrimitive ?: continue
-        if (primitive.isString) continue
-        val number = primitive.content.toDoubleOrNull() ?: continue
-        if (number.isFinite()) return number.roundToLong()
-    }
-    return null
-}
+private fun JsonObject.readNum(vararg names: String): Long? =
+    floraNumber(*names)?.roundToLong()
 
 private fun JsonObject.readNumInt(vararg names: String): Int? =
     readNum(*names)?.toInt()
 
-private fun JsonObject.readBool(vararg names: String): Boolean? {
-    for (name in names) {
-        val value = this[name] ?: continue
-        if (value is JsonNull) continue
-        val primitive = value as? JsonPrimitive ?: continue
-        primitive.booleanOrNull?.let { return it }
-    }
-    return null
-}
+private fun JsonObject.readBool(vararg names: String): Boolean? = floraBoolean(*names)
 
 private fun JsonObject.readArray(vararg names: String): JsonArray? {
     for (name in names) {

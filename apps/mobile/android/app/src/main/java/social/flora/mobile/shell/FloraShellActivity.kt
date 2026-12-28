@@ -118,8 +118,6 @@ class FloraShellActivity : ComponentActivity() {
             applicationContext,
             FloraPushRuntime.pushCopy(applicationContext),
         )
-        runtime.requestPushTokenSync()
-        runtime.requestUpdateCatchUp()
     }
 
     override fun onRequestPermissionsResult(

@@ -63,10 +63,6 @@ object MusicPlayback {
         state = musicQueueAfterSeek(state, positionMs)
     }
 
-    fun setProgress(positionMs: Long, durationMs: Long) {
-        state = musicQueueAfterProgress(state, positionMs, durationMs)
-    }
-
     fun reset() {
         state = MusicQueueState()
     }

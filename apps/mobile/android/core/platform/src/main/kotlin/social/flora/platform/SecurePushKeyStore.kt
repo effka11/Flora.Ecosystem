@@ -1,15 +1,11 @@
 package social.flora.platform
 
 import android.content.Context
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
 import android.util.Base64
 import java.io.File
-import java.security.KeyStore
 import java.util.Locale
 import java.util.UUID
 import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 import kotlinx.serialization.json.Json
@@ -151,24 +147,7 @@ class AndroidKeystoreSecretBox(
         cipher.doFinal(Base64.decode(ciphertextBase64, Base64.NO_WRAP))
     }.getOrNull()
 
-    private fun secretKey(): SecretKey {
-        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (keyStore.getKey(keyAlias, null) as? SecretKey)?.let { return it }
-        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
-            init(
-                KeyGenParameterSpec.Builder(
-                    keyAlias,
-                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-                )
-                    .setKeySize(256)
-                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                    .setRandomizedEncryptionRequired(true)
-                    .build(),
-            )
-            generateKey()
-        }
-    }
+    private fun secretKey(): SecretKey = androidKeystoreAesKey(keyAlias)
 
     companion object {
         const val DEFAULT_KEY_ALIAS = "flora_secure_push_aes_v1"

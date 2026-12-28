@@ -9,6 +9,7 @@ import social.flora.ffi.SessionAuthOutcome
 import social.flora.ffi.SignOutOutcome
 import social.flora.ffi.contracts.SessionAuthErrorCode
 import social.flora.ffi.contracts.SessionAuthStatus
+import social.flora.mobile.feature.common.stripLeadingAt
 
 /** Modes of the login surface: sign-in, 2FA challenge and password reset steps. */
 enum class LoginMode {
@@ -94,7 +95,6 @@ data class UpgradeLink(
 private val EMAIL_REGEX = Regex("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")
 private val PHONE_REGEX = Regex("^\\+?[0-9][0-9\\s\\-()]{5,19}$")
 private val USERNAME_REGEX = Regex("^[a-z0-9_]{3,50}$")
-private val LEADING_ATS = Regex("^@+")
 
 fun normalizeIdentifier(value: String): String = value.trim()
 
@@ -150,7 +150,7 @@ fun validateCode(code: String): AuthValidationIssue? =
     if (code.trim().isEmpty()) AuthValidationIssue.CODE_REQUIRED else null
 
 fun normalizeUsername(value: String): String =
-    value.trim().replace(LEADING_ATS, "").lowercase(Locale.ROOT)
+    stripLeadingAt(value.trim()).lowercase(Locale.ROOT)
 
 fun isValidUsername(username: String): Boolean = USERNAME_REGEX.matches(username)
 

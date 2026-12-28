@@ -2,14 +2,12 @@ package social.flora.mobile.push
 
 import android.content.Context
 import java.util.Locale
-import social.flora.mobile.feature.messages.FscpPreviewStatus
 import social.flora.platform.PlatformFscpPreviewDecoder
 import social.flora.platform.PushContext
 import social.flora.platform.PushCopy
 import social.flora.platform.PushDeepLinks
 import social.flora.platform.PushDedupeStore
 import social.flora.platform.PushNotificationPlanner
-import social.flora.platform.PushPreviewState
 import social.flora.platform.PushTokenStore
 import social.flora.platform.SecurePushKeyStore
 import social.flora.i18n.FloraI18nLoader
@@ -30,8 +28,6 @@ object FloraPushRuntime {
 
     @Volatile private var appForeground: Boolean = false
     @Volatile private var activeConversationUuid: String? = null
-    @Volatile private var lastThreadPreview: FscpPreviewStatus? = null
-    @Volatile private var lastPushPreview: PushPreviewState? = null
 
     private val copyLock = Any()
     private var cachedCopy: Pair<String, PushCopy>? = null
@@ -71,8 +67,6 @@ object FloraPushRuntime {
     fun clearSessionState(context: Context) {
         attach(context)
         activeConversationUuid = null
-        lastThreadPreview = null
-        lastPushPreview = null
         keyStore?.clear()
     }
 
@@ -84,32 +78,6 @@ object FloraPushRuntime {
     }
 
     fun activeConversationUuid(): String? = activeConversationUuid
-
-    /** Preview status observed in the open thread (`FscpController` vocabulary). */
-    fun setFscpPreviewStatus(status: FscpPreviewStatus?) {
-        lastThreadPreview = status
-    }
-
-    fun fscpPreviewStatus(): FscpPreviewStatus? = lastThreadPreview
-
-    /** Preview outcome of the last secure push handled by the service. */
-    fun recordPushPreviewState(state: PushPreviewState?) {
-        lastPushPreview = state
-    }
-
-    fun pushPreviewState(): PushPreviewState? = lastPushPreview
-
-    fun fscpStatusFor(state: PushPreviewState?): FscpPreviewStatus? = when (state) {
-        null -> null
-        PushPreviewState.READY -> FscpPreviewStatus.READY
-        PushPreviewState.FAILED -> FscpPreviewStatus.FAILED
-        PushPreviewState.DISABLED,
-        PushPreviewState.NO_CAPABILITY,
-        PushPreviewState.NO_KEY,
-        PushPreviewState.NO_ENVELOPE,
-        PushPreviewState.UNAVAILABLE,
-        -> FscpPreviewStatus.UNAVAILABLE
-    }
 
     fun pushContext(context: Context): PushContext {
         attach(context)

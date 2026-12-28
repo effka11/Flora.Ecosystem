@@ -175,11 +175,6 @@ class FloraRuntime(
         _theme.value = themeId
     }
 
-    fun setLocale(locale: FloraLocale) {
-        _locale.value = locale
-        _strings.value = stringsFor(locale)
-    }
-
     /** Subscribes to FFI events and performs the bridge handshake once. */
     fun start() {
         if (started) return

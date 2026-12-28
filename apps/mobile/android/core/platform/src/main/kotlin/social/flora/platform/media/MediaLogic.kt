@@ -321,8 +321,6 @@ object MediaLogic {
     fun isAllowedImageMime(raw: String?): Boolean =
         normalizeMimeType(raw)?.let { it in ALLOWED_IMAGE_TYPES } == true
 
-    fun isAllowedVideoMime(raw: String?): Boolean =
-        normalizeMimeType(raw)?.let { it in ALLOWED_VIDEO_TYPES } == true
 
     /** RN `message_images.normalizeMimeType` / compose `normalizeImageMime`. */
     fun normalizeImageMime(mimeType: String?, fileName: String?): String? {

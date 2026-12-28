@@ -3,7 +3,6 @@ package social.flora.mobile.feature.feed
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -58,7 +57,9 @@ import social.flora.design.LocalFloraPalette
 import social.flora.design.kegl
 import social.flora.design.sPx
 import social.flora.i18n.FloraStrings
+import social.flora.mobile.feature.common.stripLeadingAt
 import social.flora.ui.Ionicon
+import social.flora.ui.floraClickable
 import social.flora.ui.rnTextStyle
 import social.flora.ui.rnTrimTrailingTrackingPx
 
@@ -234,7 +235,6 @@ private fun FeedPostHeader(
         (AuthorTranslateYDp + AuthorCompensationDp).dp.toPx()
     }
     val lineHeightPx = with(density) { sPx(20).dp.toPx() }
-    val postMetaInteraction = remember { MutableInteractionSource() }
     val moreBounds = remember { FeedTriggerBounds() }
     val moreInteraction = remember { MutableInteractionSource() }
     val morePressed by moreInteraction.collectIsPressedAsState()
@@ -250,9 +250,7 @@ private fun FeedPostHeader(
         ) {
             Row(
                 modifier = Modifier
-                    .clickable(
-                        interactionSource = postMetaInteraction,
-                        indication = null,
+                    .floraClickable(
                         role = Role.Button,
                         onClick = {},
                     )
@@ -262,13 +260,7 @@ private fun FeedPostHeader(
                 Text(
                     text = authorLabel,
                     modifier = Modifier
-                        .graphicsLayer { translationY = authorShiftPx }
-                        .layout { measurable, constraints ->
-                            val placeable = measurable.measure(constraints)
-                            layout(placeable.width, lineHeightPx.toInt()) {
-                                placeable.place(0, 0)
-                            }
-                        }
+                        .feedAuthorLineShift(authorShiftPx, lineHeightPx)
                         .rnTrimTrailingTrackingPx(),
                     style = authorStyle,
                     maxLines = 1,
@@ -278,14 +270,7 @@ private fun FeedPostHeader(
                     Spacer(Modifier.width(sPx(13).dp))
                     Text(
                         text = handleText,
-                        modifier = Modifier
-                            .graphicsLayer { translationY = authorShiftPx }
-                            .layout { measurable, constraints ->
-                                val placeable = measurable.measure(constraints)
-                                layout(placeable.width, lineHeightPx.toInt()) {
-                                    placeable.place(0, 0)
-                                }
-                            },
+                        modifier = Modifier.feedAuthorLineShift(authorShiftPx, lineHeightPx),
                         style = handleStyle,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -303,9 +288,8 @@ private fun FeedPostHeader(
                 }
                 .clip(RoundedCornerShape(sPx(6).dp))
                 .background(if (morePressed) palette.overlay(0.08f) else Color.Transparent)
-                .clickable(
-                    interactionSource = moreInteraction,
-                    indication = null,
+                .floraClickable(
+                    interaction = moreInteraction,
                     role = Role.Button,
                     onClick = { onMoreClick?.invoke(moreBounds.rect) },
                 )
@@ -498,11 +482,9 @@ private fun FeedExpandablePostText(
             Box(
                 modifier = Modifier
                     .padding(top = sPx(25).dp)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
+                    .floraClickable(
                         role = Role.Button,
-                        onClick = { expanded = !expanded },
+                        onClick = { expanded = !expanded }
                     )
                     .semantics {
                         contentDescription = strings.get(
@@ -600,11 +582,9 @@ private fun FeedMediaCell(
             .then(
                 if (onClick != null) {
                     Modifier
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
+                        .floraClickable(
                             role = Role.Button,
-                            onClick = onClick,
+                            onClick = onClick
                         )
                         .semantics { this.contentDescription = contentDescription }
                 } else {
@@ -756,12 +736,10 @@ private fun FeedAction(
         modifier = Modifier
             .width(sPx(18).dp)
             .height(sPx(28).dp)
-            .clickable(
+            .floraClickable(
                 enabled = enabled,
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
                 role = Role.Button,
-                onClick = onClick,
+                onClick = onClick
             )
             .semantics { this.contentDescription = contentDescription },
     ) {
@@ -865,7 +843,7 @@ internal fun feedFormatAtHandle(username: String): String =
     if (!isRenderableFeedHandle(username)) "@…" else "@${normalizedFeedHandle(username)}"
 
 private fun normalizedFeedHandle(username: String): String =
-    username.trim().replace(Regex("^@+"), "")
+    stripLeadingAt(username.trim())
 
 private fun isRenderableFeedHandle(username: String): Boolean {
     val handle = normalizedFeedHandle(username)

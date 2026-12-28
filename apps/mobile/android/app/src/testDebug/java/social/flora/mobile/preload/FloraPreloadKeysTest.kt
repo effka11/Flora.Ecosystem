@@ -33,7 +33,7 @@ class FloraPreloadKeysTest {
             FloraPreloadKeys.profilePosts("alice"), FloraPreloadKeys.peopleFollowers("alice"),
             FloraPreloadKeys.peopleFollowing("alice"), FloraPreloadKeys.communitiesSubscriptions("alice"),
             FloraPreloadKeys.feed("recommended"), FloraPreloadKeys.threadFirst("uuid"),
-            FloraPreloadKeys.groupDetail("uuid"))
+            FloraPreloadKeys.groupDetail("uuid"), FloraPreloadKeys.search("feed", "q"))
         assertEquals(keys.size, keys.toSet().size)
     }
 
@@ -43,5 +43,6 @@ class FloraPreloadKeysTest {
         assertEquals(60_000L, FloraPreloadTtl.THREAD_SCREEN_MS)
         assertEquals(15_000L, FloraPreloadTtl.THREAD_PREFETCH_REFRESH_MS)
         assertEquals(30_000L, FloraPreloadTtl.GROUP_DETAIL_PREFETCH_REFRESH_MS)
+        assertEquals(60_000L, FloraPreloadTtl.SEARCH_MS)
     }
 }

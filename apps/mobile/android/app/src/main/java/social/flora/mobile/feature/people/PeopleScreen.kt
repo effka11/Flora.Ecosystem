@@ -1,10 +1,9 @@
 package social.flora.mobile.feature.people
 
+import social.flora.ui.FloraCircularProgress
 import android.widget.Toast
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -19,24 +18,20 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -49,22 +44,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -72,9 +60,9 @@ import androidx.compose.ui.unit.sp
 import java.text.NumberFormat
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import social.flora.design.LocalFloraPalette
-import social.flora.design.kegl
 import social.flora.design.sPx
 import social.flora.i18n.FloraStrings
 import social.flora.i18n.LocalFloraStrings
@@ -82,35 +70,42 @@ import social.flora.i18n.format
 import social.flora.mobile.app.FloraRuntime
 import social.flora.mobile.app.FloraScreenProvider
 import social.flora.mobile.app.FloraScreenRegistry
+import social.flora.mobile.feature.feed.FeedAvatar
 import social.flora.mobile.feature.profile.ProfileApi
 import social.flora.mobile.feature.profile.ProfileMe
 import social.flora.mobile.feature.shell.LocalFloraShellMenu
 import social.flora.mobile.preload.FloraDataCache
 import social.flora.mobile.preload.FloraPreloadKeys
-import social.flora.mobile.preload.FloraPreloadTtl
 import social.flora.mobile.preload.LocalFloraDataCache
+import social.flora.mobile.preload.SEARCH_DEBOUNCE_MS
+import social.flora.mobile.preload.fetchOrLoad
+import social.flora.mobile.preload.searchThroughCache
 import social.flora.mobile.shell.FloraShellFixture
 import social.flora.mobile.shell.LocalFloraShellFixture
 import social.flora.navigation.FloraDeepLinks
 import social.flora.navigation.FloraRoute
 import social.flora.navigation.FloraSurface
+import social.flora.ui.FloraHeaderSearchButton
 import social.flora.ui.FloraListScrollActivity
+import social.flora.ui.FloraSearchHeader
 import social.flora.ui.FloraSearchSwap
 import social.flora.ui.FloraSurfaceScaffold
 import social.flora.ui.FloraTabBar
 import social.flora.ui.FloraTabPager
 import social.flora.ui.Ionicon
 import social.flora.ui.RnChipTabs
+import social.flora.ui.RnRowText
 import social.flora.ui.RnTabScreenHeader
+import social.flora.ui.floraClickable
 import social.flora.ui.rememberFloraTabPagerState
-import social.flora.ui.rnTextStyle
+import social.flora.ui.rnEmptyStateStyle
+import social.flora.ui.rnRowSubtitleLineStyle
+import social.flora.ui.rnRowTitleLineStyle
 import social.flora.ui.rnTrimTrailingTrackingPx
-
-/** RN `resolveDefaultAvatarColor` resolves to the same substrate circle in every theme. */
-private val DefaultAvatarColor = Color(0xFF303132)
 
 private val PeopleTabKeys = listOf("recommended", "friends", "followers", "following")
 
+@Immutable
 private data class PeopleListState(
     val items: List<PeopleUser> = emptyList(),
     val loading: Boolean = true,
@@ -211,7 +206,13 @@ fun PeopleScreen(runtime: FloraRuntime) {
             cache[viewKey] = PeopleListState(items = list, loading = false, error = false)
             return@LaunchedEffect
         }
-        val cached = cache[viewKey] ?: seededState()
+        val searchCached = if (searching && !fixture) {
+            dataCache?.peek<List<PeopleUser>>(FloraPreloadKeys.search("people", searchQuery))
+                ?.let { PeopleListState(items = it, loading = false, error = false) }
+        } else {
+            null
+        }
+        val cached = cache[viewKey] ?: searchCached ?: seededState()
         val needsUsername = searching.not() && tabKey != "recommended"
         if (needsUsername && !meResolved) {
             cache[viewKey] = PeopleListState(items = cached?.items.orEmpty(), loading = true)
@@ -227,8 +228,11 @@ fun PeopleScreen(runtime: FloraRuntime) {
         val showLoading = cached == null || cached.items.isEmpty()
         cache[viewKey] = PeopleListState(items = cached?.items.orEmpty(), loading = showLoading)
         val username = myUsername.orEmpty()
+        if (searching) delay(SEARCH_DEBOUNCE_MS)
         val result: List<PeopleUser>? = when {
-            searching -> api.search(searchQuery, 40)
+            searching -> searchThroughCache(dataCache, "people", searchQuery) {
+                api.search(searchQuery, 40)
+            }
             tabKey == "recommended" -> loadPeopleList(
                 dataCache,
                 FloraPreloadKeys.PEOPLE_RECOMMENDED,
@@ -325,6 +329,22 @@ fun PeopleScreen(runtime: FloraRuntime) {
         strings.get("mobile.people.tab.followers"),
         strings.get("mobile.people.tab.following"),
     )
+    val peopleRow: @Composable (PeopleUser) -> Unit = { user ->
+        PeopleRow(
+            user = user,
+            following = isFollowing(user),
+            actionBusy = user.username in busyUsers,
+            onToggleFollow = { toggleFollow(user) },
+            onOpen = {
+                runtime.navigator.navigate(
+                    FloraRoute(
+                        FloraSurface.PROFILE_USERNAME,
+                        mapOf(FloraDeepLinks.PARAM_USERNAME to user.username),
+                    ),
+                )
+            },
+        )
+    }
 
     FloraSurfaceScaffold(
         surface = FloraSurface.PEOPLE,
@@ -340,12 +360,8 @@ fun PeopleScreen(runtime: FloraRuntime) {
                             title = strings.get("mobile.people.title"),
                             onMenu = menu?.let { state -> { state.open() } },
                             trailing = {
-                                PeopleHeaderButton(
-                                    icon = "search-outline",
-                                    iconSize = 22,
+                                FloraHeaderSearchButton(
                                     label = strings.get("mobile.common.search"),
-                                    shiftXDp = -1f / 3f,
-                                    shiftYDp = 0f,
                                     onClick = { searchActive = true },
                                 )
                             },
@@ -366,9 +382,11 @@ fun PeopleScreen(runtime: FloraRuntime) {
                         )
                     },
                     search = {
-                        PeopleSearchHeader(
+                        FloraSearchHeader(
                             value = search,
                             placeholder = strings.get("mobile.people.search_placeholder"),
+                            clearLabel = strings.get("mobile.common.close"),
+                            borderColor = palette.accentDark,
                             onValueChange = { search = it },
                             onClose = {
                                 search = ""
@@ -397,20 +415,7 @@ fun PeopleScreen(runtime: FloraRuntime) {
                                 contentPadding = PaddingValues(bottom = listPaddingBottom),
                             ) {
                                 items(users, key = { it.username }) { user ->
-                                    PeopleRow(
-                                        user = user,
-                                        following = isFollowing(user),
-                                        actionBusy = user.username in busyUsers,
-                                        onToggleFollow = { toggleFollow(user) },
-                                        onOpen = {
-                                            runtime.navigator.navigate(
-                                                FloraRoute(
-                                                    FloraSurface.PROFILE_USERNAME,
-                                                    mapOf(FloraDeepLinks.PARAM_USERNAME to user.username),
-                                                ),
-                                            )
-                                        },
-                                    )
+                                    peopleRow(user)
                                 }
                             }
                         }
@@ -447,20 +452,7 @@ fun PeopleScreen(runtime: FloraRuntime) {
                                 contentPadding = PaddingValues(bottom = listPaddingBottom),
                             ) {
                                 items(pageState.items, key = { it.username }) { user ->
-                                    PeopleRow(
-                                        user = user,
-                                        following = isFollowing(user),
-                                        actionBusy = user.username in busyUsers,
-                                        onToggleFollow = { toggleFollow(user) },
-                                        onOpen = {
-                                            runtime.navigator.navigate(
-                                                FloraRoute(
-                                                    FloraSurface.PROFILE_USERNAME,
-                                                    mapOf(FloraDeepLinks.PARAM_USERNAME to user.username),
-                                                ),
-                                            )
-                                        },
-                                    )
+                                    peopleRow(user)
                                 }
                             }
                         }
@@ -474,43 +466,6 @@ fun PeopleScreen(runtime: FloraRuntime) {
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
         }
-    }
-}
-
-@Composable
-private fun PeopleHeaderButton(
-    icon: String,
-    iconSize: Int,
-    label: String,
-    shiftXDp: Float,
-    shiftYDp: Float,
-    onClick: () -> Unit,
-) {
-    val palette = LocalFloraPalette.current
-    val density = LocalDensity.current
-    val shiftX = with(density) { shiftXDp.dp.toPx() }
-    val shiftY = with(density) { shiftYDp.dp.toPx() }
-    Box(
-        modifier = Modifier
-            .size(sPx(45).dp)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                role = Role.Button,
-                onClick = onClick,
-            )
-            .semantics { contentDescription = label },
-        contentAlignment = Alignment.Center,
-    ) {
-        Ionicon(
-            name = icon,
-            size = sPx(iconSize).sp,
-            color = palette.gray,
-            modifier = Modifier.graphicsLayer {
-                translationX = shiftX
-                translationY = shiftY
-            },
-        )
     }
 }
 
@@ -534,20 +489,8 @@ private fun PeopleRow(
         buttonPressed -> 0.72f
         else -> 1f
     }
-    val nameStyle = rnTextStyle(
-        fontSize = 15,
-        weight = FontWeight.Light,
-        color = palette.whiteTemplate,
-        letterSpacing = 0.45,
-        lineHeight = 20,
-    )
-    val secondaryStyle = rnTextStyle(
-        fontSize = 15,
-        weight = FontWeight.Light,
-        color = palette.gray,
-        letterSpacing = 0.45,
-        lineHeight = 20,
-    )
+    val nameStyle = rnRowTitleLineStyle(palette)
+    val secondaryStyle = rnRowSubtitleLineStyle(palette)
 
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -560,9 +503,8 @@ private fun PeopleRow(
                     .weight(1f)
                     .fillMaxHeight()
                     .background(rowBg)
-                    .clickable(
-                        interactionSource = interaction,
-                        indication = null,
+                    .floraClickable(
+                        interaction = interaction,
                         role = Role.Button,
                         onClick = onOpen,
                     )
@@ -628,10 +570,9 @@ private fun PeopleRow(
                         .graphicsLayer { alpha = buttonAlpha }
                         .clip(CircleShape)
                         .background(palette.overlay(0.08f))
-                        .clickable(
+                        .floraClickable(
+                            interaction = buttonInteraction,
                             enabled = !actionBusy,
-                            interactionSource = buttonInteraction,
-                            indication = null,
                             role = Role.Button,
                             onClick = onToggleFollow,
                         )
@@ -664,56 +605,14 @@ private fun PeopleAvatar(user: PeopleUser) {
     val palette = LocalFloraPalette.current
     val density = LocalDensity.current
     val sizeDp = sPx(45)
-    val borderPx = with(density) { 1.dp.toPx() }
     val blockedStrokePx = with(density) {
         maxOf(sPx(2), (sizeDp * 0.055f).roundToInt()).dp.toPx()
     }
     val initials = remember(user.displayName, user.username) {
         profileInitials(user.displayName, user.username)
     }
-    var textWidth by remember(initials) { mutableIntStateOf(-1) }
     Box(modifier = Modifier.size(sizeDp.dp)) {
-        Box(
-            modifier = Modifier
-                .size(sizeDp.dp)
-                .drawBehind {
-                    val outerRadius = size.minDimension / 2f - 0.5f
-                    drawCircle(color = DefaultAvatarColor, radius = outerRadius)
-                    drawCircle(
-                        color = palette.overlay(0.08f),
-                        radius = outerRadius - borderPx / 2f,
-                        style = Stroke(width = borderPx),
-                    )
-                },
-        ) {
-            Text(
-                text = initials,
-                modifier = Modifier.layout { measurable, constraints ->
-                    val placeable = measurable.measure(constraints)
-                    val boxWidth = constraints.maxWidth
-                    val boxHeight = constraints.maxHeight
-                    // RN centers the glyph box on integer pixels: floor((box - width) / 2).
-                    val measuredWidth = if (textWidth < 0) placeable.width else textWidth
-                    layout(boxWidth, boxHeight) {
-                        placeable.place(
-                            (boxWidth - measuredWidth) / 2,
-                            (boxHeight - placeable.height) / 2,
-                        )
-                    }
-                },
-                style = rnTextStyle(
-                    fontSize = maxOf(kegl(12), (sizeDp * 0.36f).roundToInt()),
-                    weight = FontWeight.Light,
-                    color = palette.greenLight,
-                    letterSpacing = 0.48,
-                ),
-                maxLines = 1,
-                onTextLayout = { result ->
-                    val width = result.getLineRight(0).roundToInt().coerceAtLeast(0)
-                    if (width != textWidth) textWidth = width
-                },
-            )
-        }
+        FeedAvatar(initials = initials, avatarSizeDp = sizeDp)
         if (user.userUuid != null && user.isOnline) {
             OnlineDot(
                 modifier = Modifier
@@ -784,168 +683,16 @@ private fun PeopleEmptyState(
         verticalArrangement = Arrangement.spacedBy(sPx(15).dp),
     ) {
         if (loading) {
-            CircularProgressIndicator(
-                color = palette.greenLight,
-                strokeWidth = 2.dp,
-                modifier = Modifier.size(sPx(20).dp),
-            )
+            FloraCircularProgress()
         }
         Text(
             text = hint,
             modifier = Modifier
                 .fillMaxWidth()
                 .then(if (loading) Modifier.padding(top = sPx(45).dp) else Modifier),
-            style = rnTextStyle(
-                fontSize = 15,
-                weight = FontWeight.Light,
-                color = palette.gray,
-                letterSpacing = 0.45,
-                lineHeight = 22,
-                textAlign = TextAlign.Center,
-            ),
+            style = rnEmptyStateStyle(palette),
             textAlign = TextAlign.Center,
         )
-    }
-}
-
-/**
- * RN `Text` line box for 15/20 rows: exactly `lineCount * 20 dp` tall and
- * glyphs 2 px above Compose's leading split (same correction as notifications).
- */
-@Composable
-private fun RnRowText(
-    text: String,
-    style: TextStyle,
-    maxLines: Int,
-    modifier: Modifier = Modifier,
-    overflow: TextOverflow = TextOverflow.Clip,
-) {
-    var lineCount by remember(text) { mutableIntStateOf(maxLines) }
-    val density = LocalDensity.current
-    val lineHeightPx = with(density) { sPx(20).sp.toPx() }
-    val shiftPx = with(density) { (-2f / 3f).dp.toPx() }
-    Text(
-        text = text,
-        modifier = modifier
-            .graphicsLayer { translationY = shiftPx }
-            .layout { measurable, constraints ->
-                val placeable = measurable.measure(constraints)
-                val exactHeight = (lineCount * lineHeightPx).toInt().coerceAtLeast(0)
-                layout(placeable.width, exactHeight) { placeable.place(0, 0) }
-            },
-        style = style,
-        maxLines = maxLines,
-        overflow = overflow,
-        onTextLayout = { result -> lineCount = result.lineCount },
-    )
-}
-
-@Composable
-private fun PeopleSearchHeader(
-    value: String,
-    placeholder: String,
-    onValueChange: (String) -> Unit,
-    onClose: () -> Unit,
-) {
-    val palette = LocalFloraPalette.current
-    val strings = LocalFloraStrings.current
-    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val focusRequester = remember { FocusRequester() }
-    val interaction = remember { MutableInteractionSource() }
-    LaunchedEffect(Unit) {
-        runCatching { focusRequester.requestFocus() }
-    }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(palette.bg),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = statusTop + sPx(15).dp),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(sPx(45).dp)
-                    .padding(horizontal = sPx(15).dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = sPx(45).dp)
-                        .border(1.dp, palette.accentDark, RoundedCornerShape(sPx(12).dp))
-                        .padding(horizontal = sPx(14).dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(sPx(10).dp),
-                ) {
-                    Ionicon("search-outline", size = sPx(20).sp, color = palette.gray)
-                    Box(
-                        modifier = Modifier.weight(1f),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        if (value.isEmpty()) {
-                            Text(
-                                text = placeholder,
-                                style = rnTextStyle(
-                                    fontSize = 15,
-                                    weight = FontWeight.Light,
-                                    color = palette.gray,
-                                    letterSpacing = 0.45,
-                                ),
-                                maxLines = 1,
-                            )
-                        }
-                        BasicTextField(
-                            value = value,
-                            onValueChange = onValueChange,
-                            singleLine = true,
-                            interactionSource = interaction,
-                            textStyle = rnTextStyle(
-                                fontSize = 15,
-                                weight = FontWeight.Light,
-                                color = palette.whiteTemplate,
-                                letterSpacing = 0.45,
-                            ),
-                            cursorBrush = SolidColor(palette.greenLight),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .focusRequester(focusRequester),
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(sPx(28).dp)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                role = Role.Button,
-                                onClick = onClose,
-                            )
-                            .semantics { contentDescription = strings.get("mobile.common.close") },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Ionicon(
-                            name = "add",
-                            size = sPx(24).sp,
-                            color = palette.greenLight,
-                            modifier = Modifier.graphicsLayer { rotationZ = 45f },
-                        )
-                    }
-                }
-            }
-            Spacer(Modifier.height(sPx(5).dp))
-            // RN swaps the chip strip for search suggestion tags; keep its slot height.
-            Spacer(Modifier.height(sPx(35).dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(palette.hairline),
-            )
-        }
     }
 }
 
@@ -953,6 +700,7 @@ private val PeopleCachePrefix: String =
     FloraPreloadKeys.PEOPLE_RECOMMENDED.substringBefore(":") + ":"
 
 /** Cache entries the people screen can seed from; value types match `FloraPreloadRuntime.kt` loaders. */
+@Immutable
 internal data class PeopleCacheSeeds(
     val recommended: List<PeopleUser>? = null,
     val followers: List<PeopleUser>? = null,
@@ -1005,6 +753,7 @@ internal fun peopleFriends(
 internal fun invalidatePeopleCache(cache: FloraDataCache?, targetUsername: String? = null) {
     if (cache == null) return
     cache.invalidatePrefix(PeopleCachePrefix)
+    cache.invalidatePrefix("${FloraPreloadKeys.SEARCH_PREFIX}people:")
     if (!targetUsername.isNullOrBlank()) {
         cache.invalidate(FloraPreloadKeys.profile(targetUsername))
     }
@@ -1022,31 +771,17 @@ internal fun patchCachedMeFollowingCount(cache: FloraDataCache?, delta: Int) {
 private suspend fun loadPeopleMe(
     api: ProfileApi,
     cache: FloraDataCache?,
-): ProfileMe? {
-    if (cache == null) return api.getMe()
-    return cache.fetch(
-        key = FloraPreloadKeys.AUTH_ME,
-        ttlMs = FloraPreloadTtl.DEFAULT_MS,
-        loader = { api.getMe() },
-    ) ?: cache.peek<ProfileMe>(FloraPreloadKeys.AUTH_ME)
-}
+): ProfileMe? = cache.fetchOrLoad(
+    FloraPreloadKeys.AUTH_ME,
+    fallbackToStale = true,
+) { api.getMe() }
 
 private suspend fun loadPeopleList(
     cache: FloraDataCache?,
     key: String,
     force: Boolean,
     loader: suspend () -> List<PeopleUser>?,
-): List<PeopleUser>? =
-    if (cache == null) {
-        loader()
-    } else {
-        cache.fetch(
-            key = key,
-            ttlMs = FloraPreloadTtl.DEFAULT_MS,
-            force = force,
-            loader = loader,
-        )
-    }
+): List<PeopleUser>? = cache.fetchOrLoad(key, force = force, loader = loader)
 
 private val RuIntegerFormat: NumberFormat = NumberFormat.getIntegerInstance(Locale.forLanguageTag("ru-RU"))
 

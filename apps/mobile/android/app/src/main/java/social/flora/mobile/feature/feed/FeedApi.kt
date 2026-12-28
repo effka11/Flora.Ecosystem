@@ -12,10 +12,13 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import social.flora.ffi.FloraApiClient
+import social.flora.mobile.feature.common.floraField
+import social.flora.mobile.feature.common.floraFieldBoolean
+import social.flora.mobile.feature.common.floraFieldString
+import social.flora.mobile.feature.common.stripLeadingAt
 
 /** Feed kind of the two RN pager panes. */
 enum class FeedKind(val key: String) {
@@ -131,14 +134,6 @@ class FeedApi(private val api: FloraApiClient) {
         val result = api.patch("/api/auth/posts/${encode(id)}", body)
         if (!result.isSuccess) return null
         return parseUpdatedPost(result.body)
-    }
-
-    /** Signed-in username from `/api/auth/me`; null when the request fails. */
-    suspend fun myUsername(): String? {
-        val result = api.get("/api/auth/me")
-        if (!result.isSuccess) return null
-        val obj = result.body as? JsonObject ?: return null
-        return obj.readString("username")?.replace(Regex("^@+"), "")?.takeIf { it.isNotEmpty() }
     }
 
     /** GET `/api/auth/communities/owned` for the compose mode tabs; null on failure. */
@@ -367,10 +362,7 @@ internal fun parseUpdatedPost(raw: JsonElement?): FeedUpdatedPost? {
     )
 }
 
-private fun JsonObject.field(name: String): JsonElement? {
-    val pascal = name.replaceFirstChar { it.uppercase(Locale.US) }
-    return this[name] ?: this[pascal]
-}
+private fun JsonObject.field(name: String): JsonElement? = floraField(name)
 
 /** RN `apiCreatePost` body: trimmed clamped content plus an optional community id. */
 internal fun composeCreatePostBody(content: String, communityId: String?): JsonObject {
@@ -462,22 +454,14 @@ internal fun parseComposeViewer(raw: JsonElement?): ComposeViewer? {
     val obj = raw as? JsonObject ?: return null
     return ComposeViewer(
         displayName = obj.readString("displayName").orEmpty(),
-        username = obj.readString("username")?.replace(Regex("^@+"), "").orEmpty(),
+        username = stripLeadingAt(obj.readString("username").orEmpty()),
         avatarUuid = obj.readString("avatarUuid")?.takeIf { it.isNotEmpty() },
     )
 }
 
-private fun JsonObject.readString(name: String): String? {
-    val value = field(name) ?: return null
-    if (value is JsonNull) return null
-    return (value as? JsonPrimitive)?.takeIf { it.isString }?.content
-}
+private fun JsonObject.readString(name: String): String? = floraFieldString(name)
 
-private fun JsonObject.readBoolean(name: String): Boolean? {
-    val value = field(name) ?: return null
-    if (value is JsonNull) return null
-    return (value as? JsonPrimitive)?.booleanOrNull
-}
+private fun JsonObject.readBoolean(name: String): Boolean? = floraFieldBoolean(name)
 
 /** Numeric fields accept JSON numbers and numeric strings (RN `readNum`). */
 private fun JsonObject.readInt(name: String): Int? {
@@ -533,15 +517,16 @@ internal fun formatCommentRelativeTime(iso: String, nowMs: Long): String {
     return SimpleDateFormat("dd MMM", Locale.forLanguageTag("ru-RU")).format(Date(millis))
 }
 
+private val FEED_ISO_PATTERNS = listOf(
+    "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
+    "yyyy-MM-dd'T'HH:mm:ssXXX",
+    "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+    "yyyy-MM-dd'T'HH:mm:ss'Z'",
+)
+
 internal fun parseFeedIsoMillis(iso: String): Long? {
     if (iso.isBlank()) return null
-    val patterns = listOf(
-        "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
-        "yyyy-MM-dd'T'HH:mm:ssXXX",
-        "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
-        "yyyy-MM-dd'T'HH:mm:ss'Z'",
-    )
-    for (pattern in patterns) {
+    for (pattern in FEED_ISO_PATTERNS) {
         val parsed = runCatching {
             SimpleDateFormat(pattern, Locale.US).apply {
                 isLenient = false
@@ -553,9 +538,12 @@ internal fun parseFeedIsoMillis(iso: String): Long? {
     return null
 }
 
+private val TRAILING_EMPTY_LINES_PATTERN = Regex("(?:\\r?\\n[ \\t]*)+$")
+private val TRAILING_WORD_PATTERN = Regex("\\s+\\S*$")
+
 /** RN `trimTrailingEmptyLines` in `expandable_post_text.tsx`. */
 internal fun trimTrailingEmptyPostLines(value: String): String =
-    value.replace(Regex("(?:\\r?\\n[ \\t]*)+$"), "")
+    value.replace(TRAILING_EMPTY_LINES_PATTERN, "")
 
 /**
  * RN collapsed post text: keep the first [collapsedLines] visual lines, drop
@@ -572,7 +560,7 @@ internal fun truncatePostText(
     val end = lineEnds.getOrNull(collapsedLines - 1)?.coerceIn(0, value.length) ?: return null
     var body = value.substring(0, end).trimEnd()
     if (body.isEmpty()) return null
-    val boundary = Regex("\\s+\\S*$").find(body)
+    val boundary = TRAILING_WORD_PATTERN.find(body)
     if (boundary != null && boundary.range.first > 0) {
         body = body.substring(0, boundary.range.first).trimEnd()
     }

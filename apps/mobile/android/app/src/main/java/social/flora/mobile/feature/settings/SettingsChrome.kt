@@ -1,8 +1,9 @@
 package social.flora.mobile.feature.settings
 
+import social.flora.ui.FloraCircularProgress
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -26,8 +27,8 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
@@ -67,6 +68,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
@@ -80,6 +82,10 @@ import social.flora.ui.RnTabScreenHeader
 import social.flora.ui.floraChipIndicatorRect
 import social.flora.ui.floraChipIndicatorTransform
 import social.flora.ui.floraChipLabelActiveAlpha
+import social.flora.ui.floraClickable
+import social.flora.ui.rnBodyGrayStyle
+import social.flora.ui.rnSheetBodyStyle
+import social.flora.ui.rnSheetTitleStyle
 import social.flora.ui.rnTextStyle
 import social.flora.ui.rnTrimTrailingTrackingPx
 
@@ -160,9 +166,8 @@ private fun SettingsHeaderAction(
         modifier = Modifier
             .size(sPx(45).dp)
             .graphicsLayer { this.alpha = alpha }
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
+            .floraClickable(
+                interaction = interaction,
                 enabled = enabled && !busy,
                 role = Role.Button,
                 onClick = onClick,
@@ -171,11 +176,7 @@ private fun SettingsHeaderAction(
         contentAlignment = Alignment.Center,
     ) {
         if (busy) {
-            CircularProgressIndicator(
-                color = color,
-                strokeWidth = 2.dp,
-                modifier = Modifier.size(sPx(20).dp),
-            )
+            FloraCircularProgress(color = color)
         } else {
             Ionicon(
                 name = icon,
@@ -357,9 +358,7 @@ internal fun SettingsSectionStrip(
                                             }
                                             .selectable(
                                                 selected = selectedChip,
-                                                interactionSource = remember {
-                                                    MutableInteractionSource()
-                                                },
+                                                interactionSource = null,
                                                 indication = null,
                                                 role = Role.Tab,
                                                 onClick = { onSelect(section) },
@@ -572,13 +571,11 @@ internal fun SettingsConfirmDialog(
             modifier = Modifier
                 .matchParentSize()
                 .background(Color.Black.copy(alpha = 0.55f))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
+                .floraClickable(
                     enabled = !busy,
                     onClickLabel = closeLabel,
                     role = Role.Button,
-                    onClick = onDismiss,
+                    onClick = onDismiss
                 )
                 .semantics { contentDescription = closeLabel },
         )
@@ -607,11 +604,7 @@ internal fun SettingsConfirmDialog(
                 contentAlignment = Alignment.Center,
             ) {
                 if (busy) {
-                    CircularProgressIndicator(
-                        color = iconColor,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(sPx(20).dp),
-                    )
+                    FloraCircularProgress(color = iconColor)
                 } else {
                     Ionicon(
                         name = copy.icon,
@@ -632,14 +625,7 @@ internal fun SettingsConfirmDialog(
                         translationX = titleShiftX
                         translationY = titleShiftY
                     },
-                style = rnTextStyle(
-                    fontSize = 17,
-                    weight = FontWeight.Medium,
-                    color = palette.whiteTemplate,
-                    letterSpacing = 0.34,
-                    lineHeight = 22,
-                    textAlign = TextAlign.Center,
-                ),
+                style = rnSheetTitleStyle(palette),
                 textAlign = TextAlign.Center,
             )
             Text(
@@ -647,14 +633,7 @@ internal fun SettingsConfirmDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .graphicsLayer { translationY = bodyShiftY },
-                style = rnTextStyle(
-                    fontSize = 14,
-                    weight = FontWeight.Light,
-                    color = palette.gray,
-                    letterSpacing = 0.42,
-                    lineHeight = 20,
-                    textAlign = TextAlign.Center,
-                ),
+                style = rnSheetBodyStyle(palette),
                 textAlign = TextAlign.Center,
             )
             if (!error.isNullOrEmpty()) {
@@ -678,12 +657,10 @@ internal fun SettingsConfirmDialog(
                     .height(sPx(43).dp)
                     .clip(RoundedCornerShape(999.dp))
                     .background(confirmBg)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
+                    .floraClickable(
                         enabled = !busy,
                         role = Role.Button,
-                        onClick = onConfirm,
+                        onClick = onConfirm
                     )
                     .semantics { contentDescription = actionLabel },
                 contentAlignment = Alignment.Center,
@@ -705,24 +682,17 @@ internal fun SettingsConfirmDialog(
                     .fillMaxWidth()
                     .height(sPx(39).dp)
                     .clip(RoundedCornerShape(999.dp))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
+                    .floraClickable(
                         enabled = !busy,
                         role = Role.Button,
-                        onClick = onDismiss,
+                        onClick = onDismiss
                     )
                     .semantics { contentDescription = cancelLabel },
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = cancelLabel,
-                    style = rnTextStyle(
-                        fontSize = 14,
-                        weight = FontWeight.Light,
-                        color = palette.gray,
-                        letterSpacing = 0.42,
-                    ),
+                    style = rnBodyGrayStyle(palette),
                     maxLines = 1,
                 )
             }
@@ -752,10 +722,8 @@ internal fun SettingsAlertDialog(
             modifier = Modifier
                 .matchParentSize()
                 .background(Color.Black.copy(alpha = 0.55f))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onDismiss,
+                .floraClickable(
+                    onClick = onDismiss
                 ),
         )
         Column(
@@ -772,27 +740,13 @@ internal fun SettingsAlertDialog(
         ) {
             Text(
                 text = title,
-                style = rnTextStyle(
-                    fontSize = 17,
-                    weight = FontWeight.Medium,
-                    color = palette.whiteTemplate,
-                    letterSpacing = 0.34,
-                    lineHeight = 22,
-                    textAlign = TextAlign.Center,
-                ),
+                style = rnSheetTitleStyle(palette),
                 modifier = Modifier.fillMaxWidth(),
                 textAlign = TextAlign.Center,
             )
             Text(
                 text = message,
-                style = rnTextStyle(
-                    fontSize = 14,
-                    weight = FontWeight.Light,
-                    color = palette.gray,
-                    letterSpacing = 0.42,
-                    lineHeight = 20,
-                    textAlign = TextAlign.Center,
-                ),
+                style = rnSheetBodyStyle(palette),
                 modifier = Modifier.fillMaxWidth(),
                 textAlign = TextAlign.Center,
             )
@@ -805,22 +759,15 @@ internal fun SettingsAlertDialog(
                         .weight(1f)
                         .height(sPx(43).dp)
                         .clip(RoundedCornerShape(999.dp))
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
+                        .floraClickable(
                             role = Role.Button,
-                            onClick = onDismiss,
+                            onClick = onDismiss
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = cancelLabel,
-                        style = rnTextStyle(
-                            fontSize = 14,
-                            weight = FontWeight.Light,
-                            color = palette.gray,
-                            letterSpacing = 0.42,
-                        ),
+                        style = rnBodyGrayStyle(palette),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -833,11 +780,9 @@ internal fun SettingsAlertDialog(
                         .background(
                             if (danger) SettingsDangerText.copy(alpha = 0.18f) else palette.greenLight,
                         )
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
+                        .floraClickable(
                             role = Role.Button,
-                            onClick = onConfirm,
+                            onClick = onConfirm
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -1015,3 +960,18 @@ internal fun SettingsTextField(
         )
     }
 }
+
+/** Shared scroll container for settings tab bodies. */
+@Composable
+internal fun Modifier.settingsTabScroll(
+    scrollState: ScrollState,
+    bottomPadding: Dp,
+): Modifier = this
+    .fillMaxSize()
+    .verticalScroll(scrollState)
+    .padding(
+        start = sPx(15).dp,
+        end = sPx(15).dp,
+        top = sPx(15).dp,
+        bottom = bottomPadding,
+    )

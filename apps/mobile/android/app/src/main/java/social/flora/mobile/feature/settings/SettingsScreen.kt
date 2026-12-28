@@ -1,8 +1,5 @@
 package social.flora.mobile.feature.settings
 
-import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -16,15 +13,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
@@ -74,16 +68,18 @@ import social.flora.mobile.app.FloraScreenProvider
 import social.flora.mobile.app.FloraScreenRegistry
 import social.flora.mobile.app.LocalFloraThemeCrossfade
 import social.flora.mobile.feature.auth.signOutFailedKey
+import social.flora.mobile.feature.common.decodeAvatarBitmap
 import social.flora.mobile.feature.shell.LocalFloraShellMenu
 import social.flora.mobile.preload.FloraPreloadKeys
-import social.flora.mobile.preload.FloraPreloadTtl
 import social.flora.mobile.preload.LocalFloraDataCache
+import social.flora.mobile.preload.fetchOrLoad
 import social.flora.mobile.shell.FloraShellFixture
 import social.flora.mobile.shell.LocalFloraShellFixture
 import social.flora.navigation.FloraRoute
 import social.flora.navigation.FloraSurface
 import social.flora.ui.FloraActivity
 import social.flora.ui.FloraActivityReason
+import social.flora.ui.FloraPagerBusyState
 import social.flora.ui.FloraSurfaceScaffold
 import social.flora.ui.FloraTabBar
 import social.flora.ui.FloraTab
@@ -210,11 +206,7 @@ fun SettingsScreen(
 
     LaunchedEffect(fixtureMode, surface, cache) {
         if (fixtureMode) return@LaunchedEffect
-        val fetched = if (cache != null) {
-            cache.fetch(FloraPreloadKeys.SETTINGS_ME, FloraPreloadTtl.DEFAULT_MS) { api.getMe() }
-        } else {
-            api.getMe()
-        }
+        val fetched = cache.fetchOrLoad(FloraPreloadKeys.SETTINGS_ME) { api.getMe() }
         if (fetched != null && !settingsDirty(draft, baseline, avatarPending) && !themeDraft.dirty) {
             me = fetched
             val next = accountDraftFromMe(fetched)
@@ -225,30 +217,18 @@ fun SettingsScreen(
 
     LaunchedEffect(fixtureMode, cache) {
         if (fixtureMode) return@LaunchedEffect
-        val status = if (cache != null) {
-            cache.fetch(FloraPreloadKeys.SETTINGS_SECURITY, FloraPreloadTtl.DEFAULT_MS) {
-                api.getSecurityStatus()
-            }
-        } else {
+        val status = cache.fetchOrLoad(FloraPreloadKeys.SETTINGS_SECURITY) {
             api.getSecurityStatus()
         }
         if (status != null) securityStatus = status
-        val fetchedFeed = if (cache != null) {
-            cache.fetch(FloraPreloadKeys.SETTINGS_FEED, FloraPreloadTtl.DEFAULT_MS) {
-                api.getFeedSettings()
-            }
-        } else {
+        val fetchedFeed = cache.fetchOrLoad(FloraPreloadKeys.SETTINGS_FEED) {
             api.getFeedSettings()
         }
         if (fetchedFeed != null && settingsFeedDraftEqual(feed, feedBaseline)) {
             feed = fetchedFeed
             feedBaseline = fetchedFeed
         }
-        val fetchedPrivacy = if (cache != null) {
-            cache.fetch(FloraPreloadKeys.SETTINGS_PRIVACY, FloraPreloadTtl.DEFAULT_MS) {
-                api.getPrivacySettings()
-            }
-        } else {
+        val fetchedPrivacy = cache.fetchOrLoad(FloraPreloadKeys.SETTINGS_PRIVACY) {
             api.getPrivacySettings()
         }
         if (fetchedPrivacy != null && settingsPrivacyDraftEqual(privacy, privacyBaseline)) {
@@ -281,7 +261,7 @@ fun SettingsScreen(
         if (uri == null) return@rememberLauncherForActivityResult
         localError = null
         scope.launch {
-            val bitmap = withContext(Dispatchers.IO) { decodeSettingsAvatarBitmap(context, uri) }
+            val bitmap = withContext(Dispatchers.IO) { decodeAvatarBitmap(context, uri) }
             if (bitmap == null) {
                 localError = strings.get("mobile.profile.avatar_upload_error")
             } else {
@@ -444,6 +424,9 @@ fun SettingsScreen(
                         errorKey = "mobile.profile.avatar_delete_error"
                     } else {
                         cache?.invalidate(FloraPreloadKeys.SETTINGS_ME)
+                        cache?.invalidate(FloraPreloadKeys.AUTH_ME)
+                        cache?.invalidatePrefix("people:")
+                        cache?.invalidatePrefix("${FloraPreloadKeys.SEARCH_PREFIX}people:")
                     }
                 }
                 if (ok && !accountDraftEqual(draft, baseline)) {
@@ -459,6 +442,9 @@ fun SettingsScreen(
                         draft = next
                         baseline = next
                         cache?.put(FloraPreloadKeys.SETTINGS_ME, updated)
+                        cache?.invalidate(FloraPreloadKeys.AUTH_ME)
+                        cache?.invalidatePrefix("people:")
+                        cache?.invalidatePrefix("${FloraPreloadKeys.SEARCH_PREFIX}people:")
                     } else {
                         ok = false
                         errorKey = "mobile.settings.save_error"
@@ -771,13 +757,11 @@ internal class SettingsPagerController(
         private set
     var typicalOffsets by mutableStateOf<List<Float>>(emptyList())
         private set
-    var maxStripOffset by mutableStateOf(0f)
+    var maxStripOffset by mutableFloatStateOf(0f)
         private set
 
+    private val busy = FloraPagerBusyState(owner)
     private var targetIndex = initialIndex.coerceIn(0, SettingsSectionId.ALL.lastIndex)
-    private var touchCount = 0
-    private var pagerMotion = false
-    private var stripMotion = false
     private var stripHandoff = 0
     private var pagerSettleJob: Job? = null
     private var pagerSettleUsesHandoff = false
@@ -836,21 +820,17 @@ internal class SettingsPagerController(
     }
 
     fun touchBegin() {
-        touchCount += 1
-        publishBusy()
+        busy.touchBegin()
     }
 
     fun stripTouchBegin() {
         cancelStripSettle(resetToFollow = true)
         cancelStripDecay()
-        touchCount += 1
-        stripMotion = false
-        publishBusy()
+        busy.stripTouchBegin()
     }
 
     fun touchFinalize() {
-        touchCount = (touchCount - 1).coerceAtLeast(0)
-        publishBusy()
+        busy.touchFinalize()
     }
 
     fun onPagerPanStart(): Float {
@@ -1086,24 +1066,11 @@ internal class SettingsPagerController(
     }
 
     private fun setPagerMotion(active: Boolean) {
-        if (pagerMotion == active) return
-        pagerMotion = active
-        publishBusy()
+        busy.setPagerMotion(active)
     }
 
     private fun setStripMotion(active: Boolean) {
-        if (stripMotion == active) return
-        stripMotion = active
-        publishBusy()
-    }
-
-    private fun publishBusy() {
-        FloraActivity.setPagerBusy(
-            owner = owner,
-            touch = touchCount > 0,
-            pager = pagerMotion,
-            strip = stripMotion,
-        )
+        busy.setStripMotion(active)
     }
 }
 
@@ -1191,7 +1158,7 @@ private fun SettingsPager(
         controller.onPageWidthChanged(pageWidthPx)
     }
 
-    BoxWithConstraints(
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .clipToBounds()
@@ -1262,39 +1229,25 @@ private fun SettingsPager(
                 }
             },
     ) {
-        val pageHeight = maxHeight
-        Row(
-            modifier = Modifier
-                .graphicsLayer { translationX = -controller.pagerOffsetValue }
-                .width(pageWidth * SettingsSectionId.ALL.size)
-                .height(pageHeight),
-        ) {
-            SettingsSectionId.ALL.forEach { section ->
-                Box(
-                    modifier = Modifier
-                        .width(pageWidth)
-                        .fillMaxHeight(),
-                ) {
-                    SettingsPageScrollActivity(
-                        owner = scrollOwners.getValue(section),
-                        content = { pageContent(section) },
-                    )
-                }
+        SettingsSectionId.ALL.forEachIndexed { index, section ->
+            Box(
+                modifier = Modifier
+                    .width(pageWidth)
+                    .fillMaxHeight()
+                    // Translate each page in its own layer: a wide Row would be
+                    // clipped/compressed by the parent's width constraints.
+                    .graphicsLayer {
+                        translationX = index * pageWidthPx - controller.pagerOffsetValue
+                    },
+            ) {
+                SettingsPageScrollActivity(
+                    owner = scrollOwners.getValue(section),
+                    content = { pageContent(section) },
+                )
             }
         }
     }
 }
-
-private fun decodeSettingsAvatarBitmap(context: Context, uri: Uri): Bitmap? = runCatching {
-    val resolver = context.contentResolver
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-    var sample = 1
-    val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
-    while (maxSide / sample > 512) sample *= 2
-    val options = BitmapFactory.Options().apply { inSampleSize = sample }
-    resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
-}.getOrNull()
 
 /** Registers the eight settings surfaces (14a/14b) on [registry]. */
 fun registerSettingsScreens(registry: FloraScreenRegistry) {

@@ -1,13 +1,16 @@
 package social.flora.mobile.feature.feed
 
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import social.flora.ui.FloraCircularProgress
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,7 +22,6 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -29,17 +31,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
-import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -54,11 +49,8 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -72,7 +64,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
@@ -85,20 +76,28 @@ import social.flora.i18n.LocalFloraStrings
 import social.flora.mobile.app.FloraRuntime
 import social.flora.mobile.app.FloraScreenProvider
 import social.flora.mobile.app.FloraScreenRegistry
+import social.flora.mobile.feature.profile.ProfileApi
 import social.flora.mobile.feature.shell.LocalFloraShellMenu
 import social.flora.mobile.shell.FloraShellFixture
 import social.flora.mobile.shell.LocalFloraShellFixture
+import social.flora.mobile.preload.FloraPreloadKeys
 import social.flora.mobile.preload.FloraPreloadTtl
 import social.flora.mobile.preload.LocalFloraDataCache
+import social.flora.mobile.preload.SEARCH_DEBOUNCE_MS
+import social.flora.mobile.preload.loadFloraAuthMe
+import social.flora.mobile.preload.searchThroughCache
 import social.flora.navigation.FloraRoute
 import social.flora.navigation.FloraSurface
 import social.flora.platform.system.connectivity.ConnectivityLogic
 import social.flora.platform.system.share.PlatformShare
 import social.flora.platform.system.share.ShareLogic
 import social.flora.ui.FloraActivity
-import social.flora.ui.FloraConfirmDialog
+import social.flora.ui.FloraHeaderIconButton
+import social.flora.ui.FloraHeaderSearchButton
 import social.flora.ui.FloraListScrollActivity
 import social.flora.ui.FloraPrimaryButton
+import social.flora.ui.FloraPullToRefresh
+import social.flora.ui.FloraSearchHeader
 import social.flora.ui.FloraSearchSwap
 import social.flora.ui.FloraSurfaceScaffold
 import social.flora.ui.FloraTab
@@ -109,6 +108,8 @@ import social.flora.ui.FloraTextStyles
 import social.flora.ui.Ionicon
 import social.flora.ui.RnChipTabs
 import social.flora.ui.RnTabScreenHeader
+import social.flora.ui.floraClickable
+import social.flora.ui.floraPressable
 import social.flora.ui.rememberFloraTabPagerState
 import social.flora.ui.rnTextStyle
 
@@ -143,6 +144,7 @@ fun FeedScreen(runtime: FloraRuntime) {
     val density = LocalDensity.current
     val context = LocalContext.current
     val api = remember(runtime) { FeedApi(runtime.apiClient) }
+    val profileApi = remember(runtime) { ProfileApi(runtime.apiClient) }
     val share = remember(context) { PlatformShare(context) }
 
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -189,7 +191,7 @@ fun FeedScreen(runtime: FloraRuntime) {
     val kind = if (activeTab == 0) FeedKind.RECOMMENDATIONS else FeedKind.SUBSCRIPTIONS
     val dataCache = LocalFloraDataCache.current
     val stateCache = remember { mutableStateMapOf<String, FeedListState>() }
-    val network by runtime.network.collectAsState()
+    val network by runtime.network.collectAsStateWithLifecycle()
     val networkAllowsPrefetch = ConnectivityLogic.canWarmNetwork(network)
     var staging by remember(fixture) { mutableStateOf(FeedStagingState()) }
 
@@ -199,11 +201,11 @@ fun FeedScreen(runtime: FloraRuntime) {
         FeedKind.RECOMMENDATIONS -> api.recommendations()
         FeedKind.SUBSCRIPTIONS -> api.subscriptions()
     }
-    LaunchedEffect(fixture, isFixture) {
+    LaunchedEffect(fixture, isFixture, dataCache) {
         viewerUsername = if (isFixture) {
             FeedFixture.viewerUsernameFor(fixture)
         } else {
-            api.myUsername()
+            loadFloraAuthMe(dataCache, profileApi)?.username?.takeIf { it.isNotBlank() }
         }
     }
     val initialOffsetPx = with(density) { (initialOffsetDp ?: 0f).dp.roundToPx() }
@@ -414,14 +416,21 @@ fun FeedScreen(runtime: FloraRuntime) {
             return@LaunchedEffect
         }
         val refreshing = searchRefreshing
-        searchState = if (refreshing) {
-            searchState.copy(query = trimmedQuery, loading = false, error = false)
+        if (refreshing) {
+            searchState = searchState.copy(query = trimmedQuery, loading = false, error = false)
         } else {
-            beginSearch(trimmedQuery)
+            val cached = dataCache?.peek<List<FeedPost>>(FloraPreloadKeys.search("feed", trimmedQuery))
+            searchState = if (cached != null) {
+                applySearchResult(trimmedQuery, cached)
+            } else {
+                beginSearch(trimmedQuery)
+            }
+            delay(SEARCH_DEBOUNCE_MS)
         }
-        if (!refreshing) delay(250L)
         val previous = searchState
-        val result = api.search(trimmedQuery, 40)
+        val result = searchThroughCache(dataCache, "feed", trimmedQuery, force = refreshing) {
+            api.search(trimmedQuery, 40)
+        }
         searchState = if (result == null && previous.items.isNotEmpty()) {
             previous.copy(query = trimmedQuery, loading = false, error = false)
         } else {
@@ -431,17 +440,20 @@ fun FeedScreen(runtime: FloraRuntime) {
     }
 
     val recommendationsGeneratedAt = feedStateFor(FeedKind.RECOMMENDATIONS).generatedAt
-    LaunchedEffect(fixture, isFixture, recommendationsGeneratedAt) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(fixture, isFixture, recommendationsGeneratedAt, lifecycleOwner) {
         if (isFixture || recommendationsGeneratedAt == null) {
             hasNew = false
             return@LaunchedEffect
         }
-        hasNew = false
-        while (true) {
-            val has = api.hasNew(recommendationsGeneratedAt)
-            hasNew = has
-            if (has) break
-            delay(30_000L)
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            hasNew = false
+            while (true) {
+                val has = api.hasNew(recommendationsGeneratedAt)
+                hasNew = has
+                if (has) break
+                delay(30_000L)
+            }
         }
     }
 
@@ -498,6 +510,7 @@ fun FeedScreen(runtime: FloraRuntime) {
         searchState = searchState.copy(
             items = searchState.items.filterNot { it.postUuid == postUuid },
         )
+        if (!isFixture) dataCache?.invalidatePrefix("${FloraPreloadKeys.SEARCH_PREFIX}feed:")
     }
 
     fun updatePostText(postUuid: String, content: String) {
@@ -513,6 +526,7 @@ fun FeedScreen(runtime: FloraRuntime) {
                 if (post.postUuid == postUuid) post.copy(text = content) else post
             },
         )
+        if (!isFixture) dataCache?.invalidatePrefix("${FloraPreloadKeys.SEARCH_PREFIX}feed:")
     }
 
     fun incrementCommentCount(postUuid: String) {
@@ -590,7 +604,8 @@ fun FeedScreen(runtime: FloraRuntime) {
         val current = stateCache[key] ?: FeedListState(loading = false)
         if (current.refreshing) return
         staging = FeedStagingState()
-        dataCache?.invalidate(feedCacheKey(refreshingKind))
+        // Keep the cached page until the forced refresh succeeds; a failed
+        // refresh leaves the last content for the next revisit.
         stateCache[key] = current.beginRefresh()
         val refreshingTab = FeedKind.entries.indexOf(refreshingKind)
         val targetListState = listStates[refreshingTab.coerceIn(0, listStates.lastIndex)]
@@ -767,11 +782,7 @@ fun FeedScreen(runtime: FloraRuntime) {
                                             .padding(vertical = sPx(20).dp),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        CircularProgressIndicator(
-                                            color = palette.greenLight,
-                                            strokeWidth = 2.dp,
-                                            modifier = Modifier.size(sPx(20).dp),
-                                        )
+                                        FloraCircularProgress()
                                     }
                                 }
                             }
@@ -781,7 +792,7 @@ fun FeedScreen(runtime: FloraRuntime) {
                 if (isFixture) {
                     body()
                 } else {
-                    FeedPullToRefresh(
+                    FloraPullToRefresh(
                         refreshing = pageState.refreshing,
                         onRefresh = { refreshFeedKind(pageKind) },
                     ) {
@@ -818,7 +829,7 @@ fun FeedScreen(runtime: FloraRuntime) {
                 if (isFixture) {
                     body()
                 } else {
-                    FeedPullToRefresh(
+                    FloraPullToRefresh(
                         refreshing = searchRefreshing,
                         onRefresh = { refreshSearch() },
                     ) {
@@ -873,10 +884,11 @@ fun FeedScreen(runtime: FloraRuntime) {
                             )
                         },
                         search = {
-                            FeedSearchHeader(
+                            FloraSearchHeader(
                                 value = query,
                                 placeholder = strings.get("mobile.feed.search_placeholder"),
                                 clearLabel = strings.get("mobile.feed.search_clear"),
+                                borderColor = palette.greenDark,
                                 onValueChange = { value ->
                                     query = value
                                     searchRefreshing = false
@@ -974,52 +986,31 @@ fun FeedScreen(runtime: FloraRuntime) {
 
             val pendingDelete = deleteTarget
             if (pendingDelete != null) {
-                FloraConfirmDialog(
-                    title = strings.get("mobile.feed.delete.confirm_title"),
-                    message = strings.get("mobile.feed.delete.confirm_body"),
-                    confirmLabel = strings.get("mobile.common.delete"),
-                    onConfirm = { confirmDelete(pendingDelete) },
+                FeedDeleteConfirmDialog(
+                    post = pendingDelete,
+                    strings = strings,
+                    onConfirm = { confirmDelete(it) },
                     onDismiss = { deleteTarget = null },
-                    cancelLabel = strings.get("mobile.common.cancel"),
-                    destructive = true,
                 )
             }
 
             if (deleteError) {
-                FeedAlertDialog(
-                    title = strings.get("mobile.feed.delete.error_title"),
-                    message = strings.get("mobile.feed.delete.error_body"),
-                    confirmLabel = strings.get("mobile.common.close"),
+                FeedDeleteErrorDialog(
+                    strings = strings,
                     onDismiss = { deleteError = false },
                 )
             }
 
-            val editingPost = editPost
-            if (editingPost != null) {
-                EditPostSheet(
-                    post = editingPost,
-                    statusTop = statusTop,
-                    navBottom = navBottom,
-                    strings = strings,
-                    onDismiss = { editPost = null },
-                    onSave = { text ->
-                        if (isFixture) {
-                            val clamped = clampFeedPostContent(text)
-                            updatePostText(editingPost.postUuid, clamped)
-                            clamped
-                        } else {
-                            val updated = api.updatePost(editingPost.postUuid, text)
-                            if (updated != null) {
-                                updatePostText(editingPost.postUuid, updated.content)
-                                updated.content
-                            } else {
-                                null
-                            }
-                        }
-                    },
-                    onSaved = { editPost = null },
-                )
-            }
+            FeedEditPostSheetHost(
+                post = editPost,
+                api = api,
+                fixtureMode = isFixture,
+                statusTop = statusTop,
+                navBottom = navBottom,
+                strings = strings,
+                onUpdated = { postUuid, content -> updatePostText(postUuid, content) },
+                onDismiss = { editPost = null },
+            )
         }
     }
 }
@@ -1043,18 +1034,13 @@ private fun FeedHeader(
         onMenu = onMenu,
         modifier = modifier,
         trailing = {
-            FeedHeaderButton(
-                icon = "search-outline",
-                iconSize = 22,
-                color = palette.gray,
+            FloraHeaderSearchButton(
                 label = strings.get("mobile.common.search"),
-                shiftXDp = -1f / 3f,
-                shiftYDp = 0f,
                 onClick = onSearch,
             )
             // RN `trailingActions` keeps a 4 dp gap between search and create.
             Spacer(Modifier.width(4.dp))
-            FeedHeaderButton(
+            FloraHeaderIconButton(
                 icon = "add",
                 iconSize = 24,
                 color = palette.greenLight,
@@ -1076,116 +1062,6 @@ private fun FeedHeader(
 }
 
 @Composable
-private fun FeedSearchHeader(
-    value: String,
-    placeholder: String,
-    clearLabel: String,
-    onValueChange: (String) -> Unit,
-    onClose: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val palette = LocalFloraPalette.current
-    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-    val focusRequester = remember { FocusRequester() }
-    val interaction = remember { MutableInteractionSource() }
-    LaunchedEffect(Unit) {
-        runCatching { focusRequester.requestFocus() }
-    }
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .background(palette.bg),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(top = statusTop + sPx(15).dp),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(sPx(45).dp)
-                    .padding(horizontal = sPx(15).dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = sPx(45).dp)
-                        .border(1.dp, palette.greenDark, RoundedCornerShape(sPx(12).dp))
-                        .padding(horizontal = sPx(14).dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(sPx(10).dp),
-                ) {
-                    Ionicon("search-outline", size = sPx(20).sp, color = palette.gray)
-                    Box(
-                        modifier = Modifier.weight(1f),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        if (value.isEmpty()) {
-                            Text(
-                                text = placeholder,
-                                style = rnTextStyle(
-                                    fontSize = 15,
-                                    weight = FontWeight.Light,
-                                    color = palette.gray,
-                                    letterSpacing = 0.45,
-                                ),
-                                maxLines = 1,
-                            )
-                        }
-                        BasicTextField(
-                            value = value,
-                            onValueChange = onValueChange,
-                            singleLine = true,
-                            interactionSource = interaction,
-                            textStyle = rnTextStyle(
-                                fontSize = 15,
-                                weight = FontWeight.Light,
-                                color = palette.whiteTemplate,
-                                letterSpacing = 0.45,
-                            ),
-                            cursorBrush = SolidColor(palette.greenLight),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .focusRequester(focusRequester),
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(sPx(28).dp)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                role = Role.Button,
-                                onClick = onClose,
-                            )
-                            .semantics { contentDescription = clearLabel },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Ionicon(
-                            name = "add",
-                            size = sPx(24).sp,
-                            color = palette.greenLight,
-                            modifier = Modifier.graphicsLayer { rotationZ = 45f },
-                        )
-                    }
-                }
-            }
-            Spacer(Modifier.height(sPx(5).dp))
-            // RN swaps the chip strip for search suggestion tags; keep its slot height.
-            Spacer(Modifier.height(sPx(35).dp))
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(palette.hairline),
-            )
-        }
-    }
-}
-
-@Composable
 private fun FeedNewPostsBanner(
     text: String,
     onClick: () -> Unit,
@@ -1193,22 +1069,19 @@ private fun FeedNewPostsBanner(
 ) {
     val palette = LocalFloraPalette.current
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
     val shape = RoundedCornerShape(999.dp)
     Row(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = sPx(15).dp)
-            .graphicsLayer { alpha = if (pressed) 0.72f else 1f }
-            .clip(shape)
-            .border(1.dp, palette.overlay(0.28f), shape)
-            .background(palette.overlay(0.12f))
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
+            .floraPressable(
+                interaction = interaction,
                 role = Role.Button,
                 onClick = onClick,
             )
+            .clip(shape)
+            .border(1.dp, palette.overlay(0.28f), shape)
+            .background(palette.overlay(0.12f))
             .padding(horizontal = sPx(14).dp, vertical = sPx(9).dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
@@ -1226,70 +1099,6 @@ private fun FeedNewPostsBanner(
             ),
             textAlign = TextAlign.Center,
             maxLines = 2,
-        )
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun FeedPullToRefresh(
-    refreshing: Boolean,
-    onRefresh: () -> Unit,
-    content: @Composable () -> Unit,
-) {
-    val palette = LocalFloraPalette.current
-    val state = rememberPullToRefreshState()
-    PullToRefreshBox(
-        isRefreshing = refreshing,
-        onRefresh = onRefresh,
-        modifier = Modifier.fillMaxSize(),
-        state = state,
-        indicator = {
-            PullToRefreshDefaults.Indicator(
-                state = state,
-                isRefreshing = refreshing,
-                modifier = Modifier.align(Alignment.TopCenter),
-                color = palette.greenLight,
-            )
-        },
-    ) {
-        content()
-    }
-}
-
-@Composable
-private fun FeedHeaderButton(
-    icon: String,
-    iconSize: Int,
-    color: Color,
-    label: String,
-    shiftXDp: Float,
-    shiftYDp: Float,
-    onClick: () -> Unit,
-) {
-    val density = LocalDensity.current
-    val shiftX = with(density) { shiftXDp.dp.toPx() }
-    val shiftY = with(density) { shiftYDp.dp.toPx() }
-    Box(
-        modifier = Modifier
-            .size(sPx(45).dp)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                role = Role.Button,
-                onClick = onClick,
-            )
-            .semantics { contentDescription = label },
-        contentAlignment = Alignment.Center,
-    ) {
-        Ionicon(
-            name = icon,
-            size = sPx(iconSize).sp,
-            color = color,
-            modifier = Modifier.graphicsLayer {
-                translationX = shiftX
-                translationY = shiftY
-            },
         )
     }
 }
@@ -1324,11 +1133,9 @@ internal fun FeedLightboxOverlay(
             .fillMaxSize()
             .graphicsLayer { alpha = fade.value }
             .background(FeedLightboxScrim)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
+            .floraClickable(
                 role = Role.Button,
-                onClick = onClose,
+                onClick = onClose
             )
             .semantics { contentDescription = closeLabel }
             .padding(horizontal = sPx(16).dp)
@@ -1367,10 +1174,8 @@ internal fun FeedAlertDialog(
             modifier = Modifier
                 .matchParentSize()
                 .background(palette.bg.copy(alpha = 0.55f))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onDismiss,
+                .floraClickable(
+                    onClick = onDismiss
                 ),
         )
         Column(
@@ -1430,12 +1235,8 @@ private fun FeedEmptyState(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         if (loading) {
-            CircularProgressIndicator(
-                color = palette.greenLight,
-                strokeWidth = 2.dp,
-                modifier = Modifier
-                    .padding(vertical = sPx(20).dp)
-                    .size(sPx(20).dp),
+            FloraCircularProgress(
+                modifier = Modifier.padding(vertical = sPx(20).dp),
             )
         } else {
             Text(

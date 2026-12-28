@@ -9,7 +9,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -23,6 +22,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import social.flora.ffi.FloraSessionState
 import social.flora.i18n.LocalFloraStrings
@@ -36,7 +36,7 @@ fun CompleteProfileScreen(runtime: FloraRuntime) {
     val strings = LocalFloraStrings.current
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
-    val sessionState by runtime.sessionStore.state.collectAsState()
+    val sessionState by runtime.sessionStore.state.collectAsStateWithLifecycle()
 
     var displayName by rememberSaveable { mutableStateOf("") }
     var username by rememberSaveable { mutableStateOf("") }

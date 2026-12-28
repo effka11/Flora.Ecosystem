@@ -5,7 +5,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -32,7 +31,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -44,7 +42,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -71,8 +68,12 @@ import social.flora.i18n.FloraStrings
 import social.flora.i18n.format
 import social.flora.mobile.feature.feed.FeedAvatar
 import social.flora.mobile.feature.feed.feedProfileInitials
+import social.flora.ui.FloraCircularProgress
 import social.flora.ui.Ionicon
 import social.flora.ui.LocalFloraReduceMotion
+import social.flora.ui.floraClickable
+import social.flora.ui.floraMenuSurface
+import social.flora.ui.rnSheetTitleStyle
 import social.flora.ui.rnTextStyle
 import social.flora.ui.shouldSkipFloraMotion
 
@@ -112,11 +113,9 @@ internal fun ThreadChatMoreMenu(
             modifier = Modifier
                 .matchParentSize()
                 .background(Color.Black.copy(alpha = 0.01f))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
+                .floraClickable(
                     role = Role.Button,
-                    onClick = onClose,
+                    onClick = onClose
                 )
                 .semantics { contentDescription = strings.get("mobile.chat.menu.close") },
         )
@@ -132,20 +131,9 @@ internal fun ThreadChatMoreMenu(
                     max = sPx(THREAD_CHAT_MENU_MAX_WIDTH_DP.toInt()).dp,
                 )
                 .width(IntrinsicSize.Max)
-                .shadow(
-                    elevation = 12.dp,
-                    shape = shape,
-                    clip = false,
-                    ambientColor = Color.Black,
-                    spotColor = Color.Black,
-                )
-                .clip(shape)
-                .background(palette.bg)
-                .border(1.dp, palette.overlay(0.06f), shape)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
+                .floraMenuSurface(palette, shape)
+                .floraClickable(
+                    onClick = {}
                 )
                 .padding(THREAD_MENU_PANEL_PADDING_DP.dp),
         ) {
@@ -279,9 +267,8 @@ private fun ThreadChatMenuRow(
             .background(
                 if (active || pressed) palette.overlay(0.06f) else Color.Transparent,
             )
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
+            .floraClickable(
+                interaction = interaction,
                 role = Role.Button,
                 onClick = onClick,
             )
@@ -335,12 +322,10 @@ private fun ThreadChatSubmenuRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(sPx(8).dp))
-            .clickable(
+            .floraClickable(
                 enabled = !disabled,
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
                 role = Role.Button,
-                onClick = onClick,
+                onClick = onClick
             )
             .padding(horizontal = sPx(10).dp, vertical = 7.5.dp),
         contentAlignment = Alignment.CenterStart,
@@ -467,11 +452,9 @@ internal fun ThreadBubbleMenuOverlay(
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
+                .floraClickable(
                     role = Role.Button,
-                    onClick = { dismiss() },
+                    onClick = { dismiss() }
                 )
                 .semantics { contentDescription = strings.get("mobile.chat.menu.close") },
         )
@@ -517,10 +500,8 @@ internal fun ThreadBubbleMenuOverlay(
                     .clip(RoundedCornerShape(sPx(12).dp))
                     .background(palette.bg)
                     .border(1.dp, palette.overlay(0.06f), RoundedCornerShape(sPx(12).dp))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {},
+                    .floraClickable(
+                        onClick = {}
                     )
                     .padding(THREAD_MENU_PANEL_PADDING_DP.dp),
             ) {
@@ -574,10 +555,9 @@ private fun ThreadBubbleMenuRow(
             .graphicsLayerAlpha(if (enabled) 1f else 0.45f)
             .clip(RoundedCornerShape(sPx(8).dp))
             .background(if (pressed && enabled) palette.overlay(0.06f) else Color.Transparent)
-            .clickable(
+            .floraClickable(
+                interaction = interaction,
                 enabled = enabled,
-                interactionSource = interaction,
-                indication = null,
                 role = Role.Button,
                 onClick = onClick,
             )
@@ -643,12 +623,10 @@ internal fun ThreadReportModal(
             modifier = Modifier
                 .matchParentSize()
                 .background(ThreadReportScrim)
-                .clickable(
+                .floraClickable(
                     enabled = !busy,
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
                     role = Role.Button,
-                    onClick = onDismiss,
+                    onClick = onDismiss
                 )
                 .semantics { contentDescription = strings.get("mobile.common.close") },
         )
@@ -661,10 +639,8 @@ internal fun ThreadReportModal(
                 .clip(cardShape)
                 .background(palette.surfaceElevated)
                 .border(1.dp, palette.border, cardShape)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
+                .floraClickable(
+                    onClick = {}
                 )
                 .padding(sPx(30).dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -678,10 +654,9 @@ internal fun ThreadReportModal(
                 contentAlignment = Alignment.Center,
             ) {
                 if (busy) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(sPx(24).dp),
+                    FloraCircularProgress(
                         color = ThreadMenuDanger,
-                        strokeWidth = 2.dp,
+                        sizeDp = 24,
                     )
                 } else {
                     Ionicon(
@@ -694,14 +669,7 @@ internal fun ThreadReportModal(
             Text(
                 text = strings.get("mobile.chat.report.title"),
                 modifier = Modifier.fillMaxWidth(),
-                style = rnTextStyle(
-                    fontSize = 17,
-                    weight = FontWeight.Medium,
-                    color = palette.whiteTemplate,
-                    letterSpacing = 0.34,
-                    lineHeight = 22,
-                    textAlign = TextAlign.Center,
-                ),
+                style = rnSheetTitleStyle(palette),
                 textAlign = TextAlign.Center,
             )
             Column(
@@ -719,12 +687,10 @@ internal fun ThreadReportModal(
                             .background(
                                 if (selected) palette.overlay(0.06f) else Color.Transparent,
                             )
-                            .clickable(
+                            .floraClickable(
                                 enabled = !busy,
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
                                 role = Role.RadioButton,
-                                onClick = { onCategoryChange(option) },
+                                onClick = { onCategoryChange(option) }
                             )
                             .semantics {
                                 this.selected = selected
@@ -781,12 +747,10 @@ internal fun ThreadReportModal(
                     .graphicsLayerAlpha(if (busy) 0.7f else 1f)
                     .clip(RoundedCornerShape(999.dp))
                     .background(ThreadMenuDanger.copy(alpha = 0.18f))
-                    .clickable(
+                    .floraClickable(
                         enabled = !busy,
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
                         role = Role.Button,
-                        onClick = onConfirm,
+                        onClick = onConfirm
                     ),
                 contentAlignment = Alignment.Center,
             ) {
@@ -809,12 +773,10 @@ internal fun ThreadReportModal(
                     .fillMaxWidth()
                     .heightIn(min = sPx(45).dp)
                     .clip(RoundedCornerShape(999.dp))
-                    .clickable(
+                    .floraClickable(
                         enabled = !busy,
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
                         role = Role.Button,
-                        onClick = onDismiss,
+                        onClick = onDismiss
                     ),
                 contentAlignment = Alignment.Center,
             ) {
@@ -903,11 +865,9 @@ internal fun ThreadGroupMembersSheet(
                 Text(
                     text = strings.get("mobile.common.close"),
                     modifier = Modifier
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
+                        .floraClickable(
                             role = Role.Button,
-                            onClick = onClose,
+                            onClick = onClose
                         )
                         .padding(vertical = sPx(4).dp),
                     style = rnTextStyle(
@@ -936,9 +896,7 @@ internal fun ThreadGroupMembersSheet(
                     Text(
                         text = strings.get("mobile.common.save"),
                         modifier = Modifier
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
+                            .floraClickable(
                                 role = Role.Button,
                                 onClick = {
                                     when (val result = normalizeThreadGroupTitlePatch(draftTitle)) {
@@ -951,7 +909,7 @@ internal fun ThreadGroupMembersSheet(
                                             errorKey = result.key
                                         }
                                     }
-                                },
+                                }
                             )
                             .padding(vertical = sPx(4).dp),
                         style = rnTextStyle(
@@ -1054,16 +1012,14 @@ internal fun ThreadGroupMembersSheet(
                             Text(
                                 text = strings.get("mobile.common.delete"),
                                 modifier = Modifier
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null,
+                                    .floraClickable(
                                         role = Role.Button,
                                         onClick = {
                                             members = members.filterNot {
                                                 it.userUuid == member.userUuid
                                             }
                                             errorKey = null
-                                        },
+                                        }
                                     )
                                     .padding(vertical = sPx(4).dp),
                                 style = rnTextStyle(
@@ -1102,15 +1058,13 @@ internal fun ThreadGroupMembersSheet(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(sPx(8).dp))
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null,
+                                    .floraClickable(
                                         role = Role.Button,
                                         onClick = {
                                             members = members + candidate
                                             addQuery = ""
                                             errorKey = null
-                                        },
+                                        }
                                     )
                                     .padding(vertical = sPx(7).dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1249,11 +1203,9 @@ internal fun ThreadSafetyNumberModal(
             modifier = Modifier
                 .matchParentSize()
                 .background(ThreadReportScrim)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
+                .floraClickable(
                     role = Role.Button,
-                    onClick = onClose,
+                    onClick = onClose
                 ),
         )
         Column(
@@ -1265,10 +1217,8 @@ internal fun ThreadSafetyNumberModal(
                 .clip(cardShape)
                 .background(palette.surfaceElevated)
                 .border(1.dp, palette.border, cardShape)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
+                .floraClickable(
+                    onClick = {}
                 )
                 .padding(sPx(30).dp),
             verticalArrangement = Arrangement.spacedBy(sPx(15).dp),
@@ -1293,11 +1243,9 @@ internal fun ThreadSafetyNumberModal(
                     modifier = Modifier
                         .size(sPx(45).dp)
                         .clip(CircleShape)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
+                        .floraClickable(
                             role = Role.Button,
-                            onClick = onClose,
+                            onClick = onClose
                         )
                         .semantics { contentDescription = strings.get("mobile.common.close") },
                     contentAlignment = Alignment.Center,
@@ -1434,11 +1382,9 @@ private fun ThreadSafetyActionButton(
             .clip(shape)
             .background(if (primary) palette.accent else Color.Transparent)
             .border(if (primary) 0.dp else 1.dp, palette.border, shape)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
+            .floraClickable(
                 role = Role.Button,
-                onClick = onClick,
+                onClick = onClick
             )
             .padding(horizontal = sPx(30).dp),
         contentAlignment = Alignment.Center,

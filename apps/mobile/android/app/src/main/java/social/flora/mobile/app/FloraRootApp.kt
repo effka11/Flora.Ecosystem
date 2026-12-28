@@ -12,7 +12,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -23,11 +22,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import social.flora.design.sPx
 import social.flora.ffi.FloraSessionState
 import social.flora.i18n.LocalFloraStrings
 import social.flora.platform.system.connectivity.ConnectivityLogic
 import social.flora.mobile.feature.feed.FeedFixture
+import social.flora.mobile.feature.profile.ProfileApi
+import social.flora.mobile.feature.profile.ProfileMe
 import social.flora.mobile.feature.shell.FloraDrawerEdgeSpec
 import social.flora.mobile.feature.shell.FloraShellMenuOverlay
 import social.flora.mobile.feature.shell.LocalFloraShellMenu
@@ -36,6 +38,9 @@ import social.flora.mobile.feature.shell.floraTabBarRouteOverlayBottomPadding
 import social.flora.mobile.feature.shell.rememberFloraDrawerEdgeGesture
 import social.flora.mobile.feature.shell.rememberFloraShellMenuState
 import social.flora.mobile.preload.FloraPreloadHost
+import social.flora.mobile.preload.FloraPreloadKeys
+import social.flora.mobile.preload.FloraPreloadTtl
+import social.flora.mobile.preload.LocalFloraDataCache
 import social.flora.mobile.preload.PreloadSettledSource
 import social.flora.mobile.shell.FloraShellFixture
 import social.flora.mobile.shell.LocalFloraShellFixture
@@ -64,15 +69,15 @@ import social.flora.ui.rememberFloraReduceMotionState
 @Composable
 fun FloraRootApp(
     runtime: FloraRuntime,
+    modifier: Modifier = Modifier,
     forcedRoute: FloraRoute? = null,
     fixture: FloraShellFixture = FloraShellFixture.None,
-    modifier: Modifier = Modifier,
 ) {
-    val themeId by runtime.theme.collectAsState()
-    val strings by runtime.strings.collectAsState()
-    val route by runtime.navigator.route.collectAsState()
-    val sessionState by runtime.sessionStore.state.collectAsState()
-    val network by runtime.network.collectAsState()
+    val themeId by runtime.theme.collectAsStateWithLifecycle()
+    val strings by runtime.strings.collectAsStateWithLifecycle()
+    val route by runtime.navigator.route.collectAsStateWithLifecycle()
+    val sessionState by runtime.sessionStore.state.collectAsStateWithLifecycle()
+    val network by runtime.network.collectAsStateWithLifecycle()
     val fixtureMode = fixture != FloraShellFixture.None
     val reduceMotion = rememberFloraReduceMotionState()
     val crossfade = rememberFloraThemeCrossfade(enabled = !fixtureMode)
@@ -124,6 +129,26 @@ fun FloraRootApp(
                 LocalFloraThemeCrossfade provides crossfade,
                 LocalFloraReduceMotion provides reduceMotion,
             ) {
+                val dataCache = LocalFloraDataCache.current
+                val profileApi = remember(runtime) { ProfileApi(runtime.apiClient) }
+                var accountMe by remember(runtime) { mutableStateOf<ProfileMe?>(null) }
+                LaunchedEffect(dataCache, menuState.isOpen, sessionState, fixtureMode) {
+                    if (sessionState !is FloraSessionState.Authenticated) {
+                        accountMe = null
+                        return@LaunchedEffect
+                    }
+                    if (fixtureMode || !menuState.isOpen) return@LaunchedEffect
+                    accountMe = dataCache?.peek<ProfileMe>(FloraPreloadKeys.AUTH_ME) ?: accountMe
+                    val loaded = if (dataCache != null) {
+                        dataCache.fetch(
+                            key = FloraPreloadKeys.AUTH_ME,
+                            ttlMs = FloraPreloadTtl.DEFAULT_MS,
+                        ) { profileApi.getMe() } ?: dataCache.peek<ProfileMe>(FloraPreloadKeys.AUTH_ME)
+                    } else {
+                        profileApi.getMe()
+                    }
+                    if (loaded != null) accountMe = loaded
+                }
                 val effectiveRoute = when {
                     forcedRoute != null && !forcedSeeded -> forcedRoute
                     forcedRoute != null -> route
@@ -155,7 +180,7 @@ fun FloraRootApp(
                 val drawerChromeBottomPx = with(density) {
                     (statusTop + chromeHeaderDp.dp).toPx()
                 }
-                val drawerEdgeGesture = rememberFloraDrawerEdgeGesture(
+                val drawerEdgeGesture = Modifier.rememberFloraDrawerEdgeGesture(
                     state = menuState,
                     panelWidthPx = drawerPanelWidthPx,
                     panelWidthDp = drawerPanelWidthDp,
@@ -220,12 +245,14 @@ fun FloraRootApp(
                                         accountName = if (menuSheetFixture) {
                                             FeedFixture.MenuSheetAccountName
                                         } else {
-                                            null
+                                            accountMe?.displayName?.trim()?.takeIf { it.isNotEmpty() }
+                                                ?: accountMe?.username?.trim()?.takeIf { it.isNotEmpty() }
                                         },
                                         accountHandle = if (menuSheetFixture) {
                                             FeedFixture.MenuSheetAccountHandle
                                         } else {
-                                            null
+                                            accountMe?.username?.trim()?.takeIf { it.isNotEmpty() }
+                                                ?.let { "@$it" }
                                         },
                                     )
                                 }

@@ -48,8 +48,8 @@ fun rnTextStyle(
     includeFontPadding: Boolean = true,
     textAlign: TextAlign = TextAlign.Start,
     lineHeightStyle: LineHeightStyle? = null,
-        fontFamily: FontFamily = FontFamily.SansSerif,
-        subpixel: Boolean = weight != FontWeight.Normal,
+    fontFamily: FontFamily = FontFamily.SansSerif,
+    subpixel: Boolean = weight != FontWeight.Normal,
 ): TextStyle {
     val base = TextStyle(
         color = color,

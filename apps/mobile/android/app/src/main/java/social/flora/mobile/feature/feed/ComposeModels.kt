@@ -1,6 +1,9 @@
 package social.flora.mobile.feature.feed
 
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.geometry.Rect
+import social.flora.mobile.feature.common.stripLeadingAt
+import social.flora.mobile.feature.profile.ProfileMe
 
 /** RN `COMPOSE_PROFILE_MODE_ID` (`apps/mobile/lib/compose/compose_modes.ts`). */
 internal const val COMPOSE_PROFILE_MODE_ID: String = "primary"
@@ -62,6 +65,7 @@ internal fun pickComposeBodyPlaceholder(random: Double = Math.random()): String 
 }
 
 /** Owned community used by the compose mode tabs (`/api/auth/communities/owned`). */
+@Immutable
 data class ComposeCommunity(
     val communityId: String,
     val name: String,
@@ -70,6 +74,7 @@ data class ComposeCommunity(
 )
 
 /** Signed-in viewer fields of the compose author card (RN `useSessionStore.me`). */
+@Immutable
 data class ComposeViewer(
     val displayName: String = "",
     val username: String = "",
@@ -77,9 +82,11 @@ data class ComposeViewer(
 )
 
 /** One compose mode tab: profile (`primary`) or an owned community. */
+@Immutable
 data class ComposeTab(val id: String, val label: String)
 
 /** Resolved compose author card: label, optional handle and avatar initials. */
+@Immutable
 data class ComposeAuthor(
     val label: String,
     val username: String,
@@ -120,14 +127,28 @@ internal fun composeAuthor(
             initials = feedCommunityInitials(active.name),
         )
     }
-    val displayName = viewer?.displayName?.trim().orEmpty().ifEmpty { "Вы" }
-    val username = viewer?.username?.trim()?.replace(Regex("^@+"), "").orEmpty()
+    val displayName = viewer?.displayName?.trim().orEmpty()
+    val username = stripLeadingAt(viewer?.username?.trim().orEmpty())
+    val label = displayName.ifEmpty { username.ifEmpty { "Вы" } }
     return ComposeAuthor(
-        label = feedProfileDisplayName(displayName, username),
+        label = label,
         username = username,
         showHandle = username.isNotEmpty(),
         communityName = null,
-        initials = feedProfileInitials(displayName, username),
+        initials = feedProfileInitials(
+            if (displayName.isEmpty() && username.isEmpty()) label else displayName,
+            username,
+        ),
+    )
+}
+
+/** Maps the shared `/api/auth/me` cache payload into the compose author viewer. */
+internal fun composeViewerFromMe(me: ProfileMe?): ComposeViewer? {
+    if (me == null) return null
+    return ComposeViewer(
+        displayName = me.displayName.trim(),
+        username = stripLeadingAt(me.username.trim()),
+        avatarUuid = me.avatarUuid,
     )
 }
 
@@ -177,6 +198,7 @@ internal const val COMPOSE_HEADER_BUTTON_DP: Float = 45f
 internal const val COMPOSE_TOP_BLOCK_PADDING_TOP_DP: Float = 15f
 
 /** Anchored header menu position in root px (`alignEnd`, below the anchor). */
+@Immutable
 data class ComposeMenuPlacement(val rightPx: Float, val topPx: Float)
 
 /** RN `DropdownMenuOverlay` `alignEnd` + `placement="below"` in root px. */
@@ -206,6 +228,7 @@ internal fun composeHeaderMenuAnchorRect(
  * Screen state of `feed_compose`; every transition is pure so the RN mode
  * switch / clear / text clamp / menu rules stay unit-testable.
  */
+@Immutable
 data class ComposeUiState(
     val modeId: String = COMPOSE_PROFILE_MODE_ID,
     val text: String = "",

@@ -1,9 +1,6 @@
 package social.flora.mobile.feature.auth
 
 import android.content.Intent
-import android.net.Uri
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,6 +18,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import social.flora.design.LocalFloraPalette
 import social.flora.design.sPx
 import social.flora.i18n.LocalFloraStrings
@@ -28,6 +26,7 @@ import social.flora.mobile.BuildConfig
 import social.flora.mobile.app.FloraRuntime
 import social.flora.navigation.FloraSurface
 import social.flora.ui.FloraText
+import social.flora.ui.floraClickable
 
 /**
  * Unsupported-version wall matching `apps/mobile/app/upgrade-required.tsx`:
@@ -48,7 +47,7 @@ fun UpgradeRequiredScreen(runtime: FloraRuntime) {
     }
     val openLink = {
         if (UpgradeLinks.isAllowedUrl(link.url)) {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(link.url))
+            val intent = Intent(Intent.ACTION_VIEW, link.url.toUri())
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             runCatching { context.startActivity(intent) }
         }
@@ -120,11 +119,9 @@ fun UpgradeRequiredScreen(runtime: FloraRuntime) {
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = sPx(12).dp)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
+                            .floraClickable(
                                 role = Role.Button,
-                                onClick = { openLink() },
+                                onClick = { openLink() }
                             ),
                     )
                 }

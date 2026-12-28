@@ -2,7 +2,7 @@ package social.flora.mobile.feature.settings
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.interaction.MutableInteractionSource
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -29,7 +28,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
@@ -47,7 +45,6 @@ import social.flora.design.FloraThemeId
 import social.flora.design.LocalFloraPalette
 import social.flora.design.sPx
 import social.flora.i18n.FloraStrings
-import social.flora.i18n.LocalFloraStrings
 import social.flora.i18n.format
 import social.flora.ui.Ionicon
 import social.flora.ui.rnTextStyle
@@ -63,15 +60,7 @@ internal fun SettingsCustomizationContent(
 ) {
     val scrollState = rememberScrollState()
     Column(
-        modifier = modifier
-            .fillMaxSize()
-            .verticalScroll(scrollState)
-            .padding(
-                start = sPx(15).dp,
-                end = sPx(15).dp,
-                top = sPx(15).dp,
-                bottom = listPaddingBottom,
-            ),
+        modifier = modifier.settingsTabScroll(scrollState, listPaddingBottom),
     ) {
         Column(
             modifier = Modifier
@@ -130,7 +119,7 @@ private fun ThemeOptionCard(
             .border(1.dp, borderColor, shape)
             .selectable(
                 selected = selected,
-                interactionSource = remember { MutableInteractionSource() },
+                interactionSource = null,
                 indication = null,
                 role = Role.RadioButton,
                 onClick = { onSelect(themeId) },

@@ -3,8 +3,6 @@ package social.flora.mobile.feature.settings
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,7 +19,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -33,7 +30,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
@@ -49,9 +45,10 @@ import java.util.Locale
 import social.flora.design.LocalFloraPalette
 import social.flora.design.sPx
 import social.flora.i18n.FloraStrings
-import social.flora.i18n.LocalFloraStrings
+import social.flora.mobile.feature.common.stripLeadingAt
 import social.flora.mobile.feature.feed.FeedAvatar
 import social.flora.mobile.feature.feed.feedProfileInitials
+import social.flora.ui.floraClickable
 import social.flora.ui.rnTextStyle
 
 /** RN `AccountSettingsTab`: avatar, profile fields and the session section. */
@@ -84,15 +81,7 @@ internal fun SettingsAccountContent(
     }
 
     Column(
-        modifier = modifier
-            .fillMaxSize()
-            .verticalScroll(scrollState)
-            .padding(
-                start = sPx(15).dp,
-                end = sPx(15).dp,
-                top = sPx(15).dp,
-                bottom = listPaddingBottom,
-            ),
+        modifier = modifier.settingsTabScroll(scrollState, listPaddingBottom),
     ) {
         Column(
             modifier = Modifier
@@ -197,8 +186,7 @@ internal fun SettingsAccountContent(
                         SettingsTextField(
                             value = draft.username,
                             onValueChange = { value ->
-                                val normalized = value
-                                    .replace(Regex("^@+"), "")
+                                val normalized = stripLeadingAt(value)
                                     .lowercase(Locale.ROOT)
                                 onDraftChange(draft.copy(username = normalized))
                             },
@@ -249,11 +237,9 @@ internal fun SettingsAccountContent(
                                 color = SettingsDangerText.copy(alpha = 0.55f),
                                 shape = RoundedCornerShape(sPx(8).dp),
                             )
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
+                            .floraClickable(
                                 role = Role.Button,
-                                onClick = onLogout,
+                                onClick = onLogout
                             ),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -287,12 +273,10 @@ private fun AvatarTextAction(
         modifier = Modifier
             .graphicsLayer { alpha = if (enabled) 1f else 0.4f }
             .heightIn(min = sPx(40).dp)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
+            .floraClickable(
                 enabled = enabled,
                 role = Role.Button,
-                onClick = onClick,
+                onClick = onClick
             )
             .padding(vertical = sPx(5).dp),
         contentAlignment = Alignment.CenterStart,

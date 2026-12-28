@@ -1,12 +1,10 @@
 package social.flora.mobile.feature.settings
 
+import social.flora.ui.FloraCircularProgress
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,13 +20,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -38,7 +35,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -48,6 +45,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import kotlinx.coroutines.Dispatchers
@@ -63,6 +61,10 @@ import social.flora.platform.apk.ApkChannelClient
 import social.flora.platform.apk.ApkUpdater
 import social.flora.platform.apk.UpdateStateStore
 import social.flora.ui.Ionicon
+import social.flora.ui.floraClickable
+import social.flora.ui.rnCaptionStyle
+import social.flora.ui.rnNoteStyle
+import social.flora.ui.rnRowTitleStyle
 import social.flora.ui.rnTextStyle
 import social.flora.ui.rnTrimTrailingTrackingPx
 
@@ -146,7 +148,7 @@ internal fun SettingsUpdatesContent(
     var updating by remember { mutableStateOf(false) }
     var cancelling by remember { mutableStateOf(false) }
     var progress by remember { mutableStateOf<AppUpdateProgress?>(null) }
-    var runToken by remember { mutableStateOf(0) }
+    var runToken by remember { mutableIntStateOf(0) }
 
     suspend fun refreshLatestReal() {
         latestBusy = true
@@ -220,7 +222,7 @@ internal fun SettingsUpdatesContent(
 
     fun openUrl(url: String) {
         runCatching {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+            val intent = Intent(Intent.ACTION_VIEW, url.toUri())
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(intent)
         }
@@ -402,15 +404,7 @@ internal fun SettingsUpdatesContent(
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(scrollState)
-                .padding(
-                    start = sPx(15).dp,
-                    end = sPx(15).dp,
-                    top = sPx(15).dp,
-                    bottom = listPaddingBottom,
-                ),
+            modifier = Modifier.settingsTabScroll(scrollState, listPaddingBottom),
         ) {
             Column(
                 modifier = Modifier
@@ -446,11 +440,7 @@ internal fun SettingsUpdatesContent(
                                 SettingsCardDescription(strings.get(officialityLabelKey(officiality)))
                             }
                             when {
-                                latestBusy -> CircularProgressIndicator(
-                                    color = palette.greenLight,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(sPx(22).dp),
-                                )
+                                latestBusy -> FloraCircularProgress(sizeDp = 22)
 
                                 updateAvailable -> Box(
                                     modifier = Modifier
@@ -518,11 +508,9 @@ internal fun SettingsUpdatesContent(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = sPx(60).dp)
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null,
+                                    .floraClickable(
                                         role = Role.Button,
-                                        onClick = { channelPickerOpen = true },
+                                        onClick = { channelPickerOpen = true }
                                     )
                                     .semantics {
                                         contentDescription = strings.get(
@@ -542,22 +530,12 @@ internal fun SettingsUpdatesContent(
                                 ) {
                                     Text(
                                         text = strings.get("mobile.settings_updates.channel"),
-                                        style = rnTextStyle(
-                                            fontSize = 12,
-                                            weight = FontWeight.Light,
-                                            color = palette.gray,
-                                            letterSpacing = 0.36,
-                                        ),
+                                        style = rnCaptionStyle(palette),
                                         maxLines = 1,
                                     )
                                     Text(
                                         text = strings.get(updateChannel.labelKey),
-                                        style = rnTextStyle(
-                                            fontSize = 15,
-                                            weight = FontWeight.Light,
-                                            color = palette.whiteTemplate,
-                                            letterSpacing = 0.45,
-                                        ),
+                                        style = rnRowTitleStyle(palette),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -595,24 +573,16 @@ internal fun SettingsUpdatesContent(
                                         }
                                         .clip(checkShape)
                                         .background(palette.greenLight)
-                                        .clickable(
-                                            interactionSource = remember {
-                                                MutableInteractionSource()
-                                            },
-                                            indication = null,
+                                        .floraClickable(
                                             enabled = !(primaryMode == "check" && updating),
                                             role = Role.Button,
-                                            onClick = { handlePrimaryClick() },
+                                            onClick = { handlePrimaryClick() }
                                         )
                                         .semantics { contentDescription = primaryLabel },
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     if (primaryMode == "check" && updating) {
-                                        CircularProgressIndicator(
-                                            color = palette.bg,
-                                            strokeWidth = 2.dp,
-                                            modifier = Modifier.size(sPx(22).dp),
-                                        )
+                                        FloraCircularProgress(color = palette.bg, sizeDp = 22)
                                     } else {
                                         Text(
                                             text = primaryLabel,
@@ -633,13 +603,9 @@ internal fun SettingsUpdatesContent(
                                             translationY = (-1f / 3f).dp.toPx()
                                         }
                                         .heightIn(min = sPx(30).dp)
-                                        .clickable(
-                                            interactionSource = remember {
-                                                MutableInteractionSource()
-                                            },
-                                            indication = null,
+                                        .floraClickable(
                                             role = Role.Button,
-                                            onClick = { openUrl(FLORA_DOWNLOAD_PAGE_URL) },
+                                            onClick = { openUrl(FLORA_DOWNLOAD_PAGE_URL) }
                                         )
                                         .semantics {
                                             contentDescription = strings.get(
@@ -653,12 +619,7 @@ internal fun SettingsUpdatesContent(
                                     Text(
                                         text = strings.get("mobile.settings_updates.download_link"),
                                         modifier = Modifier.rnTrimTrailingTrackingPx(),
-                                        style = rnTextStyle(
-                                            fontSize = 13,
-                                            weight = FontWeight.Light,
-                                            color = palette.gray,
-                                            letterSpacing = 0.39,
-                                        ),
+                                        style = rnNoteStyle(palette),
                                         maxLines = 1,
                                     )
                                     Ionicon(
@@ -817,10 +778,9 @@ private fun AppUpdateProgressCard(
                     contentAlignment = Alignment.Center,
                 ) {
                     when {
-                        cancelling || (!isError && !isDone) -> CircularProgressIndicator(
-                            color = palette.greenLight,
-                            strokeWidth = 3.dp,
-                            modifier = Modifier.size(sPx(36).dp),
+                        cancelling || (!isError && !isDone) -> FloraCircularProgress(
+                            sizeDp = 36,
+                            strokeWidthDp = 3,
                         )
 
                         isError -> Ionicon(
@@ -874,12 +834,7 @@ private fun AppUpdateProgressCard(
                 if (pct != null && !cancelling) {
                     Text(
                         text = "$pct%",
-                        style = rnTextStyle(
-                            fontSize = 13,
-                            weight = FontWeight.Light,
-                            color = palette.gray,
-                            letterSpacing = 0.39,
-                        ),
+                        style = rnNoteStyle(palette),
                     )
                 }
                 if (canDismiss && !cancelling) {
@@ -889,11 +844,9 @@ private fun AppUpdateProgressCard(
                             .widthIn(min = sPx(120).dp)
                             .clip(RoundedCornerShape(999.dp))
                             .background(palette.greenLight)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
+                            .floraClickable(
                                 role = Role.Button,
-                                onClick = onClose,
+                                onClick = onClose
                             )
                             .semantics {
                                 contentDescription = strings.get("mobile.common.close")
@@ -933,12 +886,10 @@ private fun AppUpdateProgressCard(
                         .padding(top = sPx(10).dp, end = sPx(10).dp)
                         .size(sPx(32).dp)
                         .clip(CircleShape)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
+                        .floraClickable(
                             enabled = !cancelling,
                             role = Role.Button,
-                            onClick = { if (canDismiss) onClose() else onCancel() },
+                            onClick = { if (canDismiss) onClose() else onCancel() }
                         )
                         .semantics {
                             contentDescription = strings.get(

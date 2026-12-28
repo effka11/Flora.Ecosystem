@@ -1,5 +1,6 @@
 package social.flora.mobile.feature.feed
 
+import social.flora.ui.FloraCircularProgress
 import android.content.ContentResolver
 import android.net.Uri
 import android.provider.OpenableColumns
@@ -11,7 +12,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -42,7 +42,6 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -94,11 +93,20 @@ import social.flora.i18n.FloraStrings
 import social.flora.i18n.LocalFloraStrings
 import social.flora.i18n.format
 import social.flora.mobile.app.FloraRuntime
+import social.flora.mobile.feature.profile.ProfileApi
+import social.flora.mobile.feature.profile.ProfileMe
+import social.flora.mobile.preload.FloraPreloadKeys
+import social.flora.mobile.preload.LocalFloraDataCache
+import social.flora.mobile.preload.loadFloraAuthMe
 import social.flora.mobile.shell.LocalFloraShellFixture
 import social.flora.navigation.FloraRoute
 import social.flora.navigation.FloraSurface
+import social.flora.ui.FloraHeaderIconButton
 import social.flora.ui.FloraSurfaceScaffold
 import social.flora.ui.Ionicon
+import social.flora.ui.floraClickable
+import social.flora.ui.floraPressable
+import social.flora.ui.rnPrimaryBodyStyle
 import social.flora.ui.rnTextStyle
 import social.flora.ui.rnTrimTrailingTrackingPx
 
@@ -135,11 +143,13 @@ fun ComposeScreen(
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val api = remember(runtime) { FeedApi(runtime.apiClient) }
+    val profileApi = remember(runtime) { ProfileApi(runtime.apiClient) }
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val statusTopPx = with(density) { statusTop.toPx() }
     val scope = rememberCoroutineScope()
     val isFixture = ComposeFixture.isFixtureMode(fixture)
+    val dataCache = if (isFixture) null else LocalFloraDataCache.current
     val initialCommunityUuid = route.param("communityUuid")?.trim().orEmpty()
 
     var state by remember(fixture) {
@@ -153,7 +163,13 @@ fun ComposeScreen(
         )
     }
     var viewer by remember(fixture) {
-        mutableStateOf(if (isFixture) ComposeFixture.viewer else null)
+        mutableStateOf(
+            if (isFixture) {
+                ComposeFixture.viewer
+            } else {
+                composeViewerFromMe(dataCache?.peek<ProfileMe>(FloraPreloadKeys.AUTH_ME))
+            },
+        )
     }
     var communities by remember(fixture) {
         mutableStateOf(if (isFixture) ComposeFixture.ownedCommunities else emptyList())
@@ -169,7 +185,7 @@ fun ComposeScreen(
     var draftsScopeModeId by remember(fixture) { mutableStateOf(state.modeId) }
     var draftsReloadTick by remember(fixture) { mutableIntStateOf(0) }
 
-    LaunchedEffect(fixture, isFixture) {
+    LaunchedEffect(fixture, isFixture, dataCache) {
         if (isFixture) {
             viewer = ComposeFixture.viewer
             communities = ComposeFixture.ownedCommunities
@@ -177,7 +193,8 @@ fun ComposeScreen(
         }
         val owned = api.ownedCommunities()
         communities = owned.orEmpty()
-        viewer = api.myProfile()
+        val me = loadFloraAuthMe(dataCache, profileApi)
+        viewer = composeViewerFromMe(me) ?: api.myProfile()
     }
 
     LaunchedEffect(state.draftsOpen, draftsScopeModeId, draftsReloadTick, isFixture) {
@@ -674,13 +691,15 @@ private fun ComposeTopBlock(
                 .heightIn(min = sPx(45).dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            ComposeHeaderIconButton(
+            FloraHeaderIconButton(
                 icon = "chevron-back",
                 iconSize = 24,
+                color = palette.gray,
                 label = strings.get("mobile.common.back"),
                 shiftXDp = -1f / 3f,
                 shiftYDp = -1f / 3f,
                 onClick = onBack,
+                pressedAlpha = 0.72f,
             )
             Text(
                 text = title,
@@ -702,13 +721,15 @@ private fun ComposeTopBlock(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            ComposeHeaderIconButton(
+            FloraHeaderIconButton(
                 icon = "ellipsis-vertical",
                 iconSize = 22,
+                color = palette.gray,
                 label = strings.get("mobile.common.menu"),
                 shiftXDp = -1f / 3f,
                 shiftYDp = 0f,
                 onClick = onMore,
+                pressedAlpha = 0.72f,
             )
         }
         Spacer(Modifier.height(sPx(5).dp))
@@ -724,46 +745,6 @@ private fun ComposeTopBlock(
             .height(1.dp)
             .background(palette.overlay(0.08f)),
     )
-}
-
-@Composable
-private fun ComposeHeaderIconButton(
-    icon: String,
-    iconSize: Int,
-    label: String,
-    shiftXDp: Float,
-    shiftYDp: Float,
-    onClick: () -> Unit,
-) {
-    val palette = LocalFloraPalette.current
-    val density = LocalDensity.current
-    val shiftX = with(density) { shiftXDp.dp.toPx() }
-    val shiftY = with(density) { shiftYDp.dp.toPx() }
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    Box(
-        modifier = Modifier
-            .size(sPx(45).dp)
-            .graphicsLayer { alpha = if (pressed) 0.72f else 1f }
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                role = Role.Button,
-                onClick = onClick,
-            )
-            .semantics { contentDescription = label },
-        contentAlignment = Alignment.Center,
-    ) {
-        Ionicon(
-            name = icon,
-            size = sPx(iconSize).sp,
-            color = palette.gray,
-            modifier = Modifier.graphicsLayer {
-                translationX = shiftX
-                translationY = shiftY
-            },
-        )
-    }
 }
 
 /**
@@ -1071,13 +1052,7 @@ private fun ComposeAuthorHeader(author: ComposeAuthor) {
             Text(
                 text = author.label,
                 modifier = Modifier
-                    .graphicsLayer { translationY = authorShiftPx }
-                    .layout { measurable, constraints ->
-                        val placeable = measurable.measure(constraints)
-                        layout(placeable.width, lineHeightPx.toInt()) {
-                            placeable.place(0, 0)
-                        }
-                    }
+                    .feedAuthorLineShift(authorShiftPx, lineHeightPx)
                     .rnTrimTrailingTrackingPx(),
                 style = authorStyle,
                 maxLines = 1,
@@ -1087,14 +1062,7 @@ private fun ComposeAuthorHeader(author: ComposeAuthor) {
                 Spacer(Modifier.width(sPx(13).dp))
                 Text(
                     text = feedFormatAtHandle(author.username),
-                    modifier = Modifier
-                        .graphicsLayer { translationY = authorShiftPx }
-                        .layout { measurable, constraints ->
-                            val placeable = measurable.measure(constraints)
-                            layout(placeable.width, lineHeightPx.toInt()) {
-                                placeable.place(0, 0)
-                            }
-                        },
+                    modifier = Modifier.feedAuthorLineShift(authorShiftPx, lineHeightPx),
                     style = handleStyle,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1198,30 +1166,22 @@ private fun ComposeToolbarIconButton(
     val density = LocalDensity.current
     val shiftY = with(density) { shiftYDp.dp.toPx() }
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
     // RN multiplies the view opacity into the icon paint, so the dimmed glyph
     // blends once over the surface instead of through an offscreen layer.
     val effectiveTint = if (!enabled && dimWhenDisabled) tint.copy(alpha = 0.4f) else tint
     Box(
         modifier = Modifier
             .size(sPx(44).dp)
-            .graphicsLayer { alpha = if (pressed && enabled) 0.72f else 1f }
-            .clickable(
+            .floraPressable(
+                interaction = interaction,
                 enabled = enabled,
-                interactionSource = interaction,
-                indication = null,
-                role = Role.Button,
                 onClick = onClick,
             )
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) {
         if (spinner) {
-            CircularProgressIndicator(
-                color = effectiveTint.copy(alpha = 0.4f),
-                strokeWidth = 2.dp,
-                modifier = Modifier.size(sPx(20).dp),
-            )
+            FloraCircularProgress(color = effectiveTint.copy(alpha = 0.4f))
         } else {
             Ionicon(
                 name = icon,
@@ -1259,10 +1219,9 @@ private fun ComposePublishButton(
                 .heightIn(min = sPx(36).dp)
                 .clip(shape)
                 .background(palette.overlay(0.14f * opacity))
-                .clickable(
+                .floraClickable(
+                    interaction = interaction,
                     enabled = canPublish,
-                    interactionSource = interaction,
-                    indication = null,
                     role = Role.Button,
                     onClick = onClick,
                 )
@@ -1271,11 +1230,7 @@ private fun ComposePublishButton(
             contentAlignment = Alignment.Center,
         ) {
             if (publishing) {
-                CircularProgressIndicator(
-                    color = palette.greenLight.copy(alpha = opacity),
-                    strokeWidth = 2.dp,
-                    modifier = Modifier.size(sPx(20).dp),
-                )
+                FloraCircularProgress(color = palette.greenLight.copy(alpha = opacity))
             } else {
                 Text(
                     text = label,
@@ -1315,11 +1270,9 @@ private fun ComposeHeaderMenuOverlay(
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
+                .floraClickable(
                     role = Role.Button,
-                    onClick = onDismiss,
+                    onClick = onDismiss
                 )
                 .semantics { contentDescription = closeLabel },
         )
@@ -1337,10 +1290,8 @@ private fun ComposeHeaderMenuOverlay(
                 .clip(shape)
                 .background(palette.popoverInset)
                 .border(1.dp, palette.popoverDivider, shape)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
+                .floraClickable(
+                    onClick = {}
                 )
                 .padding(horizontal = 1.dp, vertical = sPx(6).dp + 1.dp),
         ) {
@@ -1365,16 +1316,12 @@ private fun ComposeHeaderMenuRow(
     val density = LocalDensity.current
     val iconShiftY = with(density) { (-1f / 3f).dp.toPx() }
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
     val label = strings.get(item.labelKey)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .graphicsLayer { alpha = if (pressed) 0.72f else 1f }
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                role = Role.Button,
+            .floraPressable(
+                interaction = interaction,
                 onClick = onClick,
             )
             .semantics { contentDescription = label }
@@ -1390,11 +1337,7 @@ private fun ComposeHeaderMenuRow(
         )
         Text(
             text = label,
-            style = rnTextStyle(
-                fontSize = 15,
-                weight = FontWeight.Light,
-                color = palette.whiteTemplate,
-            ),
+            style = rnPrimaryBodyStyle(palette),
             maxLines = 1,
         )
     }
@@ -1422,11 +1365,9 @@ private fun ComposeAttachMenuOverlay(
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
+                .floraClickable(
                     role = Role.Button,
-                    onClick = onDismiss,
+                    onClick = onDismiss
                 )
                 .semantics { contentDescription = closeLabel },
         )
@@ -1440,10 +1381,8 @@ private fun ComposeAttachMenuOverlay(
                         .clip(shape)
                         .background(palette.popoverInset)
                         .border(1.dp, palette.popoverDivider, shape)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = {},
+                        .floraClickable(
+                            onClick = {}
                         )
                         .padding(horizontal = 1.dp, vertical = sPx(6).dp + 1.dp),
                 ) {
@@ -1488,15 +1427,11 @@ private fun ComposeAttachMenuRow(
     val density = LocalDensity.current
     val iconShiftY = with(density) { (-1f / 3f).dp.toPx() }
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .graphicsLayer { alpha = if (pressed) 0.72f else 1f }
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                role = Role.Button,
+            .floraPressable(
+                interaction = interaction,
                 onClick = onClick,
             )
             .semantics { contentDescription = label }
@@ -1512,11 +1447,7 @@ private fun ComposeAttachMenuRow(
         )
         Text(
             text = label,
-            style = rnTextStyle(
-                fontSize = 15,
-                weight = FontWeight.Light,
-                color = palette.whiteTemplate,
-            ),
+            style = rnPrimaryBodyStyle(palette),
             maxLines = 1,
         )
     }

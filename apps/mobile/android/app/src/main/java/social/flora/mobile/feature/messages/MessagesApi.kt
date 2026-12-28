@@ -1,13 +1,11 @@
 package social.flora.mobile.feature.messages
 
 import java.net.URLEncoder
-import java.util.Locale
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
@@ -15,6 +13,9 @@ import kotlinx.serialization.json.put
 import social.flora.ffi.ApiErrorKind
 import social.flora.ffi.ApiResult
 import social.flora.ffi.FloraApiClient
+import social.flora.mobile.feature.common.floraField
+import social.flora.mobile.feature.common.floraFieldBoolean
+import social.flora.mobile.feature.common.floraFieldString
 
 /** HTTP seam of [MessagesApi]; production wraps [FloraApiClient] and tests inject a fake. */
 internal interface MessagesTransport {
@@ -57,15 +58,6 @@ private class FloraMessagesTransport(private val api: FloraApiClient) : Messages
  */
 class MessagesApi internal constructor(private val api: MessagesTransport) {
     constructor(api: FloraApiClient) : this(FloraMessagesTransport(api))
-
-    suspend fun getConversations(
-        cursor: String? = null,
-        take: Int? = null,
-    ): MessagesConversationsPage? {
-        val result = api.get(messagesConversationsPath(cursor, take))
-        if (!result.isSuccess) return null
-        return parseMessagesConversationsPage(result.body)
-    }
 
     /**
      * Loads up to [limit] newest conversations through the FFI proxy. The response carries the
@@ -380,16 +372,9 @@ internal fun messagesDeleteMessagePath(conversationUuid: String, messageUuid: St
     "/api/messaging/conversations/${encodeMessagesSegment(conversationUuid)}" +
         "/messages/${encodeMessagesSegment(messageUuid)}"
 
-private fun JsonObject.field(name: String): JsonElement? {
-    val pascal = name.replaceFirstChar { it.uppercase(Locale.US) }
-    return this[name] ?: this[pascal]
-}
+private fun JsonObject.field(name: String): JsonElement? = floraField(name)
 
-private fun JsonObject.readString(name: String): String? {
-    val value = field(name) ?: return null
-    if (value is JsonNull) return null
-    return (value as? JsonPrimitive)?.takeIf { it.isString }?.content
-}
+private fun JsonObject.readString(name: String): String? = floraFieldString(name)
 
 private fun JsonObject.readInt(name: String): Int? {
     val value = field(name) ?: return null
@@ -397,11 +382,7 @@ private fun JsonObject.readInt(name: String): Int? {
     return (value as? JsonPrimitive)?.intOrNull
 }
 
-private fun JsonObject.readBool(name: String): Boolean? {
-    val value = field(name) ?: return null
-    if (value is JsonNull) return null
-    return (value as? JsonPrimitive)?.booleanOrNull
-}
+private fun JsonObject.readBool(name: String): Boolean? = floraFieldBoolean(name)
 
 private fun JsonObject.readStringList(vararg names: String): List<String> {
     for (name in names) {

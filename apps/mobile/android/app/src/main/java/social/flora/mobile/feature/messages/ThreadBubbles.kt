@@ -9,9 +9,7 @@ import android.text.StaticLayout
 import android.text.TextPaint
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -238,6 +236,21 @@ internal fun ThreadMessageRowItem(
     val peerInitials = remember(peerDisplayName, peer.username) {
         feedProfileInitials(peerDisplayName, peer.username)
     }
+    val bubble: @Composable () -> Unit = {
+        ThreadBubble(
+            message = message,
+            layout = layout,
+            placements = placements,
+            delivery = delivery,
+            timeLabel = timeLabel,
+            palette = palette,
+            copy = copy,
+            playingVoice = playingVoiceId == message.id,
+            onMenu = { onBubbleClick(message) },
+            onVoicePlay = { onVoicePlay(message) },
+            onRect = { rect -> onBubbleRect(message.id, rect) },
+        )
+    }
 
     Column(modifier = Modifier.fillMaxWidth()) {
         if (message.isFromMe) {
@@ -247,19 +260,7 @@ internal fun ThreadMessageRowItem(
                     .padding(horizontal = THREAD_GRID_DP.dp),
                 contentAlignment = Alignment.TopEnd,
             ) {
-                ThreadBubble(
-                    message = message,
-                    layout = layout,
-                    placements = placements,
-                    delivery = delivery,
-                    timeLabel = timeLabel,
-                    palette = palette,
-                    copy = copy,
-                    playingVoice = playingVoiceId == message.id,
-                    onMenu = { onBubbleClick(message) },
-                    onVoicePlay = { onVoicePlay(message) },
-                    onRect = { rect -> onBubbleRect(message.id, rect) },
-                )
+                bubble()
             }
         } else {
             Row(
@@ -281,19 +282,7 @@ internal fun ThreadMessageRowItem(
                     modifier = Modifier.weight(1f),
                     contentAlignment = Alignment.TopStart,
                 ) {
-                    ThreadBubble(
-                        message = message,
-                        layout = layout,
-                        placements = placements,
-                        delivery = delivery,
-                        timeLabel = timeLabel,
-                        palette = palette,
-                        copy = copy,
-                        playingVoice = playingVoiceId == message.id,
-                        onMenu = { onBubbleClick(message) },
-                        onVoicePlay = { onVoicePlay(message) },
-                        onRect = { rect -> onBubbleRect(message.id, rect) },
-                    )
+                    bubble()
                 }
             }
         }
@@ -358,7 +347,7 @@ private fun ThreadBubble(
         .onGloballyPositioned { onRect(it.boundsInRoot()) }
         .semantics { contentDescription = a11y }
         .combinedClickable(
-            interactionSource = remember { MutableInteractionSource() },
+            interactionSource = null,
             indication = null,
             role = Role.Button,
             onClick = onMenu,

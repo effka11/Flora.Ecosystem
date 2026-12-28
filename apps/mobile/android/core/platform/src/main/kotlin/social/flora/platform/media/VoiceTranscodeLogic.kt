@@ -64,15 +64,8 @@ object VoiceTranscodeLogic {
     fun outputFileName(nowMillis: Long): String =
         "$OUTPUT_PREFIX$nowMillis.$OUTPUT_EXTENSION"
 
-    fun readAscii(bytes: ByteArray, offset: Int, length: Int): String {
-        if (offset < 0 || length <= 0 || offset >= bytes.size) return ""
-        val end = minOf(bytes.size, offset + length)
-        val builder = StringBuilder(end - offset)
-        for (index in offset until end) {
-            builder.append((bytes[index].toInt() and 0xff).toChar())
-        }
-        return builder.toString()
-    }
+    fun readAscii(bytes: ByteArray, offset: Int, length: Int): String =
+        transcodeAscii(bytes, offset, length)
 
     /** `ftyp` box at offset 4 and at least 256 bytes, like the RN validator. */
     fun isValidM4aContainer(bytes: ByteArray): Boolean =

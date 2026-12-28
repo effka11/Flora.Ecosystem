@@ -195,14 +195,8 @@ object AndroidHostServices : FfiHostServices {
             val body = readResponseBody(conn, status)
             notifyDevVerificationCode(request.pathAndQuery, status, body)
             return encodeHttpResponse(status, headers, body)
-        } catch (error: FfiHostCallException) {
-            throw error
-        } catch (_: SocketTimeoutException) {
-            throw FfiHostCallException(FfiHostStatus.TIMEOUT)
-        } catch (_: IOException) {
-            throw FfiHostCallException(FfiHostStatus.NETWORK)
-        } catch (_: Exception) {
-            throw FfiHostCallException(FfiHostStatus.INTERNAL)
+        } catch (error: Exception) {
+            throw mapHostHttpError(error)
         } finally {
             connection?.disconnect()
         }
@@ -261,17 +255,18 @@ object AndroidHostServices : FfiHostServices {
                 }
             }
             return encodeHttpResponse(status, headers, null)
-        } catch (error: FfiHostCallException) {
-            throw error
-        } catch (_: SocketTimeoutException) {
-            throw FfiHostCallException(FfiHostStatus.TIMEOUT)
-        } catch (_: IOException) {
-            throw FfiHostCallException(FfiHostStatus.NETWORK)
-        } catch (_: Exception) {
-            throw FfiHostCallException(FfiHostStatus.INTERNAL)
+        } catch (error: Exception) {
+            throw mapHostHttpError(error)
         } finally {
             connection?.disconnect()
         }
+    }
+
+    private fun mapHostHttpError(error: Exception): FfiHostCallException = when (error) {
+        is FfiHostCallException -> error
+        is SocketTimeoutException -> FfiHostCallException(FfiHostStatus.TIMEOUT)
+        is IOException -> FfiHostCallException(FfiHostStatus.NETWORK)
+        else -> FfiHostCallException(FfiHostStatus.INTERNAL)
     }
 
     override fun dpopSign(requestJson: ByteArray): ByteArray? {

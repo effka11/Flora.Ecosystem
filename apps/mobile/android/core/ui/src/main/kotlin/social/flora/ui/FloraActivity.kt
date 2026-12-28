@@ -93,19 +93,18 @@ object FloraActivity {
 
 @Composable
 fun FloraListScrollActivity(state: LazyListState, owner: Any) {
-    LaunchedEffect(state, owner) {
-        snapshotFlow { state.isScrollInProgress }
-            .collect { FloraActivity.set(owner, FloraActivityReason.DRAG, it) }
-    }
-    DisposableEffect(owner) {
-        onDispose { FloraActivity.clearOwner(owner) }
-    }
+    ObserveScrollActivity(state = state, owner = owner) { state.isScrollInProgress }
 }
 
 @Composable
 fun FloraScrollActivity(state: ScrollState, owner: Any) {
+    ObserveScrollActivity(state = state, owner = owner) { state.isScrollInProgress }
+}
+
+@Composable
+private fun ObserveScrollActivity(state: Any, owner: Any, isScrolling: () -> Boolean) {
     LaunchedEffect(state, owner) {
-        snapshotFlow { state.isScrollInProgress }
+        snapshotFlow(isScrolling)
             .collect { FloraActivity.set(owner, FloraActivityReason.DRAG, it) }
     }
     DisposableEffect(owner) {

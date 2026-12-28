@@ -1,6 +1,7 @@
 package social.flora.mobile.feature.messages
 
 import android.content.Context
+import androidx.core.content.edit
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -26,7 +27,7 @@ internal class FscpV2DeviceUuidStore(
         val stored = runCatching { prefs.getString(KEY_DEVICE_UUID, null) }.getOrNull()
         canonicalFscpV2DeviceUuid(stored.orEmpty())?.let { return it }
         val fresh = newUuid()
-        runCatching { prefs.edit().putString(KEY_DEVICE_UUID, fresh).apply() }
+        runCatching { prefs.edit { putString(KEY_DEVICE_UUID, fresh) } }
         return fresh
     }
 

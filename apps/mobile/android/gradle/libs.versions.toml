@@ -7,6 +7,9 @@ androidx-annotation = "1.9.1"
 junit = "4.13.2"
 kotlinx-serialization-json = "1.8.0"
 kotlinx-coroutines = "1.10.2"
+smart-exception = "0.2.1"
+bcprov = "1.81"
+datastore = "1.1.7"
 
 [libraries]
 androidx-annotation = { module = "androidx.annotation:annotation", version.ref = "androidx-annotation" }
@@ -24,4 +27,8 @@ androidx-compose-material3 = { module = "androidx.compose.material3:material3" }
 androidx-compose-material-icons-core = { module = "androidx.compose.material:material-icons-core" }
 kotlinx-serialization-json = { module = "org.jetbrains.kotlinx:kotlinx-serialization-json", version.ref = "kotlinx-serialization-json" }
 kotlinx-coroutines-core = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-core", version.ref = "kotlinx-coroutines" }
+arthenica-smart-exception-java = { module = "com.arthenica:smart-exception-java", version.ref = "smart-exception" }
+arthenica-smart-exception-common = { module = "com.arthenica:smart-exception-common", version.ref = "smart-exception" }
+bouncycastle-bcprov = { module = "org.bouncycastle:bcprov-jdk18on", version.ref = "bcprov" }
+androidx-datastore-preferences = { module = "androidx.datastore:datastore-preferences", version.ref = "datastore" }
 junit = { module = "junit:junit", version.ref = "junit" }

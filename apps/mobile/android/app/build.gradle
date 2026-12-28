@@ -52,6 +52,10 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
     packagingOptions {
+        resources {
+            // BouncyCastle is used only for Argon2id + ChaCha20-Poly1305; drop PQC/X509 tables.
+            excludes += ["org/bouncycastle/**"]
+        }
         jniLibs {
             def enableLegacyPackaging = findProperty('flora.useLegacyPackaging') ?: 'false'
             useLegacyPackaging enableLegacyPackaging.toBoolean()
@@ -85,7 +89,6 @@ dependencies {
     implementation libs.androidx.compose.foundation.layout
     implementation libs.androidx.compose.animation.core
     implementation libs.androidx.compose.material3
-    implementation libs.androidx.compose.material.icons.core
 
     implementation project(':core:design')
     implementation project(':core:ui')
@@ -93,10 +96,10 @@ dependencies {
     implementation project(':core:platform')
 
     implementation name: 'ffmpeg-kit-full-gpl', ext: 'aar'
-    implementation 'com.arthenica:smart-exception-java:0.2.1'
-    implementation 'com.arthenica:smart-exception-common:0.2.1'
+    implementation libs.arthenica.smart.exception.java
+    implementation libs.arthenica.smart.exception.common
     // Argon2id + XChaCha20-Poly1305 for FCS history backup v2 (cached offline, 1.81).
-    implementation 'org.bouncycastle:bcprov-jdk18on:1.81'
+    implementation libs.bouncycastle.bcprov
 
     // FCM runtime from the offline cache. The Firebase POMs are not cached, so the
     // runtime closure is enumerated explicitly with transitive=false.
@@ -122,7 +125,7 @@ dependencies {
     implementation('com.google.android.datatransport:transport-backend-cct:3.1.9') { transitive = false }
     // firebase-common HeartBeatInfoStorage/JavaDataStorage use the DataStore preferences API;
     // the POMs are not cached, so the runtime closure resolves from the cached metadata.
-    implementation 'androidx.datastore:datastore-preferences:1.1.7'
+    implementation libs.androidx.datastore.preferences
 
     testImplementation libs.junit
 }

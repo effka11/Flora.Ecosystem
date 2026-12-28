@@ -1,5 +1,7 @@
 package social.flora.mobile.feature.communities
 
+import androidx.compose.runtime.Immutable
+
 /** RN `CommunityRole` (`Owner` / `Member` on the wire). */
 enum class CommunityRole {
     OWNER,
@@ -15,6 +17,7 @@ enum class CommunityRole {
 }
 
 /** Wire `CommunityListItemDto` / `CommunityProfileDto`. */
+@Immutable
 data class CommunityItem(
     val communityId: String,
     val name: String,
@@ -26,12 +29,14 @@ data class CommunityItem(
 )
 
 /** Wire `ProfileCommunityDto` (`/api/auth/profile/{username}/communities`). */
+@Immutable
 data class ProfileCommunity(
     val name: String,
     val slug: String,
 )
 
 /** Wire `CommunityPostDto`. */
+@Immutable
 data class CommunityPost(
     val postUuid: String,
     val content: String,
@@ -52,6 +57,7 @@ data class CommunityPost(
 )
 
 /** Editable community settings fields (RN `CommunitySettingsDraft`). */
+@Immutable
 data class CommunitySettingsDraft(
     val name: String,
     val slug: String,

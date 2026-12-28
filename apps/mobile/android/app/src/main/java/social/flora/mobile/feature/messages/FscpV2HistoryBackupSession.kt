@@ -401,23 +401,6 @@ internal class FscpV2HistoryBackupSession(
         }
     }
 
-    /** Persists key material derived from a proven password (login, sync or rotation). */
-    suspend fun rememberKey(ownerUserUuid: String, keyMaterial: FscpHistoryBackupKeyMaterial) {
-        val owner = normalizeHistoryBackupOwner(ownerUserUuid)
-        if (owner.isEmpty()) return
-        try {
-            val state = stateOf(owner)
-            persistKey(owner, state, keyMaterial)
-            if (synchronized(state) { state.pending.isNotEmpty() } && canFlush(owner, state)) {
-                scheduleFlush(owner)
-            }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            // Persisting derived material is best-effort.
-        }
-    }
-
     /** Loads/opens the account history and flushes queued captures; best-effort. */
     suspend fun sync(
         ownerUserUuid: String,

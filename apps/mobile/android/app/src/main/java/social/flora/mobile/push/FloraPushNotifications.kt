@@ -2,7 +2,6 @@ package social.flora.mobile.push
 
 import android.Manifest
 import android.annotation.SuppressLint
-import android.annotation.TargetApi
 import android.app.Activity
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -12,13 +11,15 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.net.Uri
 import android.os.Build
+import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
+import androidx.core.net.toUri
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import social.flora.mobile.R
 import social.flora.mobile.shell.FloraShellActivity
 import social.flora.platform.DeepLinkRouter
 import social.flora.platform.PushChannelSpec
@@ -50,7 +51,7 @@ object FloraPushNotifications {
         }
     }
 
-    @TargetApi(Build.VERSION_CODES.O)
+    @RequiresApi(Build.VERSION_CODES.O)
     private fun buildChannel(spec: PushChannelSpec): NotificationChannel =
         NotificationChannel(spec.id, spec.name, spec.importance).apply {
             spec.vibrationPatternMs?.takeIf { it.isNotEmpty() }?.let { pattern ->
@@ -99,7 +100,7 @@ object FloraPushNotifications {
         val copy = FloraPushRuntime.pushCopy(context)
         val avatar = loadAvatar(request.avatarUrl)
         val builder = NotificationCompat.Builder(context, request.channelId)
-            .setSmallIcon(smallIcon(context))
+            .setSmallIcon(R.drawable.notification_icon)
             .setContentTitle(request.title)
             .setContentText(request.body)
             .setAutoCancel(true)
@@ -159,28 +160,13 @@ object FloraPushNotifications {
         }
     }
 
-    fun cancelConversation(context: Context, conversationUuid: String) {
-        val normalized = conversationUuid.trim().lowercase()
-        if (normalized.isEmpty()) return
-        cancelKeys(context, listOf(normalized))
-    }
-
-    private fun smallIcon(context: Context): Int {
-        val resolved = context.resources.getIdentifier(
-            "notification_icon",
-            "drawable",
-            context.packageName,
-        )
-        return if (resolved != 0) resolved else context.applicationInfo.icon
-    }
-
     private fun contentIntent(
         context: Context,
         request: PushNotificationRequest,
     ): PendingIntent? {
         val deepLink = request.deepLink ?: return null
         if (DeepLinkRouter.resolve(deepLink) == null) return null
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(deepLink)).apply {
+        val intent = Intent(Intent.ACTION_VIEW, deepLink.toUri()).apply {
             setClass(context, FloraShellActivity::class.java)
             addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }

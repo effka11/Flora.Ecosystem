@@ -1,9 +1,8 @@
 package social.flora.mobile.feature.settings
 
+import social.flora.ui.FloraCircularProgress
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,7 +17,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -30,7 +28,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -43,7 +40,11 @@ import kotlinx.coroutines.launch
 import social.flora.design.LocalFloraPalette
 import social.flora.design.sPx
 import social.flora.i18n.FloraStrings
+import social.flora.mobile.feature.common.stripLeadingAt
 import social.flora.ui.Ionicon
+import social.flora.ui.floraClickable
+import social.flora.ui.rnActionTextStyle
+import social.flora.ui.rnPrimaryBodyStyle
 import social.flora.ui.rnTextStyle
 
 /** RN `PrivacySettingsTab`: profile visibility, interaction, online and blocklist. */
@@ -74,15 +75,7 @@ internal fun SettingsPrivacyContent(
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(scrollState)
-                .padding(
-                    start = sPx(15).dp,
-                    end = sPx(15).dp,
-                    top = sPx(15).dp,
-                    bottom = listPaddingBottom,
-                ),
+            modifier = Modifier.settingsTabScroll(scrollState, listPaddingBottom),
         ) {
             Column(
                 modifier = Modifier
@@ -275,19 +268,12 @@ internal fun SettingsPrivacyContent(
                             text = strings.get("mobile.settings_privacy.blocklist_manage"),
                             modifier = Modifier
                                 .heightIn(min = sPx(40).dp)
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null,
+                                .floraClickable(
                                     role = Role.Button,
-                                    onClick = { blocklistOpen = true },
+                                    onClick = { blocklistOpen = true }
                                 )
                                 .padding(vertical = sPx(5).dp),
-                            style = rnTextStyle(
-                                fontSize = 15,
-                                weight = FontWeight.Light,
-                                color = palette.greenLight,
-                                letterSpacing = 0.45,
-                            ),
+                            style = rnActionTextStyle(palette),
                         )
                     }
                 }
@@ -344,7 +330,7 @@ private fun SettingsBlocklistModal(
     }
 
     fun block() {
-        val username = usernameInput.trim().replace(Regex("^@+"), "")
+        val username = stripLeadingAt(usernameInput.trim())
         if (username.isEmpty()) {
             error = strings.get("mobile.settings_privacy.blocklist_username_required")
             return
@@ -379,7 +365,7 @@ private fun SettingsBlocklistModal(
     }
 
     fun unblock(username: String) {
-        val nick = username.trim().replace(Regex("^@+"), "")
+        val nick = stripLeadingAt(username.trim())
         if (nick.isEmpty()) return
         busyUsername = nick
         error = null
@@ -439,11 +425,9 @@ private fun SettingsBlocklistModal(
                     Box(
                         modifier = Modifier
                             .size(sPx(36).dp)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
+                            .floraClickable(
                                 role = Role.Button,
-                                onClick = onClose,
+                                onClick = onClose
                             )
                             .semantics { contentDescription = strings.get("mobile.common.close") },
                         contentAlignment = Alignment.Center,
@@ -480,24 +464,18 @@ private fun SettingsBlocklistModal(
                             .widthIn(min = sPx(72).dp)
                             .clip(addShape)
                             .background(palette.greenLight)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
+                            .floraClickable(
                                 enabled = busyUsername == null,
                                 role = Role.Button,
-                                onClick = { block() },
+                                onClick = { block() }
                             )
                             .padding(horizontal = sPx(15).dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         val busyAdd = busyUsername != null &&
-                            busyUsername == usernameInput.trim().replace(Regex("^@+"), "")
+                            busyUsername == stripLeadingAt(usernameInput.trim())
                         if (busyAdd) {
-                            CircularProgressIndicator(
-                                color = palette.bg,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(sPx(18).dp),
-                            )
+                            FloraCircularProgress(color = palette.bg, sizeDp = 18)
                         } else {
                             Text(
                                 text = strings.get("mobile.settings_privacy.blocklist_block"),
@@ -526,11 +504,7 @@ private fun SettingsBlocklistModal(
                             modifier = Modifier.fillMaxWidth().padding(vertical = sPx(30).dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            CircularProgressIndicator(
-                                color = palette.greenLight,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(sPx(22).dp),
-                            )
+                            FloraCircularProgress(sizeDp = 22)
                         }
                     } else if (entries.isEmpty()) {
                         Text(
@@ -544,7 +518,7 @@ private fun SettingsBlocklistModal(
                         )
                     } else {
                         entries.forEach { entry ->
-                            val nick = entry.username.replace(Regex("^@+"), "")
+                            val nick = stripLeadingAt(entry.username)
                             val label = entry.displayName.ifBlank { nick }.ifBlank { "Пользователь" }
                             val busy = busyUsername == nick
                             Column(modifier = Modifier.fillMaxWidth()) {
@@ -561,11 +535,7 @@ private fun SettingsBlocklistModal(
                                     ) {
                                         Text(
                                             text = label,
-                                            style = rnTextStyle(
-                                                fontSize = 15,
-                                                weight = FontWeight.Light,
-                                                color = palette.whiteTemplate,
-                                            ),
+                                            style = rnPrimaryBodyStyle(palette),
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
@@ -588,22 +558,16 @@ private fun SettingsBlocklistModal(
                                             .widthIn(min = sPx(88).dp)
                                             .clip(rowShape)
                                             .background(danger.copy(alpha = 0.15f))
-                                            .clickable(
-                                                interactionSource = remember { MutableInteractionSource() },
-                                                indication = null,
+                                            .floraClickable(
                                                 enabled = busy || nick.isNotEmpty(),
                                                 role = Role.Button,
-                                                onClick = { unblock(nick) },
+                                                onClick = { unblock(nick) }
                                             )
                                             .padding(horizontal = sPx(15).dp),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         if (busy) {
-                                            CircularProgressIndicator(
-                                                color = danger,
-                                                strokeWidth = 2.dp,
-                                                modifier = Modifier.size(sPx(18).dp),
-                                            )
+                                            FloraCircularProgress(color = danger, sizeDp = 18)
                                         } else {
                                             Text(
                                                 text = strings.get("mobile.settings_privacy.blocklist_unblock"),

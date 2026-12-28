@@ -325,14 +325,6 @@ class FloraPushCoverState(
 
     fun isEnterArmed(skip: Boolean): Boolean = phase == FloraPushCoverPhase.ARMED && !skip
 
-    fun primeEnter(kind: FloraPushTransitionKind) {
-        if (disposed) return
-        phase = FloraPushCoverPhase.ARMED
-        this.kind = kind
-        armDeadlineMs = null
-        setActive(true)
-    }
-
     /** RN `runEnter`: returns true when the slide should play. */
     fun claimEnter(nowMs: Long, skip: Boolean): Boolean {
         if (disposed) return false

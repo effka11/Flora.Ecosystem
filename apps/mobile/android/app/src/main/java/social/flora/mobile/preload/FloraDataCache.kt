@@ -15,7 +15,10 @@ class FloraDataCache private constructor(
     private data class Entry(val value: Any, val at: Long)
     private val lock = Any()
     private val entries = LinkedHashMap<String, Entry>(MAX_ENTRIES, 0.75f, true)
+    private val searchEntries = LinkedHashMap<String, Entry>(MAX_SEARCH_ENTRIES, 0.75f, true)
     private val flights = mutableMapOf<String, CompletableDeferred<Any?>>()
+    private val searchHistory = mutableMapOf<String, LinkedHashSet<String>>()
+    private val lastSearch = mutableMapOf<String, Pair<String, Long>>()
 
     suspend fun <T : Any> fetch(
         key: String,
@@ -24,12 +27,22 @@ class FloraDataCache private constructor(
         loader: suspend () -> T?,
     ): T? {
         currentCoroutineContext().ensureActive()
-        if (!enabled) return null
+        // Disabled cache is a passthrough: callers still get the loader result,
+        // without caching or single-flight sharing.
+        if (!enabled) {
+            return try {
+                loader()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+        }
         var ownsFlight = false
         val flight = synchronized(lock) {
             // Join a forced refresh even when the previous value is still fresh.
             flights[key] ?: run {
-                val cached = entries[key]
+                val cached = mapFor(key)[key]
                 if (!force && cached != null && elapsed(cached.at) < ttlMs) {
                     return cast(cached.value)
                 }
@@ -66,7 +79,7 @@ class FloraDataCache private constructor(
         return cast(flight.await())
     }
 
-    fun <T : Any> peek(key: String): T? = synchronized(lock) { cast(entries[key]?.value) }
+    fun <T : Any> peek(key: String): T? = synchronized(lock) { cast(mapFor(key)[key]?.value) }
 
     fun <T : Any> put(key: String, value: T) = synchronized(lock) {
         if (enabled) {
@@ -77,21 +90,54 @@ class FloraDataCache private constructor(
 
     fun invalidate(key: String) = synchronized(lock) {
         entries.remove(key)
+        searchEntries.remove(key)
         detach(key)
     }
 
     fun invalidatePrefix(prefix: String) = synchronized(lock) {
         entries.keys.removeAll { it.startsWith(prefix) }
+        searchEntries.keys.removeAll { it.startsWith(prefix) }
         flights.keys.filter { it.startsWith(prefix) }.forEach(::detach)
     }
 
     fun clear() = synchronized(lock) {
         entries.clear()
+        searchEntries.clear()
+        searchHistory.clear()
+        lastSearch.clear()
         flights.values.forEach { it.complete(null) }
         flights.clear()
     }
 
-    fun ageMs(key: String): Long? = synchronized(lock) { entries[key]?.let { elapsed(it.at) } }
+    fun ageMs(key: String): Long? = synchronized(lock) {
+        mapFor(key)[key]?.let { elapsed(it.at) }
+    }
+
+    /**
+     * Records a successful search query for idle `SEARCH` preload and for the
+     * in-memory per-scope history (last [MAX_SEARCH_HISTORY_PER_SCOPE] entries).
+     */
+    fun recordSearchSuccess(scope: String, query: String) {
+        if (!enabled) return
+        val display = query.trim().replace(WHITESPACE, " ").take(FloraPreloadKeys.SEARCH_QUERY_MAX_LENGTH)
+        val normalized = FloraPreloadKeys.normalizeSearchQuery(query)
+        if (display.isEmpty() || normalized.isEmpty()) return
+        synchronized(lock) {
+            val history = searchHistory.getOrPut(scope) { LinkedHashSet() }
+            history.removeAll { FloraPreloadKeys.normalizeSearchQuery(it) == normalized }
+            history.add(display)
+            while (history.size > MAX_SEARCH_HISTORY_PER_SCOPE) history.remove(history.first())
+            lastSearch[scope] = normalized to clock()
+        }
+    }
+
+    fun searchHistory(scope: String): List<String> = synchronized(lock) {
+        searchHistory[scope]?.toList().orEmpty()
+    }
+
+    fun lastSearchSuccess(): Map<String, Pair<String, Long>> = synchronized(lock) {
+        lastSearch.toMap()
+    }
 
     private fun elapsed(at: Long): Long = (clock() - at).coerceAtLeast(0)
 
@@ -99,9 +145,14 @@ class FloraDataCache private constructor(
         flights.remove(key)?.complete(null)
     }
 
+    private fun mapFor(key: String): LinkedHashMap<String, Entry> =
+        if (key.startsWith(FloraPreloadKeys.SEARCH_PREFIX)) searchEntries else entries
+
     private fun store(key: String, value: Any) {
-        entries[key] = Entry(value, clock())
-        if (entries.size > MAX_ENTRIES) entries.remove(entries.keys.first())
+        val map = mapFor(key)
+        map[key] = Entry(value, clock())
+        val limit = if (map === searchEntries) MAX_SEARCH_ENTRIES else MAX_ENTRIES
+        while (map.size > limit) map.remove(map.keys.first())
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -109,6 +160,29 @@ class FloraDataCache private constructor(
 
     companion object {
         internal const val MAX_ENTRIES = 64
+        internal const val MAX_SEARCH_ENTRIES = 16
+        internal const val MAX_SEARCH_HISTORY_PER_SCOPE = 5
+        private val WHITESPACE = Regex("\\s+")
         internal fun noOp(): FloraDataCache = FloraDataCache({ 0L }, false)
     }
+}
+
+/**
+ * Fetches through [cache] when present, or calls [loader] directly when there is no cache.
+ * With [fallbackToStale] the last cached value is returned when the refresh fails.
+ */
+suspend fun <T : Any> FloraDataCache?.fetchOrLoad(
+    key: String,
+    force: Boolean = false,
+    fallbackToStale: Boolean = false,
+    loader: suspend () -> T?,
+): T? {
+    val cache = this ?: return loader()
+    val value = cache.fetch(
+        key = key,
+        ttlMs = FloraPreloadTtl.DEFAULT_MS,
+        force = force,
+        loader = loader,
+    )
+    return value ?: if (fallbackToStale) cache.peek(key) else null
 }

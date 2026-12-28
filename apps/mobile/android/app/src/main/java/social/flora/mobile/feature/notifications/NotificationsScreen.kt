@@ -1,8 +1,9 @@
 package social.flora.mobile.feature.notifications
 
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import social.flora.ui.FloraCircularProgress
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -11,7 +12,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -35,15 +35,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Text
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
-import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -65,13 +59,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInRoot
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -80,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import social.flora.design.LocalFloraPalette
 import social.flora.design.sPx
@@ -94,17 +87,29 @@ import social.flora.mobile.preload.FloraDataCache
 import social.flora.mobile.preload.FloraPreloadKeys
 import social.flora.mobile.preload.FloraPreloadTtl
 import social.flora.mobile.preload.LocalFloraDataCache
+import social.flora.mobile.preload.SEARCH_DEBOUNCE_MS
 import social.flora.mobile.shell.FloraShellFixture
 import social.flora.mobile.shell.LocalFloraShellFixture
 import social.flora.navigation.FloraRoute
 import social.flora.navigation.FloraSurface
+import social.flora.ui.FloraHeaderSearchButton
 import social.flora.ui.FloraListScrollActivity
+import social.flora.ui.FloraPullToRefresh
 import social.flora.ui.FloraSearchSwap
 import social.flora.ui.FloraSurfaceScaffold
 import social.flora.ui.FloraTab
 import social.flora.ui.FloraTabBar
 import social.flora.ui.Ionicon
+import social.flora.ui.RnRowText
 import social.flora.ui.RnTabScreenHeader
+import social.flora.ui.floraClickable
+import social.flora.ui.rnBodyGrayStyle
+import social.flora.ui.rnEmptyStateStyle
+import social.flora.ui.rnRowSubtitleLineStyle
+import social.flora.ui.rnRowSubtitleStyle
+import social.flora.ui.rnRowTitleStyle
+import social.flora.ui.rnSheetBodyStyle
+import social.flora.ui.rnSheetTitleStyle
 import social.flora.ui.rnTextStyle
 import social.flora.ui.rnTrimTrailingTrackingPx
 
@@ -122,7 +127,7 @@ fun NotificationsScreen(runtime: FloraRuntime) {
     val menu = LocalFloraShellMenu.current
     val scope = rememberCoroutineScope()
     val api = remember(runtime) { NotificationsApi(runtime.apiClient) }
-    val locale by runtime.locale.collectAsState()
+    val locale by runtime.locale.collectAsStateWithLifecycle()
     val fixture = LocalFloraShellFixture.current == FloraShellFixture.Notifications
     val cache = if (fixture) null else LocalFloraDataCache.current
     val listState = rememberLazyListState()
@@ -190,6 +195,7 @@ fun NotificationsScreen(runtime: FloraRuntime) {
             fetched = true
         }
         failed = false
+        if (searchQuery.isNotEmpty()) delay(SEARCH_DEBOUNCE_MS)
         val result = if (cache != null) {
             cache.fetch(
                 key = cacheKey,
@@ -311,12 +317,8 @@ fun NotificationsScreen(runtime: FloraRuntime) {
                             title = strings.get("mobile.notifications.title"),
                             onMenu = menu?.let { state -> { state.open() } },
                             trailing = {
-                                HeaderIconButton(
-                                    icon = "search-outline",
-                                    iconSize = 22,
+                                FloraHeaderSearchButton(
                                     label = strings.get("mobile.common.search"),
-                                    shiftXDp = -1f / 3f,
-                                    shiftYDp = 0f,
                                     onClick = {
                                         filterOpen = false
                                         searchActive = true
@@ -370,7 +372,7 @@ fun NotificationsScreen(runtime: FloraRuntime) {
                     if (fixture) {
                         listContent()
                     } else {
-                        NotificationsPullToRefresh(
+                        FloraPullToRefresh(
                             refreshing = refreshing,
                             onRefresh = { refreshNotifications() },
                         ) {
@@ -447,75 +449,11 @@ internal fun clearNotificationsCache(
     keys.distinct().forEach { key -> cache.put(key, emptyList<NotificationItem>()) }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun NotificationsPullToRefresh(
-    refreshing: Boolean,
-    onRefresh: () -> Unit,
-    content: @Composable () -> Unit,
-) {
-    val palette = LocalFloraPalette.current
-    val state = rememberPullToRefreshState()
-    PullToRefreshBox(
-        isRefreshing = refreshing,
-        onRefresh = onRefresh,
-        modifier = Modifier.fillMaxSize(),
-        state = state,
-        indicator = {
-            PullToRefreshDefaults.Indicator(
-                state = state,
-                isRefreshing = refreshing,
-                modifier = Modifier.align(Alignment.TopCenter),
-                color = palette.greenLight,
-            )
-        },
-    ) {
-        content()
-    }
-}
-
 private fun emptyMessage(activeTab: Int, hasSearch: Boolean, strings: social.flora.i18n.FloraStrings): String = when {
     hasSearch -> strings.get("mobile.common.empty_search")
     activeTab == 1 -> strings.get("mobile.notifications.empty_social")
     activeTab == 2 -> strings.get("mobile.notifications.empty_developer")
     else -> strings.get("mobile.notifications.empty")
-}
-
-@Composable
-private fun HeaderIconButton(
-    icon: String,
-    iconSize: Int,
-    label: String,
-    shiftXDp: Float,
-    shiftYDp: Float,
-    onClick: () -> Unit,
-) {
-    val palette = LocalFloraPalette.current
-    val density = LocalDensity.current
-    val shiftX = with(density) { shiftXDp.dp.toPx() }
-    val shiftY = with(density) { shiftYDp.dp.toPx() }
-    Box(
-        modifier = Modifier
-            .size(sPx(45).dp)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                role = Role.Button,
-                onClick = onClick,
-            )
-            .semantics { contentDescription = label },
-        contentAlignment = Alignment.Center,
-    ) {
-        Ionicon(
-            name = icon,
-            size = sPx(iconSize).sp,
-            color = palette.gray,
-            modifier = Modifier.graphicsLayer {
-                translationX = shiftX
-                translationY = shiftY
-            },
-        )
-    }
 }
 
 @Composable
@@ -538,11 +476,9 @@ private fun CategoryPicker(
             modifier = Modifier
                 .height(sPx(35).dp)
                 .onGloballyPositioned { coordinates -> onAnchor(coordinates.boundsInRoot()) }
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
+                .floraClickable(
                     role = Role.Button,
-                    onClick = { onOpenChange(!open) },
+                    onClick = { onOpenChange(!open) }
                 )
                 .semantics {
                     contentDescription = strings.format(
@@ -624,11 +560,9 @@ private fun CategoryMenuOverlay(
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
+                .floraClickable(
                     role = Role.Button,
-                    onClick = onDismiss,
+                    onClick = onDismiss
                 )
                 .semantics { contentDescription = strings.get("mobile.common.close_menu") },
         )
@@ -682,10 +616,8 @@ private fun CategoryMenuOverlay(
                     )
                 }
                 .clip(shape)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
+                .floraClickable(
+                    onClick = {}
                 )
                 .padding(1.dp),
         ) {
@@ -709,14 +641,12 @@ private fun CategoryMenuOverlay(
                             color = if (selected) palette.overlay(0.08f) else Color.Transparent,
                             shape = itemShape,
                         )
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
+                        .floraClickable(
                             role = Role.Button,
                             onClick = {
                                 onSelect(index)
                                 onDismiss()
-                            },
+                            }
                         )
                         .padding(
                             horizontal = sPx(15).dp,
@@ -752,12 +682,10 @@ private fun ClearButton(
     Row(
         modifier = Modifier
             .height(sPx(35).dp)
-            .clickable(
+            .floraClickable(
                 enabled = enabled,
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
                 role = Role.Button,
-                onClick = onClick,
+                onClick = onClick
             )
             .semantics { contentDescription = strings.get("mobile.notifications.action.clear") }
             .padding(horizontal = sPx(15).dp),
@@ -767,12 +695,7 @@ private fun ClearButton(
         Text(
             text = strings.get("mobile.notifications.action.clear"),
             modifier = Modifier.rnTrimTrailingTrackingPx(),
-            style = rnTextStyle(
-                fontSize = 15,
-                weight = FontWeight.Light,
-                color = palette.gray,
-                letterSpacing = 0.45,
-            ),
+            style = rnRowSubtitleStyle(palette),
             maxLines = 1,
         )
         Ionicon(
@@ -808,23 +731,12 @@ private fun NotificationsEmptyState(
         verticalArrangement = Arrangement.spacedBy(sPx(15).dp),
     ) {
         if (loading) {
-            CircularProgressIndicator(
-                color = palette.greenLight,
-                strokeWidth = 2.dp,
-                modifier = Modifier.size(sPx(24).dp),
-            )
+            FloraCircularProgress(sizeDp = 24)
         }
         Text(
             text = hint,
             modifier = Modifier.fillMaxWidth(),
-            style = rnTextStyle(
-                fontSize = 15,
-                weight = FontWeight.Light,
-                color = palette.gray,
-                letterSpacing = 0.45,
-                lineHeight = 22,
-                textAlign = TextAlign.Center,
-            ),
+            style = rnEmptyStateStyle(palette),
             textAlign = TextAlign.Center,
         )
     }
@@ -859,6 +771,9 @@ private fun NotificationRow(
         letterSpacing = 0.45,
         lineHeight = 20,
     )
+    val timeLabel = remember(item.createdAt, nowMs, strings, locale) {
+        formatNotificationTime(item.createdAt, nowMs, strings, locale)
+    }
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -868,9 +783,8 @@ private fun NotificationRow(
                 modifier = Modifier
                     .weight(1f)
                     .background(rowBg)
-                    .clickable(
-                        interactionSource = interaction,
-                        indication = null,
+                    .floraClickable(
+                        interaction = interaction,
                         role = Role.Button,
                         onClick = onClick,
                     )
@@ -909,14 +823,8 @@ private fun NotificationRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                     RnRowText(
-                        text = formatNotificationTime(item.createdAt, nowMs, strings, locale),
-                        style = rnTextStyle(
-                            fontSize = 15,
-                            weight = FontWeight.Light,
-                            color = palette.gray,
-                            letterSpacing = 0.45,
-                            lineHeight = 20,
-                        ),
+                        text = timeLabel,
+                        style = rnRowSubtitleLineStyle(palette),
                         maxLines = 1,
                     )
                 }
@@ -950,10 +858,8 @@ private fun NotificationRow(
                             .widthIn(min = sPx(88).dp)
                             .clip(RoundedCornerShape(999.dp))
                             .background(palette.greenLight)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                role = Role.Button,
+                            .floraClickable(
+                                role = Role.Button
                             ) {
                                 // APK updater flow is wired in P5; the row stays visible.
                             }
@@ -984,37 +890,6 @@ private fun NotificationRow(
                 .background(palette.overlay(0.06f)),
         )
     }
-}
-
-/**
- * RN `Text` line box: exactly `lineCount * 20 dp` tall (Compose adds one
- * pixel and places glyphs 2 px lower than RN's leading split for Roboto 15).
- */
-@Composable
-private fun RnRowText(
-    text: String,
-    style: TextStyle,
-    maxLines: Int,
-    overflow: TextOverflow = TextOverflow.Clip,
-) {
-    var lineCount by remember(text) { mutableIntStateOf(maxLines) }
-    val density = LocalDensity.current
-    val lineHeightPx = with(density) { sPx(20).sp.toPx() }
-    val shiftPx = with(density) { (-2f / 3f).dp.toPx() }
-    Text(
-        text = text,
-        modifier = Modifier
-            .graphicsLayer { translationY = shiftPx }
-            .layout { measurable, constraints ->
-                val placeable = measurable.measure(constraints)
-                val exactHeight = (lineCount * lineHeightPx).toInt().coerceAtLeast(0)
-                layout(placeable.width, exactHeight) { placeable.place(0, 0) }
-            },
-        style = style,
-        maxLines = maxLines,
-        overflow = overflow,
-        onTextLayout = { result -> lineCount = result.lineCount },
-    )
 }
 
 private fun notificationIcon(
@@ -1088,12 +963,7 @@ private fun NotificationsSearchHeader(
                 if (value.isEmpty()) {
                     Text(
                         text = strings.get("mobile.notifications.search_placeholder"),
-                        style = rnTextStyle(
-                            fontSize = 15,
-                            weight = FontWeight.Light,
-                            color = palette.gray,
-                            letterSpacing = 0.45,
-                        ),
+                        style = rnRowSubtitleStyle(palette),
                         maxLines = 1,
                     )
                 }
@@ -1102,12 +972,7 @@ private fun NotificationsSearchHeader(
                     onValueChange = onValueChange,
                     singleLine = true,
                     interactionSource = interaction,
-                    textStyle = rnTextStyle(
-                        fontSize = 15,
-                        weight = FontWeight.Light,
-                        color = palette.whiteTemplate,
-                        letterSpacing = 0.45,
-                    ),
+                    textStyle = rnRowTitleStyle(palette),
                     cursorBrush = SolidColor(palette.greenLight),
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -1115,11 +980,9 @@ private fun NotificationsSearchHeader(
             Box(
                 modifier = Modifier
                     .size(sPx(28).dp)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
+                    .floraClickable(
                         role = Role.Button,
-                        onClick = onClose,
+                        onClick = onClose
                     )
                     .semantics { contentDescription = strings.get("mobile.common.close") },
                 contentAlignment = Alignment.Center,
@@ -1156,10 +1019,8 @@ private fun ClearNotificationsModal(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.55f))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onDismiss,
+            .floraClickable(
+                onClick = onDismiss
             ),
         contentAlignment = Alignment.Center,
     ) {
@@ -1171,10 +1032,8 @@ private fun ClearNotificationsModal(
                 .clip(RoundedCornerShape(sPx(15).dp))
                 .background(palette.surfaceElevated)
                 .border(1.dp, palette.border, RoundedCornerShape(sPx(15).dp))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
+                .floraClickable(
+                    onClick = {}
                 )
                 .padding(
                     start = sPx(30).dp,
@@ -1192,37 +1051,19 @@ private fun ClearNotificationsModal(
                 contentAlignment = Alignment.Center,
             ) {
                 if (busy) {
-                    CircularProgressIndicator(
-                        color = UpdateInstalledLabelColor,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(sPx(24).dp),
-                    )
+                    FloraCircularProgress(color = UpdateInstalledLabelColor, sizeDp = 24)
                 } else {
                     Ionicon("trash-outline", size = sPx(28).sp, color = UpdateInstalledLabelColor)
                 }
             }
             Text(
                 text = strings.get("mobile.notifications.clear_title"),
-                style = rnTextStyle(
-                    fontSize = 17,
-                    weight = FontWeight.Medium,
-                    color = palette.whiteTemplate,
-                    letterSpacing = 0.34,
-                    lineHeight = 22,
-                    textAlign = TextAlign.Center,
-                ),
+                style = rnSheetTitleStyle(palette),
                 textAlign = TextAlign.Center,
             )
             Text(
                 text = strings.get("mobile.notifications.clear_body"),
-                style = rnTextStyle(
-                    fontSize = 14,
-                    weight = FontWeight.Light,
-                    color = palette.gray,
-                    letterSpacing = 0.42,
-                    lineHeight = 20,
-                    textAlign = TextAlign.Center,
-                ),
+                style = rnSheetBodyStyle(palette),
                 textAlign = TextAlign.Center,
             )
             if (error != null) {
@@ -1244,12 +1085,10 @@ private fun ClearNotificationsModal(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(999.dp))
                     .background(UpdateInstalledLabelColor.copy(alpha = 0.18f))
-                    .clickable(
+                    .floraClickable(
                         enabled = !busy,
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
                         role = Role.Button,
-                        onClick = onConfirm,
+                        onClick = onConfirm
                     )
                     .semantics {
                         contentDescription = strings.get("mobile.notifications.clear_confirm")
@@ -1273,12 +1112,10 @@ private fun ClearNotificationsModal(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(999.dp))
-                    .clickable(
+                    .floraClickable(
                         enabled = !busy,
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
                         role = Role.Button,
-                        onClick = onDismiss,
+                        onClick = onDismiss
                     )
                     .semantics { contentDescription = cancelLabel }
                     .padding(vertical = sPx(10).dp),
@@ -1286,12 +1123,7 @@ private fun ClearNotificationsModal(
             ) {
                 Text(
                     text = cancelLabel,
-                    style = rnTextStyle(
-                        fontSize = 14,
-                        weight = FontWeight.Light,
-                        color = palette.gray,
-                        letterSpacing = 0.42,
-                    ),
+                    style = rnBodyGrayStyle(palette),
                 )
             }
         }

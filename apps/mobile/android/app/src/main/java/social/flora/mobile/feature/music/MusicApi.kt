@@ -23,12 +23,6 @@ class MusicApi(private val api: FloraApiClient) {
         return parseMusicTracksList(result.body)
     }
 
-    suspend fun genreCatalog(): List<MusicGenre>? {
-        val result = api.get("/api/music/genres")
-        if (!result.isSuccess) return null
-        return parseGenreCatalog(result.body)
-    }
-
     suspend fun genrePage(genreId: String, subgenreId: String? = null): MusicGenrePage? {
         val id = genreId.trim()
         if (id.isEmpty()) return null
@@ -104,14 +98,6 @@ class MusicApi(private val api: FloraApiClient) {
         val result = api.get("/api/music/artists$suffix")
         if (!result.isSuccess) return null
         return parseArtistsList(result.body)
-    }
-
-    suspend fun searchArtists(query: String, limit: Int? = null): List<MusicArtist>? {
-        val params = StringBuilder("q=${encode(query)}")
-        if (limit != null) params.append("&limit=${maxOf(1, limit)}")
-        val result = api.get("/api/music/artists/search?$params")
-        if (!result.isSuccess) return null
-        return parseArtistSearch(result.body)
     }
 
     suspend fun artist(artistUuid: String): MusicArtist? {

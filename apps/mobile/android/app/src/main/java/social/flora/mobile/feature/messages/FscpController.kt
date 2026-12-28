@@ -29,13 +29,10 @@ import social.flora.ffi.contracts.FscpV2BackupOutcomeDto
 import social.flora.ffi.contracts.FscpV2BootstrapEpochRequest
 import social.flora.ffi.contracts.FscpV2BootstrapEpochWithPasswordRequest
 import social.flora.ffi.contracts.FscpV2BootstrapOutcomeDto
-import social.flora.ffi.contracts.FscpV2D2dAppliedDto
 import social.flora.ffi.contracts.FscpV2DeviceApprovalDto
-import social.flora.ffi.contracts.FscpV2DeviceBundlesDto
 import social.flora.ffi.contracts.FscpV2DeviceBundlesRequest
 import social.flora.ffi.contracts.FscpV2EstablishOutboundRequest
 import social.flora.ffi.contracts.FscpV2MaterialEnsureRequest
-import social.flora.ffi.contracts.FscpV2MaterialStateDto
 import social.flora.ffi.contracts.FscpV2ReceiveDmRequest
 import social.flora.ffi.contracts.FscpV2ReceivedDto
 import social.flora.ffi.contracts.FscpV2ReceiveOutcome
@@ -1495,26 +1492,6 @@ class FscpController private constructor(
             ),
         )
         return (result as? FscpOutcome.Completed)?.value?.let(::fscpSendRetryDecision)
-    }
-
-    /** Resolves the published active v2 device uuid of the owner; public bundle field only. */
-    suspend fun activeDeviceUuid(ownerUserUuid: String? = null): String? {
-        if (fixtureMode) {
-            return if (_state.value.provisioning == FscpProvisioningState.Active ||
-                _state.value.provisioning == FscpProvisioningState.AlreadyActive
-            ) {
-                FSCP_FIXTURE_DEVICE_UUID
-            } else {
-                null
-            }
-        }
-        val owner = ownerUserUuid?.trim()?.takeIf { it.isNotEmpty() }
-            ?: resolveOwner()
-            ?: return null
-        val result = gateway?.deviceBundles(FscpV2DeviceBundlesRequest(owner)) ?: return null
-        if (result !is FscpOutcome.Completed) return null
-        val active = result.value.activeBundle["deviceUuid"] as? JsonPrimitive
-        return active?.takeIf { it.isString }?.content?.trim()?.takeIf { it.isNotEmpty() }
     }
 
     companion object {

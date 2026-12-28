@@ -18,7 +18,6 @@ import social.flora.design.FloraThemeId
 import social.flora.design.LocalFloraPalette
 import social.flora.design.LocalFloraThemeId
 import social.flora.design.blendFloraPalettes
-import social.flora.i18n.LocalFloraStrings
 
 private fun floraColorScheme(palette: FloraPalette): ColorScheme {
     val base = if (palette.isDark) darkColorScheme() else lightColorScheme()
@@ -113,11 +112,3 @@ private fun rememberAnimatedPalette(themeId: FloraThemeId): FloraPalette {
         }
     }
 }
-
-/** Localized theme label from the mobile i18n catalog. */
-@Composable
-fun FloraThemeId.localizedLabel(): String = LocalFloraStrings.current.get(labelKey)
-
-/** Localized theme description from the mobile i18n catalog. */
-@Composable
-fun FloraThemeId.localizedDescription(): String = LocalFloraStrings.current.get(descriptionKey)

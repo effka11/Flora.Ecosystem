@@ -3,8 +3,6 @@ package social.flora.mobile.feature.messages
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -61,6 +59,13 @@ import social.flora.i18n.format
 import social.flora.mobile.feature.feed.FeedAvatar
 import social.flora.mobile.feature.feed.feedProfileInitials
 import social.flora.ui.Ionicon
+import social.flora.ui.floraClickable
+import social.flora.ui.rnActionTextStyle
+import social.flora.ui.rnNoteStyle
+import social.flora.ui.rnPrimaryBodyStyle
+import social.flora.ui.rnRowSubtitleStyle
+import social.flora.ui.rnRowTitleStyle
+import social.flora.ui.rnSheetBodyStyle
 import social.flora.ui.rnTextStyle
 import kotlinx.coroutines.launch
 
@@ -107,24 +112,9 @@ internal fun MessagesCreateFolderSheet(
 
     BackHandler { onClose() }
 
-    val labelStyle = rnTextStyle(
-        fontSize = 13,
-        weight = FontWeight.Light,
-        color = palette.gray,
-        letterSpacing = 0.39,
-    )
-    val inputTextStyle = rnTextStyle(
-        fontSize = 15,
-        weight = FontWeight.Light,
-        color = palette.whiteTemplate,
-        letterSpacing = 0.45,
-    )
-    val inputPlaceholderStyle = rnTextStyle(
-        fontSize = 15,
-        weight = FontWeight.Light,
-        color = palette.gray,
-        letterSpacing = 0.45,
-    )
+    val labelStyle = rnNoteStyle(palette)
+    val inputTextStyle = rnRowTitleStyle(palette)
+    val inputPlaceholderStyle = rnRowSubtitleStyle(palette)
     val candidates = messagesPersonCandidates(conversations, userSearch)
 
     Box(
@@ -150,11 +140,9 @@ internal fun MessagesCreateFolderSheet(
                     modifier = Modifier
                         .width(sPx(72).dp)
                         .heightIn(min = sPx(36).dp)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
+                        .floraClickable(
                             role = Role.Button,
-                            onClick = onClose,
+                            onClick = onClose
                         )
                         .semantics {
                             contentDescription = strings.get("mobile.common.close")
@@ -177,11 +165,9 @@ internal fun MessagesCreateFolderSheet(
                     modifier = Modifier
                         .width(sPx(72).dp)
                         .heightIn(min = sPx(36).dp)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
+                        .floraClickable(
                             role = Role.Button,
-                            onClick = { submit() },
+                            onClick = { submit() }
                         )
                         .semantics {
                             contentDescription = strings.get("mobile.common.create")
@@ -190,12 +176,7 @@ internal fun MessagesCreateFolderSheet(
                 ) {
                     Text(
                         text = strings.get("mobile.common.create"),
-                        style = rnTextStyle(
-                            fontSize = 15,
-                            weight = FontWeight.Light,
-                            color = palette.greenLight,
-                            letterSpacing = 0.45,
-                        ),
+                        style = rnActionTextStyle(palette),
                         maxLines = 1,
                     )
                 }
@@ -251,9 +232,7 @@ internal fun MessagesCreateFolderSheet(
                                             )
                                             .selectable(
                                                 selected = active,
-                                                interactionSource = remember {
-                                                    MutableInteractionSource()
-                                                },
+                                                interactionSource = null,
                                                 indication = null,
                                                 role = Role.Button,
                                                 onClick = { folderIcon = icon },
@@ -331,9 +310,7 @@ internal fun MessagesCreateFolderSheet(
                                         )
                                         .toggleable(
                                             value = selected,
-                                            interactionSource = remember {
-                                                MutableInteractionSource()
-                                            },
+                                            interactionSource = null,
                                             indication = null,
                                             role = Role.Checkbox,
                                             onValueChange = {
@@ -365,23 +342,13 @@ internal fun MessagesCreateFolderSheet(
                                     ) {
                                         Text(
                                             text = candidate.displayName,
-                                            style = rnTextStyle(
-                                                fontSize = 15,
-                                                weight = FontWeight.Light,
-                                                color = palette.whiteTemplate,
-                                                letterSpacing = 0.45,
-                                            ),
+                                            style = rnRowTitleStyle(palette),
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         Text(
                                             text = "@${candidate.normalizedUsername}",
-                                            style = rnTextStyle(
-                                                fontSize = 13,
-                                                weight = FontWeight.Light,
-                                                color = palette.gray,
-                                                letterSpacing = 0.39,
-                                            ),
+                                            style = rnNoteStyle(palette),
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
@@ -524,11 +491,9 @@ internal fun MessagesCreateGroupSheet(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
+                    .floraClickable(
                         role = Role.Button,
-                        onClick = onClose,
+                        onClick = onClose
                     )
                     .semantics { contentDescription = strings.get("mobile.common.close") },
                 contentAlignment = Alignment.CenterStart,
@@ -556,11 +521,9 @@ internal fun MessagesCreateGroupSheet(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
+                    .floraClickable(
                         role = Role.Button,
-                        onClick = { submit() },
+                        onClick = { submit() }
                     )
                     .semantics { contentDescription = strings.get("mobile.chat.group.create") },
                 contentAlignment = Alignment.CenterEnd,
@@ -662,7 +625,7 @@ internal fun MessagesCreateGroupSheet(
                                 )
                                 .selectable(
                                     selected = checked,
-                                    interactionSource = remember { MutableInteractionSource() },
+                                    interactionSource = null,
                                     indication = null,
                                     role = Role.Button,
                                     onClick = { toggle(candidate.otherUserUuid) },
@@ -684,11 +647,7 @@ internal fun MessagesCreateGroupSheet(
                             ) {
                                 Text(
                                     text = candidate.displayName,
-                                    style = rnTextStyle(
-                                        fontSize = 15,
-                                        weight = FontWeight.Light,
-                                        color = palette.whiteTemplate,
-                                    ),
+                                    style = rnPrimaryBodyStyle(palette),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -799,11 +758,9 @@ internal fun MessagesFscpUnlockSheet(
             modifier = Modifier
                 .matchParentSize()
                 .background(Color(0x9E060A0C))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
+                .floraClickable(
                     role = Role.Button,
-                    onClick = onClose,
+                    onClick = onClose
                 )
                 .semantics { contentDescription = strings.get("mobile.common.close") },
         )
@@ -815,10 +772,8 @@ internal fun MessagesFscpUnlockSheet(
                 .clip(cardShape)
                 .background(palette.surfaceElevated)
                 .border(1.dp, palette.border, cardShape)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
+                .floraClickable(
+                    onClick = {}
                 )
                 .padding(sPx(18).dp),
             verticalArrangement = Arrangement.spacedBy(sPx(14).dp),
@@ -888,11 +843,9 @@ internal fun MessagesFscpUnlockSheet(
                         .height(sPx(42).dp)
                         .clip(RoundedCornerShape(sPx(10).dp))
                         .border(1.dp, palette.border, RoundedCornerShape(sPx(10).dp))
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
+                        .floraClickable(
                             role = Role.Button,
-                            onClick = onClose,
+                            onClick = onClose
                         )
                         .padding(horizontal = sPx(18).dp),
                     contentAlignment = Alignment.Center,
@@ -913,12 +866,10 @@ internal fun MessagesFscpUnlockSheet(
                         .graphicsLayer { alpha = if (canSubmit) 1f else 0.5f }
                         .clip(RoundedCornerShape(sPx(10).dp))
                         .background(palette.accent)
-                        .clickable(
+                        .floraClickable(
                             enabled = canSubmit,
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
                             role = Role.Button,
-                            onClick = { submit() },
+                            onClick = { submit() }
                         )
                         .padding(horizontal = sPx(18).dp),
                     contentAlignment = Alignment.Center,
@@ -954,11 +905,9 @@ internal fun MessagesNoticeDialog(
             modifier = Modifier
                 .matchParentSize()
                 .background(palette.bg.copy(alpha = 0.55f))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
+                .floraClickable(
                     role = Role.Button,
-                    onClick = onDismiss,
+                    onClick = onDismiss
                 )
                 .semantics { contentDescription = strings.get("mobile.common.close") },
         )
@@ -971,10 +920,8 @@ internal fun MessagesNoticeDialog(
                 .clip(cardShape)
                 .background(palette.surfaceElevated)
                 .border(1.dp, palette.grayDivider, cardShape)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
+                .floraClickable(
+                    onClick = {}
                 )
                 .padding(sPx(21).dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -995,14 +942,7 @@ internal fun MessagesNoticeDialog(
             Text(
                 text = body,
                 modifier = Modifier.fillMaxWidth(),
-                style = rnTextStyle(
-                    fontSize = 14,
-                    weight = FontWeight.Light,
-                    color = palette.gray,
-                    letterSpacing = 0.42,
-                    lineHeight = 20,
-                    textAlign = TextAlign.Center,
-                ),
+                style = rnSheetBodyStyle(palette),
                 textAlign = TextAlign.Center,
             )
             Box(
@@ -1011,11 +951,9 @@ internal fun MessagesNoticeDialog(
                     .height(sPx(44).dp)
                     .clip(RoundedCornerShape(sPx(12).dp))
                     .background(palette.greenLight)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
+                    .floraClickable(
                         role = Role.Button,
-                        onClick = onDismiss,
+                        onClick = onDismiss
                     ),
                 contentAlignment = Alignment.Center,
             ) {

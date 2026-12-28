@@ -71,6 +71,26 @@ class ComposeLogicTest {
         assertEquals("", anonymous.username)
         assertFalse(anonymous.showHandle)
         assertEquals("ВЫ", anonymous.initials)
+
+        val usernameOnly = composeAuthor("primary", ComposeViewer("", "effka"), null)
+        assertEquals("effka", usernameOnly.label)
+        assertEquals("effka", usernameOnly.username)
+        assertTrue(usernameOnly.showHandle)
+        assertEquals("EF", usernameOnly.initials)
+    }
+
+    @Test
+    fun `compose viewer maps shared auth me payload`() {
+        assertNull(composeViewerFromMe(null))
+        val viewer = composeViewerFromMe(
+            social.flora.mobile.feature.profile.ProfileMe(
+                userUuid = "u1",
+                username = "@effka",
+                displayName = " Эфа ",
+                avatarUuid = "av",
+            ),
+        )
+        assertEquals(ComposeViewer("Эфа", "effka", "av"), viewer)
     }
 
     @Test

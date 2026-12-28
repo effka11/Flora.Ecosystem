@@ -1,8 +1,6 @@
 package social.flora.mobile.feature.auth
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -16,7 +14,6 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
@@ -39,6 +36,7 @@ import social.flora.design.LocalFloraPalette
 import social.flora.design.kegl
 import social.flora.i18n.LocalFloraStrings
 import social.flora.ui.FloraIcons
+import social.flora.ui.floraClickable
 
 /**
  * Native React Navigation stack header replica: `surface` background, 56 dp
@@ -84,11 +82,9 @@ internal fun RnStackHeader(
                 modifier = Modifier
                     .fillMaxHeight()
                     .size(width = 56.dp, height = 56.dp)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
+                    .floraClickable(
                         role = Role.Button,
-                        onClick = onBack,
+                        onClick = onBack
                     )
                     .semantics {
                         contentDescription = strings.get("mobile.common.back")

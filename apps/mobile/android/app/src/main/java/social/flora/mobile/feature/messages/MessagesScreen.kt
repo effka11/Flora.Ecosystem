@@ -14,13 +14,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
-import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -32,6 +27,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import social.flora.design.LocalFloraPalette
@@ -43,10 +39,12 @@ import social.flora.i18n.format
 import social.flora.mobile.app.FloraRuntime
 import social.flora.mobile.app.FloraScreenProvider
 import social.flora.mobile.app.FloraScreenRegistry
+import social.flora.mobile.feature.profile.ProfileApi
 import social.flora.mobile.feature.shell.LocalFloraShellMenu
 import social.flora.mobile.preload.FloraPreloadKeys
-import social.flora.mobile.preload.FloraPreloadTtl
 import social.flora.mobile.preload.LocalFloraDataCache
+import social.flora.mobile.preload.fetchOrLoad
+import social.flora.mobile.preload.loadFloraViewerUuid
 import social.flora.mobile.shell.FloraShellFixture
 import social.flora.mobile.shell.LocalFloraShellFixture
 import social.flora.navigation.FloraDeepLinks
@@ -54,6 +52,7 @@ import social.flora.navigation.FloraRoute
 import social.flora.navigation.FloraSurface
 import social.flora.ui.FloraConfirmDialog
 import social.flora.ui.FloraListScrollActivity
+import social.flora.ui.FloraPullToRefresh
 import social.flora.ui.FloraSurfaceScaffold
 import social.flora.ui.FloraTab
 import social.flora.ui.FloraTabBar
@@ -74,31 +73,14 @@ fun MessagesScreen(runtime: FloraRuntime) {
     val menu = LocalFloraShellMenu.current
     val fixture = LocalFloraShellFixture.current
     val fixtureMode = MessagesFixture.isFixtureMode(fixture)
-    val sessionState by runtime.sessionStore.state.collectAsState()
+    val sessionState by runtime.sessionStore.state.collectAsStateWithLifecycle()
     val sessionAuthenticated = sessionState is FloraSessionState.Authenticated
     val api = remember(runtime) { MessagesApi(runtime.apiClient) }
+    val profileApi = remember(runtime) { ProfileApi(runtime.apiClient) }
     val dataCache = if (fixture == FloraShellFixture.None) LocalFloraDataCache.current else null
     val scope = rememberCoroutineScope()
-    val controller = remember(runtime, fixture, fixtureMode) {
-        if (fixtureMode) {
-            FscpController.fixture(fscpScenarioForFixture(fixture))
-        } else {
-            FscpController.real(
-                ffiClient = runtime.ffiClient,
-                ownerProvider = { runtime.resolveAuthenticatedOwner() },
-                scope = scope,
-                apiClient = runtime.apiClient,
-                provisioner = runtime.v2Provisioner,
-                ownerDeviceIds = runtime.ownerDeviceIds,
-                historyBackup = runtime.v2HistoryBackup,
-            )
-        }
-    }
-    DisposableEffect(controller) {
-        controller.start()
-        onDispose { controller.close() }
-    }
-    val fscpState by controller.state.collectAsState()
+    val controller = rememberFscpController(runtime, fixture, fixtureMode, scope)
+    val fscpState by controller.state.collectAsStateWithLifecycle()
     val fscpReadiness = fscpReadinessKey(fscpState)
     val fscpChecking = fscpState.initialCheck == FscpInitialCheck.CHECKING
     val focusManager = LocalFocusManager.current
@@ -313,33 +295,18 @@ fun MessagesScreen(runtime: FloraRuntime) {
 
     suspend fun fetchAll(force: Boolean = false): Boolean {
         val cache = if (fixtureMode) null else dataCache
-        val page = if (cache == null) {
-            api.loadConversations()
-        } else {
-            cache.fetch(
-                FloraPreloadKeys.MESSAGES_CONVERSATIONS,
-                FloraPreloadTtl.DEFAULT_MS,
-                force = force,
-            ) { api.loadConversations() }
-        }
-        val loadedGroups = if (cache == null) {
-            api.listGroups()
-        } else {
-            cache.fetch(
-                FloraPreloadKeys.MESSAGES_GROUPS,
-                FloraPreloadTtl.DEFAULT_MS,
-                force = force,
-            ) { api.listGroups() }
-        }
-        val loadedOverlay = if (cache == null) {
-            api.getOverlay()
-        } else {
-            cache.fetch(
-                FloraPreloadKeys.MESSAGES_OVERLAY,
-                FloraPreloadTtl.DEFAULT_MS,
-                force = force,
-            ) { api.getOverlay() }
-        }
+        val page = cache.fetchOrLoad(
+            FloraPreloadKeys.MESSAGES_CONVERSATIONS,
+            force = force,
+        ) { api.loadConversations() }
+        val loadedGroups = cache.fetchOrLoad(
+            FloraPreloadKeys.MESSAGES_GROUPS,
+            force = force,
+        ) { api.listGroups() }
+        val loadedOverlay = cache.fetchOrLoad(
+            FloraPreloadKeys.MESSAGES_OVERLAY,
+            force = force,
+        ) { api.getOverlay() }
         if (page != null) conversations = page.items
         if (loadedGroups != null) groups = loadedGroups
         if (loadedOverlay != null) overlay = loadedOverlay
@@ -364,14 +331,7 @@ fun MessagesScreen(runtime: FloraRuntime) {
         // verdict (readiness stays locked) still reloads once the check stops polling.
         if (fscpChecking) return@LaunchedEffect
         val owner = viewerUuid ?: run {
-            val resolved = if (dataCache == null) {
-                api.viewerUserUuid()
-            } else {
-                dataCache.fetch(
-                    FloraPreloadKeys.MESSAGES_VIEWER_UUID,
-                    FloraPreloadTtl.DEFAULT_MS,
-                ) { api.viewerUserUuid() }
-            }
+            val resolved = loadFloraViewerUuid(dataCache, profileApi) { api.viewerUserUuid() }
             resolved?.also { viewerUuid = it }
         }
         val next = LinkedHashMap<String, FscpPreviewUiState>()
@@ -794,7 +754,7 @@ fun MessagesScreen(runtime: FloraRuntime) {
                     ) { index ->
                         val folderId = folderPageIds.getOrNull(index)
                         if (folderId != null) {
-                            MessagesPullToRefresh(
+                            FloraPullToRefresh(
                                 refreshing = refreshing,
                                 onRefresh = { onRefresh() },
                                 modifier = Modifier.fillMaxSize(),
@@ -1039,33 +999,6 @@ private fun MessagesListBody(
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun MessagesPullToRefresh(
-    refreshing: Boolean,
-    onRefresh: () -> Unit,
-    modifier: Modifier = Modifier,
-    content: @Composable () -> Unit,
-) {
-    val palette = LocalFloraPalette.current
-    val state = rememberPullToRefreshState()
-    PullToRefreshBox(
-        isRefreshing = refreshing,
-        onRefresh = onRefresh,
-        modifier = modifier,
-        state = state,
-        indicator = {
-            PullToRefreshDefaults.Indicator(
-                state = state,
-                isRefreshing = refreshing,
-                modifier = Modifier.align(Alignment.TopCenter),
-                color = palette.greenLight,
-            )
-        },
-    ) {
-        content()
-    }
-}
-
 /** Registers the `messages` list and `messages_thread` surfaces. */
 fun registerMessagesScreens(registry: FloraScreenRegistry) {
     registry.register(

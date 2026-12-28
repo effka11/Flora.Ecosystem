@@ -5,7 +5,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
-import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import java.util.Locale
@@ -23,6 +23,7 @@ import kotlinx.coroutines.launch
 import social.flora.ffi.FloraSessionState
 import social.flora.mobile.app.FloraRuntime
 import social.flora.mobile.feature.communities.CommunitiesApi
+import social.flora.mobile.feature.feed.FeedApi
 import social.flora.mobile.feature.messages.MessagesApi
 import social.flora.mobile.feature.messages.MessagesConversationsPage
 import social.flora.mobile.feature.messages.MessagesGroup
@@ -152,6 +153,7 @@ private class PreloadSession(
     private val scope = CoroutineScope(parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext[Job]))
     private val schedule = coroutineSchedule(scope)
     private val serializer = IdleTabPreloadSerializer(schedule)
+    private val feed = FeedApi(runtime.apiClient)
     private val profile = ProfileApi(runtime.apiClient)
     private val messages = MessagesApi(runtime.apiClient)
     private val notifications = NotificationsApi(runtime.apiClient)
@@ -168,6 +170,7 @@ private class PreloadSession(
     private val complete = mutableMapOf<IdleTabStage, Long>()
     private val owners = IdleTabStage.entries.associateWith { Any() }
     private val jobs = mutableMapOf<IdleTabStage, Job>()
+    private val retryGate = IdleStageRetryGate()
     private val idle = mutableMapOf<IdleTabStage, IdleTabPreloadController>()
     private val threads = ChatThreadsPrefetcher(scope, cache, serializer,
         loadMessages = { uuid, peer -> messages.loadMessages(uuid, peer) },
@@ -180,6 +183,7 @@ private class PreloadSession(
         idle.values.forEach { it.dispose() }
         idle.clear()
         complete.clear()
+        retryGate.reset()
         IdleTabStage.entries.forEach { stage ->
             beginIdleTabPreloadEpoch(stage)
             idle[stage] = IdleTabPreloadController(schedule,
@@ -276,12 +280,22 @@ private class PreloadSession(
 
     private fun enqueue(stage: IdleTabStage) {
         val machine = idle.getValue(stage)
+        if (!retryGate.canAttempt(stage, System.currentTimeMillis())) {
+            machine.unlatch()
+            return
+        }
         serializer.enqueue(owners.getValue(stage), job = { release ->
             jobs[stage] = scope.launch {
                 try {
-                    preload(stage)
+                    val succeeded = preload(stage)
                     currentCoroutineContext().ensureActive()
-                    finish(stage)
+                    if (succeeded) {
+                        retryGate.onSuccess(stage)
+                        finish(stage)
+                    } else {
+                        // Failed stages stay incomplete and unlatch for a later gate pass.
+                        retryGate.onFailure(stage, System.currentTimeMillis())
+                    }
                 } finally {
                     jobs.remove(stage)
                     if (!complete.containsKey(stage)) machine.unlatch()
@@ -303,44 +317,89 @@ private class PreloadSession(
     private suspend fun me(force: Boolean = false): ProfileMe? =
         cache.fetch(FloraPreloadKeys.AUTH_ME, force = force) { profile.getMe() }
 
-    private suspend fun preload(stage: IdleTabStage) {
-        when (stage) {
-            IdleTabStage.MESSAGES -> {
-                cache.fetch(FloraPreloadKeys.MESSAGES_CONVERSATIONS) { messages.loadConversations() }
-                cache.fetch(FloraPreloadKeys.MESSAGES_GROUPS) { messages.listGroups() }
-                cache.fetch(FloraPreloadKeys.MESSAGES_OVERLAY) { messages.getOverlay() }
-                cache.fetch(FloraPreloadKeys.MESSAGES_VIEWER_UUID) { me()?.userUuid?.takeIf(String::isNotBlank) }
+    /**
+     * Loads one idle stage. Returns true when every required key resolved
+     * (empty lists count as success, a missing username skips the handle
+     * requests as success); a null fetch is a failure that keeps the stage
+     * incomplete for a later retry.
+     */
+    private suspend fun preload(stage: IdleTabStage): Boolean {
+        return when (stage) {
+        IdleTabStage.MESSAGES -> listOf(
+            cache.fetch(FloraPreloadKeys.MESSAGES_CONVERSATIONS) { messages.loadConversations() },
+            cache.fetch(FloraPreloadKeys.MESSAGES_GROUPS) { messages.listGroups() },
+            cache.fetch(FloraPreloadKeys.MESSAGES_OVERLAY) { messages.getOverlay() },
+            cache.fetch(FloraPreloadKeys.MESSAGES_VIEWER_UUID) {
+                me()?.userUuid?.takeIf(String::isNotBlank)
+            },
+        ).all { it != null }
+        IdleTabStage.NOTIFICATIONS -> cache.fetch(
+            FloraPreloadKeys.NOTIFICATIONS_ALL,
+            FloraPreloadTtl.NOTIFICATIONS_MS,
+        ) { notifications.list("all", "", 100) } != null
+        IdleTabStage.PROFILE -> {
+            val username = me()?.username?.takeIf(String::isNotBlank) ?: return true
+            cache.fetch(FloraPreloadKeys.profile(username)) { profile.getProfile(username) } != null &&
+                cache.fetch(FloraPreloadKeys.profilePosts(username)) {
+                    profile.getProfilePosts(username)
+                } != null
+        }
+        IdleTabStage.MUSIC -> cache.fetch(FloraPreloadKeys.MUSIC_LIBRARY) { music.library() } != null &&
+            cache.fetch(FloraPreloadKeys.MUSIC_PLAYLISTS) { music.playlists() } != null
+        IdleTabStage.PEOPLE -> {
+            if (cache.fetch(FloraPreloadKeys.PEOPLE_RECOMMENDED) { people.recommended() } == null) {
+                return false
             }
-            IdleTabStage.NOTIFICATIONS -> cache.fetch(FloraPreloadKeys.NOTIFICATIONS_ALL,
-                FloraPreloadTtl.NOTIFICATIONS_MS) { notifications.list("all", "", 100) }
-            IdleTabStage.PROFILE -> {
-                val username = me()?.username?.takeIf(String::isNotBlank) ?: return
-                cache.fetch(FloraPreloadKeys.profile(username)) { profile.getProfile(username) }
-                cache.fetch(FloraPreloadKeys.profilePosts(username)) { profile.getProfilePosts(username) }
+            val username = me()?.username?.takeIf(String::isNotBlank) ?: return true
+            cache.fetch(FloraPreloadKeys.peopleFollowers(username)) {
+                people.followers(username)
+            } != null && cache.fetch(FloraPreloadKeys.peopleFollowing(username)) {
+                people.following(username)
+            } != null
+        }
+        IdleTabStage.COMMUNITIES -> {
+            if (cache.fetch(FloraPreloadKeys.COMMUNITIES_RECOMMENDED) { communities.recommended() } == null) {
+                return false
             }
-            IdleTabStage.MUSIC -> {
-                cache.fetch(FloraPreloadKeys.MUSIC_LIBRARY) { music.library() }
-                cache.fetch(FloraPreloadKeys.MUSIC_PLAYLISTS) { music.playlists() }
+            if (cache.fetch(FloraPreloadKeys.COMMUNITIES_OWNED) { communities.owned() } == null) {
+                return false
             }
-            IdleTabStage.PEOPLE -> {
-                cache.fetch(FloraPreloadKeys.PEOPLE_RECOMMENDED) { people.recommended() }
-                val username = me()?.username?.takeIf(String::isNotBlank) ?: return
-                cache.fetch(FloraPreloadKeys.peopleFollowers(username)) { people.followers(username) }
-                cache.fetch(FloraPreloadKeys.peopleFollowing(username)) { people.following(username) }
+            val username = me()?.username?.takeIf(String::isNotBlank) ?: return true
+            cache.fetch(FloraPreloadKeys.communitiesSubscriptions(username)) {
+                communities.subscriptions(username)
+            } != null
+        }
+        IdleTabStage.SETTINGS -> listOf(
+            cache.fetch(FloraPreloadKeys.SETTINGS_ME) { settings.getMe() },
+            cache.fetch(FloraPreloadKeys.SETTINGS_SECURITY) { settings.getSecurityStatus() },
+            cache.fetch(FloraPreloadKeys.SETTINGS_FEED) { settings.getFeedSettings() },
+            cache.fetch(FloraPreloadKeys.SETTINGS_PRIVACY) { settings.getPrivacySettings() },
+        ).all { it != null }
+        IdleTabStage.SEARCH -> {
+            val candidates = selectSearchPreloadCandidates(
+                lastSuccess = cache.lastSearchSuccess(),
+                ageMs = { scope, query -> cache.ageMs(FloraPreloadKeys.search(scope, query)) },
+            )
+            var allOk = true
+            for ((scope, query) in candidates) {
+                currentCoroutineContext().ensureActive()
+                val loaded = cache.fetch<List<Any>>(
+                    FloraPreloadKeys.search(scope, query),
+                    FloraPreloadTtl.SEARCH_MS,
+                ) {
+                    when (scope) {
+                        "feed" -> feed.search(query, 40)
+                        "people" -> people.search(query, 40)
+                        "communities" -> communities.search(query, 0, 40)
+                        "music" -> music.searchTracks(query, 40)
+                        else -> null
+                    }
+                }
+                if (loaded == null) allOk = false
             }
-            IdleTabStage.COMMUNITIES -> {
-                cache.fetch(FloraPreloadKeys.COMMUNITIES_RECOMMENDED) { communities.recommended() }
-                cache.fetch(FloraPreloadKeys.COMMUNITIES_OWNED) { communities.owned() }
-                val username = me()?.username?.takeIf(String::isNotBlank) ?: return
-                cache.fetch(FloraPreloadKeys.communitiesSubscriptions(username)) { communities.subscriptions(username) }
-            }
-            IdleTabStage.SETTINGS -> {
-                cache.fetch(FloraPreloadKeys.SETTINGS_ME) { settings.getMe() }
-                cache.fetch(FloraPreloadKeys.SETTINGS_SECURITY) { settings.getSecurityStatus() }
-                cache.fetch(FloraPreloadKeys.SETTINGS_FEED) { settings.getFeedSettings() }
-                cache.fetch(FloraPreloadKeys.SETTINGS_PRIVACY) { settings.getPrivacySettings() }
-            }
-            IdleTabStage.CONTRIBUTE -> Unit
+            allOk
+        }
+        IdleTabStage.CONTRIBUTE -> true
         }
     }
 

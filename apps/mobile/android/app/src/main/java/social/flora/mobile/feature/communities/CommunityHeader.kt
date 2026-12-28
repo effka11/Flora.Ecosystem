@@ -1,9 +1,9 @@
 package social.flora.mobile.feature.communities
 
+import social.flora.ui.FloraCircularProgress
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -42,14 +41,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import social.flora.design.LocalFloraGrid
 import social.flora.design.LocalFloraPalette
 import social.flora.design.sPx
 import social.flora.i18n.FloraStrings
-import social.flora.i18n.format
 import social.flora.mobile.feature.feed.FeedAvatar
 import social.flora.mobile.feature.feed.feedCommunityInitials
 import social.flora.ui.Ionicon
+import social.flora.ui.floraClickable
+import social.flora.ui.rnActionTextStyle
+import social.flora.ui.rnBodyGrayStyle
 import social.flora.ui.rnTextStyle
 import social.flora.ui.rnTrimTrailingTrackingPx
 
@@ -89,12 +89,7 @@ internal fun CommunityCardHeader(
         color = palette.whiteTemplate,
         letterSpacing = 0.6,
     )
-    val statsStyle = rnTextStyle(
-        fontSize = 14,
-        weight = FontWeight.Light,
-        color = palette.gray,
-        letterSpacing = 0.42,
-    )
+    val statsStyle = rnBodyGrayStyle(palette)
 
     Column(modifier = Modifier.fillMaxWidth()) {
         Box(
@@ -143,11 +138,7 @@ internal fun CommunityCardHeader(
                     horizontalArrangement = Arrangement.spacedBy(gridFine * 2),
                 ) {
                     if (loading) {
-                        CircularProgressIndicator(
-                            color = palette.greenLight,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(sPx(20).dp),
-                        )
+                        FloraCircularProgress()
                     } else {
                         Text(
                             text = community.name.ifEmpty { community.slug },
@@ -187,11 +178,9 @@ internal fun CommunityCardHeader(
                 Box(
                     modifier = Modifier
                         .padding(start = COMMUNITY_TEXT_NUDGE_X_DP.dp, top = gridFine + sPx(2).dp)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
+                        .floraClickable(
                             role = Role.Button,
-                            onClick = onShowMembers,
+                            onClick = onShowMembers
                         )
                         .semantics {
                             contentDescription = strings.get("mobile.communities.show_members")
@@ -386,10 +375,9 @@ private fun CommunityActionButton(
             .clip(shape)
             .background(if (pressed) palette.overlay(0.1f) else Color.Transparent)
             .border(1.dp, palette.overlay(0.4f), shape)
-            .clickable(
+            .floraClickable(
+                interaction = interaction,
                 enabled = enabled,
-                interactionSource = interaction,
-                indication = null,
                 role = Role.Button,
                 onClick = onClick,
             )
@@ -401,12 +389,7 @@ private fun CommunityActionButton(
             modifier = Modifier
                 .graphicsLayer { translationY = textShiftPx }
                 .rnTrimTrailingTrackingPx(),
-            style = rnTextStyle(
-                fontSize = 15,
-                weight = FontWeight.Light,
-                color = palette.greenLight,
-                letterSpacing = 0.45,
-            ),
+            style = rnActionTextStyle(palette),
             maxLines = 1,
         )
     }
@@ -425,10 +408,8 @@ internal fun CommunityMembersModal(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.65f))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onDismiss,
+            .floraClickable(
+                onClick = onDismiss
             )
             .padding(grid * 2),
         contentAlignment = Alignment.Center,
@@ -440,10 +421,8 @@ internal fun CommunityMembersModal(
                 .clip(RoundedCornerShape(grid))
                 .background(palette.surface)
                 .border(1.dp, palette.overlay(0.12f), RoundedCornerShape(grid))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
+                .floraClickable(
+                    onClick = {}
                 ),
         ) {
             Row(
@@ -465,11 +444,9 @@ internal fun CommunityMembersModal(
                 )
                 Box(
                     modifier = Modifier
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
+                        .floraClickable(
                             role = Role.Button,
-                            onClick = onDismiss,
+                            onClick = onDismiss
                         )
                         .semantics { contentDescription = strings.get("mobile.common.close") },
                     contentAlignment = Alignment.Center,
@@ -486,12 +463,7 @@ internal fun CommunityMembersModal(
             Text(
                 text = strings.get("mobile.communities.members_placeholder"),
                 modifier = Modifier.padding(horizontal = grid, vertical = grid * 2),
-                style = rnTextStyle(
-                    fontSize = 14,
-                    weight = FontWeight.Light,
-                    color = palette.gray,
-                    letterSpacing = 0.42,
-                ),
+                style = rnBodyGrayStyle(palette),
             )
         }
     }

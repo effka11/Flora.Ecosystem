@@ -170,9 +170,3 @@ fun TrellisOverlay(
     }
     TrellisBox(id = id, modifier = modifier, content = content)
 }
-
-/** Renders [content] only when [visible], for conditional overlays/states. */
-@Composable
-fun TrellisVisible(visible: Boolean, content: @Composable () -> Unit) {
-    if (visible) content()
-}

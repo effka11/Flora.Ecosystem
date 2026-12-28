@@ -6,8 +6,6 @@ import com.google.firebase.messaging.RemoteMessage
 import social.flora.mobile.app.FloraRuntime
 import social.flora.platform.PushPayload
 import social.flora.platform.PushPayloadIntent
-import social.flora.platform.PushPlan
-import social.flora.platform.PushNotificationKind
 
 /**
  * Data-only FCM service of the native Flora shell. Payload fields are
@@ -37,9 +35,6 @@ class FloraPushMessagingService : FirebaseMessagingService() {
             context = FloraPushRuntime.pushContext(applicationContext),
             dedupe = FloraPushRuntime.dedupe(applicationContext),
         )
-        if (plan is PushPlan.Show && plan.request.kind == PushNotificationKind.SECURE_MESSAGE) {
-            FloraPushRuntime.recordPushPreviewState(plan.request.previewState)
-        }
         FloraPushNotifications.dispatch(applicationContext, plan)
         Log.d(TAG, "push plan=${plan::class.simpleName}")
     }

@@ -1,10 +1,8 @@
 package social.flora.mobile.feature.music
 
+import social.flora.ui.FloraCircularProgress
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,12 +19,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -36,22 +32,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import social.flora.design.LocalFloraPalette
 import social.flora.design.sPx
@@ -62,23 +50,28 @@ import social.flora.mobile.preload.FloraDataCache
 import social.flora.mobile.preload.FloraPreloadKeys
 import social.flora.mobile.preload.FloraPreloadTtl
 import social.flora.mobile.preload.LocalFloraDataCache
+import social.flora.mobile.preload.SEARCH_DEBOUNCE_MS
+import social.flora.mobile.preload.searchThroughCache
 import social.flora.mobile.shell.LocalFloraShellFixture
 import social.flora.navigation.FloraDeepLinks
 import social.flora.navigation.FloraRoute
 import social.flora.navigation.FloraSurface
 import social.flora.ui.FloraConfirmDialog
+import social.flora.ui.FloraHeaderIconButton
+import social.flora.ui.FloraHeaderSearchButton
 import social.flora.ui.FloraScrollActivity
 import social.flora.ui.FloraSearchSwap
 import social.flora.ui.FloraSurfaceScaffold
 import social.flora.ui.FloraTab
 import social.flora.ui.FloraTabBar
 import social.flora.ui.FloraTabPager
-import social.flora.ui.Ionicon
 import social.flora.ui.RnChipTabs
+import social.flora.ui.RnSearchBar
 import social.flora.ui.RnTabScreenHeader
 import social.flora.ui.rememberFloraTabPagerState
-import social.flora.ui.rnTextStyle
+import social.flora.ui.rnRowSubtitleStyle
 
+@Immutable
 private data class MusicSearchState(
     val loading: Boolean = false,
     val error: Boolean = false,
@@ -209,10 +202,18 @@ fun MusicHubScreen(runtime: FloraRuntime) {
             searchState = MusicSearchState(items = MusicFixture.searchTracks(queryText))
             return@LaunchedEffect
         }
-        searchState = MusicSearchState(loading = true)
-        val result = api.searchTracks(queryText, 40)
+        val cached = dataCache?.peek<List<MusicTrack>>(FloraPreloadKeys.search("music", queryText))
+        searchState = if (cached != null) {
+            MusicSearchState(items = cached)
+        } else {
+            MusicSearchState(loading = true)
+        }
+        delay(SEARCH_DEBOUNCE_MS)
+        val result = searchThroughCache(dataCache, "music", queryText) {
+            api.searchTracks(queryText, 40)
+        }
         searchState = if (result == null) {
-            MusicSearchState(error = true)
+            MusicSearchState(items = cached.orEmpty(), error = cached == null)
         } else {
             MusicSearchState(items = result)
         }
@@ -270,6 +271,7 @@ fun MusicHubScreen(runtime: FloraRuntime) {
             if (api.deleteTrack(track.id)) {
                 tracks = musicLibraryAfterTrackDelete(tracks, track.id)
                 patchMusicCacheAfterTrackDelete(dataCache, track.id)
+                dataCache?.invalidatePrefix("${FloraPreloadKeys.SEARCH_PREFIX}music:")
                 refreshPlaylists()
             }
         }
@@ -303,16 +305,11 @@ fun MusicHubScreen(runtime: FloraRuntime) {
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(sPx(4).dp),
                                 ) {
-                                    MusicHeaderIconButton(
-                                        icon = "search-outline",
-                                        iconSize = 22,
-                                        color = palette.gray,
+                                    FloraHeaderSearchButton(
                                         label = strings.get("mobile.common.search"),
-                                        shiftXDp = -1f / 3f,
-                                        shiftYDp = 0f,
                                         onClick = { openSearch() },
                                     )
-                                    MusicHeaderIconButton(
+                                    FloraHeaderIconButton(
                                         icon = "add",
                                         iconSize = 24,
                                         color = palette.greenLight,
@@ -366,19 +363,10 @@ fun MusicHubScreen(runtime: FloraRuntime) {
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(sPx(15).dp),
                                 ) {
-                                    CircularProgressIndicator(
-                                        color = palette.greenLight,
-                                        strokeWidth = 2.dp,
-                                        modifier = Modifier.size(sPx(20).dp),
-                                    )
+                                    FloraCircularProgress()
                                     Text(
                                         text = strings.get("mobile.shell.loading_music"),
-                                        style = rnTextStyle(
-                                            fontSize = 15,
-                                            weight = FontWeight.Light,
-                                            color = palette.gray,
-                                            letterSpacing = 0.45,
-                                        ),
+                                        style = rnRowSubtitleStyle(palette),
                                     )
                                 }
                             }
@@ -513,80 +501,16 @@ private fun MusicSearchHeader(
                     .padding(horizontal = sPx(15).dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = sPx(45).dp)
-                        .border(1.dp, palette.greenDark, RoundedCornerShape(sPx(12).dp))
-                        .padding(horizontal = sPx(14).dp + 1.dp, vertical = 1.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(sPx(10).dp),
-                ) {
-                    Box(
-                        modifier = Modifier.semantics { contentDescription = searchLabel },
-                    ) {
-                        Ionicon(
-                            name = "search-outline",
-                            size = sPx(20).sp,
-                            color = palette.gray,
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(start = 4.dp),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        if (value.isEmpty()) {
-                            Text(
-                                text = strings.get("mobile.music.search_placeholder"),
-                                style = rnTextStyle(
-                                    fontSize = 15,
-                                    weight = FontWeight.Light,
-                                    color = palette.gray,
-                                    letterSpacing = 0.45,
-                                ),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        BasicTextField(
-                            value = value,
-                            onValueChange = onValueChange,
-                            singleLine = true,
-                            interactionSource = remember { MutableInteractionSource() },
-                            textStyle = rnTextStyle(
-                                fontSize = 15,
-                                weight = FontWeight.Light,
-                                color = palette.whiteTemplate,
-                                letterSpacing = 0.45,
-                            ),
-                            cursorBrush = SolidColor(palette.greenLight),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .focusRequester(focusRequester),
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .size(sPx(28).dp)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
-                                role = Role.Button,
-                                onClick = onClose,
-                            )
-                            .semantics { contentDescription = strings.get("mobile.common.search_clear") },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Ionicon(
-                            name = "add",
-                            size = sPx(24).sp,
-                            color = palette.greenLight,
-                            modifier = Modifier.graphicsLayer { rotationZ = 45f },
-                        )
-                    }
-                }
+                RnSearchBar(
+                    value = value,
+                    placeholder = strings.get("mobile.music.search_placeholder"),
+                    clearLabel = strings.get("mobile.common.search_clear"),
+                    onValueChange = onValueChange,
+                    onClose = onClose,
+                    focusRequester = focusRequester,
+                    iconLabel = searchLabel,
+                    placeholderEllipsis = true,
+                )
             }
             Spacer(Modifier.height(sPx(5).dp))
             Box(
@@ -710,11 +634,7 @@ private fun MusicSearchResults(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(sPx(15).dp),
         ) {
-            CircularProgressIndicator(
-                color = palette.greenLight,
-                strokeWidth = 2.dp,
-                modifier = Modifier.size(sPx(20).dp),
-            )
+            FloraCircularProgress()
             MusicEmptyHint(strings.get("mobile.music.searching"))
         }
 

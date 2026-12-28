@@ -1,8 +1,6 @@
 package social.flora.platform.media
 
-import android.media.MediaMetadataRetriever
 import java.io.File
-import java.io.FileInputStream
 
 sealed interface VideoTranscodeOutcome {
     data class Ready(
@@ -15,11 +13,6 @@ sealed interface VideoTranscodeOutcome {
     data object Unavailable : VideoTranscodeOutcome
 }
 
-private data class VideoSourceMetadata(
-    val width: Int = 0,
-    val height: Int = 0,
-    val durationMs: Long? = null,
-)
 
 /**
  * Android adapter for video attachment compression: validates MIME/size/duration
@@ -48,7 +41,7 @@ class VideoTranscoder(
             return VideoTranscodeOutcome.Failed(VideoTranscodeLogic.EMPTY_MESSAGE)
         }
         val sizeBytes = inputFile.length()
-        val metadata = readMetadata(inputFile)
+        val metadata = readVideoMetadata(inputFile)
         val plan = VideoTranscodeLogic.plan(
             mimeType = mimeType,
             fileName = fileName ?: inputFile.name,
@@ -110,7 +103,7 @@ class VideoTranscoder(
         }
         if (result.success && outputFile.isFile) {
             val outSize = outputFile.length()
-            val outHead = readHead(outputFile, HEAD_BYTES)
+            val outHead = readMediaHead(outputFile, HEAD_BYTES)
             if (VideoTranscodeLogic.validateOutput(outSize, outHead)) {
                 return VideoTranscodeOutcome.Ready(
                     video = TranscodedVideo(
@@ -139,51 +132,6 @@ class VideoTranscoder(
         return output
     }
 
-    private fun readMetadata(file: File): VideoSourceMetadata {
-        val retriever = MediaMetadataRetriever()
-        return try {
-            retriever.setDataSource(file.absolutePath)
-            val width = retriever
-                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
-                ?.toIntOrNull() ?: 0
-            val height = retriever
-                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
-                ?.toIntOrNull() ?: 0
-            val rotation = retriever
-                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
-                ?.toIntOrNull() ?: 0
-            val duration = retriever
-                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                ?.toLongOrNull()
-            val (normalizedWidth, normalizedHeight) = if (rotation == 90 || rotation == 270) {
-                height to width
-            } else {
-                width to height
-            }
-            VideoSourceMetadata(
-                width = normalizedWidth.coerceAtLeast(0),
-                height = normalizedHeight.coerceAtLeast(0),
-                durationMs = duration?.takeIf { it > 0L },
-            )
-        } catch (_: Exception) {
-            VideoSourceMetadata()
-        } finally {
-            retriever.release()
-        }
-    }
-
-    private fun readHead(file: File, maxBytes: Int): ByteArray {
-        if (!file.isFile || maxBytes <= 0) return ByteArray(0)
-        return try {
-            FileInputStream(file).use { input ->
-                val buffer = ByteArray(maxBytes)
-                val read = input.read(buffer)
-                if (read <= 0) ByteArray(0) else buffer.copyOf(read)
-            }
-        } catch (_: Exception) {
-            ByteArray(0)
-        }
-    }
 
     private companion object {
         const val HEAD_BYTES = 64

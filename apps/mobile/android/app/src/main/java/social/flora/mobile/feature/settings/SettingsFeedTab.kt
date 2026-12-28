@@ -1,9 +1,8 @@
 package social.flora.mobile.feature.settings
 
+import social.flora.ui.FloraCircularProgress
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,7 +18,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -45,7 +43,11 @@ import kotlinx.coroutines.launch
 import social.flora.design.LocalFloraPalette
 import social.flora.design.sPx
 import social.flora.i18n.FloraStrings
+import social.flora.mobile.feature.common.stripLeadingAt
 import social.flora.ui.Ionicon
+import social.flora.ui.floraClickable
+import social.flora.ui.rnCaptionStyle
+import social.flora.ui.rnPrimaryBodyStyle
 import social.flora.ui.rnTextStyle
 
 private enum class ClearMarksState { IDLE, BUSY, DONE }
@@ -73,15 +75,7 @@ internal fun SettingsFeedContent(
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(scrollState)
-                .padding(
-                    start = sPx(15).dp,
-                    end = sPx(15).dp,
-                    top = sPx(15).dp,
-                    bottom = listPaddingBottom,
-                ),
+            modifier = Modifier.settingsTabScroll(scrollState, listPaddingBottom),
         ) {
             Column(
                 modifier = Modifier
@@ -352,11 +346,9 @@ private fun SettingsFeedHiddenModal(
                     Box(
                         modifier = Modifier
                             .size(sPx(30).dp)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
+                            .floraClickable(
                                 role = Role.Button,
-                                onClick = onClose,
+                                onClick = onClose
                             )
                             .semantics { contentDescription = strings.get("mobile.common.close") },
                         contentAlignment = Alignment.Center,
@@ -388,11 +380,7 @@ private fun SettingsFeedHiddenModal(
                             modifier = Modifier.fillMaxWidth().padding(vertical = sPx(30).dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            CircularProgressIndicator(
-                                color = palette.greenLight,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(sPx(22).dp),
-                            )
+                            FloraCircularProgress(sizeDp = 22)
                         }
                     } else {
                         HiddenSectionTitle(strings.get("mobile.settings_feed.hidden_authors"))
@@ -408,7 +396,7 @@ private fun SettingsFeedHiddenModal(
                             )
                         } else {
                             authors.forEach { author ->
-                                val nick = author.username.replace(Regex("^@+"), "")
+                                val nick = stripLeadingAt(author.username)
                                 val label = author.displayName.ifBlank { nick }.ifBlank { "Пользователь" }
                                 val busy = busyId == author.userUuid
                                 Row(
@@ -425,11 +413,7 @@ private fun SettingsFeedHiddenModal(
                                     ) {
                                         Text(
                                             text = label,
-                                            style = rnTextStyle(
-                                                fontSize = 15,
-                                                weight = FontWeight.Light,
-                                                color = palette.whiteTemplate,
-                                            ),
+                                            style = rnPrimaryBodyStyle(palette),
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
@@ -451,22 +435,16 @@ private fun SettingsFeedHiddenModal(
                                             .heightIn(min = sPx(35).dp)
                                             .clip(rowShape)
                                             .background(palette.overlay(0.12f))
-                                            .clickable(
-                                                interactionSource = remember { MutableInteractionSource() },
-                                                indication = null,
+                                            .floraClickable(
                                                 enabled = !busy,
                                                 role = Role.Button,
-                                                onClick = { unhideAuthor(author.userUuid) },
+                                                onClick = { unhideAuthor(author.userUuid) }
                                             )
                                             .padding(horizontal = sPx(15).dp),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         if (busy) {
-                                            CircularProgressIndicator(
-                                                color = palette.greenLight,
-                                                strokeWidth = 2.dp,
-                                                modifier = Modifier.size(sPx(18).dp),
-                                            )
+                                            FloraCircularProgress(sizeDp = 18)
                                         } else {
                                             Text(
                                                 text = strings.get("mobile.settings_feed.hidden_restore"),
@@ -511,11 +489,7 @@ private fun SettingsFeedHiddenModal(
                                     ) {
                                         Text(
                                             text = label,
-                                            style = rnTextStyle(
-                                                fontSize = 15,
-                                                weight = FontWeight.Light,
-                                                color = palette.whiteTemplate,
-                                            ),
+                                            style = rnPrimaryBodyStyle(palette),
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
@@ -537,22 +511,16 @@ private fun SettingsFeedHiddenModal(
                                             .heightIn(min = sPx(35).dp)
                                             .clip(rowShape)
                                             .background(palette.overlay(0.12f))
-                                            .clickable(
-                                                interactionSource = remember { MutableInteractionSource() },
-                                                indication = null,
+                                            .floraClickable(
                                                 enabled = !busy,
                                                 role = Role.Button,
-                                                onClick = { undismissCommunity(community.communityId) },
+                                                onClick = { undismissCommunity(community.communityId) }
                                             )
                                             .padding(horizontal = sPx(15).dp),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         if (busy) {
-                                            CircularProgressIndicator(
-                                                color = palette.greenLight,
-                                                strokeWidth = 2.dp,
-                                                modifier = Modifier.size(sPx(18).dp),
-                                            )
+                                            FloraCircularProgress(sizeDp = 18)
                                         } else {
                                             Text(
                                                 text = strings.get("mobile.settings_feed.hidden_restore"),
@@ -580,11 +548,6 @@ private fun HiddenSectionTitle(text: String, modifier: Modifier = Modifier) {
     Text(
         text = text,
         modifier = modifier.padding(bottom = sPx(5).dp),
-        style = rnTextStyle(
-            fontSize = 12,
-            weight = FontWeight.Light,
-            color = palette.gray,
-            letterSpacing = 0.36,
-        ),
+        style = rnCaptionStyle(palette),
     )
 }

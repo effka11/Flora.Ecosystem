@@ -1,9 +1,12 @@
 package social.flora.mobile.feature.feed
 
+import androidx.compose.runtime.Immutable
+
 /**
  * One category of the shared web/mobile emoji catalog
  * (`apps/web/app/(dashboard)/messages/message_emoji_categories.ts`).
  */
+@Immutable
 internal data class ComposeEmojiCategory(
     val id: String,
     val label: String,

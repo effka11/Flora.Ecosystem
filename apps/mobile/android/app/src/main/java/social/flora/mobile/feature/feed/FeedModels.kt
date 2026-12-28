@@ -1,8 +1,10 @@
 package social.flora.mobile.feature.feed
 
+import androidx.compose.runtime.Immutable
 import social.flora.mobile.shell.FloraShellFixture
 
 /** Token-free feed post parsed from `/api/auth/feed` (wire `FeedPostDto`). */
+@Immutable
 data class FeedPost(
     val postUuid: String,
     val authorUserUuid: String,
@@ -28,6 +30,7 @@ data class FeedPost(
 )
 
 /** One `/api/auth/feed` page (wire `FeedPage`). */
+@Immutable
 data class FeedPage(
     val items: List<FeedPost> = emptyList(),
     val nextCursor: String? = null,
@@ -37,6 +40,7 @@ data class FeedPage(
 )
 
 /** One post comment from `/api/auth/posts/{id}/comments` (wire `PostCommentDto`). */
+@Immutable
 data class FeedComment(
     val commentUuid: String,
     val authorUsername: String,
@@ -53,6 +57,7 @@ data class FeedComment(
 )
 
 /** Token-free post draft parsed from `/api/auth/post-drafts` (wire `PostDraftDto`). */
+@Immutable
 data class PostDraft(
     val draftUuid: String,
     val label: String,
@@ -63,6 +68,7 @@ data class PostDraft(
 )
 
 /** Target of the open feed lightbox: post and image index within its images. */
+@Immutable
 data class FeedLightboxTarget(val postUuid: String, val imageIndex: Int)
 
 /** Result of `POST|DELETE /api/auth/posts/{id}/like` (RN `parseLikeMutation`). */
@@ -72,6 +78,7 @@ data class FeedLikeMutation(val liked: Boolean, val likesCount: Int)
 data class FeedRepostMutation(val reposted: Boolean, val repostsCount: Int)
 
 /** Updated post fields of `PATCH /api/auth/posts/{id}` (RN `parseUpdatedPost`). */
+@Immutable
 data class FeedUpdatedPost(
     val postUuid: String,
     val content: String,

@@ -1,8 +1,8 @@
 package social.flora.mobile.feature.feed
 
+import social.flora.ui.FloraCircularProgress
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -42,6 +41,9 @@ import kotlinx.coroutines.launch
 import social.flora.design.LocalFloraPalette
 import social.flora.design.sPx
 import social.flora.i18n.FloraStrings
+import social.flora.ui.floraClickable
+import social.flora.ui.rnCaptionStyle
+import social.flora.ui.rnNoteStyle
 import social.flora.ui.rnTextStyle
 
 /**
@@ -123,12 +125,7 @@ internal fun FeedCommentsPanel(
         }
     }
 
-    val emptyStyle = rnTextStyle(
-        fontSize = 13,
-        weight = FontWeight.Light,
-        color = palette.gray,
-        letterSpacing = 0.39,
-    )
+    val emptyStyle = rnNoteStyle(palette)
     val errorStyle = rnTextStyle(
         fontSize = 13,
         weight = FontWeight.Light,
@@ -160,11 +157,7 @@ internal fun FeedCommentsPanel(
                         .padding(vertical = sPx(15).dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    CircularProgressIndicator(
-                        color = palette.greenLight,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(sPx(20).dp),
-                    )
+                    FloraCircularProgress()
                 }
             }
             if (error) {
@@ -226,18 +219,8 @@ private fun FeedCommentRow(
         color = palette.whiteTemplate,
         letterSpacing = 0.42,
     )
-    val handleStyle = rnTextStyle(
-        fontSize = 13,
-        weight = FontWeight.Light,
-        color = palette.gray,
-        letterSpacing = 0.39,
-    )
-    val timeStyle = rnTextStyle(
-        fontSize = 12,
-        weight = FontWeight.Light,
-        color = palette.gray,
-        letterSpacing = 0.36,
-    )
+    val handleStyle = rnNoteStyle(palette)
+    val timeStyle = rnCaptionStyle(palette)
     val textStyle = rnTextStyle(
         fontSize = 14,
         weight = FontWeight.Light,
@@ -373,10 +356,9 @@ private fun CommentComposer(
                 .clip(buttonShape)
                 .border(1.dp, palette.overlay(0.35f), buttonShape)
                 .background(palette.overlay(0.1f))
-                .clickable(
+                .floraClickable(
+                    interaction = sendInteraction,
                     enabled = canSend,
-                    interactionSource = sendInteraction,
-                    indication = null,
                     role = Role.Button,
                     onClick = onSubmit,
                 )
@@ -385,11 +367,7 @@ private fun CommentComposer(
             contentAlignment = Alignment.Center,
         ) {
             if (submitting) {
-                CircularProgressIndicator(
-                    color = palette.greenLight,
-                    strokeWidth = 2.dp,
-                    modifier = Modifier.size(sPx(20).dp),
-                )
+                FloraCircularProgress()
             } else {
                 Text(
                     text = sendLabel,

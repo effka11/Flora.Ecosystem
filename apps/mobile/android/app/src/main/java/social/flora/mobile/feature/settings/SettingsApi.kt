@@ -4,6 +4,7 @@ import java.net.URLEncoder
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import social.flora.ffi.FloraApiClient
+import social.flora.mobile.feature.common.stripLeadingAt
 
 /**
  * Settings API over the `api.request` proxy. Paths mirror
@@ -170,13 +171,13 @@ class SettingsApi(private val api: FloraApiClient) {
     }
 
     suspend fun blockUser(username: String): Boolean {
-        val name = encodeSegment(username.trim().replace(Regex("^@+"), ""))
+        val name = encodeSegment(stripLeadingAt(username.trim()))
         if (name.isEmpty()) return false
         return api.post("/api/auth/me/blocks/$name", buildJsonObject {}).isSuccess
     }
 
     suspend fun unblockUser(username: String): Boolean {
-        val name = encodeSegment(username.trim().replace(Regex("^@+"), ""))
+        val name = encodeSegment(stripLeadingAt(username.trim()))
         if (name.isEmpty()) return false
         return api.delete("/api/auth/me/blocks/$name").isSuccess
     }

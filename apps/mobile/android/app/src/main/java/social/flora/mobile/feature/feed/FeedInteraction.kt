@@ -1,9 +1,11 @@
 package social.flora.mobile.feature.feed
 
+import androidx.compose.runtime.Immutable
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import social.flora.mobile.feature.common.stripLeadingAt
 
 /** RN `MAX_POST_CONTENT_LENGTH` (`packages/flora_client_core/src/api/social.ts`). */
 internal const val MAX_POST_CONTENT_LENGTH: Int = 5000
@@ -34,8 +36,8 @@ internal fun mergeEngagementCount(
 
 /** RN `handlesEqual`: trimmed, `@`-stripped handles compared case-insensitively. */
 internal fun feedHandlesEqual(a: String, b: String): Boolean =
-    a.trim().replace(Regex("^@+"), "").lowercase(Locale.ROOT) ==
-        b.trim().replace(Regex("^@+"), "").lowercase(Locale.ROOT)
+    stripLeadingAt(a.trim()).lowercase(Locale.ROOT) ==
+        stripLeadingAt(b.trim()).lowercase(Locale.ROOT)
 
 /** RN `isOwnFeedPost`: match by viewer uuid first, then by handle. */
 internal fun isOwnFeedPost(
@@ -59,6 +61,7 @@ internal fun isOwnFeedPost(
 enum class FeedPendingKind { LIKE, REPOST }
 
 /** Optimistic engagement snapshot of one post (RN `PostEngagementSnapshot`). */
+@Immutable
 data class FeedEngagementSnapshot(
     val liked: Boolean,
     val reposted: Boolean,
@@ -70,6 +73,7 @@ data class FeedEngagementSnapshot(
  * Immutable overrides plus in-flight mutations of the feed engagement state,
  * ported from RN `usePostEngagement` (`apps/mobile/lib/use_post_engagement.ts`).
  */
+@Immutable
 data class FeedEngagementState(
     val overrides: Map<String, FeedEngagementSnapshot> = emptyMap(),
     val pending: Map<String, FeedPendingKind> = emptyMap(),
@@ -108,6 +112,7 @@ data class FeedEngagementState(
 }
 
 /** In-flight like toggle: pre-toggle snapshot and optimistic state of the post. */
+@Immutable
 data class FeedLikeTransition(
     val postUuid: String,
     val before: FeedEngagementSnapshot,
@@ -116,6 +121,7 @@ data class FeedLikeTransition(
 )
 
 /** In-flight repost toggle: pre-toggle snapshot and optimistic state of the post. */
+@Immutable
 data class FeedRepostTransition(
     val postUuid: String,
     val before: FeedEngagementSnapshot,

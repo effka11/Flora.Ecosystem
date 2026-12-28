@@ -1,8 +1,6 @@
 package social.flora.mobile.feature.communities
 
-import android.content.Context
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
+import social.flora.ui.FloraCircularProgress
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -10,7 +8,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -32,7 +29,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -44,7 +40,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
@@ -70,15 +65,19 @@ import social.flora.i18n.FloraStrings
 import social.flora.i18n.LocalFloraStrings
 import social.flora.mobile.app.FloraRuntime
 import social.flora.mobile.feature.auth.RnStackHeader
+import social.flora.mobile.feature.common.decodeAvatarBitmap
 import social.flora.mobile.feature.feed.FeedAlertDialog
 import social.flora.mobile.feature.feed.FeedAvatar
 import social.flora.mobile.feature.feed.feedCommunityInitials
+import social.flora.mobile.preload.LocalFloraDataCache
 import social.flora.mobile.shell.FloraShellFixture
 import social.flora.mobile.shell.LocalFloraShellFixture
 import social.flora.navigation.FloraDeepLinks
 import social.flora.navigation.FloraRoute
 import social.flora.navigation.FloraSurface
 import social.flora.ui.FloraSurfaceScaffold
+import social.flora.ui.floraClickable
+import social.flora.ui.floraPressable
 import social.flora.ui.rnTextStyle
 import social.flora.ui.rnTrimTrailingTrackingPx
 
@@ -107,6 +106,7 @@ fun CommunitySettingsScreen(runtime: FloraRuntime, route: FloraRoute) {
         communityRouteSlug(slugParam)
     }
     val api = remember(runtime) { CommunitiesApi(runtime.apiClient) }
+    val dataCache = if (fixtureMode) null else LocalFloraDataCache.current
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -154,7 +154,7 @@ fun CommunitySettingsScreen(runtime: FloraRuntime, route: FloraRoute) {
         if (uri == null) return@rememberLauncherForActivityResult
         avatarBusy = true
         scope.launch {
-            val bitmap = withContext(Dispatchers.IO) { decodeCommunityAvatarBitmap(context, uri) }
+            val bitmap = withContext(Dispatchers.IO) { decodeAvatarBitmap(context, uri) }
             if (bitmap == null) {
                 avatarAlert = strings.get("mobile.profile.avatar_upload_error")
             } else {
@@ -220,6 +220,7 @@ fun CommunitySettingsScreen(runtime: FloraRuntime, route: FloraRoute) {
                 is CommunityUpdateResult.Updated -> {
                     val updated = mergeUpdatedCommunity(result.community)
                     community = updated
+                    invalidateCommunitiesCache(dataCache)
                     if (updated.slug != oldSlug) {
                         saveBusy = false
                         runtime.navigator.navigate(
@@ -259,6 +260,7 @@ fun CommunitySettingsScreen(runtime: FloraRuntime, route: FloraRoute) {
         }
         scope.launch {
             if (api.delete(current.communityId)) {
+                invalidateCommunitiesCache(dataCache)
                 deleteBusy = false
                 runtime.navigator.navigate(FloraRoute(FloraSurface.COMMUNITIES), replace = true)
             } else {
@@ -350,11 +352,7 @@ private fun CommunitySettingsLoadingView(statusTop: androidx.compose.ui.unit.Dp)
             .padding(top = statusTop),
         contentAlignment = Alignment.Center,
     ) {
-        CircularProgressIndicator(
-            color = palette.greenLight,
-            strokeWidth = 2.dp,
-            modifier = Modifier.size(sPx(20).dp),
-        )
+        FloraCircularProgress()
     }
 }
 
@@ -366,7 +364,6 @@ private fun CommunitySettingsNoAccess(
 ) {
     val palette = LocalFloraPalette.current
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -391,15 +388,14 @@ private fun CommunitySettingsNoAccess(
             val shape = RoundedCornerShape(sPx(8).dp)
             Box(
                 modifier = Modifier
-                    .graphicsLayer { alpha = if (pressed) 0.85f else 1f }
-                    .clip(shape)
-                    .border(1.dp, palette.border, shape)
-                    .clickable(
-                        interactionSource = interaction,
-                        indication = null,
+                    .floraPressable(
+                        interaction = interaction,
+                        pressedAlpha = 0.85f,
                         role = Role.Button,
                         onClick = onBack,
                     )
+                    .clip(shape)
+                    .border(1.dp, palette.border, shape)
                     .padding(horizontal = sPx(30).dp + 1.dp, vertical = sPx(15).dp + 1.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -707,18 +703,15 @@ private fun AvatarRow(
     val palette = LocalFloraPalette.current
     val density = LocalDensity.current
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
     val avatarSize = sPx(60)
     val initials = remember(name) { feedCommunityInitials(name) }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .graphicsLayer { alpha = if (pressed) 0.85f else 1f }
-            .clickable(
+            .floraPressable(
+                interaction = interaction,
                 enabled = !busy,
-                interactionSource = interaction,
-                indication = null,
-                role = Role.Button,
+                pressedAlpha = 0.85f,
                 onClick = onPick,
             )
             .semantics { contentDescription = strings.get("mobile.community_settings.change_avatar") },
@@ -787,10 +780,9 @@ private fun SettingsActionButton(
             .then(
                 if (border != null) Modifier.border(1.dp, border, shape) else Modifier,
             )
-            .clickable(
+            .floraClickable(
+                interaction = interaction,
                 enabled = enabled,
-                interactionSource = interaction,
-                indication = null,
                 role = Role.Button,
                 onClick = onClick,
             )
@@ -798,11 +790,7 @@ private fun SettingsActionButton(
         contentAlignment = Alignment.Center,
     ) {
         if (busy) {
-            CircularProgressIndicator(
-                color = busyColor,
-                strokeWidth = 2.dp,
-                modifier = Modifier.size(sPx(20).dp),
-            )
+            FloraCircularProgress(color = busyColor)
         } else {
             Text(
                 text = label,
@@ -835,13 +823,3 @@ private fun compositeOver(src: Color, dst: Color, viewAlpha255: Int): Color {
     )
 }
 
-private fun decodeCommunityAvatarBitmap(context: Context, uri: Uri): Bitmap? = runCatching {
-    val resolver = context.contentResolver
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-    var sample = 1
-    val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
-    while (maxSide / sample > 512) sample *= 2
-    val options = BitmapFactory.Options().apply { inSampleSize = sample }
-    resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
-}.getOrNull()

@@ -1,10 +1,10 @@
 package social.flora.mobile.feature.communities
 
+import social.flora.ui.FloraCircularProgress
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -29,12 +29,10 @@ import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -42,7 +40,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
@@ -52,7 +49,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -71,9 +67,21 @@ import social.flora.i18n.FloraStrings
 import social.flora.i18n.format
 import social.flora.mobile.feature.feed.FeedAvatar
 import social.flora.mobile.feature.feed.feedCommunityInitials
+import social.flora.ui.FloraHeaderIconButton
 import social.flora.ui.Ionicon
 import social.flora.ui.FloraTabPagerState
 import social.flora.ui.RnChipTabs
+import social.flora.ui.RnRowText
+import social.flora.ui.RnSearchBar
+import social.flora.ui.floraClickable
+import social.flora.ui.rnActionTextStyle
+import social.flora.ui.rnEmptyStateStyle
+import social.flora.ui.rnHeaderTitleStyle
+import social.flora.ui.rnNoteStyle
+import social.flora.ui.rnRowSubtitleLineStyle
+import social.flora.ui.rnRowSubtitleStyle
+import social.flora.ui.rnRowTitleLineStyle
+import social.flora.ui.rnRowTitleStyle
 import social.flora.ui.rnTextStyle
 import social.flora.ui.rnTrimTrailingTrackingPx
 
@@ -83,35 +91,6 @@ internal fun Modifier.rnSmallLineShift(): Modifier {
     val density = LocalDensity.current
     val shiftPx = with(density) { (-2f / 3f).dp.toPx() }
     return graphicsLayer { translationY = shiftPx }
-}
-
-/** RN `Text` line box for 15/20 rows: exact `lineCount * 20 dp`, glyphs 2 px above Compose leading. */
-@Composable
-internal fun CommunityRowText(
-    text: String,
-    style: TextStyle,
-    maxLines: Int,
-    modifier: Modifier = Modifier,
-    overflow: TextOverflow = TextOverflow.Clip,
-) {
-    var lineCount by remember(text) { mutableIntStateOf(maxLines) }
-    val density = LocalDensity.current
-    val lineHeightPx = with(density) { sPx(20).sp.toPx() }
-    val shiftPx = with(density) { (-2f / 3f).dp.toPx() }
-    Text(
-        text = text,
-        modifier = modifier
-            .graphicsLayer { translationY = shiftPx }
-            .layout { measurable, constraints ->
-                val placeable = measurable.measure(constraints)
-                val exactHeight = (lineCount * lineHeightPx).toInt().coerceAtLeast(0)
-                layout(placeable.width, exactHeight) { placeable.place(0, 0) }
-            },
-        style = style,
-        maxLines = maxLines,
-        overflow = overflow,
-        onTextLayout = { result -> lineCount = result.lineCount },
-    )
 }
 
 /**
@@ -130,7 +109,6 @@ internal fun RnSwitch(
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
 ) {
-    val interaction = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
             .size(width = 46.67.dp, height = 27.dp)
@@ -138,7 +116,7 @@ internal fun RnSwitch(
                 value = checked,
                 enabled = enabled,
                 role = Role.Switch,
-                interactionSource = interaction,
+                interactionSource = null,
                 indication = null,
                 onValueChange = onCheckedChange,
             ),
@@ -211,7 +189,6 @@ internal fun CommunitiesHeader(
     val density = LocalDensity.current
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val focusRequester = remember { FocusRequester() }
-    val searchInteraction = remember { MutableInteractionSource() }
     val titleShiftPx = with(density) { (-1).dp.toPx() }
     val iconShiftPx = with(density) { (-1f / 3f).dp.toPx() }
     val hasSavedQuery = search.trim().isNotEmpty()
@@ -247,7 +224,7 @@ internal fun CommunitiesHeader(
                         .padding(horizontal = sPx(15).dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    HeaderIconButton(
+                    FloraHeaderIconButton(
                         icon = "menu-outline",
                         iconSize = 24,
                         color = palette.gray,
@@ -262,13 +239,7 @@ internal fun CommunitiesHeader(
                             .padding(start = sPx(15).dp)
                             .weight(1f)
                             .graphicsLayer { translationY = titleShiftPx },
-                        style = rnTextStyle(
-                            fontSize = 22,
-                            weight = FontWeight.Light,
-                            color = palette.whiteTemplate,
-                            letterSpacing = 0.88,
-                            lineHeight = 28,
-                        ),
+                        style = rnHeaderTitleStyle(palette),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -280,9 +251,7 @@ internal fun CommunitiesHeader(
                         Box(
                             modifier = Modifier
                                 .size(sPx(45).dp)
-                                .clickable(
-                                    interactionSource = searchInteraction,
-                                    indication = null,
+                                .floraClickable(
                                     role = Role.Button,
                                     onClick = onSearchOpen,
                                 )
@@ -312,7 +281,7 @@ internal fun CommunitiesHeader(
                                 },
                             )
                         }
-                        HeaderIconButton(
+                        FloraHeaderIconButton(
                             icon = "add",
                             iconSize = 24,
                             color = palette.greenLight,
@@ -332,73 +301,14 @@ internal fun CommunitiesHeader(
                             .padding(horizontal = sPx(15).dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = sPx(45).dp)
-                                .border(1.dp, palette.greenDark, RoundedCornerShape(sPx(12).dp))
-                                // RN border-box: border + 14 dp horizontal, 1 dp vertical inset.
-                                .padding(horizontal = sPx(14).dp + 1.dp, vertical = 1.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(sPx(10).dp),
-                        ) {
-                            Ionicon("search-outline", size = sPx(20).sp, color = palette.gray)
-                            Box(
-                                // Android EditText theme padding on the RN search input.
-                                modifier = Modifier.weight(1f).padding(start = 4.dp),
-                                contentAlignment = Alignment.CenterStart,
-                            ) {
-                                if (search.isEmpty()) {
-                                    Text(
-                                        text = placeholder,
-                                        style = rnTextStyle(
-                                            fontSize = 15,
-                                            weight = FontWeight.Light,
-                                            color = palette.gray,
-                                            letterSpacing = 0.45,
-                                        ),
-                                        maxLines = 1,
-                                    )
-                                }
-                                BasicTextField(
-                                    value = search,
-                                    onValueChange = onSearchChange,
-                                    singleLine = true,
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    textStyle = rnTextStyle(
-                                        fontSize = 15,
-                                        weight = FontWeight.Light,
-                                        color = palette.whiteTemplate,
-                                        letterSpacing = 0.45,
-                                    ),
-                                    cursorBrush = SolidColor(palette.greenLight),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .focusRequester(focusRequester),
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .size(sPx(28).dp)
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null,
-                                        role = Role.Button,
-                                        onClick = onSearchClose,
-                                    )
-                                    .semantics {
-                                        contentDescription = strings.get("mobile.common.search_clear")
-                                    },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Ionicon(
-                                    name = "add",
-                                    size = sPx(24).sp,
-                                    color = palette.greenLight,
-                                    modifier = Modifier.graphicsLayer { rotationZ = 45f },
-                                )
-                            }
-                        }
+                        RnSearchBar(
+                            value = search,
+                            placeholder = placeholder,
+                            clearLabel = strings.get("mobile.common.search_clear"),
+                            onValueChange = onSearchChange,
+                            onClose = onSearchClose,
+                            focusRequester = focusRequester,
+                        )
                     }
                 }
             }
@@ -447,43 +357,6 @@ internal fun CommunitiesHeader(
     }
 }
 
-@Composable
-private fun HeaderIconButton(
-    icon: String,
-    iconSize: Int,
-    color: Color,
-    label: String,
-    shiftXDp: Float,
-    shiftYDp: Float,
-    onClick: () -> Unit,
-) {
-    val density = LocalDensity.current
-    val shiftX = with(density) { shiftXDp.dp.toPx() }
-    val shiftY = with(density) { shiftYDp.dp.toPx() }
-    Box(
-        modifier = Modifier
-            .size(sPx(45).dp)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                role = Role.Button,
-                onClick = onClick,
-            )
-            .semantics { contentDescription = label },
-        contentAlignment = Alignment.Center,
-    ) {
-        Ionicon(
-            name = icon,
-            size = sPx(iconSize).sp,
-            color = color,
-            modifier = Modifier.graphicsLayer {
-                translationX = shiftX
-                translationY = shiftY
-            },
-        )
-    }
-}
-
 /** One community row of the hub lists (RN `CommunityRow`). */
 @Composable
 internal fun CommunityRow(
@@ -499,20 +372,8 @@ internal fun CommunityRow(
     val palette = LocalFloraPalette.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val nameStyle = rnTextStyle(
-        fontSize = 15,
-        weight = FontWeight.Light,
-        color = palette.whiteTemplate,
-        letterSpacing = 0.45,
-        lineHeight = 20,
-    )
-    val membersStyle = rnTextStyle(
-        fontSize = 15,
-        weight = FontWeight.Light,
-        color = palette.gray,
-        letterSpacing = 0.45,
-        lineHeight = 20,
-    )
+    val nameStyle = rnRowTitleLineStyle(palette)
+    val membersStyle = rnRowSubtitleLineStyle(palette)
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
@@ -524,9 +385,8 @@ internal fun CommunityRow(
                     .weight(1f)
                     .fillMaxHeight()
                     .background(if (pressed) palette.overlay(0.04f) else Color.Transparent)
-                    .clickable(
-                        interactionSource = interaction,
-                        indication = null,
+                    .floraClickable(
+                        interaction = interaction,
                         role = Role.Button,
                         onClick = onOpen,
                     )
@@ -553,7 +413,7 @@ internal fun CommunityRow(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(sPx(5).dp),
                 ) {
-                    CommunityRowText(
+                    RnRowText(
                         text = community.name,
                         style = nameStyle,
                         maxLines = 1,
@@ -562,7 +422,7 @@ internal fun CommunityRow(
                             .fillMaxWidth()
                             .rnTrimTrailingTrackingPx(),
                     )
-                    CommunityRowText(
+                    RnRowText(
                         text = formatCommunityMembers(community.memberCount, strings),
                         style = membersStyle,
                         maxLines = 1,
@@ -630,10 +490,9 @@ private fun CommunityRowActionButton(
             .graphicsLayer { this.alpha = alpha }
             .clip(CircleShape)
             .background(palette.overlay(0.08f))
-            .clickable(
+            .floraClickable(
+                interaction = interaction,
                 enabled = !actionBusy,
-                interactionSource = interaction,
-                indication = null,
                 role = Role.Button,
                 onClick = onClick,
             )
@@ -656,14 +515,7 @@ internal fun CommunityPaneEmpty(
     val palette = LocalFloraPalette.current
     val density = LocalDensity.current
     val hintShiftPx = with(density) { (1f / 3f).dp.toPx() }
-    val hintStyle = rnTextStyle(
-        fontSize = 15,
-        weight = FontWeight.Light,
-        color = palette.gray,
-        letterSpacing = 0.45,
-        lineHeight = 22,
-        textAlign = TextAlign.Center,
-    )
+    val hintStyle = rnEmptyStateStyle(palette)
     when {
         loading -> Column(
             modifier = Modifier
@@ -672,11 +524,7 @@ internal fun CommunityPaneEmpty(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(sPx(15).dp),
         ) {
-            CircularProgressIndicator(
-                color = palette.greenLight,
-                strokeWidth = 2.dp,
-                modifier = Modifier.size(sPx(20).dp),
-            )
+            FloraCircularProgress()
             Text(
                 text = strings.get("mobile.shell.loading_communities"),
                 modifier = Modifier
@@ -785,10 +633,8 @@ internal fun CreateCommunitySheet(
         modifier = Modifier
             .fillMaxSize()
             .background(palette.bg)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = {},
+            .floraClickable(
+                onClick = {}
             )
             .padding(
                 start = sPx(15).dp,
@@ -809,12 +655,10 @@ internal fun CreateCommunitySheet(
                     modifier = Modifier
                         .width(sPx(72).dp)
                         .heightIn(min = sPx(36).dp)
-                        .clickable(
+                        .floraClickable(
                             enabled = !submitting,
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
                             role = Role.Button,
-                            onClick = onClose,
+                            onClick = onClose
                         )
                         .semantics { contentDescription = strings.get("mobile.common.close") },
                     contentAlignment = Alignment.CenterStart,
@@ -839,12 +683,10 @@ internal fun CreateCommunitySheet(
                     modifier = Modifier
                         .width(sPx(72).dp)
                         .heightIn(min = sPx(36).dp)
-                        .clickable(
+                        .floraClickable(
                             enabled = !submitting,
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
                             role = Role.Button,
-                            onClick = { submit() },
+                            onClick = { submit() }
                         )
                         .semantics {
                             contentDescription = strings.get("mobile.communities.create_sheet.submit")
@@ -852,20 +694,11 @@ internal fun CreateCommunitySheet(
                     contentAlignment = Alignment.CenterEnd,
                 ) {
                     if (submitting) {
-                        CircularProgressIndicator(
-                            color = palette.greenLight,
-                            strokeWidth = 2.dp,
-                            modifier = Modifier.size(sPx(18).dp),
-                        )
+                        FloraCircularProgress(sizeDp = 18)
                     } else {
                         Text(
                             text = strings.get("mobile.communities.create_sheet.submit"),
-                            style = rnTextStyle(
-                                fontSize = 15,
-                                weight = FontWeight.Light,
-                                color = palette.greenLight,
-                                letterSpacing = 0.45,
-                            ),
+                            style = rnActionTextStyle(palette),
                             maxLines = 1,
                         )
                     }
@@ -878,12 +711,7 @@ internal fun CreateCommunitySheet(
                 Column(verticalArrangement = Arrangement.spacedBy(sPx(5).dp)) {
                     Text(
                         text = strings.get("mobile.communities.create_sheet.name_label"),
-                        style = rnTextStyle(
-                            fontSize = 13,
-                            weight = FontWeight.Light,
-                            color = palette.gray,
-                            letterSpacing = 0.39,
-                        ),
+                        style = rnNoteStyle(palette),
                         maxLines = 1,
                     )
                     CreateSheetFieldBox {
@@ -913,12 +741,7 @@ internal fun CreateCommunitySheet(
                 Column(verticalArrangement = Arrangement.spacedBy(sPx(5).dp)) {
                     Text(
                         text = strings.get("mobile.communities.create_sheet.slug_label"),
-                        style = rnTextStyle(
-                            fontSize = 13,
-                            weight = FontWeight.Light,
-                            color = palette.gray,
-                            letterSpacing = 0.39,
-                        ),
+                        style = rnNoteStyle(palette),
                         maxLines = 1,
                     )
                     Row(
@@ -928,12 +751,7 @@ internal fun CreateCommunitySheet(
                     ) {
                         Text(
                             text = strings.get("mobile.communities.create_sheet.slug_prefix"),
-                            style = rnTextStyle(
-                                fontSize = 15,
-                                weight = FontWeight.Light,
-                                color = palette.gray,
-                                letterSpacing = 0.45,
-                            ),
+                            style = rnRowSubtitleStyle(palette),
                             maxLines = 1,
                         )
                         CreateSheetFieldBox(modifier = Modifier.weight(1f)) {
@@ -974,12 +792,7 @@ internal fun CreateCommunitySheet(
                     ) {
                         Text(
                             text = strings.get("mobile.communities.create_sheet.public"),
-                            style = rnTextStyle(
-                                fontSize = 15,
-                                weight = FontWeight.Light,
-                                color = palette.whiteTemplate,
-                                letterSpacing = 0.45,
-                            ),
+                            style = rnRowTitleStyle(palette),
                             maxLines = 1,
                         )
                         Text(

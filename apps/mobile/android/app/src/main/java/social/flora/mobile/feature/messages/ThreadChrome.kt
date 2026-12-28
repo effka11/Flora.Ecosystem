@@ -2,8 +2,6 @@ package social.flora.mobile.feature.messages
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,7 +19,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -31,7 +28,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import social.flora.design.LocalFloraPalette
@@ -39,7 +35,10 @@ import social.flora.design.sPx
 import social.flora.i18n.FloraStrings
 import social.flora.mobile.feature.feed.FeedAvatar
 import social.flora.mobile.feature.feed.feedProfileInitials
-import social.flora.ui.rnTextStyle
+import social.flora.ui.RnRowText
+import social.flora.ui.floraClickable
+import social.flora.ui.rnRowSubtitleLineStyle
+import social.flora.ui.rnRowTitleLineStyle
 import social.flora.ui.rnTrimTrailingTrackingPx
 
 /** RN `ChromeBackIcon`: stroked chevron in a 24 dp viewport (no Ionicon). */
@@ -80,20 +79,8 @@ internal fun ThreadHeader(
     val initials = remember(displayName, peer.username) {
         feedProfileInitials(displayName, peer.username)
     }
-    val nameStyle = rnTextStyle(
-        fontSize = 15,
-        weight = FontWeight.Light,
-        color = palette.whiteTemplate,
-        letterSpacing = 0.45,
-        lineHeight = 20,
-    )
-    val statusStyle = rnTextStyle(
-        fontSize = 15,
-        weight = FontWeight.Light,
-        color = palette.gray,
-        letterSpacing = 0.45,
-        lineHeight = 20,
-    )
+    val nameStyle = rnRowTitleLineStyle(palette)
+    val statusStyle = rnRowSubtitleLineStyle(palette)
     val backLabel = strings.get("mobile.chat.back_to_chats")
     val moreLabel = strings.get("mobile.chat.menu.open")
     Box(
@@ -117,11 +104,9 @@ internal fun ThreadHeader(
                 Box(
                     modifier = Modifier
                         .size(sPx(30).dp)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
+                        .floraClickable(
                             role = Role.Button,
-                            onClick = onBack,
+                            onClick = onBack
                         )
                         .semantics { contentDescription = backLabel },
                     contentAlignment = Alignment.Center,
@@ -138,7 +123,7 @@ internal fun ThreadHeader(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(sPx(5).dp),
                 ) {
-                    MessagesRowText(
+                    RnRowText(
                         text = displayName,
                         style = nameStyle,
                         maxLines = 1,
@@ -147,7 +132,7 @@ internal fun ThreadHeader(
                             .fillMaxWidth()
                             .rnTrimTrailingTrackingPx(),
                     )
-                    MessagesRowText(
+                    RnRowText(
                         text = statusLabel,
                         style = statusStyle,
                         maxLines = 1,
@@ -161,11 +146,9 @@ internal fun ThreadHeader(
                 Box(
                     modifier = Modifier
                         .size(sPx(45).dp)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
+                        .floraClickable(
                             role = Role.Button,
-                            onClick = onMore,
+                            onClick = onMore
                         )
                         .semantics { contentDescription = moreLabel },
                     contentAlignment = Alignment.Center,

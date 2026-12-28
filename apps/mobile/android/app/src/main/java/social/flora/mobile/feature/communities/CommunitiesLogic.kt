@@ -6,9 +6,6 @@ import social.flora.i18n.FloraStrings
 import social.flora.i18n.format
 import social.flora.mobile.feature.feed.FeedPost
 
-/** Thrown when a create/update mutation cannot be completed. */
-internal class CommunityApiException(val errorKey: String) : Exception(errorKey)
-
 /** RN `COMMUNITY_SLUG_RE`. */
 internal val COMMUNITY_SLUG_RE = Regex("^[a-zA-Z0-9_-]{1,100}$")
 

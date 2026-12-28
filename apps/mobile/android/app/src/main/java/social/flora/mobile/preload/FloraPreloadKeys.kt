@@ -3,6 +3,8 @@ package social.flora.mobile.preload
 import java.util.Locale
 
 object FloraPreloadKeys {
+    const val SEARCH_PREFIX = "search:"
+    const val SEARCH_QUERY_MAX_LENGTH = 80
     const val AUTH_ME = "auth:me"
     const val MESSAGES_CONVERSATIONS = "messages:conversations"
     const val MESSAGES_GROUPS = "messages:groups"
@@ -28,17 +30,25 @@ object FloraPreloadKeys {
     fun peopleFollowing(username: String): String = "people:following:${handle(username)}"
     fun communitiesSubscriptions(username: String): String = "communities:subscriptions:${handle(username)}"
     fun feed(kind: String): String = "feed:$kind"
+    fun search(scope: String, query: String): String =
+        "$SEARCH_PREFIX$scope:${normalizeSearchQuery(query)}"
+    fun normalizeSearchQuery(query: String): String = query.trim()
+        .replace(WHITESPACE, " ")
+        .lowercase(Locale.ROOT)
+        .take(SEARCH_QUERY_MAX_LENGTH)
     fun threadFirst(conversationUuid: String): String = "messages:thread:${uuid(conversationUuid)}:first"
     fun groupDetail(conversationUuid: String): String = "messages:group:${uuid(conversationUuid)}:detail"
 
     private fun handle(value: String): String = value.trim().trimStart('@').lowercase(Locale.ROOT)
     private fun uuid(value: String): String = value.trim().lowercase(Locale.ROOT)
+    private val WHITESPACE = Regex("\\s+")
 }
 
 object FloraPreloadTtl {
     const val DEFAULT_MS = 15_000L
     const val NOTIFICATIONS_MS = 30_000L
     const val THREAD_SCREEN_MS = 60_000L
+    const val SEARCH_MS = 60_000L
     const val THREAD_PREFETCH_REFRESH_MS = 15_000L
     const val GROUP_DETAIL_PREFETCH_REFRESH_MS = 30_000L
 }

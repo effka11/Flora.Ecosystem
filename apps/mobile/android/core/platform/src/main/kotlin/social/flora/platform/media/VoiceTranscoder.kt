@@ -1,7 +1,6 @@
 package social.flora.platform.media
 
 import java.io.File
-import java.io.FileInputStream
 
 sealed interface VoiceTranscodeOutcome {
     data class Ready(
@@ -39,7 +38,7 @@ class VoiceTranscoder(
             return VoiceTranscodeOutcome.Failed(VoiceTranscodeLogic.EMPTY_MESSAGE)
         }
         val sizeBytes = inputFile.length()
-        val head = readHead(inputFile, HEAD_BYTES)
+        val head = readMediaHead(inputFile, HEAD_BYTES)
         val plan = VoiceTranscodeLogic.plan(
             sizeBytes = sizeBytes,
             head = head,
@@ -98,7 +97,7 @@ class VoiceTranscoder(
         }
         if (result.success && outputFile.isFile) {
             val outSize = outputFile.length()
-            val outHead = readHead(outputFile, HEAD_BYTES)
+            val outHead = readMediaHead(outputFile, HEAD_BYTES)
             if (VoiceTranscodeLogic.validateOutput(outSize, outHead)) {
                 if (outSize <= VoiceTranscodeLogic.MAX_UPLOAD_BYTES) {
                     val voice = TranscodedVoice(
@@ -157,19 +156,6 @@ class VoiceTranscoder(
         val output = File(cacheDir, VoiceTranscodeLogic.outputFileName(clock()))
         if (output.exists()) output.delete()
         return output
-    }
-
-    private fun readHead(file: File, maxBytes: Int): ByteArray {
-        if (!file.isFile || maxBytes <= 0) return ByteArray(0)
-        return try {
-            FileInputStream(file).use { input ->
-                val buffer = ByteArray(maxBytes)
-                val read = input.read(buffer)
-                if (read <= 0) ByteArray(0) else buffer.copyOf(read)
-            }
-        } catch (_: Exception) {
-            ByteArray(0)
-        }
     }
 
     private companion object {

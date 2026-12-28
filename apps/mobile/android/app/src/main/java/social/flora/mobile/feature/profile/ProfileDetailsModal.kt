@@ -3,9 +3,7 @@ package social.flora.mobile.feature.profile
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,6 +38,8 @@ import social.flora.design.LocalFloraPalette
 import social.flora.design.sPx
 import social.flora.i18n.FloraStrings
 import social.flora.ui.Ionicon
+import social.flora.ui.floraClickable
+import social.flora.ui.rnActionTextStyle
 import social.flora.ui.rnTextStyle
 
 /** RN `rgba(0, 0, 0, 0.65)` modal backdrop of the profile details / avatar dialogs. */
@@ -116,10 +116,8 @@ internal fun ProfileDetailsModal(
         modifier = Modifier
             .fillMaxSize()
             .background(ProfileModalBackdrop)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onDismiss,
+            .floraClickable(
+                onClick = onDismiss
             ),
         contentAlignment = Alignment.Center,
     ) {
@@ -151,11 +149,9 @@ internal fun ProfileDetailsModal(
                 )
                 Box(
                     modifier = Modifier
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
+                        .floraClickable(
                             role = Role.Button,
-                            onClick = onDismiss,
+                            onClick = onDismiss
                         )
                         .semantics { contentDescription = closeLabel },
                     contentAlignment = Alignment.Center,
@@ -210,11 +206,9 @@ internal fun ProfileDetailsModal(
                         .padding(bottom = grid)
                         .clip(RoundedCornerShape(sPx(10).dp))
                         .border(1.dp, palette.overlay(0.4f), RoundedCornerShape(sPx(10).dp))
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
+                        .floraClickable(
                             role = Role.Button,
-                            onClick = onEditProfile,
+                            onClick = onEditProfile
                         )
                         .semantics { contentDescription = strings.get("mobile.profile.edit") }
                         .padding(vertical = sPx(12).dp + 1.dp),
@@ -222,12 +216,7 @@ internal fun ProfileDetailsModal(
                 ) {
                     Text(
                         text = strings.get("mobile.profile.edit"),
-                        style = rnTextStyle(
-                            fontSize = 15,
-                            weight = FontWeight.Light,
-                            color = palette.greenLight,
-                            letterSpacing = 0.45,
-                        ),
+                        style = rnActionTextStyle(palette),
                         maxLines = 1,
                     )
                 }

@@ -4,15 +4,14 @@ import java.util.Calendar
 import java.util.Locale
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
-import kotlinx.serialization.json.intOrNull
 import social.flora.design.FloraThemeId
+import social.flora.mobile.feature.common.floraBoolean
+import social.flora.mobile.feature.common.floraInt
+import social.flora.mobile.feature.common.floraString
+import social.flora.mobile.feature.common.stripLeadingAt
 import social.flora.navigation.FloraSurface
 
-private val USERNAME_AT_PREFIX = Regex("^@+")
 private val USERNAME_PATTERN = Regex("^[a-z0-9_]{3,50}$")
 
 /** RN `parseSectionId`: unknown section ids fall back to [fallback] (`account`). */
@@ -34,7 +33,7 @@ fun initialSettingsSection(surface: FloraSurface): SettingsSectionId = when (sur
 
 /** RN `updateAccount` username normalization: strip leading `@`, lowercase. */
 fun normalizeSettingsUsername(raw: String): String =
-    raw.trim().replace(USERNAME_AT_PREFIX, "").lowercase(Locale.ROOT)
+    stripLeadingAt(raw.trim()).lowercase(Locale.ROOT)
 
 fun emptyAccountDraft(): SettingsAccountDraft = SettingsAccountDraft()
 
@@ -242,7 +241,7 @@ fun isBirthDateDigitAllowed(
     digit: String,
     today: BirthDateToday = currentBirthDateToday(),
 ): Boolean {
-    if (!Regex("^\\d$").matches(digit)) return false
+    if (digit.length != 1 || digit[0] !in '0'..'9') return false
     val pos = partialDigits.length
     if (pos >= 8) return false
     when (pos) {
@@ -352,9 +351,7 @@ internal fun parseSettingsMe(body: JsonElement?): SettingsMe? {
     val obj = body as? JsonObject ?: return null
     return SettingsMe(
         userUuid = obj.readString("userUuid", "UserUuid", "user_uuid").orEmpty(),
-        username = obj.readString("username", "Username")
-            .orEmpty()
-            .replace(USERNAME_AT_PREFIX, ""),
+        username = stripLeadingAt(obj.readString("username", "Username").orEmpty()),
         displayName = obj.readString("displayName", "DisplayName", "display_name").orEmpty(),
         birthDate = obj.readString("birthDate", "BirthDate", "birth_date").orEmpty(),
         status = obj.readString("status", "Status").orEmpty(),
@@ -664,33 +661,8 @@ fun parseSettingsUpdateManifest(body: JsonElement?): SettingsUpdateManifest? {
     )
 }
 
-private fun JsonObject.readString(vararg names: String): String? {
-    for (name in names) {
-        val value = this[name] ?: continue
-        if (value is JsonNull) continue
-        val primitive = value as? JsonPrimitive ?: continue
-        if (primitive.isString) return primitive.content
-    }
-    return null
-}
+private fun JsonObject.readString(vararg names: String): String? = floraString(*names)
 
-private fun JsonObject.readBoolean(vararg names: String): Boolean? {
-    for (name in names) {
-        val value = this[name] ?: continue
-        if (value is JsonNull) continue
-        val primitive = value as? JsonPrimitive ?: continue
-        primitive.booleanOrNull?.let { return it }
-    }
-    return null
-}
+private fun JsonObject.readBoolean(vararg names: String): Boolean? = floraBoolean(*names)
 
-private fun JsonObject.readInt(vararg names: String): Int? {
-    for (name in names) {
-        val value = this[name] ?: continue
-        if (value is JsonNull) continue
-        val primitive = value as? JsonPrimitive ?: continue
-        if (primitive.isString) continue
-        primitive.intOrNull?.let { return it }
-    }
-    return null
-}
+private fun JsonObject.readInt(vararg names: String): Int? = floraInt(*names)

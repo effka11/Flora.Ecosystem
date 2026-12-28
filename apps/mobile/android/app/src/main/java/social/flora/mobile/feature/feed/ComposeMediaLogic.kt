@@ -1,5 +1,8 @@
 package social.flora.mobile.feature.feed
 
+import androidx.compose.runtime.Immutable
+import social.flora.platform.media.MediaLogic
+
 /** RN `MAX_POST_IMAGES`. */
 internal const val MAX_POST_IMAGES: Int = 10
 
@@ -10,6 +13,7 @@ internal const val MAX_POST_IMAGE_BYTES: Long = 5L * 1024 * 1024
 internal const val MAX_POST_VIDEO_BYTES: Long = 200L * 1024 * 1024
 
 /** Selected media of the compose draft: a photo tile or the single video slot. */
+@Immutable
 data class ComposeMediaItem(
     val id: String,
     val uri: String,
@@ -19,47 +23,17 @@ data class ComposeMediaItem(
     val sizeBytes: Long? = null,
 )
 
-private val ALLOWED_IMAGE_TYPES = setOf("image/jpeg", "image/png", "image/webp")
-private val ALLOWED_VIDEO_TYPES = setOf(
-    "video/mp4",
-    "video/quicktime",
-    "video/webm",
-    "video/x-matroska",
-)
-
 /** RN `normalizeImageMime`: MIME first, then the file extension fallback. */
-internal fun classifyImageMime(mimeType: String?, fileName: String?): String? {
-    val raw = (mimeType ?: "").lowercase().substringBefore(';').trim()
-    if (raw in ALLOWED_IMAGE_TYPES) return raw
-    val ext = (fileName ?: "").lowercase().split('.').last()
-    return when (ext) {
-        "jpg", "jpeg" -> "image/jpeg"
-        "png" -> "image/png"
-        "webp" -> "image/webp"
-        else -> null
-    }
-}
+internal fun classifyImageMime(mimeType: String?, fileName: String?): String? =
+    MediaLogic.normalizeImageMime(mimeType, fileName)
 
 /** RN `normalizeVideoMime`: MIME first, then the file extension fallback. */
-internal fun classifyVideoMime(mimeType: String?, fileName: String?): String? {
-    val raw = (mimeType ?: "").lowercase().substringBefore(';').trim()
-    if (raw in ALLOWED_VIDEO_TYPES) return raw
-    val name = (fileName ?: "").lowercase()
-    return when {
-        name.endsWith(".mp4") || name.endsWith(".m4v") -> "video/mp4"
-        name.endsWith(".mov") -> "video/quicktime"
-        name.endsWith(".webm") -> "video/webm"
-        name.endsWith(".mkv") -> "video/x-matroska"
-        else -> null
-    }
-}
+internal fun classifyVideoMime(mimeType: String?, fileName: String?): String? =
+    MediaLogic.normalizeVideoMime(mimeType, fileName)
 
 /** RN `fileNameForImageType`: canonical name passed to the upload pipeline. */
-internal fun fileNameForImageType(mimeType: String): String = when (mimeType) {
-    "image/png" -> "photo.png"
-    "image/webp" -> "photo.webp"
-    else -> "photo.jpg"
-}
+internal fun fileNameForImageType(mimeType: String): String =
+    MediaLogic.fileNameForImageType(mimeType)
 
 /**
  * RN `preparePostImage` validation available before compression (P4/P5-2):

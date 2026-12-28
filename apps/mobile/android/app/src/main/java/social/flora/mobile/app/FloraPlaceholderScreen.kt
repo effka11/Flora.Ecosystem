@@ -3,11 +3,11 @@ package social.flora.mobile.app
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import social.flora.design.FLORA_MOBILE_PLATFORM
 import social.flora.design.TrellisBox
 import social.flora.design.TrellisFrame
@@ -30,7 +30,7 @@ fun FloraSurfaceScreen(
     modifier: Modifier = Modifier,
 ) {
     val provider = runtime?.screens?.providerFor(route.surface)
-    if (provider != null && runtime != null) {
+    if (provider != null) {
         provider.Content(route, runtime)
     } else {
         FloraPlaceholderScreen(route = route, runtime = runtime, modifier = modifier)
@@ -59,7 +59,7 @@ fun FloraPlaceholderScreen(
         }
     }
     val sessionState: FloraSessionState = if (runtime != null) {
-        runtime.sessionStore.state.collectAsState().value
+        runtime.sessionStore.state.collectAsStateWithLifecycle().value
     } else {
         FloraSessionState.SignedOut
     }

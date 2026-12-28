@@ -1,8 +1,8 @@
 package social.flora.mobile.feature.music
 
+import social.flora.ui.FloraCircularProgress
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -27,7 +27,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -61,10 +60,16 @@ import social.flora.design.sPx
 import social.flora.i18n.FloraStrings
 import social.flora.i18n.LocalFloraStrings
 import social.flora.ui.Ionicon
+import social.flora.ui.floraClickable
+import social.flora.ui.rnCaptionStyle
+import social.flora.ui.rnNoteStyle
+import social.flora.ui.rnPrimaryBodyStyle
+import social.flora.ui.rnRowSubtitleStyle
+import social.flora.ui.rnRowTitleStyle
 import social.flora.ui.rnTextStyle
 
 internal const val MUSIC_TRACK_ICON_DARK_ALPHA: Float = 0.82f
-internal val MUSIC_TRACK_ICON_DARK: Color = Color(0x0C0C0C)
+internal val MUSIC_TRACK_ICON_DARK: Color = Color(0xFF0C0C0C)
 
 @Composable
 internal fun Modifier.musicPressable(
@@ -82,52 +87,12 @@ internal fun Modifier.musicPressable(
     }
     return this
         .graphicsLayer { this.alpha = alpha }
-        .clickable(
-            interactionSource = interaction,
-            indication = null,
+        .floraClickable(
+            interaction = interaction,
             enabled = enabled,
             role = role,
             onClick = onClick,
         )
-}
-
-/** RN `HeaderIconButton` (45 dp slot, Ionicons 22/24 sp). */
-@Composable
-internal fun MusicHeaderIconButton(
-    icon: String,
-    iconSize: Int,
-    color: Color,
-    label: String,
-    shiftXDp: Float,
-    shiftYDp: Float,
-    onClick: () -> Unit,
-) {
-    val interaction = remember { MutableInteractionSource() }
-    val density = androidx.compose.ui.platform.LocalDensity.current
-    val shiftX = with(density) { shiftXDp.dp.toPx() }
-    val shiftY = with(density) { shiftYDp.dp.toPx() }
-    Box(
-        modifier = Modifier
-            .size(sPx(45).dp)
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                role = Role.Button,
-                onClick = onClick,
-            )
-            .semantics { contentDescription = label },
-        contentAlignment = Alignment.Center,
-    ) {
-        Ionicon(
-            name = icon,
-            size = sPx(iconSize).sp,
-            color = color,
-            modifier = Modifier.graphicsLayer {
-                translationX = shiftX
-                translationY = shiftY
-            },
-        )
-    }
 }
 
 /** RN `SectionHeader` of `music_sections.tsx` (18 sp Light, tracking 0.54). */
@@ -222,11 +187,7 @@ internal fun MusicLoadErrorHint(text: String, modifier: Modifier = Modifier) {
 internal fun MusicLoadingCenter(modifier: Modifier = Modifier) {
     val palette = LocalFloraPalette.current
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-        CircularProgressIndicator(
-            color = palette.greenLight,
-            strokeWidth = 2.dp,
-            modifier = Modifier.size(sPx(20).dp),
-        )
+        FloraCircularProgress()
     }
 }
 
@@ -283,24 +244,14 @@ internal fun MusicTrackRow(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = track.title,
-                    style = rnTextStyle(
-                        fontSize = 15,
-                        weight = FontWeight.Light,
-                        color = palette.whiteTemplate,
-                        letterSpacing = 0.45,
-                    ),
+                    style = rnRowTitleStyle(palette),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Spacer(Modifier.height(sPx(3).dp))
                 Text(
                     text = track.artist,
-                    style = rnTextStyle(
-                        fontSize = 12,
-                        weight = FontWeight.Light,
-                        color = palette.gray,
-                        letterSpacing = 0.36,
-                    ),
+                    style = rnCaptionStyle(palette),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -498,12 +449,7 @@ internal fun MusicFlowCard(
             Spacer(Modifier.height(sPx(3).dp))
             Text(
                 text = if (active && state.current != null) state.current!!.title else subtitle,
-                style = rnTextStyle(
-                    fontSize = 13,
-                    weight = FontWeight.Light,
-                    color = palette.gray,
-                    letterSpacing = 0.39,
-                ),
+                style = rnNoteStyle(palette),
             )
             error?.let { message ->
                 Spacer(Modifier.height(sPx(3).dp))
@@ -526,11 +472,7 @@ internal fun MusicFlowCard(
             contentAlignment = Alignment.Center,
         ) {
             if (starting) {
-                CircularProgressIndicator(
-                    color = palette.greenDark,
-                    strokeWidth = 2.dp,
-                    modifier = Modifier.size(sPx(20).dp),
-                )
+                FloraCircularProgress(color = palette.greenDark)
             } else {
                 Ionicon(
                     name = if (active && state.playing) "pause" else "play",
@@ -582,11 +524,7 @@ internal fun MusicGenresCarousel(
                     )
                     Text(
                         text = genre.title,
-                        style = rnTextStyle(
-                            fontSize = 15,
-                            weight = FontWeight.Light,
-                            color = palette.whiteTemplate,
-                        ),
+                        style = rnPrimaryBodyStyle(palette),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -725,12 +663,7 @@ internal fun MusicPlaylistsCarousel(
                     value = title,
                     onValueChange = { title = it },
                     singleLine = true,
-                    textStyle = rnTextStyle(
-                        fontSize = 15,
-                        weight = FontWeight.Light,
-                        color = palette.whiteTemplate,
-                        letterSpacing = 0.45,
-                    ),
+                    textStyle = rnRowTitleStyle(palette),
                     cursorBrush = androidx.compose.ui.graphics.SolidColor(palette.greenLight),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -742,12 +675,7 @@ internal fun MusicPlaylistsCarousel(
                             if (title.isEmpty()) {
                                 Text(
                                     text = strings.get("mobile.music.playlist_name_placeholder"),
-                                    style = rnTextStyle(
-                                        fontSize = 15,
-                                        weight = FontWeight.Light,
-                                        color = palette.gray,
-                                        letterSpacing = 0.45,
-                                    ),
+                                    style = rnRowSubtitleStyle(palette),
                                     maxLines = 1,
                                 )
                             }

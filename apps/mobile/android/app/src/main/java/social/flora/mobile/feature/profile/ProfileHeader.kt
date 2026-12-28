@@ -4,7 +4,6 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -50,6 +49,10 @@ import social.flora.mobile.feature.feed.FeedAvatar
 import social.flora.mobile.feature.feed.feedProfileInitials
 import social.flora.ui.Ionicon
 import social.flora.ui.LocalFloraReduceMotion
+import social.flora.ui.floraClickable
+import social.flora.ui.rnActionTextStyle
+import social.flora.ui.rnBodyGrayStyle
+import social.flora.ui.rnRowSubtitleStyle
 import social.flora.ui.rnTextStyle
 import social.flora.ui.rnTrimTrailingTrackingPx
 import social.flora.ui.shouldSkipFloraMotion
@@ -98,18 +101,8 @@ internal fun ProfileHeader(
         color = palette.whiteTemplate,
         letterSpacing = 0.6,
     )
-    val handleStyle = rnTextStyle(
-        fontSize = 15,
-        weight = FontWeight.Light,
-        color = palette.gray,
-        letterSpacing = 0.45,
-    )
-    val statsStyle = rnTextStyle(
-        fontSize = 14,
-        weight = FontWeight.Light,
-        color = palette.gray,
-        letterSpacing = 0.42,
-    )
+    val handleStyle = rnRowSubtitleStyle(palette)
+    val statsStyle = rnBodyGrayStyle(palette)
 
     Box(modifier = Modifier.fillMaxWidth()) {
         // RN `cover`: absolute inside root padding, inset by one grid, drawn behind.
@@ -310,9 +303,8 @@ private fun ProfileAvatar(
             .background(palette.bg)
         if (onAvatarClick != null) {
             shellModifier = shellModifier
-                .clickable(
-                    interactionSource = interaction,
-                    indication = null,
+                .floraClickable(
+                    interaction = interaction,
                     role = Role.Button,
                     onClick = onAvatarClick,
                 )
@@ -388,10 +380,9 @@ private fun ProfileOtherActions(
                     .clip(CircleShape)
                     .background(palette.overlay(0.08f))
                     .border(1.dp, palette.overlay(0.4f), CircleShape)
-                    .clickable(
+                    .floraClickable(
+                        interaction = interaction,
                         enabled = !followBusy,
-                        interactionSource = interaction,
-                        indication = null,
                         role = Role.Button,
                         onClick = onToggleFollow,
                     )
@@ -427,12 +418,10 @@ private fun ProfileTextButton(
             .height(sPx(40).dp)
             .graphicsLayer { this.alpha = alpha }
             .border(1.dp, palette.overlay(0.4f), shape)
-            .clickable(
+            .floraClickable(
                 enabled = enabled,
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
                 role = Role.Button,
-                onClick = onClick,
+                onClick = onClick
             )
             .semantics { contentDescription = description }
             .padding(horizontal = sPx(20).dp + 1.dp, vertical = 1.dp),
@@ -443,12 +432,7 @@ private fun ProfileTextButton(
             modifier = Modifier
                 .graphicsLayer { translationY = textShiftPx }
                 .rnTrimTrailingTrackingPx(),
-            style = rnTextStyle(
-                fontSize = 15,
-                weight = FontWeight.Light,
-                color = palette.greenLight,
-                letterSpacing = 0.45,
-            ),
+            style = rnActionTextStyle(palette),
             maxLines = 1,
         )
     }
@@ -472,9 +456,8 @@ private fun ProfileDetailsButton(
                 if (pressed) DetailsPressedBorderColor else DetailsBorderColor,
                 CircleShape,
             )
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
+            .floraClickable(
+                interaction = interaction,
                 role = Role.Button,
                 onClick = onClick,
             )

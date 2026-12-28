@@ -1,8 +1,6 @@
 package social.flora.mobile.feature.feed
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -26,7 +24,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
@@ -43,6 +40,8 @@ import social.flora.design.LocalFloraPalette
 import social.flora.design.sPx
 import social.flora.i18n.FloraStrings
 import social.flora.ui.Ionicon
+import social.flora.ui.floraClickable
+import social.flora.ui.floraMenuSurface
 import social.flora.ui.rnTextStyle
 
 /**
@@ -78,11 +77,9 @@ internal fun FeedPostMenuOverlay(
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
+                .floraClickable(
                     role = Role.Button,
-                    onClick = onDismiss,
+                    onClick = onDismiss
                 )
                 .semantics { contentDescription = closeLabel },
         )
@@ -98,20 +95,9 @@ internal fun FeedPostMenuOverlay(
                 }
                 .widthIn(min = grid.kDp * 40, max = grid.kDp * 56)
                 .width(IntrinsicSize.Max)
-                .shadow(
-                    elevation = 12.dp,
-                    shape = shape,
-                    clip = false,
-                    ambientColor = Color.Black,
-                    spotColor = Color.Black,
-                )
-                .clip(shape)
-                .background(palette.bg)
-                .border(1.dp, palette.overlay(0.06f), shape)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
+                .floraMenuSurface(palette, shape)
+                .floraClickable(
+                    onClick = {}
                 )
                 .padding(grid.kDp * 1.5f),
         ) {
@@ -142,9 +128,8 @@ private fun FeedPostMenuRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(sPx(8).dp))
             .background(if (pressed) palette.overlay(0.06f) else Color.Transparent)
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
+            .floraClickable(
+                interaction = interaction,
                 role = Role.Button,
                 onClick = onClick,
             )

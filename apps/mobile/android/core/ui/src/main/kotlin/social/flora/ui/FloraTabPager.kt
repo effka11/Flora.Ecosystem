@@ -6,10 +6,8 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -230,9 +228,7 @@ class FloraTabPagerState(
 
     var onCommitIndex: (Int) -> Unit = {}
 
-    private var touchCount = 0
-    private var pagerMotion = false
-    private var stripMotion = false
+    private val busy = FloraPagerBusyState(owner)
     private var settleJob: Job? = null
 
     init {
@@ -288,13 +284,11 @@ class FloraTabPagerState(
     }
 
     fun touchBegin() {
-        touchCount += 1
-        publishBusy()
+        busy.touchBegin()
     }
 
     fun touchFinalize() {
-        touchCount = (touchCount - 1).coerceAtLeast(0)
-        publishBusy()
+        busy.touchFinalize()
     }
 
     fun onPanStart(): Float {
@@ -386,24 +380,11 @@ class FloraTabPagerState(
         FloraTabPagerMotion.maxOffset(pageWidthPx, pageCount)
 
     private fun setPagerMotion(active: Boolean) {
-        if (pagerMotion == active) return
-        pagerMotion = active
-        publishBusy()
+        busy.setPagerMotion(active)
     }
 
     private fun setStripMotion(active: Boolean) {
-        if (stripMotion == active) return
-        stripMotion = active
-        publishBusy()
-    }
-
-    private fun publishBusy() {
-        FloraActivity.setPagerBusy(
-            owner = owner,
-            touch = touchCount > 0,
-            pager = pagerMotion,
-            strip = stripMotion,
-        )
+        busy.setStripMotion(active)
     }
 }
 
@@ -527,25 +508,23 @@ fun FloraTabPager(
     ) {
         val pageWidth = maxWidth
         val pageWidthPx = with(density) { pageWidth.toPx() }
-        val pageHeight = maxHeight
+        val pageCount = state.pageCount
         LaunchedEffect(state, pageWidthPx) {
             state.onPageWidthChanged(pageWidthPx)
         }
         SideEffect { state.density = densityScale }
-        Row(
-            modifier = Modifier
-                .graphicsLayer { translationX = -state.offsetPx }
-                .width(pageWidth * state.pageCount)
-                .height(pageHeight),
-        ) {
-            for (index in 0 until state.pageCount) {
-                Box(
-                    modifier = Modifier
-                        .width(pageWidth)
-                        .fillMaxHeight(),
-                ) {
-                    pageContent(index)
-                }
+        for (index in 0 until pageCount) {
+            Box(
+                modifier = Modifier
+                    .width(pageWidth)
+                    .fillMaxHeight()
+                    // Translate each page in its own layer: a wide Row would be
+                    // clipped/compressed by the parent's width constraints.
+                    .graphicsLayer {
+                        translationX = index * pageWidthPx - state.offsetPx
+                    },
+            ) {
+                pageContent(index)
             }
         }
     }

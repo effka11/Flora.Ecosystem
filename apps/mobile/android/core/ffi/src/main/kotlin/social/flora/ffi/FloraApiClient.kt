@@ -522,20 +522,10 @@ class FloraApiClient(
         body: JsonElement? = null,
     ): ApiJsonResult<T> = decodeJson(post(pathAndQuery, body))
 
-    suspend inline fun <reified T> putJson(
-        pathAndQuery: String,
-        body: JsonElement? = null,
-    ): ApiJsonResult<T> = decodeJson(put(pathAndQuery, body))
-
     suspend inline fun <reified T> patchJson(
         pathAndQuery: String,
         body: JsonElement? = null,
     ): ApiJsonResult<T> = decodeJson(patch(pathAndQuery, body))
-
-    suspend inline fun <reified T> deleteJson(
-        pathAndQuery: String,
-        body: JsonElement? = null,
-    ): ApiJsonResult<T> = decodeJson(delete(pathAndQuery, body))
 
     private fun mapOutcome(outcome: ApiOutcome): ApiResult = when (outcome) {
         is ApiOutcome.Completed -> mapResponse(outcome.response)

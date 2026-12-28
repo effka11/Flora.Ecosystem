@@ -3,7 +3,6 @@ package social.flora.mobile.feature.feed
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -52,6 +51,8 @@ import social.flora.design.sPx
 import social.flora.i18n.FloraStrings
 import social.flora.i18n.LocalFloraStrings
 import social.flora.ui.Ionicon
+import social.flora.ui.floraClickable
+import social.flora.ui.floraPressable
 import social.flora.ui.rnTextStyle
 
 /**
@@ -108,10 +109,8 @@ internal fun EditPostSheet(
         modifier = Modifier
             .fillMaxSize()
             .background(palette.bg)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = {},
+            .floraClickable(
+                onClick = {}
             ),
     ) {
         Column(
@@ -170,7 +169,6 @@ private fun EditPostHeader(
     val palette = LocalFloraPalette.current
     val grid = LocalFloraGrid.current
     val closeInteraction = remember { MutableInteractionSource() }
-    val closePressed by closeInteraction.collectIsPressedAsState()
     val saveInteraction = remember { MutableInteractionSource() }
     val savePressed by saveInteraction.collectIsPressedAsState()
     Row(
@@ -183,10 +181,8 @@ private fun EditPostHeader(
         Box(
             modifier = Modifier
                 .size(grid.cells(9))
-                .graphicsLayer { alpha = if (closePressed) 0.72f else 1f }
-                .clickable(
-                    interactionSource = closeInteraction,
-                    indication = null,
+                .floraPressable(
+                    interaction = closeInteraction,
                     role = Role.Button,
                     onClick = onClose,
                 )
@@ -219,10 +215,9 @@ private fun EditPostHeader(
                         else -> 1f
                     }
                 }
-                .clickable(
+                .floraClickable(
+                    interaction = saveInteraction,
                     enabled = canSave,
-                    interactionSource = saveInteraction,
-                    indication = null,
                     role = Role.Button,
                     onClick = onSave,
                 )

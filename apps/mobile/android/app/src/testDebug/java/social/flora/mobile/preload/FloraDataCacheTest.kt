@@ -139,10 +139,16 @@ class FloraDataCacheTest {
         assertEquals(64, (0..64).count { cache.peek<Int>("$it") != null })
     }
 
-    @Test fun noOpNeverCallsLoaderOrStoresData() = runBlocking {
+    @Test fun noOpIsPassthroughWithoutStoringData() = runBlocking {
         val cache = FloraDataCache.noOp()
         cache.put("k", "fixture")
-        assertNull(cache.fetch("k") { fail("No network in fixture"); "wrong" })
+        assertEquals("loaded", cache.fetch("k") { "loaded" })
+        assertNull(cache.peek<String>("k"))
+        assertNull(cache.ageMs("k"))
+        assertNull(cache.fetch<String>("k") { throw IllegalStateException("offline") })
+        cache.invalidate("k")
+        cache.invalidatePrefix("k")
+        cache.clear()
         assertNull(cache.peek<String>("k"))
     }
 

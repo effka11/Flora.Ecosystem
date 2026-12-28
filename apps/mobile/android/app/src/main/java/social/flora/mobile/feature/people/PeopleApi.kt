@@ -1,5 +1,6 @@
 package social.flora.mobile.feature.people
 
+import androidx.compose.runtime.Immutable
 import java.net.URLEncoder
 import java.util.Locale
 import kotlinx.serialization.json.JsonArray
@@ -7,11 +8,15 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import social.flora.ffi.FloraApiClient
+import social.flora.mobile.feature.common.floraField
+import social.flora.mobile.feature.common.floraFieldBoolean
+import social.flora.mobile.feature.common.floraFieldString
+import social.flora.mobile.feature.common.stripLeadingAt
 
 /** Token-free people row parsed from the authenticated users endpoints. */
+@Immutable
 data class PeopleUser(
     val username: String,
     val displayName: String,
@@ -46,14 +51,6 @@ class PeopleApi(private val api: FloraApiClient) {
     suspend fun unfollow(username: String): Boolean =
         api.delete("/api/auth/profile/${encode(handleForPath(username))}/follow").isSuccess
 
-    /** Signed-in username from `/api/auth/me`; null when the request fails. */
-    suspend fun myUsername(): String? {
-        val result = api.get("/api/auth/me")
-        if (!result.isSuccess) return null
-        val obj = result.body as? JsonObject ?: return null
-        return obj.readString("username")?.replace(USERNAME_AT_PREFIX, "")?.takeIf { it.isNotEmpty() }
-    }
-
     private suspend fun getUsers(path: String, fallbackFollowing: Boolean = false): List<PeopleUser>? {
         val result = api.get(path)
         if (!result.isSuccess) return null
@@ -61,13 +58,9 @@ class PeopleApi(private val api: FloraApiClient) {
     }
 
     private fun handleForPath(username: String): String =
-        username.trim().replace(USERNAME_AT_PREFIX, "").lowercase(Locale.ROOT)
+        stripLeadingAt(username.trim()).lowercase(Locale.ROOT)
 
     private fun encode(value: String): String = URLEncoder.encode(value, "UTF-8")
-
-    private companion object {
-        val USERNAME_AT_PREFIX = Regex("^@+")
-    }
 }
 
 internal fun parsePeopleUsersList(body: JsonElement?, fallbackFollowing: Boolean = false): List<PeopleUser> {
@@ -81,7 +74,7 @@ internal fun parsePeopleUsersList(body: JsonElement?, fallbackFollowing: Boolean
 
 private fun parsePeopleUser(raw: JsonElement, fallbackFollowing: Boolean): PeopleUser? {
     val obj = raw as? JsonObject ?: return null
-    val username = obj.readString("username")?.replace(Regex("^@+"), "")?.takeIf { it.isNotEmpty() }
+    val username = obj.readString("username")?.let(::stripLeadingAt)?.takeIf { it.isNotEmpty() }
         ?: return null
     val displayName = obj.readString("displayName")?.takeIf { it.isNotEmpty() } ?: username
     return PeopleUser(
@@ -98,22 +91,11 @@ private fun parsePeopleUser(raw: JsonElement, fallbackFollowing: Boolean): Peopl
     )
 }
 
-private fun JsonObject.field(name: String): JsonElement? {
-    val pascal = name.replaceFirstChar { it.uppercase(Locale.US) }
-    return this[name] ?: this[pascal]
-}
+private fun JsonObject.field(name: String): JsonElement? = floraField(name)
 
-private fun JsonObject.readString(name: String): String? {
-    val value = field(name) ?: return null
-    if (value is JsonNull) return null
-    return (value as? JsonPrimitive)?.takeIf { it.isString }?.content
-}
+private fun JsonObject.readString(name: String): String? = floraFieldString(name)
 
-private fun JsonObject.readBoolean(name: String): Boolean? {
-    val value = field(name) ?: return null
-    if (value is JsonNull) return null
-    return (value as? JsonPrimitive)?.booleanOrNull
-}
+private fun JsonObject.readBoolean(name: String): Boolean? = floraFieldBoolean(name)
 
 private fun JsonObject.readInt(name: String): Int? {
     val value = field(name) ?: return null
@@ -121,7 +103,7 @@ private fun JsonObject.readInt(name: String): Int? {
     return (value as? JsonPrimitive)?.takeIf { !it.isString }?.content?.toDoubleOrNull()?.toInt()
 }
 
-private fun normalizedHandle(username: String): String = username.trim().replace(Regex("^@+"), "")
+private fun normalizedHandle(username: String): String = stripLeadingAt(username.trim())
 
 private fun isRenderableUsername(username: String): Boolean {
     val u = normalizedHandle(username)

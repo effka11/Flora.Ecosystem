@@ -8,20 +8,12 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Text
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
-import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -35,7 +27,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import social.flora.design.LocalFloraPalette
@@ -44,10 +35,12 @@ import social.flora.i18n.LocalFloraStrings
 import social.flora.mobile.app.FloraRuntime
 import social.flora.mobile.app.FloraScreenProvider
 import social.flora.mobile.app.FloraScreenRegistry
-import social.flora.mobile.feature.feed.EditPostSheet
 import social.flora.mobile.feature.feed.FeedAlertDialog
 import social.flora.mobile.feature.feed.FeedApi
 import social.flora.mobile.feature.feed.FeedCommentsPanel
+import social.flora.mobile.feature.feed.FeedDeleteConfirmDialog
+import social.flora.mobile.feature.feed.FeedDeleteErrorDialog
+import social.flora.mobile.feature.feed.FeedEditPostSheetHost
 import social.flora.mobile.feature.feed.FeedEngagementState
 import social.flora.mobile.feature.feed.FeedFixture
 import social.flora.mobile.feature.feed.FeedLightboxOverlay
@@ -59,7 +52,6 @@ import social.flora.mobile.feature.feed.FeedPostMenuOverlay
 import social.flora.mobile.feature.feed.beginLike
 import social.flora.mobile.feature.feed.beginRepost
 import social.flora.mobile.feature.feed.bumpCommentCount
-import social.flora.mobile.feature.feed.clampFeedPostContent
 import social.flora.mobile.feature.feed.completeLike
 import social.flora.mobile.feature.feed.completeLikeFixture
 import social.flora.mobile.feature.feed.completeRepost
@@ -69,39 +61,29 @@ import social.flora.mobile.feature.feed.openFeedLightbox
 import social.flora.mobile.feature.feed.postMoreMenuItems
 import social.flora.mobile.feature.messages.ThreadPeer
 import social.flora.mobile.feature.messages.messagesThreadRoute
+import social.flora.mobile.feature.people.invalidatePeopleCache
+import social.flora.mobile.feature.people.patchCachedMeFollowingCount
 import social.flora.mobile.preload.FloraDataCache
 import social.flora.mobile.preload.FloraPreloadKeys
-import social.flora.mobile.preload.FloraPreloadTtl
 import social.flora.mobile.preload.LocalFloraDataCache
+import social.flora.mobile.preload.fetchOrLoad
+import social.flora.mobile.preload.loadFloraAuthMe
 import social.flora.mobile.shell.LocalFloraShellFixture
 import social.flora.navigation.FloraDeepLinks
 import social.flora.navigation.FloraRoute
 import social.flora.navigation.FloraSurface
 import social.flora.platform.system.share.PlatformShare
 import social.flora.platform.system.share.ShareLogic
-import social.flora.ui.FloraConfirmDialog
+import social.flora.ui.FloraListLoading
+import social.flora.ui.FloraListMessage
 import social.flora.ui.FloraListScrollActivity
+import social.flora.ui.FloraPullToRefresh
 import social.flora.ui.FloraSurfaceScaffold
 import social.flora.ui.FloraTab
 import social.flora.ui.FloraTabBar
-import social.flora.ui.rnTextStyle
 
 /** Open profile post ⋮ menu: target post and trigger bounds in root px. */
 private data class ProfileMenuTarget(val postUuid: String, val anchor: Rect)
-
-private suspend fun loadProfileMe(
-    api: ProfileApi,
-    cache: FloraDataCache?,
-    force: Boolean,
-): ProfileMe? {
-    if (cache == null) return api.getMe()
-    return cache.fetch(
-        key = FloraPreloadKeys.AUTH_ME,
-        ttlMs = FloraPreloadTtl.DEFAULT_MS,
-        force = force,
-        loader = { api.getMe() },
-    ) ?: cache.peek<ProfileMe>(FloraPreloadKeys.AUTH_ME)
-}
 
 private suspend fun loadPublicProfile(
     api: ProfileApi,
@@ -109,15 +91,12 @@ private suspend fun loadPublicProfile(
     username: String,
     force: Boolean,
 ): PublicProfile? {
-    if (cache == null) return api.getProfile(username)
     if (username.isBlank()) return null
-    val key = FloraPreloadKeys.profile(username)
-    return cache.fetch(
-        key = key,
-        ttlMs = FloraPreloadTtl.DEFAULT_MS,
+    return cache.fetchOrLoad(
+        FloraPreloadKeys.profile(username),
         force = force,
-        loader = { api.getProfile(username) },
-    ) ?: cache.peek<PublicProfile>(key)
+        fallbackToStale = true,
+    ) { api.getProfile(username) }
 }
 
 private suspend fun loadProfilePosts(
@@ -126,15 +105,12 @@ private suspend fun loadProfilePosts(
     username: String,
     force: Boolean,
 ): List<ProfilePost>? {
-    if (cache == null) return api.getProfilePosts(username)
     if (username.isBlank()) return null
-    val key = FloraPreloadKeys.profilePosts(username)
-    return cache.fetch(
-        key = key,
-        ttlMs = FloraPreloadTtl.DEFAULT_MS,
+    return cache.fetchOrLoad(
+        FloraPreloadKeys.profilePosts(username),
         force = force,
-        loader = { api.getProfilePosts(username) },
-    ) ?: cache.peek<List<ProfilePost>>(key)
+        fallbackToStale = true,
+    ) { api.getProfilePosts(username) }
 }
 
 internal fun profileFeedPosts(
@@ -173,6 +149,7 @@ internal fun patchCachedProfilePosts(
 
 internal fun updateCachedMeAvatar(cache: FloraDataCache?, avatarUuid: String?) {
     if (cache == null) return
+    cache.invalidatePrefix("${FloraPreloadKeys.SEARCH_PREFIX}people:")
     val me = cache.peek<ProfileMe>(FloraPreloadKeys.AUTH_ME) ?: return
     cache.put(FloraPreloadKeys.AUTH_ME, me.copy(avatarUuid = avatarUuid))
 }
@@ -301,7 +278,7 @@ fun ProfileScreen(runtime: FloraRuntime, route: FloraRoute) {
         val force = reloadToken != lastAppliedReload
         lastAppliedReload = reloadToken
         if (isOwnSurface) {
-            val meData = loadProfileMe(api, cache, force)
+            val meData = loadFloraAuthMe(cache, api, force)
             if (meData == null) {
                 profile = null
                 posts = emptyList()
@@ -337,7 +314,7 @@ fun ProfileScreen(runtime: FloraRuntime, route: FloraRoute) {
             postsFailed = list == null
         } else {
             val publicProfile = loadPublicProfile(api, cache, usernameParam, force)
-            val meData = loadProfileMe(api, cache, force)
+            val meData = loadFloraAuthMe(cache, api, force)
             val list = if (publicProfile != null) {
                 loadProfilePosts(api, cache, usernameParam, force)
             } else {
@@ -408,6 +385,8 @@ fun ProfileScreen(runtime: FloraRuntime, route: FloraRoute) {
                 )
                 profile = nextProfile
                 if (current.username.isNotBlank()) {
+                    invalidatePeopleCache(cache, current.username)
+                    patchCachedMeFollowingCount(cache, if (next) 1 else -1)
                     cache?.put(FloraPreloadKeys.profile(current.username), nextProfile)
                 }
             } else {
@@ -551,7 +530,7 @@ fun ProfileScreen(runtime: FloraRuntime, route: FloraRoute) {
             }
             if (loading) {
                 item(key = "profile_loading") {
-                    ProfileListLoading()
+                    FloraListLoading()
                 }
             } else if (posts.isEmpty()) {
                 val messageKey = profilePostsMessageKey(
@@ -561,7 +540,7 @@ fun ProfileScreen(runtime: FloraRuntime, route: FloraRoute) {
                 )
                 if (messageKey != null) {
                     item(key = "profile_message") {
-                        ProfileListMessage(strings.get(messageKey))
+                        FloraListMessage(strings.get(messageKey))
                     }
                 }
             } else {
@@ -640,7 +619,7 @@ fun ProfileScreen(runtime: FloraRuntime, route: FloraRoute) {
                 if (fixtureMode) {
                     listContent()
                 } else {
-                    ProfilePullToRefresh(
+                    FloraPullToRefresh(
                         refreshing = refreshing,
                         onRefresh = { refreshProfile() },
                     ) {
@@ -713,22 +692,17 @@ fun ProfileScreen(runtime: FloraRuntime, route: FloraRoute) {
 
             val pendingDelete = deleteTarget
             if (pendingDelete != null) {
-                FloraConfirmDialog(
-                    title = strings.get("mobile.feed.delete.confirm_title"),
-                    message = strings.get("mobile.feed.delete.confirm_body"),
-                    confirmLabel = strings.get("mobile.common.delete"),
-                    onConfirm = { confirmDelete(pendingDelete) },
+                FeedDeleteConfirmDialog(
+                    post = pendingDelete,
+                    strings = strings,
+                    onConfirm = { confirmDelete(it) },
                     onDismiss = { deleteTarget = null },
-                    cancelLabel = strings.get("mobile.common.cancel"),
-                    destructive = true,
                 )
             }
 
             if (deleteError) {
-                FeedAlertDialog(
-                    title = strings.get("mobile.feed.delete.error_title"),
-                    message = strings.get("mobile.feed.delete.error_body"),
-                    confirmLabel = strings.get("mobile.common.close"),
+                FeedDeleteErrorDialog(
+                    strings = strings,
                     onDismiss = { deleteError = false },
                 )
             }
@@ -742,32 +716,16 @@ fun ProfileScreen(runtime: FloraRuntime, route: FloraRoute) {
                 )
             }
 
-            val editingPost = editPost
-            if (editingPost != null) {
-                EditPostSheet(
-                    post = editingPost,
-                    statusTop = statusTop,
-                    navBottom = navBottom,
-                    strings = strings,
-                    onDismiss = { editPost = null },
-                    onSave = { text ->
-                        if (fixtureMode) {
-                            val clamped = clampFeedPostContent(text)
-                            updatePostText(editingPost.postUuid, clamped)
-                            clamped
-                        } else {
-                            val updated = feedApi.updatePost(editingPost.postUuid, text)
-                            if (updated != null) {
-                                updatePostText(editingPost.postUuid, updated.content)
-                                updated.content
-                            } else {
-                                null
-                            }
-                        }
-                    },
-                    onSaved = { editPost = null },
-                )
-            }
+            FeedEditPostSheetHost(
+                post = editPost,
+                api = feedApi,
+                fixtureMode = fixtureMode,
+                statusTop = statusTop,
+                navBottom = navBottom,
+                strings = strings,
+                onUpdated = { postUuid, content -> updatePostText(postUuid, content) },
+                onDismiss = { editPost = null },
+            )
 
             if (detailsOpen) {
                 ProfileDetailsModal(
@@ -814,66 +772,7 @@ fun ProfileScreen(runtime: FloraRuntime, route: FloraRoute) {
     }
 }
 
-@Composable
-private fun ProfileListLoading() {
-    val palette = LocalFloraPalette.current
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = sPx(45).dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        CircularProgressIndicator(
-            color = palette.greenLight,
-            strokeWidth = 2.dp,
-            modifier = Modifier.size(sPx(20).dp),
-        )
-    }
-}
 
-@Composable
-private fun ProfileListMessage(text: String) {
-    val palette = LocalFloraPalette.current
-    Text(
-        text = text,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = sPx(15).dp, vertical = sPx(30).dp),
-        style = rnTextStyle(
-            fontSize = 14,
-            weight = FontWeight.Light,
-            color = palette.gray,
-            letterSpacing = 0.42,
-        ),
-    )
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ProfilePullToRefresh(
-    refreshing: Boolean,
-    onRefresh: () -> Unit,
-    content: @Composable () -> Unit,
-) {
-    val palette = LocalFloraPalette.current
-    val state = rememberPullToRefreshState()
-    PullToRefreshBox(
-        isRefreshing = refreshing,
-        onRefresh = onRefresh,
-        modifier = Modifier.fillMaxSize(),
-        state = state,
-        indicator = {
-            PullToRefreshDefaults.Indicator(
-                state = state,
-                isRefreshing = refreshing,
-                modifier = Modifier.align(Alignment.TopCenter),
-                color = palette.greenLight,
-            )
-        },
-    ) {
-        content()
-    }
-}
 
 /** Registers the own and other profile surfaces on [registry]. */
 fun registerProfileScreens(registry: FloraScreenRegistry) {

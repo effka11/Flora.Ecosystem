@@ -1,9 +1,8 @@
 package social.flora.mobile.feature.settings
 
+import social.flora.ui.FloraCircularProgress
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,9 +16,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -47,6 +43,7 @@ import social.flora.design.sPx
 import social.flora.i18n.FloraStrings
 import social.flora.i18n.format
 import social.flora.ui.Ionicon
+import social.flora.ui.floraClickable
 import social.flora.ui.rnTextStyle
 
 private enum class EmailChangeStep { FORM, CONFIRM }
@@ -361,15 +358,7 @@ internal fun SettingsSecurityContent(
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(scrollState)
-                .padding(
-                    start = sPx(15).dp,
-                    end = sPx(15).dp,
-                    top = sPx(15).dp,
-                    bottom = listPaddingBottom,
-                ),
+            modifier = Modifier.settingsTabScroll(scrollState, listPaddingBottom),
         ) {
             Column(
                 modifier = Modifier
@@ -717,21 +706,8 @@ private fun DeleteAccountCard(
     strings: FloraStrings,
     onClick: () -> Unit,
 ) {
-    val palette = LocalFloraPalette.current
-    val shape = RoundedCornerShape(sPx(12).dp)
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = sPx(75).dp)
-            .clip(shape)
-            .background(palette.overlay(0.02f))
-            .border(1.dp, palette.overlay(0.08f), shape)
-            .padding(
-                start = sPx(15).dp * 1.5f + 1.dp,
-                end = sPx(15).dp * 1.5f + 1.dp,
-                top = sPx(15).dp + 1.dp,
-                bottom = sPx(15).dp + 1.dp,
-            ),
+        modifier = Modifier.settingsListCard(),
         verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(sPx(30).dp),
     ) {
@@ -745,11 +721,9 @@ private fun DeleteAccountCard(
         Box(
             modifier = Modifier
                 .heightIn(min = sPx(40).dp)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
+                .floraClickable(
                     role = Role.Button,
-                    onClick = onClick,
+                    onClick = onClick
                 )
                 .padding(vertical = sPx(5).dp),
             contentAlignment = Alignment.CenterStart,
@@ -843,22 +817,16 @@ private fun SettingsDangerButton(
             .widthIn(min = sPx(120).dp)
             .clip(shape)
             .background(SettingsDangerText.copy(alpha = 0.15f))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
+            .floraClickable(
                 enabled = enabled && !busy,
                 role = Role.Button,
-                onClick = onClick,
+                onClick = onClick
             )
             .padding(horizontal = sPx(30).dp),
         contentAlignment = Alignment.Center,
     ) {
         if (busy) {
-            CircularProgressIndicator(
-                color = SettingsDangerText,
-                strokeWidth = 2.dp,
-                modifier = Modifier.size(sPx(20).dp),
-            )
+            FloraCircularProgress(color = SettingsDangerText)
         } else {
             Text(
                 text = label,

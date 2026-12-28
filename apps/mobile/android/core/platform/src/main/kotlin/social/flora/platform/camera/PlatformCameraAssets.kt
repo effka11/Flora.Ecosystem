@@ -3,7 +3,6 @@ package social.flora.platform.camera
 import android.content.ContentResolver
 import android.content.Context
 import android.graphics.BitmapFactory
-import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
 import java.io.File
@@ -11,6 +10,7 @@ import java.io.FileOutputStream
 import java.io.InputStream
 import java.util.UUID
 import social.flora.platform.media.MediaLogic
+import social.flora.platform.media.readVideoMetadata
 
 /** Android adapter for the `flora_camera` cache import and asset metadata. */
 class PlatformCameraAssets(context: Context) {
@@ -133,26 +133,8 @@ class PlatformCameraAssets(context: Context) {
         return options.outWidth.coerceAtLeast(0) to options.outHeight.coerceAtLeast(0)
     }
 
-    private fun readVideoDimensions(file: File): Pair<Int, Int> {
-        val retriever = MediaMetadataRetriever()
-        return try {
-            retriever.setDataSource(file.absolutePath)
-            val width = retriever
-                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
-                ?.toIntOrNull() ?: 0
-            val height = retriever
-                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
-                ?.toIntOrNull() ?: 0
-            val rotation = retriever
-                .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)
-                ?.toIntOrNull() ?: 0
-            CameraLogic.normalizeDimensions(width, height, rotation)
-        } catch (_: RuntimeException) {
-            0 to 0
-        } finally {
-            retriever.release()
-        }
-    }
+    private fun readVideoDimensions(file: File): Pair<Int, Int> =
+        readVideoMetadata(file).let { it.width to it.height }
 
     private fun queryDisplayName(resolver: ContentResolver, uri: Uri): String? =
         resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->

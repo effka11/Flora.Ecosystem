@@ -2,8 +2,6 @@ package social.flora.mobile.feature.messages
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,7 +15,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -37,7 +34,9 @@ import androidx.compose.ui.unit.sp
 import social.flora.design.LocalFloraPalette
 import social.flora.design.sPx
 import social.flora.i18n.FloraStrings
+import social.flora.ui.FloraCircularProgress
 import social.flora.ui.Ionicon
+import social.flora.ui.floraClickable
 import social.flora.ui.rnTextStyle
 
 private val ThreadVoiceStopColor: Color = Color(0xE6DC3C3C)
@@ -117,11 +116,9 @@ internal fun ThreadVoiceComposeBar(
         Box(
             modifier = Modifier
                 .size(sPx(28).dp)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
+                .floraClickable(
                     role = Role.Button,
-                    onClick = onDiscard,
+                    onClick = onDiscard
                 )
                 .semantics { contentDescription = discardLabel },
             contentAlignment = Alignment.Center,
@@ -162,11 +159,9 @@ internal fun ThreadVoiceComposeBar(
                     .size(sPx(28).dp)
                     .clip(CircleShape)
                     .background(ThreadVoiceStopColor)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
+                    .floraClickable(
                         role = Role.Button,
-                        onClick = onStop,
+                        onClick = onStop
                     )
                     .semantics { contentDescription = stopLabel },
                 contentAlignment = Alignment.Center,
@@ -182,22 +177,16 @@ internal fun ThreadVoiceComposeBar(
             Box(
                 modifier = Modifier
                     .size(sPx(28).dp)
-                    .clickable(
+                    .floraClickable(
                         enabled = state.canSend && !sending,
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
                         role = Role.Button,
-                        onClick = onSend,
+                        onClick = onSend
                     )
                     .semantics { contentDescription = sendLabel },
                 contentAlignment = Alignment.Center,
             ) {
                 if (sending) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(sPx(16).dp),
-                        color = palette.greenLight,
-                        strokeWidth = 2.dp,
-                    )
+                    FloraCircularProgress(sizeDp = 16)
                 } else {
                     Ionicon(
                         name = "send",
@@ -252,11 +241,9 @@ internal fun ThreadVoiceMessageCard(
                 .size(sPx(THREAD_VOICE_PLAY_DP.toInt()).dp)
                 .clip(CircleShape)
                 .background(playBg)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
+                .floraClickable(
                     role = Role.Button,
-                    onClick = onTogglePlay,
+                    onClick = onTogglePlay
                 )
                 .semantics { contentDescription = label },
             contentAlignment = Alignment.Center,

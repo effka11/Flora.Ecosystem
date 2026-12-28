@@ -4,8 +4,6 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -54,6 +52,7 @@ import social.flora.design.FloraMotion
 import social.flora.design.LocalFloraPalette
 import social.flora.i18n.LocalFloraStrings
 import social.flora.ui.Ionicon
+import social.flora.ui.floraClickable
 import social.flora.ui.rnTextStyle
 
 /** RN cursor color of Android EditText in the light-teal palette (`#80cbc4`). */
@@ -355,12 +354,9 @@ private fun ThreadComposerIconButton(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
-    val interaction = remember { MutableInteractionSource() }
     val clickableModifier = if (onClick != null) {
-        Modifier.clickable(
+        Modifier.floraClickable(
             enabled = enabled,
-            interactionSource = interaction,
-            indication = null,
             role = Role.Button,
             onClick = onClick,
         )

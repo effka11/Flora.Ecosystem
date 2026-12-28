@@ -1,7 +1,6 @@
 package social.flora.ui
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -45,7 +44,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -355,9 +353,8 @@ private fun DrawerNavItem(
             .heightIn(min = sPx(45).dp)
             .clip(RoundedCornerShape(sPx(12).dp))
             .background(if (pressed) palette.overlay(0.06f) else Color.Transparent)
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
+            .floraClickable(
+                interaction = interaction,
                 role = Role.Button,
                 onClick = { onSelect(item) },
             )
@@ -434,9 +431,8 @@ private fun DrawerAccountCard(
             .then(
                 if (onClick != null) {
                     Modifier
-                        .clickable(
-                            interactionSource = interaction,
-                            indication = null,
+                        .floraClickable(
+                            interaction = interaction,
                             role = Role.Button,
                             onClick = onClick,
                         )
@@ -457,12 +453,7 @@ private fun DrawerAccountCard(
             Text(
                 text = displayName,
                 modifier = Modifier.rnTrimTrailingTrackingPx(),
-                style = rnTextStyle(
-                    fontSize = 15,
-                    weight = FontWeight.Light,
-                    color = palette.whiteTemplate,
-                    letterSpacing = 0.45,
-                ),
+                style = rnRowTitleStyle(palette),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -470,12 +461,7 @@ private fun DrawerAccountCard(
                 Text(
                     text = handle,
                     modifier = Modifier.rnTrimTrailingTrackingPx(),
-                    style = rnTextStyle(
-                        fontSize = 15,
-                        weight = FontWeight.Light,
-                        color = palette.gray,
-                        letterSpacing = 0.45,
-                    ),
+                    style = rnRowSubtitleStyle(palette),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -597,22 +583,4 @@ fun FloraTopBar(
             content = actions,
         )
     }
-}
-
-/** Sub-screen header: back button, title and trailing actions. */
-@Composable
-fun FloraScreenHeader(
-    title: String,
-    modifier: Modifier = Modifier,
-    onBack: (() -> Unit)? = null,
-    actions: @Composable RowScope.() -> Unit = {},
-    testTag: String? = null,
-) {
-    FloraTopBar(
-        title = title,
-        modifier = modifier,
-        onBackClick = onBack,
-        actions = actions,
-        testTag = testTag,
-    )
 }

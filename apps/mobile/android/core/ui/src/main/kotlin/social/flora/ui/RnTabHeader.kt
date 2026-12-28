@@ -4,11 +4,9 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -109,11 +107,9 @@ fun RnTabScreenHeader(
                     Box(
                         modifier = Modifier
                             .size(sPx(45).dp)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
+                            .floraClickable(
                                 role = Role.Button,
-                                onClick = onMenu,
+                                onClick = onMenu
                             )
                             .semantics { contentDescription = strings.get("mobile.common.menu") },
                         contentAlignment = Alignment.Center,
@@ -138,13 +134,7 @@ fun RnTabScreenHeader(
                     Text(
                         text = title,
                         modifier = Modifier.graphicsLayer { translationY = titleShiftPx },
-                        style = rnTextStyle(
-                            fontSize = 22,
-                            weight = FontWeight.Light,
-                            color = palette.whiteTemplate,
-                            letterSpacing = 0.88,
-                            lineHeight = 28,
-                        ),
+                        style = rnHeaderTitleStyle(palette),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )

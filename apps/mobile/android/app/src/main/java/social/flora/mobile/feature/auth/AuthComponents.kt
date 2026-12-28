@@ -11,7 +11,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -22,7 +21,6 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -81,14 +79,13 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextMotion
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Job
@@ -99,11 +96,13 @@ import kotlinx.coroutines.launch
 import social.flora.design.FloraEasing
 import social.flora.design.FloraMotion
 import social.flora.design.LocalFloraPalette
-import social.flora.design.kegl
 import social.flora.design.sPx
 import social.flora.design.tracking
 import social.flora.i18n.LocalFloraStrings
 import social.flora.ui.Ionicon
+import social.flora.ui.RnSubpixelHintedMotion
+import social.flora.ui.floraClickable
+import social.flora.ui.rnTextStyle
 
 /** Ionicons used by the RN auth fields. */
 internal enum class AuthIcon(val ionName: String) {
@@ -112,23 +111,6 @@ internal enum class AuthIcon(val ionName: String) {
     USER("person-outline"),
     AT("at"),
 }
-
-internal const val AUTH_LOGO_TEXT: String = "FLORA ID"
-
-/**
- * RN `ReactTextView` enables `Paint.SUBPIXEL_TEXT_FLAG` with font-hinted
- * metrics for any explicit fontWeight; Compose's `TextMotion.Static` has no
- * subpixel positioning and `TextMotion.Animated` switches to linear metrics.
- * Build the hinted+subpixel motion once (Linearity.FontHinting = 2).
- */
-internal val RnSubpixelHintedMotion: TextMotion = runCatching {
-    val ctor = TextMotion::class.java.getDeclaredConstructor(
-        Int::class.javaPrimitiveType,
-        Boolean::class.javaPrimitiveType,
-    )
-    ctor.isAccessible = true
-    ctor.newInstance(2, true)
-}.getOrDefault(TextMotion.Static)
 
 /** RN text metrics used by auth screens: Roboto with font padding as on Android. */
 @Composable
@@ -141,16 +123,15 @@ internal fun authTextStyle(
     includeFontPadding: Boolean = true,
     textAlign: TextAlign = TextAlign.Start,
     fontFamily: FontFamily = FontFamily.SansSerif,
-): TextStyle = TextStyle(
+): TextStyle = rnTextStyle(
+    fontSize = fontSize,
+    weight = weight,
     color = color,
-    fontSize = kegl(fontSize).sp,
-    fontWeight = weight,
-    fontFamily = fontFamily,
-    letterSpacing = tracking(letterSpacing).sp,
-    lineHeight = if (lineHeight != null) sPx(lineHeight).sp else TextUnit.Unspecified,
+    letterSpacing = letterSpacing,
+    lineHeight = lineHeight,
+    includeFontPadding = includeFontPadding,
     textAlign = textAlign,
-    platformStyle = PlatformTextStyle(includeFontPadding = includeFontPadding),
-    textMotion = if (weight == FontWeight.Normal) TextMotion.Static else RnSubpixelHintedMotion,
+    fontFamily = fontFamily,
 )
 
 /** RN auth panel: wordmark followed by the form stack and footer with no extra gap. */
@@ -358,12 +339,10 @@ internal fun AuthField(
                             .offset(y = (-sPx(2)).dp)
                             .size(sPx(34).dp)
                             .clip(shape)
-                            .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
+                            .floraClickable(
                                 role = Role.Button,
                                 enabled = editable,
-                                onClick = { onToggleSecure?.invoke() },
+                                onClick = { onToggleSecure?.invoke() }
                             )
                             .semantics {
                                 contentDescription = strings.get(
@@ -439,11 +418,10 @@ internal fun AuthSubmitButton(
             }
             .clip(shape)
             .border(1.dp, palette.gray, shape)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                role = Role.Button,
+            .floraClickable(
+                interaction = interactionSource,
                 enabled = !isDisabled,
+                role = Role.Button,
                 onClick = onClick,
             )
             .testTag("submit_button_button"),
@@ -540,12 +518,10 @@ internal fun AuthFooterLinks(
             AuthFooterText(
                 text = strings.get("mobile.auth.footer.back_to_auth"),
                 style = backStyle,
-                modifier = Modifier.clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
+                modifier = Modifier.floraClickable(
                     role = Role.Button,
                     enabled = enabled,
-                    onClick = onBack,
+                    onClick = onBack
                 ),
             )
         }
@@ -677,12 +653,10 @@ private fun FooterPressable(
         style = style,
         modifier = Modifier
             .offset(x = textOffsetX)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
+            .floraClickable(
                 role = Role.Button,
                 enabled = enabled,
-                onClick = onClick,
+                onClick = onClick
             ),
     )
 }
@@ -1016,10 +990,8 @@ internal fun AuthErrorToast(
                 .clip(shape)
                 .background(Color(20, 20, 20).copy(alpha = 0.96f))
                 .border(1.dp, Color(151, 154, 158).copy(alpha = 0.45f), shape)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    role = Role.Button,
+                .floraClickable(
+                    role = Role.Button
                 ) {
                     events.trySend(AuthToastEvent.Tapped)
                 }
@@ -1117,12 +1089,10 @@ internal fun AuthForgotPasswordLink(
                 .align(Alignment.TopEnd)
                 .offset(x = (1f / 3f).dp, y = (-2f / 3f).dp)
                 .padding(end = sPx(2).dp)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
+                .floraClickable(
                     role = Role.Button,
                     enabled = enabled,
-                    onClick = onClick,
+                    onClick = onClick
                 )
                 .semantics {
                     contentDescription = strings.get("mobile.auth.action.forgot_password_label")
@@ -1130,6 +1100,36 @@ internal fun AuthForgotPasswordLink(
                 .testTag("forgot_password_link_button"),
         )
     }
+}
+
+/** Password variant of [AuthField]: shared secure toggle and password keyboard config. */
+@Composable
+internal fun AuthPasswordField(
+    placeholder: String,
+    value: String,
+    onValueChange: (String) -> Unit,
+    editable: Boolean,
+    secureVisible: Boolean,
+    onToggleSecure: () -> Unit,
+    imeAction: ImeAction,
+    keyboardActions: KeyboardActions,
+    testTag: String? = null,
+) {
+    AuthField(
+        icon = AuthIcon.LOCK,
+        placeholder = placeholder,
+        value = value,
+        onValueChange = onValueChange,
+        editable = editable,
+        isPassword = true,
+        showPasswordToggle = true,
+        secureVisible = secureVisible,
+        onToggleSecure = onToggleSecure,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+        imeAction = imeAction,
+        keyboardActions = keyboardActions,
+        testTag = testTag,
+    )
 }
 
 /** Empty reserved slot matching RN `preSubmitSlot` (34 dp + 2 dp top margin). */
@@ -1146,10 +1146,4 @@ internal fun AuthPreSubmitSlot(
     ) {
         content()
     }
-}
-
-/** Unused spacer helper for exact blank heights. */
-@Composable
-private fun AuthGap(height: Dp) {
-    Spacer(Modifier.height(height))
 }

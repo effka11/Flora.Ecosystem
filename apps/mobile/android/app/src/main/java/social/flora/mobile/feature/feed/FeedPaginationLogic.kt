@@ -1,5 +1,6 @@
 package social.flora.mobile.feature.feed
 
+import androidx.compose.runtime.Immutable
 import social.flora.mobile.preload.FloraPreloadKeys
 import social.flora.mobile.preload.PREFETCH_END_THRESHOLD_VIEWPORTS
 import social.flora.mobile.preload.PrefetchGateInput
@@ -21,6 +22,7 @@ internal fun feedCacheKey(kind: FeedKind): String = FloraPreloadKeys.feed(kind.k
 internal fun feedCacheKey(kindKey: String): String = FloraPreloadKeys.feed(kindKey)
 
 /** Next page held off-list until the list settles (RN `Staging` ref). */
+@Immutable
 internal data class FeedStagingState(
     val kind: FeedKind? = null,
     val cursor: String? = null,
@@ -31,6 +33,7 @@ internal data class FeedStagingState(
 }
 
 /** A staged request to run: the tail cursor to fetch and the in-flight state. */
+@Immutable
 internal data class FeedPrefetchPlan(
     val kind: FeedKind,
     val cursor: String,

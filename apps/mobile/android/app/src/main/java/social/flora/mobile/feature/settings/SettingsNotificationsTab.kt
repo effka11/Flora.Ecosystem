@@ -2,7 +2,7 @@ package social.flora.mobile.feature.settings
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.interaction.MutableInteractionSource
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,13 +10,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -60,15 +58,7 @@ internal fun SettingsNotificationsContent(
 
     Box(modifier = modifier.fillMaxSize()) {
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(scrollState)
-                .padding(
-                    start = sPx(15).dp,
-                    end = sPx(15).dp,
-                    top = sPx(15).dp,
-                    bottom = listPaddingBottom,
-                ),
+            modifier = Modifier.settingsTabScroll(scrollState, listPaddingBottom),
         ) {
             Column(
                 modifier = Modifier
@@ -166,20 +156,8 @@ private fun QuietModeCard(
     onDraftChange: (SettingsNotificationsDraft) -> Unit,
 ) {
     val palette = LocalFloraPalette.current
-    val shape = RoundedCornerShape(sPx(12).dp)
     Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = sPx(75).dp)
-            .clip(shape)
-            .background(palette.overlay(0.02f))
-            .border(1.dp, palette.overlay(0.08f), shape)
-            .padding(
-                start = sPx(15).dp * 1.5f + 1.dp,
-                end = sPx(15).dp * 1.5f + 1.dp,
-                top = sPx(15).dp + 1.dp,
-                bottom = sPx(15).dp + 1.dp,
-            ),
+        modifier = Modifier.settingsListCard(),
         verticalArrangement = Arrangement.spacedBy(sPx(30).dp),
     ) {
         Row(
@@ -393,7 +371,7 @@ private fun MatrixCheck(checked: Boolean, onToggle: () -> Unit) {
                 value = checked,
                 enabled = true,
                 role = Role.Checkbox,
-                interactionSource = remember { MutableInteractionSource() },
+                interactionSource = null,
                 indication = null,
                 onValueChange = { onToggle() },
             ),

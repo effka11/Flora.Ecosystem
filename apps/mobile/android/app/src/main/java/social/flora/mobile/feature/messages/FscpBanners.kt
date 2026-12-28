@@ -2,8 +2,6 @@ package social.flora.mobile.feature.messages
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,7 +10,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -23,6 +20,7 @@ import social.flora.design.LocalFloraPalette
 import social.flora.design.sPx
 import social.flora.i18n.FloraStrings
 import social.flora.i18n.format
+import social.flora.ui.floraClickable
 import social.flora.ui.rnTextStyle
 
 /** RN list banner shell (`styles.banner`): amber wash panel above the conversation list. */
@@ -57,11 +55,9 @@ internal fun MessagesFscpBanner(
         if (action != null) {
             Text(
                 text = strings.get(action.labelKey),
-                modifier = Modifier.clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
+                modifier = Modifier.floraClickable(
                     role = Role.Button,
-                    onClick = onAction,
+                    onClick = onAction
                 ),
                 style = rnTextStyle(
                     fontSize = 14,
@@ -116,11 +112,9 @@ internal fun ThreadIdentityWarningBanner(
                     modifier = Modifier
                         .clip(chipShape)
                         .background(palette.text.copy(alpha = 0.08f))
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
+                        .floraClickable(
                             role = Role.Button,
-                            onClick = onVerify,
+                            onClick = onVerify
                         )
                         .padding(horizontal = sPx(10).dp, vertical = sPx(5).dp),
                     style = rnTextStyle(
@@ -135,11 +129,9 @@ internal fun ThreadIdentityWarningBanner(
             text = strings.get("mobile.chat.safety.hide_warning"),
             modifier = Modifier
                 .clip(RoundedCornerShape(sPx(4).dp))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
+                .floraClickable(
                     role = Role.Button,
-                    onClick = onDismiss,
+                    onClick = onDismiss
                 )
                 .padding(horizontal = sPx(10).dp, vertical = sPx(5).dp),
             style = rnTextStyle(
@@ -155,17 +147,15 @@ internal fun ThreadIdentityWarningBanner(
 @Composable
 internal fun ThreadFscpNoticeBanner(
     text: String,
-    onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
 ) {
     val palette = LocalFloraPalette.current
     val shape = RoundedCornerShape(sPx(8).dp)
     val clickModifier = if (onClick != null) {
-        Modifier.clickable(
-            interactionSource = remember { MutableInteractionSource() },
-            indication = null,
+        Modifier.floraClickable(
             role = Role.Button,
-            onClick = onClick,
+            onClick = onClick
         )
     } else {
         Modifier
@@ -222,11 +212,9 @@ internal fun ThreadSendRetryBar(
                 .clip(RoundedCornerShape(sPx(8).dp))
                 .background(palette.surfaceElevated)
                 .border(1.dp, palette.border, RoundedCornerShape(sPx(8).dp))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
+                .floraClickable(
                     role = Role.Button,
-                    onClick = onRetry,
+                    onClick = onRetry
                 )
                 .padding(horizontal = sPx(12).dp, vertical = sPx(7).dp),
             style = rnTextStyle(

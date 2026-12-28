@@ -1,6 +1,9 @@
 package social.flora.mobile.feature.profile
 
+import androidx.compose.runtime.Immutable
+
 /** Public profile payload of `GET /api/auth/profile/{username}` (wire `PublicProfileDto`). */
+@Immutable
 data class PublicProfile(
     val userUuid: String,
     val username: String,
@@ -17,6 +20,7 @@ data class PublicProfile(
 )
 
 /** One profile post of `GET /api/auth/profile/{username}/posts` (wire `ProfilePostDto`). */
+@Immutable
 data class ProfilePost(
     val postUuid: String,
     val content: String,
@@ -33,6 +37,7 @@ data class ProfilePost(
 )
 
 /** Author attached to profile posts when mapped to [social.flora.mobile.feature.feed.FeedPost]. */
+@Immutable
 data class ProfilePostAuthor(
     val userUuid: String,
     val username: String,
@@ -41,6 +46,7 @@ data class ProfilePostAuthor(
 )
 
 /** Signed-in account fields of `GET /api/auth/me` (wire `MeResponse`). */
+@Immutable
 data class ProfileMe(
     val userUuid: String = "",
     val username: String = "",

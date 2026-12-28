@@ -63,13 +63,6 @@ object FloraTextStyles {
     )
 
     @Composable
-    fun bodyStrong(): TextStyle = floraTextStyle(
-        n = 15,
-        lineHeightRatio = 1.45f,
-        weight = FontWeight.Medium,
-    )
-
-    @Composable
     fun secondary(): TextStyle = floraTextStyle(
         n = 15,
         lineHeightRatio = 1.45f,
@@ -96,28 +89,6 @@ object FloraTextStyles {
         lineHeightRatio = 1.2f,
         letterSpacingN = 0.2,
         weight = FontWeight.Medium,
-    )
-
-    @Composable
-    fun overline(): TextStyle = floraTextStyle(
-        n = 11,
-        lineHeightRatio = 1.3f,
-        letterSpacingN = 1.4,
-        color = LocalFloraPalette.current.textSecondary,
-    )
-
-    @Composable
-    fun tabLabel(): TextStyle = floraTextStyle(
-        n = 11,
-        lineHeightRatio = 1.2f,
-        letterSpacingN = 0.3,
-    )
-
-    @Composable
-    fun mono(n: Int = 13): TextStyle = floraTextStyle(
-        n = n,
-        lineHeightRatio = 1.4f,
-        family = FloraFonts.Mono,
     )
 }
 

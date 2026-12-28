@@ -1,5 +1,6 @@
 package social.flora.mobile.feature.profile
 
+import social.flora.ui.FloraCircularProgress
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -11,9 +12,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,7 +25,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -48,6 +46,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -63,6 +62,7 @@ import social.flora.platform.media.ImageAssetInput
 import social.flora.platform.media.MediaLogic
 import social.flora.platform.media.PlatformImageCodec
 import social.flora.ui.FloraConfirmDialog
+import social.flora.ui.floraClickable
 import social.flora.ui.rnTextStyle
 
 /**
@@ -116,7 +116,7 @@ internal fun ProfileAvatarEditorModal(
                 val asset = runCatching { cameraAssets.copyContentUri(uri) }.getOrNull()
                 val decoded = asset?.let { copied ->
                     if (isFixture) {
-                        decodeAvatarBitmap(context, Uri.parse(copied.uri))
+                        decodeAvatarBitmap(context, copied.uri.toUri())
                     } else {
                         runCatching {
                             val prepared = imageCodec.prepareAvatar(
@@ -135,7 +135,7 @@ internal fun ProfileAvatarEditorModal(
                             )
                             if (prepared.processed) File(prepared.path).delete()
                             preview
-                        }.getOrElse { decodeAvatarBitmap(context, Uri.parse(copied.uri)) }
+                        }.getOrElse { decodeAvatarBitmap(context, copied.uri.toUri()) }
                     }
                 }
                 asset?.let(cameraAssets::deleteAssetFile)
@@ -181,10 +181,8 @@ internal fun ProfileAvatarEditorModal(
         modifier = Modifier
             .fillMaxSize()
             .background(ProfileModalBackdrop)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = { close() },
+            .floraClickable(
+                onClick = { close() }
             ),
         contentAlignment = Alignment.Center,
     ) {
@@ -215,12 +213,10 @@ internal fun ProfileAvatarEditorModal(
                 )
                 Box(
                     modifier = Modifier
-                        .clickable(
+                        .floraClickable(
                             enabled = !busy,
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
                             role = Role.Button,
-                            onClick = { close() },
+                            onClick = { close() }
                         )
                         .semantics { contentDescription = closeLabel },
                 ) {
@@ -288,22 +284,16 @@ internal fun ProfileAvatarEditorModal(
                             .widthIn(min = sPx(120).dp)
                             .clip(RoundedCornerShape(sPx(8).dp))
                             .background(palette.accentDark)
-                            .clickable(
+                            .floraClickable(
                                 enabled = !busy,
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
                                 role = Role.Button,
-                                onClick = { launchPicker() },
+                                onClick = { launchPicker() }
                             )
                             .padding(horizontal = sPx(16).dp, vertical = sPx(12).dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         if (busy) {
-                            CircularProgressIndicator(
-                                color = palette.text,
-                                strokeWidth = 2.dp,
-                                modifier = Modifier.size(sPx(20).dp),
-                            )
+                            FloraCircularProgress(color = palette.text)
                         } else {
                             Text(
                                 text = strings.get("mobile.profile.avatar_pick"),
@@ -322,12 +312,10 @@ internal fun ProfileAvatarEditorModal(
                             .clip(RoundedCornerShape(sPx(8).dp))
                             .background(palette.surface)
                             .border(1.dp, palette.border, RoundedCornerShape(sPx(8).dp))
-                            .clickable(
+                            .floraClickable(
                                 enabled = !busy && hasAvatar,
-                                interactionSource = remember { MutableInteractionSource() },
-                                indication = null,
                                 role = Role.Button,
-                                onClick = { confirmDelete = true },
+                                onClick = { confirmDelete = true }
                             )
                             .padding(horizontal = sPx(16).dp, vertical = sPx(12).dp),
                         contentAlignment = Alignment.Center,

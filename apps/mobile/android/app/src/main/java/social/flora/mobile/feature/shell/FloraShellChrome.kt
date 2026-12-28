@@ -4,12 +4,9 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -20,7 +17,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +41,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
@@ -56,7 +53,6 @@ import social.flora.design.FloraEasing
 import social.flora.design.FloraMotion
 import social.flora.design.FloraSettle
 import social.flora.design.LocalFloraPalette
-import social.flora.design.TrellisBox
 import social.flora.design.sPx
 import social.flora.i18n.LocalFloraStrings
 import social.flora.mobile.app.FloraRuntime
@@ -69,9 +65,7 @@ import social.flora.ui.FloraActivity
 import social.flora.ui.FloraActivityReason
 import social.flora.ui.FloraDrawer
 import social.flora.ui.FloraDrawerItem
-import social.flora.ui.FloraTab
-import social.flora.ui.FloraTabBar
-import social.flora.ui.FloraTopBar
+import social.flora.ui.floraClickable
 
 /**
  * Open/closed state and pointer-driven progress of the shell drawer menu.
@@ -157,44 +151,6 @@ internal fun drawerItemFor(surface: FloraSurface): FloraDrawerItem? = when (surf
 }
 
 /**
- * Renders the bottom [FloraTabBar] inside the declared `tab_bar` box of a tab
- * surface. Must be composed inside the surface's `TrellisFrame`; non-tab
- * surfaces and surfaces without a `tab_bar` box render nothing.
- */
-@Composable
-fun FloraTabBarForSurface(
-    runtime: FloraRuntime,
-    surface: FloraSurface,
-    modifier: Modifier = Modifier,
-) {
-    val tab = surface.tab ?: return
-    if (!surfaceDeclaresMobileBox(surface, "tab_bar")) return
-    TrellisBox(id = "tab_bar", modifier = modifier) {
-        FloraTabBar(
-            selected = tab,
-            onSelect = { next -> runtime.navigator.selectTab(next) },
-            modifier = Modifier.align(Alignment.BottomCenter),
-        )
-    }
-}
-
-/** Top bar with the shell menu button wired to [LocalFloraShellMenu]. */
-@Composable
-fun FloraShellTopBar(
-    title: String,
-    modifier: Modifier = Modifier,
-    actions: @Composable RowScope.() -> Unit = {},
-) {
-    val menu = LocalFloraShellMenu.current
-    FloraTopBar(
-        title = title,
-        modifier = modifier,
-        onMenuClick = menu?.let { state -> { state.open() } },
-        actions = actions,
-    )
-}
-
-/**
  * Drawer host: overlays the shell screen while [state] is open. Selecting an
  * entry closes the drawer and navigates through the navigator as before. The
  * panel slides with `FloraDrawerTiming` open/close curves, follows the finger
@@ -215,7 +171,7 @@ fun FloraShellMenuOverlay(
     val palette = LocalFloraPalette.current
     val strings = LocalFloraStrings.current
     val fixture = LocalFloraShellFixture.current
-    val route by runtime.navigator.route.collectAsState()
+    val route by runtime.navigator.route.collectAsStateWithLifecycle()
     var openedOnRoute by remember { mutableStateOf(route) }
     val scope = rememberCoroutineScope()
 
@@ -318,12 +274,10 @@ fun FloraShellMenuOverlay(
                 // layer lets the page stay visible under the translucent scrim.
                 .graphicsLayer { alpha = SCRIM_ALPHA * state.progress }
                 .background(ScrimColor)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
+                .floraClickable(
                     onClickLabel = scrimLabel,
                     role = Role.Button,
-                    onClick = { state.close() },
+                    onClick = { state.close() }
                 )
                 .semantics { contentDescription = scrimLabel },
         )
@@ -334,10 +288,8 @@ fun FloraShellMenuOverlay(
                 .align(Alignment.CenterStart)
                 .graphicsLayer { translationX = -panelWidthPx * (1f - state.progress) }
                 .background(palette.bg)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
+                .floraClickable(
+                    onClick = {}
                 )
                 .pointerInput(panelWidthPx, axisPx, failYPx) {
                     awaitEachGesture {
@@ -458,7 +410,7 @@ internal fun drawerAccountDescription(accountName: String?, fallback: String): S
  * following the finger 1:1 with the RN thresholds and settle policy.
  */
 @Composable
-internal fun rememberFloraDrawerEdgeGesture(
+internal fun Modifier.rememberFloraDrawerEdgeGesture(
     state: FloraShellMenuState,
     panelWidthPx: Float,
     panelWidthDp: Float,
@@ -469,7 +421,7 @@ internal fun rememberFloraDrawerEdgeGesture(
     scope: CoroutineScope,
 ): Modifier {
     val axisPx = FloraDrawerEdgeSpec.AXIS_DP * densityScale
-    return Modifier.pointerInput(
+    return this.pointerInput(
         state,
         panelWidthPx,
         panelWidthDp,

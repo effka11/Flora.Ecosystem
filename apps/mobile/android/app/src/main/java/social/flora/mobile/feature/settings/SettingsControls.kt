@@ -1,9 +1,8 @@
 package social.flora.mobile.feature.settings
 
+import social.flora.ui.FloraCircularProgress
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -20,7 +19,6 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -50,9 +48,10 @@ import androidx.compose.ui.window.DialogProperties
 import kotlin.math.roundToInt
 import social.flora.design.LocalFloraPalette
 import social.flora.design.sPx
-import social.flora.i18n.FloraStrings
 import social.flora.mobile.feature.communities.RnSwitch
 import social.flora.ui.Ionicon
+import social.flora.ui.floraClickable
+import social.flora.ui.rnPrimaryBodyStyle
 import social.flora.ui.rnTextStyle
 
 /** RN `settings_ui.listCardTitle`: 15/15 normal white, exact 15 dp line box. */
@@ -101,26 +100,28 @@ internal fun SettingsCardDescription(text: String, modifier: Modifier = Modifier
     )
 }
 
+/** RN `settings_ui.listCard`: 75 dp min card, hairline border and 15 dp inset. */
+@Composable
+internal fun Modifier.settingsListCard(): Modifier {
+    val palette = LocalFloraPalette.current
+    val shape = RoundedCornerShape(sPx(12).dp)
+    return fillMaxWidth()
+        .heightIn(min = sPx(75).dp)
+        .clip(shape)
+        .background(palette.overlay(0.02f))
+        .border(1.dp, palette.overlay(0.08f), shape)
+        .padding(
+            start = sPx(15).dp * 1.5f + 1.dp,
+            end = sPx(15).dp * 1.5f + 1.dp,
+            top = sPx(15).dp + 1.dp,
+            bottom = sPx(15).dp + 1.dp,
+        )
+}
+
 /** RN `settings_ui.sectionHint`: 13/15 light gray, exact 15 dp line box. */
 @Composable
 internal fun SettingsSectionHint(text: String, modifier: Modifier = Modifier) {
-    val palette = LocalFloraPalette.current
-    SettingsCompactLineText(
-        text = text,
-        modifier = modifier,
-        shiftPx = 0f,
-        style = rnTextStyle(
-            fontSize = 13,
-            weight = FontWeight.Light,
-            color = palette.gray,
-            lineHeight = 15,
-            includeFontPadding = false,
-            lineHeightStyle = LineHeightStyle(
-                alignment = LineHeightStyle.Alignment.Center,
-                trim = LineHeightStyle.Trim.None,
-            ),
-        ),
-    )
+    SettingsCardDescription(text, modifier)
 }
 
 /**
@@ -191,21 +192,10 @@ internal fun SettingsToggleCard(
     footer: String? = null,
 ) {
     val palette = LocalFloraPalette.current
-    val shape = RoundedCornerShape(sPx(12).dp)
     Row(
         modifier = modifier
-            .fillMaxWidth()
             .graphicsLayer { alpha = if (disabled) 0.4f else 1f }
-            .heightIn(min = sPx(75).dp)
-            .clip(shape)
-            .background(palette.overlay(0.02f))
-            .border(1.dp, palette.overlay(0.08f), shape)
-            .padding(
-                start = sPx(15).dp * 1.5f + 1.dp,
-                end = sPx(15).dp * 1.5f + 1.dp,
-                top = sPx(15).dp + 1.dp,
-                bottom = sPx(15).dp + 1.dp,
-            ),
+            .settingsListCard(),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(sPx(30).dp),
     ) {
@@ -263,11 +253,9 @@ internal fun SettingsSelectField(
                 .height(sPx(45).dp)
                 .clip(shape)
                 .border(1.dp, palette.overlay(0.15f), shape)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
+                .floraClickable(
                     role = Role.Button,
-                    onClick = { open = true },
+                    onClick = { open = true }
                 )
                 .semantics { contentDescription = label }
                 .padding(horizontal = sPx(15).dp + 1.dp),
@@ -277,11 +265,7 @@ internal fun SettingsSelectField(
             Text(
                 text = current,
                 modifier = Modifier.weight(1f),
-                style = rnTextStyle(
-                    fontSize = 15,
-                    weight = FontWeight.Light,
-                    color = palette.whiteTemplate,
-                ),
+                style = rnPrimaryBodyStyle(palette),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
@@ -366,11 +350,9 @@ internal fun SettingsSelectModal(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = sPx(45).dp)
-                                .clickable(
-                                    interactionSource = remember { MutableInteractionSource() },
-                                    indication = null,
+                                .floraClickable(
                                     role = Role.Button,
-                                    onClick = { onSelect(option.value) },
+                                    onClick = { onSelect(option.value) }
                                 )
                                 .padding(
                                     horizontal = sPx(5).dp,
@@ -449,22 +431,16 @@ internal fun SettingsSoftButton(
             .widthIn(min = minWidth)
             .clip(shape)
             .background(if (primary) palette.overlay(0.12f) else palette.overlay(0.06f))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
+            .floraClickable(
                 enabled = enabled && !busy,
                 role = Role.Button,
-                onClick = onClick,
+                onClick = onClick
             )
             .padding(horizontal = sPx(30).dp),
         contentAlignment = Alignment.Center,
     ) {
         if (busy) {
-            CircularProgressIndicator(
-                color = if (primary) palette.greenLight else palette.gray,
-                strokeWidth = 2.dp,
-                modifier = Modifier.size(sPx(20).dp),
-            )
+            FloraCircularProgress(color = if (primary) palette.greenLight else palette.gray)
         } else {
             Text(
                 text = label,
@@ -499,7 +475,7 @@ internal fun SettingsConfirmCheck(
                 value = checked,
                 enabled = !disabled,
                 role = Role.Checkbox,
-                interactionSource = remember { MutableInteractionSource() },
+                interactionSource = null,
                 indication = null,
                 onValueChange = onChange,
             )

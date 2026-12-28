@@ -9,7 +9,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -22,6 +21,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import social.flora.ffi.FloraSessionState
 import social.flora.i18n.LocalFloraStrings
@@ -41,7 +41,7 @@ fun RegisterScreen(runtime: FloraRuntime) {
     val strings = LocalFloraStrings.current
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
-    val sessionState by runtime.sessionStore.state.collectAsState()
+    val sessionState by runtime.sessionStore.state.collectAsStateWithLifecycle()
 
     var mode by rememberSaveable { mutableStateOf(RegisterMode.REGISTER) }
     var email by rememberSaveable { mutableStateOf("") }
@@ -275,17 +275,13 @@ fun RegisterScreen(runtime: FloraRuntime) {
                     )
 
                     if (mode == RegisterMode.REGISTER) {
-                        AuthField(
-                            icon = AuthIcon.LOCK,
+                        AuthPasswordField(
                             placeholder = strings.get("mobile.auth.field.password"),
                             value = password,
                             onValueChange = { if (!busy) password = it },
                             editable = !busy,
-                            isPassword = true,
-                            showPasswordToggle = true,
                             secureVisible = showPassword,
                             onToggleSecure = { showPassword = !showPassword },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                             imeAction = ImeAction.Next,
                             keyboardActions = KeyboardActions(
                                 onNext = { focusManager.moveFocus(FocusDirection.Down) },

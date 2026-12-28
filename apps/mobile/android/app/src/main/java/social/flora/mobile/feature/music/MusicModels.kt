@@ -1,5 +1,6 @@
 package social.flora.mobile.feature.music
 
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 
 /** Browse tabs of the music hub (`(tabs)/music/index.tsx`). */
@@ -9,6 +10,7 @@ enum class MusicBrowseTab(val key: String) {
 }
 
 /** Wire `TrackArtistCredit`. */
+@Immutable
 data class MusicArtistCredit(
     val artistUuid: String,
     val displayName: String,
@@ -16,6 +18,7 @@ data class MusicArtistCredit(
 )
 
 /** Wire `MusicTrackDto` / `MusicFlowTrackDto` mapped like RN `mapMusicTrackDto`. */
+@Immutable
 data class MusicTrack(
     val id: String,
     val title: String,
@@ -37,6 +40,7 @@ data class MusicTrack(
 }
 
 /** Wire `MusicSubgenreDto`. */
+@Immutable
 data class MusicSubgenre(
     val id: String,
     val title: String,
@@ -45,6 +49,7 @@ data class MusicSubgenre(
 )
 
 /** Wire `MusicGenreDto`. */
+@Immutable
 data class MusicGenre(
     val id: String,
     val title: String,
@@ -54,6 +59,7 @@ data class MusicGenre(
 )
 
 /** Wire `MusicGenreCollectionDto`. */
+@Immutable
 data class MusicGenreCollection(
     val id: String,
     val title: String,
@@ -61,6 +67,7 @@ data class MusicGenreCollection(
 )
 
 /** Wire `MusicGenrePageDto`. */
+@Immutable
 data class MusicGenrePage(
     val genre: MusicGenre,
     val activeSubgenre: MusicSubgenre? = null,
@@ -68,6 +75,7 @@ data class MusicGenrePage(
 )
 
 /** Wire `MusicArtistDetailDto`. */
+@Immutable
 data class MusicArtist(
     val artistUuid: String,
     val displayName: String,
@@ -78,6 +86,7 @@ data class MusicArtist(
 )
 
 /** Wire `PagedMusicTracksDto`. */
+@Immutable
 data class PagedMusicTracks(
     val tracks: List<MusicTrack>,
     val totalCount: Int,
@@ -86,6 +95,7 @@ data class PagedMusicTracks(
 )
 
 /** Wire `MusicPlaylistDetailDto` (with tracks) and summary (tracks == null). */
+@Immutable
 data class MusicPlaylist(
     val id: String,
     val title: String,
@@ -100,6 +110,7 @@ data class MusicPlaylist(
 }
 
 /** Player queue entry (`PlayerTrack` of `stores/music_store.ts`). */
+@Immutable
 data class MusicPlayerTrack(
     val id: String,
     val title: String,
@@ -124,6 +135,7 @@ data class MusicQueueState(
 }
 
 /** Flow card wave result (`MusicFlowWaveDto`). */
+@Immutable
 data class MusicFlowWave(
     val tracks: List<MusicTrack>,
     val generatedAt: String = "",

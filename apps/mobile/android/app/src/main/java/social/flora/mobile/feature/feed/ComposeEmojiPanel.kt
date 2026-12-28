@@ -2,7 +2,6 @@ package social.flora.mobile.feature.feed
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -49,13 +48,14 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import social.flora.design.LocalFloraPalette
 import social.flora.design.kegl
 import social.flora.design.sPx
 import social.flora.i18n.FloraStrings
 import social.flora.i18n.format
+import social.flora.ui.floraClickable
+import social.flora.ui.floraPressable
 import social.flora.ui.rnTextStyle
 
 /** RN `MOBILE_EMOJI_GRID_COLS`. */
@@ -86,10 +86,8 @@ internal fun ComposeEmojiOverlay(
             modifier = Modifier
                 .matchParentSize()
                 .background(ComposeEmojiBackdrop)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onDismiss,
+                .floraClickable(
+                    onClick = onDismiss
                 ),
         )
         Column(
@@ -203,20 +201,17 @@ internal fun ComposeEmojiPanel(
                 categories.forEach { category ->
                     val selected = tab == EmojiPanelTab.EMOJI && activeCategoryId == category.id
                     val interaction = remember(category.id) { MutableInteractionSource() }
-                    val pressed by interaction.collectIsPressedAsState()
                     Box(
                         modifier = Modifier
                             .size(sPx(36).dp)
-                            .graphicsLayer { alpha = if (pressed) 0.72f else 1f }
+                            .floraPressable(
+                                interaction = interaction,
+                                role = Role.Button,
+                                onClick = { scrollToCategory(category.id) },
+                            )
                             .clip(RoundedCornerShape(sPx(8).dp))
                             .background(
                                 if (selected) palette.reservePopoverAccentSelected else Color.Transparent,
-                            )
-                            .clickable(
-                                interactionSource = interaction,
-                                indication = null,
-                                role = Role.Button,
-                                onClick = { scrollToCategory(category.id) },
                             )
                             .semantics {
                                 contentDescription = category.label
@@ -417,9 +412,8 @@ private fun EmojiCell(
             .size(cell)
             .clip(RoundedCornerShape(sPx(6).dp))
             .background(if (pressed) palette.overlay(0.08f) else Color.Transparent)
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
+            .floraClickable(
+                interaction = interaction,
                 role = Role.Button,
                 onClick = { onPickEmoji(emoji) },
             )
@@ -461,11 +455,9 @@ private fun StickersPlaceholder(strings: FloraStrings, modifier: Modifier = Modi
         Spacer(Modifier.height(sPx(15).dp))
         Text(
             text = strings.get("mobile.compose.stickers_link"),
-            modifier = Modifier.clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
+            modifier = Modifier.floraClickable(
                 role = Role.Button,
-                onClick = { uriHandler.openUri(FLORA_GITHUB_URL) },
+                onClick = { uriHandler.openUri(FLORA_GITHUB_URL) }
             ),
             style = rnTextStyle(
                 fontSize = 14,

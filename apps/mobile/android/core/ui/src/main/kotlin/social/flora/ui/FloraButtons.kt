@@ -59,35 +59,6 @@ fun FloraPrimaryButton(
     )
 }
 
-/** Secondary outlined button (subtle fill + hairline border). */
-@Composable
-fun FloraSecondaryButton(
-    text: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    loading: Boolean = false,
-    icon: ImageVector? = null,
-    containerColor: Color = LocalFloraPalette.current.accentFillSubtle,
-    contentColor: Color = LocalFloraPalette.current.textPrimary,
-    testTag: String? = null,
-) {
-    val palette = LocalFloraPalette.current
-    FloraButtonFrame(
-        text = text,
-        onClick = onClick,
-        modifier = modifier,
-        enabled = enabled,
-        loading = loading,
-        icon = icon,
-        containerColor = containerColor,
-        contentColor = contentColor,
-        disabledContentColor = palette.textMuted,
-        borderColor = palette.grayDivider,
-        testTag = testTag,
-    )
-}
-
 /** Ghost button: no container or border, secondary text color. */
 @Composable
 fun FloraGhostButton(
@@ -98,34 +69,6 @@ fun FloraGhostButton(
     loading: Boolean = false,
     icon: ImageVector? = null,
     contentColor: Color = LocalFloraPalette.current.textSecondary,
-    testTag: String? = null,
-) {
-    val palette = LocalFloraPalette.current
-    FloraButtonFrame(
-        text = text,
-        onClick = onClick,
-        modifier = modifier,
-        enabled = enabled,
-        loading = loading,
-        icon = icon,
-        containerColor = Color.Transparent,
-        contentColor = contentColor,
-        disabledContentColor = palette.textMuted,
-        borderColor = null,
-        testTag = testTag,
-    )
-}
-
-/** Text-only link button (accent text). */
-@Composable
-fun FloraTextButton(
-    text: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    enabled: Boolean = true,
-    loading: Boolean = false,
-    icon: ImageVector? = null,
-    contentColor: Color = LocalFloraPalette.current.accent,
     testTag: String? = null,
 ) {
     val palette = LocalFloraPalette.current

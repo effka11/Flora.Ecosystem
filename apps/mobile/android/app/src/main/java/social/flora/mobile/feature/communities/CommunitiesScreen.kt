@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -27,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import social.flora.design.LocalFloraPalette
 import social.flora.design.sPx
@@ -39,8 +41,11 @@ import social.flora.mobile.feature.profile.ProfileMe
 import social.flora.mobile.feature.shell.LocalFloraShellMenu
 import social.flora.mobile.preload.FloraDataCache
 import social.flora.mobile.preload.FloraPreloadKeys
-import social.flora.mobile.preload.FloraPreloadTtl
 import social.flora.mobile.preload.LocalFloraDataCache
+import social.flora.mobile.preload.SEARCH_DEBOUNCE_MS
+import social.flora.mobile.preload.fetchOrLoad
+import social.flora.mobile.preload.loadFloraAuthMe
+import social.flora.mobile.preload.searchThroughCache
 import social.flora.mobile.shell.FloraShellFixture
 import social.flora.mobile.shell.LocalFloraShellFixture
 import social.flora.navigation.FloraDeepLinks
@@ -53,6 +58,7 @@ import social.flora.ui.FloraTabBar
 import social.flora.ui.FloraTabPager
 import social.flora.ui.rememberFloraTabPagerState
 
+@Immutable
 private data class HubListState(
     val items: List<CommunityItem> = emptyList(),
     val loading: Boolean = false,
@@ -153,7 +159,7 @@ fun CommunitiesScreen(runtime: FloraRuntime) {
             FloraPreloadKeys.COMMUNITIES_OWNED,
             force,
         ) { api.owned() }.orEmpty()
-        val username = loadCommunitiesMe(profileApi, dataCache, force)?.username.orEmpty()
+        val username = loadFloraAuthMe(dataCache, profileApi, force)?.username.orEmpty()
         if (username.isEmpty()) {
             subscriptionsState = HubListState()
             return@LaunchedEffect
@@ -183,10 +189,16 @@ fun CommunitiesScreen(runtime: FloraRuntime) {
             searchState = HubListState(items = CommunitiesFixture.search(queryText))
             return@LaunchedEffect
         }
-        searchState = HubListState(loading = true)
-        val result = api.search(queryText, 0, 40)
+        val cached = dataCache?.peek<List<CommunityItem>>(
+            FloraPreloadKeys.search("communities", queryText),
+        )
+        searchState = if (cached != null) HubListState(items = cached) else HubListState(loading = true)
+        delay(SEARCH_DEBOUNCE_MS)
+        val result = searchThroughCache(dataCache, "communities", queryText) {
+            api.search(queryText, 0, 40)
+        }
         searchState = if (result == null) {
-            HubListState(error = true)
+            HubListState(items = cached.orEmpty(), error = cached == null)
         } else {
             HubListState(items = result)
         }
@@ -296,45 +308,29 @@ fun CommunitiesScreen(runtime: FloraRuntime) {
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             Column(modifier = Modifier.fillMaxSize()) {
+                val communitiesHeader: @Composable (Boolean) -> Unit = { headerSearchActive ->
+                    CommunitiesHeader(
+                        search = search,
+                        onSearchChange = { search = it },
+                        searchActive = headerSearchActive,
+                        onSearchOpen = { openSearch() },
+                        onSearchClose = { closeSearch() },
+                        focusToken = focusToken,
+                        searchTagIndex = searchTagIndex,
+                        onSearchTagSelect = { index -> searchTagIndex = index },
+                        activeTab = activeTab,
+                        onSelectTab = { tab -> selectTab(tab) },
+                        onMenu = menu?.let { state -> { state.open() } },
+                        onCreate = { createOpen = true },
+                        strings = strings,
+                        pager = pager,
+                    )
+                }
                 FloraSearchSwap(
                     searchActive = searchActive,
                     modifier = Modifier.fillMaxWidth(),
-                    idle = {
-                        CommunitiesHeader(
-                            search = search,
-                            onSearchChange = { search = it },
-                            searchActive = false,
-                            onSearchOpen = { openSearch() },
-                            onSearchClose = { closeSearch() },
-                            focusToken = focusToken,
-                            searchTagIndex = searchTagIndex,
-                            onSearchTagSelect = { index -> searchTagIndex = index },
-                            activeTab = activeTab,
-                            onSelectTab = { tab -> selectTab(tab) },
-                            onMenu = menu?.let { state -> { state.open() } },
-                            onCreate = { createOpen = true },
-                            strings = strings,
-                            pager = pager,
-                        )
-                    },
-                    search = {
-                        CommunitiesHeader(
-                            search = search,
-                            onSearchChange = { search = it },
-                            searchActive = true,
-                            onSearchOpen = { openSearch() },
-                            onSearchClose = { closeSearch() },
-                            focusToken = focusToken,
-                            searchTagIndex = searchTagIndex,
-                            onSearchTagSelect = { index -> searchTagIndex = index },
-                            activeTab = activeTab,
-                            onSelectTab = { tab -> selectTab(tab) },
-                            onMenu = menu?.let { state -> { state.open() } },
-                            onCreate = { createOpen = true },
-                            strings = strings,
-                            pager = pager,
-                        )
-                    },
+                    idle = { communitiesHeader(false) },
+                    search = { communitiesHeader(true) },
                 )
                 if (hasSearch) {
                     Box(
@@ -474,6 +470,7 @@ private val CommunitiesCachePrefix: String =
     FloraPreloadKeys.COMMUNITIES_RECOMMENDED.substringBefore(":") + ":"
 
 /** Cache entries the communities hub can seed from; value types match `FloraPreloadRuntime.kt` loaders. */
+@Immutable
 internal data class CommunitiesCacheSeeds(
     val recommended: List<CommunityItem>? = null,
     val owned: List<CommunityItem>? = null,
@@ -497,20 +494,7 @@ internal fun readCommunitiesCacheSeeds(
 
 internal fun invalidateCommunitiesCache(cache: FloraDataCache?) {
     cache?.invalidatePrefix(CommunitiesCachePrefix)
-}
-
-private suspend fun loadCommunitiesMe(
-    api: ProfileApi,
-    cache: FloraDataCache?,
-    force: Boolean,
-): ProfileMe? {
-    if (cache == null) return api.getMe()
-    return cache.fetch(
-        key = FloraPreloadKeys.AUTH_ME,
-        ttlMs = FloraPreloadTtl.DEFAULT_MS,
-        force = force,
-        loader = { api.getMe() },
-    ) ?: cache.peek<ProfileMe>(FloraPreloadKeys.AUTH_ME)
+    cache?.invalidatePrefix("${FloraPreloadKeys.SEARCH_PREFIX}communities:")
 }
 
 private suspend fun loadCommunitiesList(
@@ -518,17 +502,7 @@ private suspend fun loadCommunitiesList(
     key: String,
     force: Boolean,
     loader: suspend () -> List<CommunityItem>?,
-): List<CommunityItem>? =
-    if (cache == null) {
-        loader()
-    } else {
-        cache.fetch(
-            key = key,
-            ttlMs = FloraPreloadTtl.DEFAULT_MS,
-            force = force,
-            loader = loader,
-        )
-    }
+): List<CommunityItem>? = cache.fetchOrLoad(key, force = force, loader = loader)
 
 /** Registers the three communities surfaces on [registry]. */
 fun registerCommunitiesScreens(registry: FloraScreenRegistry) {

@@ -8,20 +8,12 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Text
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
-import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
-import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -34,17 +26,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import social.flora.design.LocalFloraPalette
 import social.flora.design.sPx
 import social.flora.i18n.LocalFloraStrings
 import social.flora.mobile.app.FloraRuntime
-import social.flora.mobile.feature.feed.EditPostSheet
 import social.flora.mobile.feature.feed.FeedAlertDialog
 import social.flora.mobile.feature.feed.FeedApi
 import social.flora.mobile.feature.feed.FeedCommentsPanel
+import social.flora.mobile.feature.feed.FeedDeleteConfirmDialog
+import social.flora.mobile.feature.feed.FeedDeleteErrorDialog
+import social.flora.mobile.feature.feed.FeedEditPostSheetHost
 import social.flora.mobile.feature.feed.FeedEngagementState
 import social.flora.mobile.feature.feed.FeedLightboxOverlay
 import social.flora.mobile.feature.feed.FeedLightboxTarget
@@ -55,7 +48,6 @@ import social.flora.mobile.feature.feed.FeedPostMenuOverlay
 import social.flora.mobile.feature.feed.beginLike
 import social.flora.mobile.feature.feed.beginRepost
 import social.flora.mobile.feature.feed.bumpCommentCount
-import social.flora.mobile.feature.feed.clampFeedPostContent
 import social.flora.mobile.feature.feed.completeLike
 import social.flora.mobile.feature.feed.completeLikeFixture
 import social.flora.mobile.feature.feed.completeRepost
@@ -63,14 +55,18 @@ import social.flora.mobile.feature.feed.completeRepostFixture
 import social.flora.mobile.feature.feed.isOwnFeedPost
 import social.flora.mobile.feature.feed.openFeedLightbox
 import social.flora.mobile.feature.feed.postMoreMenuItems
+import social.flora.mobile.feature.profile.ProfileApi
+import social.flora.mobile.preload.LocalFloraDataCache
+import social.flora.mobile.preload.loadFloraAuthMe
 import social.flora.mobile.shell.LocalFloraShellFixture
 import social.flora.navigation.FloraDeepLinks
 import social.flora.navigation.FloraRoute
 import social.flora.navigation.FloraSurface
-import social.flora.ui.FloraConfirmDialog
+import social.flora.ui.FloraListLoading
+import social.flora.ui.FloraListMessage
+import social.flora.ui.FloraPullToRefresh
 import social.flora.ui.FloraSurfaceScaffold
 import social.flora.ui.FloraTabBar
-import social.flora.ui.rnTextStyle
 
 /** Open community post ⋮ menu: target post and trigger bounds in root px. */
 private data class CommunityMenuTarget(val postUuid: String, val anchor: Rect)
@@ -97,6 +93,8 @@ fun CommunityScreen(runtime: FloraRuntime, route: FloraRoute) {
     }
     val api = remember(runtime) { CommunitiesApi(runtime.apiClient) }
     val feedApi = remember(runtime) { FeedApi(runtime.apiClient) }
+    val profileApi = remember(runtime) { ProfileApi(runtime.apiClient) }
+    val dataCache = if (fixtureMode) null else LocalFloraDataCache.current
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -190,9 +188,9 @@ fun CommunityScreen(runtime: FloraRuntime, route: FloraRoute) {
         membershipError = null
         loading = false
         postsLoading = posts.isEmpty()
-        val viewer = api.myViewer()
-        viewerUsername = viewer?.username?.takeIf { it.isNotEmpty() }
-        viewerUuid = viewer?.userUuid?.takeIf { it.isNotEmpty() }
+        val me = loadFloraAuthMe(dataCache, profileApi)
+        viewerUsername = me?.username?.takeIf { it.isNotEmpty() }
+        viewerUuid = me?.userUuid?.takeIf { it.isNotEmpty() }
         when (val result = api.posts(loaded.communityId)) {
             is CommunityPostsResult.Loaded -> {
                 posts = result.posts.map { communityPostToFeedPost(it, loaded) }
@@ -242,6 +240,7 @@ fun CommunityScreen(runtime: FloraRuntime, route: FloraRoute) {
                     val merged = mergeJoinedCommunity(current, result.community)
                     community = merged
                     localMembersCount = merged.memberCount
+                    invalidateCommunitiesCache(dataCache)
                 }
 
                 is CommunityMembershipResult.Failed -> {
@@ -273,6 +272,7 @@ fun CommunityScreen(runtime: FloraRuntime, route: FloraRoute) {
                     val left = mergeLeftCommunity(current)
                     community = left
                     localMembersCount = left.memberCount
+                    invalidateCommunitiesCache(dataCache)
                 }
 
                 is CommunityMembershipResult.Failed -> {
@@ -426,11 +426,11 @@ fun CommunityScreen(runtime: FloraRuntime, route: FloraRoute) {
             if (posts.isEmpty()) {
                 if (messageKey == null) {
                     item(key = "community_loading") {
-                        CommunityPostsLoading()
+                        FloraListLoading()
                     }
                 } else {
                     item(key = "community_message") {
-                        CommunityPostsMessage(strings.get(messageKey))
+                        FloraListMessage(strings.get(messageKey))
                     }
                 }
             } else {
@@ -497,7 +497,7 @@ fun CommunityScreen(runtime: FloraRuntime, route: FloraRoute) {
                 if (fixtureMode) {
                     listContent()
                 } else {
-                    CommunityPullToRefresh(
+                    FloraPullToRefresh(
                         refreshing = refreshing,
                         onRefresh = { refresh() },
                     ) {
@@ -559,22 +559,17 @@ fun CommunityScreen(runtime: FloraRuntime, route: FloraRoute) {
 
             val pendingDelete = deleteTarget
             if (pendingDelete != null) {
-                FloraConfirmDialog(
-                    title = strings.get("mobile.feed.delete.confirm_title"),
-                    message = strings.get("mobile.feed.delete.confirm_body"),
-                    confirmLabel = strings.get("mobile.common.delete"),
-                    onConfirm = { confirmDelete(pendingDelete) },
+                FeedDeleteConfirmDialog(
+                    post = pendingDelete,
+                    strings = strings,
+                    onConfirm = { confirmDelete(it) },
                     onDismiss = { deleteTarget = null },
-                    cancelLabel = strings.get("mobile.common.cancel"),
-                    destructive = true,
                 )
             }
 
             if (deleteError) {
-                FeedAlertDialog(
-                    title = strings.get("mobile.feed.delete.error_title"),
-                    message = strings.get("mobile.feed.delete.error_body"),
-                    confirmLabel = strings.get("mobile.common.close"),
+                FeedDeleteErrorDialog(
+                    strings = strings,
                     onDismiss = { deleteError = false },
                 )
             }
@@ -588,32 +583,16 @@ fun CommunityScreen(runtime: FloraRuntime, route: FloraRoute) {
                 )
             }
 
-            val editingPost = editPost
-            if (editingPost != null) {
-                EditPostSheet(
-                    post = editingPost,
-                    statusTop = statusTop,
-                    navBottom = navBottom,
-                    strings = strings,
-                    onDismiss = { editPost = null },
-                    onSave = { text ->
-                        if (fixtureMode) {
-                            val clamped = clampFeedPostContent(text)
-                            updatePostText(editingPost.postUuid, clamped)
-                            clamped
-                        } else {
-                            val updated = feedApi.updatePost(editingPost.postUuid, text)
-                            if (updated != null) {
-                                updatePostText(editingPost.postUuid, updated.content)
-                                updated.content
-                            } else {
-                                null
-                            }
-                        }
-                    },
-                    onSaved = { editPost = null },
-                )
-            }
+            FeedEditPostSheetHost(
+                post = editPost,
+                api = feedApi,
+                fixtureMode = fixtureMode,
+                statusTop = statusTop,
+                navBottom = navBottom,
+                strings = strings,
+                onUpdated = { postUuid, content -> updatePostText(postUuid, content) },
+                onDismiss = { editPost = null },
+            )
 
             if (membersOpen) {
                 CommunityMembersModal(
@@ -625,63 +604,5 @@ fun CommunityScreen(runtime: FloraRuntime, route: FloraRoute) {
     }
 }
 
-@Composable
-private fun CommunityPostsLoading() {
-    val palette = LocalFloraPalette.current
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = sPx(45).dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        CircularProgressIndicator(
-            color = palette.greenLight,
-            strokeWidth = 2.dp,
-            modifier = Modifier.size(sPx(20).dp),
-        )
-    }
-}
 
-@Composable
-private fun CommunityPostsMessage(text: String) {
-    val palette = LocalFloraPalette.current
-    Text(
-        text = text,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = sPx(15).dp, vertical = sPx(30).dp),
-        style = rnTextStyle(
-            fontSize = 14,
-            weight = FontWeight.Light,
-            color = palette.gray,
-            letterSpacing = 0.42,
-        ),
-    )
-}
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun CommunityPullToRefresh(
-    refreshing: Boolean,
-    onRefresh: () -> Unit,
-    content: @Composable () -> Unit,
-) {
-    val palette = LocalFloraPalette.current
-    val state = rememberPullToRefreshState()
-    PullToRefreshBox(
-        isRefreshing = refreshing,
-        onRefresh = onRefresh,
-        modifier = Modifier.fillMaxSize(),
-        state = state,
-        indicator = {
-            PullToRefreshDefaults.Indicator(
-                state = state,
-                isRefreshing = refreshing,
-                modifier = Modifier.align(Alignment.TopCenter),
-                color = palette.greenLight,
-            )
-        },
-    ) {
-        content()
-    }
-}

@@ -1,9 +1,7 @@
 package social.flora.mobile.feature.messages
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,6 +34,7 @@ import social.flora.design.sPx
 import social.flora.i18n.FloraStrings
 import social.flora.i18n.format
 import social.flora.ui.Ionicon
+import social.flora.ui.floraClickable
 import social.flora.ui.rnTextStyle
 
 private val ThreadReplyPreviewColor: Color = Color(0xFFF2F4F6).copy(alpha = 0.72f)
@@ -180,11 +179,9 @@ internal fun ThreadComposeBanner(
                 modifier = Modifier
                     .size(sPx(32).dp)
                     .clip(RoundedCornerShape(sPx(16).dp))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
+                    .floraClickable(
                         role = Role.Button,
-                        onClick = onDismiss,
+                        onClick = onDismiss
                     )
                     .semantics { contentDescription = dismissLabel },
                 contentAlignment = Alignment.Center,
@@ -297,11 +294,9 @@ internal fun ThreadComposeImageStrip(
                         .size(sPx(THREAD_COMPOSE_IMAGE_REMOVE_DP.toInt()).dp)
                         .clip(RoundedCornerShape(sPx(THREAD_COMPOSE_IMAGE_REMOVE_DP.toInt() / 2).dp))
                         .background(Color.Black.copy(alpha = 0.55f))
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
+                        .floraClickable(
                             role = Role.Button,
-                            onClick = { onRemove(index) },
+                            onClick = { onRemove(index) }
                         )
                         .semantics { contentDescription = removeLabel },
                     contentAlignment = Alignment.Center,

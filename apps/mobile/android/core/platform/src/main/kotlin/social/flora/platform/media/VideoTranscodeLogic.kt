@@ -86,15 +86,8 @@ object VideoTranscodeLogic {
         }
     }
 
-    fun readAscii(bytes: ByteArray, offset: Int, length: Int): String {
-        if (offset < 0 || length <= 0 || offset >= bytes.size) return ""
-        val end = minOf(bytes.size, offset + length)
-        val builder = StringBuilder(end - offset)
-        for (index in offset until end) {
-            builder.append((bytes[index].toInt() and 0xff).toChar())
-        }
-        return builder.toString()
-    }
+    fun readAscii(bytes: ByteArray, offset: Int, length: Int): String =
+        transcodeAscii(bytes, offset, length)
 
     /** MP4/MOV ISO-BMFF container check: an `ftyp` box at offset 4. */
     fun isValidMp4Container(bytes: ByteArray): Boolean =

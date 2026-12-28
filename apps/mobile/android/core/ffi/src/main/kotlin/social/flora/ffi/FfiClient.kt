@@ -18,6 +18,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
+import kotlinx.serialization.serializer
 import kotlinx.serialization.json.Json
 import social.flora.ffi.contracts.BridgeApiDownloadRequestDto
 import social.flora.ffi.contracts.BridgeApiRequestDto
@@ -505,13 +506,12 @@ class FfiClient(
         request: FscpResolveRequest,
         timeoutMs: Long = DEFAULT_COMMAND_TIMEOUT_MS,
         requestId: Long = nextRequestId(),
-    ): FscpOutcome<FscpBootstrapEventDto> = runFscpTyped(
+    ): FscpOutcome<FscpBootstrapEventDto> = fscpCommand(
         FfiAbi.COMMAND_FSCP_RESOLVE,
         requestId,
-        encodePayload(FscpResolveRequest.serializer(), request),
+        request,
         FfiAbi.EVENT_FSCP_BOOTSTRAP,
         timeoutMs,
-        { json.decodeFromString(FscpBootstrapEventDto.serializer(), it) },
         { it.requestId },
     )
 
@@ -519,13 +519,12 @@ class FfiClient(
         request: FscpSyncOnLoginRequest,
         timeoutMs: Long = DEFAULT_COMMAND_TIMEOUT_MS,
         requestId: Long = nextRequestId(),
-    ): FscpOutcome<FscpBootstrapEventDto> = runFscpTyped(
+    ): FscpOutcome<FscpBootstrapEventDto> = fscpCommand(
         FfiAbi.COMMAND_FSCP_SYNC_ON_LOGIN,
         requestId,
-        encodePayload(FscpSyncOnLoginRequest.serializer(), request),
+        request,
         FfiAbi.EVENT_FSCP_BOOTSTRAP,
         timeoutMs,
-        { json.decodeFromString(FscpBootstrapEventDto.serializer(), it) },
         { it.requestId },
     )
 
@@ -533,13 +532,12 @@ class FfiClient(
         request: FscpCheckEpochRequest,
         timeoutMs: Long = DEFAULT_COMMAND_TIMEOUT_MS,
         requestId: Long = nextRequestId(),
-    ): FscpOutcome<FscpEpochEventDto> = runFscpTyped(
+    ): FscpOutcome<FscpEpochEventDto> = fscpCommand(
         FfiAbi.COMMAND_FSCP_CHECK_EPOCH,
         requestId,
-        encodePayload(FscpCheckEpochRequest.serializer(), request),
+        request,
         FfiAbi.EVENT_FSCP_EPOCH,
         timeoutMs,
-        { json.decodeFromString(FscpEpochEventDto.serializer(), it) },
         { it.requestId },
     )
 
@@ -547,13 +545,12 @@ class FfiClient(
         request: FscpMaterialRequest,
         timeoutMs: Long = DEFAULT_COMMAND_TIMEOUT_MS,
         requestId: Long = nextRequestId(),
-    ): FscpOutcome<FscpMaterialEventDto> = runFscpTyped(
+    ): FscpOutcome<FscpMaterialEventDto> = fscpCommand(
         FfiAbi.COMMAND_FSCP_MATERIAL_STATUS,
         requestId,
-        encodePayload(FscpMaterialRequest.serializer(), request),
+        request,
         FfiAbi.EVENT_FSCP_MATERIAL,
         timeoutMs,
-        { json.decodeFromString(FscpMaterialEventDto.serializer(), it) },
         { it.requestId },
     )
 
@@ -584,13 +581,12 @@ class FfiClient(
         request: FscpV2MaterialEnsureRequest,
         timeoutMs: Long = DEFAULT_COMMAND_TIMEOUT_MS,
         requestId: Long = nextRequestId(),
-    ): FscpOutcome<FscpV2MaterialStateDto> = runFscpTyped(
+    ): FscpOutcome<FscpV2MaterialStateDto> = fscpCommand(
         FfiAbi.COMMAND_FSCP_V2_MATERIAL_ENSURE,
         requestId,
-        encodePayload(FscpV2MaterialEnsureRequest.serializer(), request),
+        request,
         FfiAbi.EVENT_FSCP_V2_MATERIAL_STATE,
         timeoutMs,
-        { json.decodeFromString(FscpV2MaterialStateDto.serializer(), it) },
         { it.requestId },
     )
 
@@ -598,13 +594,12 @@ class FfiClient(
         request: FscpV2EstablishOutboundRequest,
         timeoutMs: Long = DEFAULT_COMMAND_TIMEOUT_MS,
         requestId: Long = nextRequestId(),
-    ): FscpOutcome<FscpV2SessionDto> = runFscpTyped(
+    ): FscpOutcome<FscpV2SessionDto> = fscpCommand(
         FfiAbi.COMMAND_FSCP_V2_ESTABLISH_OUTBOUND,
         requestId,
-        encodePayload(FscpV2EstablishOutboundRequest.serializer(), request),
+        request,
         FfiAbi.EVENT_FSCP_V2_SESSION,
         timeoutMs,
-        { json.decodeFromString(FscpV2SessionDto.serializer(), it) },
         { it.requestId },
     )
 
@@ -612,13 +607,12 @@ class FfiClient(
         request: FscpV2EstablishInboundRequest,
         timeoutMs: Long = DEFAULT_COMMAND_TIMEOUT_MS,
         requestId: Long = nextRequestId(),
-    ): FscpOutcome<FscpV2SessionDto> = runFscpTyped(
+    ): FscpOutcome<FscpV2SessionDto> = fscpCommand(
         FfiAbi.COMMAND_FSCP_V2_ESTABLISH_INBOUND,
         requestId,
-        encodePayload(FscpV2EstablishInboundRequest.serializer(), request),
+        request,
         FfiAbi.EVENT_FSCP_V2_SESSION,
         timeoutMs,
-        { json.decodeFromString(FscpV2SessionDto.serializer(), it) },
         { it.requestId },
     )
 
@@ -626,13 +620,12 @@ class FfiClient(
         request: FscpV2SendDmRequest,
         timeoutMs: Long = DEFAULT_COMMAND_TIMEOUT_MS,
         requestId: Long = nextRequestId(),
-    ): FscpOutcome<FscpV2SentDto> = runFscpTyped(
+    ): FscpOutcome<FscpV2SentDto> = fscpCommand(
         FfiAbi.COMMAND_FSCP_V2_SEND_DM,
         requestId,
-        encodePayload(FscpV2SendDmRequest.serializer(), request),
+        request,
         FfiAbi.EVENT_FSCP_V2_SENT,
         timeoutMs,
-        { json.decodeFromString(FscpV2SentDto.serializer(), it) },
         { it.requestId },
     )
 
@@ -640,13 +633,12 @@ class FfiClient(
         request: FscpV2ReceiveDmRequest,
         timeoutMs: Long = DEFAULT_COMMAND_TIMEOUT_MS,
         requestId: Long = nextRequestId(),
-    ): FscpOutcome<FscpV2ReceivedDto> = runFscpTyped(
+    ): FscpOutcome<FscpV2ReceivedDto> = fscpCommand(
         FfiAbi.COMMAND_FSCP_V2_RECEIVE_DM,
         requestId,
-        encodePayload(FscpV2ReceiveDmRequest.serializer(), request),
+        request,
         FfiAbi.EVENT_FSCP_V2_RECEIVED,
         timeoutMs,
-        { json.decodeFromString(FscpV2ReceivedDto.serializer(), it) },
         { it.requestId },
     )
 
@@ -654,13 +646,12 @@ class FfiClient(
         request: FscpV2DeviceBundlesRequest,
         timeoutMs: Long = DEFAULT_COMMAND_TIMEOUT_MS,
         requestId: Long = nextRequestId(),
-    ): FscpOutcome<FscpV2DeviceBundlesDto> = runFscpTyped(
+    ): FscpOutcome<FscpV2DeviceBundlesDto> = fscpCommand(
         FfiAbi.COMMAND_FSCP_V2_DEVICE_BUNDLES,
         requestId,
-        encodePayload(FscpV2DeviceBundlesRequest.serializer(), request),
+        request,
         FfiAbi.EVENT_FSCP_V2_BUNDLES,
         timeoutMs,
-        { json.decodeFromString(FscpV2DeviceBundlesDto.serializer(), it) },
         { it.requestId },
     )
 
@@ -668,13 +659,12 @@ class FfiClient(
         request: FscpV2SafetyNumberRequest,
         timeoutMs: Long = DEFAULT_COMMAND_TIMEOUT_MS,
         requestId: Long = nextRequestId(),
-    ): FscpOutcome<FscpV2SafetyNumberDto> = runFscpTyped(
+    ): FscpOutcome<FscpV2SafetyNumberDto> = fscpCommand(
         FfiAbi.COMMAND_FSCP_V2_SAFETY_NUMBER,
         requestId,
-        encodePayload(FscpV2SafetyNumberRequest.serializer(), request),
+        request,
         FfiAbi.EVENT_FSCP_V2_SAFETY_NUMBER,
         timeoutMs,
-        { json.decodeFromString(FscpV2SafetyNumberDto.serializer(), it) },
         { it.requestId },
     )
 
@@ -682,13 +672,12 @@ class FfiClient(
         request: FscpV2SendRetryRequest,
         timeoutMs: Long = DEFAULT_COMMAND_TIMEOUT_MS,
         requestId: Long = nextRequestId(),
-    ): FscpOutcome<FscpV2SendRetryDto> = runFscpTyped(
+    ): FscpOutcome<FscpV2SendRetryDto> = fscpCommand(
         FfiAbi.COMMAND_FSCP_V2_SEND_RETRY,
         requestId,
-        encodePayload(FscpV2SendRetryRequest.serializer(), request),
+        request,
         FfiAbi.EVENT_FSCP_V2_SEND_RETRY,
         timeoutMs,
-        { json.decodeFromString(FscpV2SendRetryDto.serializer(), it) },
         { it.requestId },
     )
 
@@ -696,13 +685,12 @@ class FfiClient(
         request: FscpV2SignDeviceApprovalRequest,
         timeoutMs: Long = DEFAULT_COMMAND_TIMEOUT_MS,
         requestId: Long = nextRequestId(),
-    ): FscpOutcome<FscpV2DeviceApprovalDto> = runFscpTyped(
+    ): FscpOutcome<FscpV2DeviceApprovalDto> = fscpCommand(
         FfiAbi.COMMAND_FSCP_V2_SIGN_DEVICE_APPROVAL,
         requestId,
-        encodePayload(FscpV2SignDeviceApprovalRequest.serializer(), request),
+        request,
         FfiAbi.EVENT_FSCP_V2_DEVICE_APPROVAL,
         timeoutMs,
-        { json.decodeFromString(FscpV2DeviceApprovalDto.serializer(), it) },
         { it.requestId },
     )
 
@@ -711,13 +699,12 @@ class FfiClient(
         request: FscpV2ReceiveDmRequest,
         timeoutMs: Long = DEFAULT_COMMAND_TIMEOUT_MS,
         requestId: Long = nextRequestId(),
-    ): FscpOutcome<FscpV2ReceivedDto> = runFscpTyped(
+    ): FscpOutcome<FscpV2ReceivedDto> = fscpCommand(
         FfiAbi.COMMAND_FSCP_V2_RECEIVE_DM_PREVIEW,
         requestId,
-        encodePayload(FscpV2ReceiveDmRequest.serializer(), request),
+        request,
         FfiAbi.EVENT_FSCP_V2_RECEIVED_PREVIEW,
         timeoutMs,
-        { json.decodeFromString(FscpV2ReceivedDto.serializer(), it) },
         { it.requestId },
     )
 
@@ -725,13 +712,12 @@ class FfiClient(
         request: FscpV2ApplyD2dEnvelopeRequest,
         timeoutMs: Long = DEFAULT_COMMAND_TIMEOUT_MS,
         requestId: Long = nextRequestId(),
-    ): FscpOutcome<FscpV2D2dAppliedDto> = runFscpTyped(
+    ): FscpOutcome<FscpV2D2dAppliedDto> = fscpCommand(
         FfiAbi.COMMAND_FSCP_V2_APPLY_D2D_ENVELOPE,
         requestId,
-        encodePayload(FscpV2ApplyD2dEnvelopeRequest.serializer(), request),
+        request,
         FfiAbi.EVENT_FSCP_V2_D2D_APPLIED,
         timeoutMs,
-        { json.decodeFromString(FscpV2D2dAppliedDto.serializer(), it) },
         { it.requestId },
     )
 
@@ -739,13 +725,12 @@ class FfiClient(
         request: FscpV2BootstrapEpochRequest,
         timeoutMs: Long = DEFAULT_COMMAND_TIMEOUT_MS,
         requestId: Long = nextRequestId(),
-    ): FscpOutcome<FscpV2BootstrapOutcomeDto> = runFscpTyped(
+    ): FscpOutcome<FscpV2BootstrapOutcomeDto> = fscpCommand(
         FfiAbi.COMMAND_FSCP_V2_BOOTSTRAP_EPOCH,
         requestId,
-        encodePayload(FscpV2BootstrapEpochRequest.serializer(), request),
+        request,
         FfiAbi.EVENT_FSCP_V2_BOOTSTRAP_OUTCOME,
         timeoutMs,
-        { json.decodeFromString(FscpV2BootstrapOutcomeDto.serializer(), it) },
         { it.requestId },
     )
 
@@ -753,13 +738,12 @@ class FfiClient(
         request: FscpV2PrepareD2dTargetRequest,
         timeoutMs: Long = DEFAULT_COMMAND_TIMEOUT_MS,
         requestId: Long = nextRequestId(),
-    ): FscpOutcome<FscpV2D2dTargetPreparedDto> = runFscpTyped(
+    ): FscpOutcome<FscpV2D2dTargetPreparedDto> = fscpCommand(
         FfiAbi.COMMAND_FSCP_V2_PREPARE_D2D_TARGET,
         requestId,
-        encodePayload(FscpV2PrepareD2dTargetRequest.serializer(), request),
+        request,
         FfiAbi.EVENT_FSCP_V2_D2D_TARGET_PREPARED,
         timeoutMs,
-        { json.decodeFromString(FscpV2D2dTargetPreparedDto.serializer(), it) },
         { it.requestId },
     )
 
@@ -767,13 +751,12 @@ class FfiClient(
         request: FscpV2SendD2dRecoveryRequest,
         timeoutMs: Long = DEFAULT_COMMAND_TIMEOUT_MS,
         requestId: Long = nextRequestId(),
-    ): FscpOutcome<FscpV2D2dEnvelopeBuiltDto> = runFscpTyped(
+    ): FscpOutcome<FscpV2D2dEnvelopeBuiltDto> = fscpCommand(
         FfiAbi.COMMAND_FSCP_V2_SEND_D2D_RECOVERY,
         requestId,
-        encodePayload(FscpV2SendD2dRecoveryRequest.serializer(), request),
+        request,
         FfiAbi.EVENT_FSCP_V2_D2D_ENVELOPE_BUILT,
         timeoutMs,
-        { json.decodeFromString(FscpV2D2dEnvelopeBuiltDto.serializer(), it) },
         { it.requestId },
     )
 
@@ -781,13 +764,12 @@ class FfiClient(
         request: FscpV2BootstrapEpochWithPasswordRequest,
         timeoutMs: Long = DEFAULT_COMMAND_TIMEOUT_MS,
         requestId: Long = nextRequestId(),
-    ): FscpOutcome<FscpV2BootstrapOutcomeDto> = runFscpTyped(
+    ): FscpOutcome<FscpV2BootstrapOutcomeDto> = fscpCommand(
         FfiAbi.COMMAND_FSCP_V2_BOOTSTRAP_EPOCH_WITH_PASSWORD,
         requestId,
-        encodePayload(FscpV2BootstrapEpochWithPasswordRequest.serializer(), request),
+        request,
         FfiAbi.EVENT_FSCP_V2_BOOTSTRAP_OUTCOME,
         timeoutMs,
-        { json.decodeFromString(FscpV2BootstrapOutcomeDto.serializer(), it) },
         { it.requestId },
     )
 
@@ -795,13 +777,12 @@ class FfiClient(
         request: FscpV2RestoreKeyBackupRequest,
         timeoutMs: Long = DEFAULT_COMMAND_TIMEOUT_MS,
         requestId: Long = nextRequestId(),
-    ): FscpOutcome<FscpV2BackupOutcomeDto> = runFscpTyped(
+    ): FscpOutcome<FscpV2BackupOutcomeDto> = fscpCommand(
         FfiAbi.COMMAND_FSCP_V2_RESTORE_KEY_BACKUP,
         requestId,
-        encodePayload(FscpV2RestoreKeyBackupRequest.serializer(), request),
+        request,
         FfiAbi.EVENT_FSCP_V2_BACKUP_OUTCOME,
         timeoutMs,
-        { json.decodeFromString(FscpV2BackupOutcomeDto.serializer(), it) },
         { it.requestId },
     )
 
@@ -809,13 +790,12 @@ class FfiClient(
         request: FscpV2RotateKeyBackupPassphraseRequest,
         timeoutMs: Long = DEFAULT_COMMAND_TIMEOUT_MS,
         requestId: Long = nextRequestId(),
-    ): FscpOutcome<FscpV2BackupOutcomeDto> = runFscpTyped(
+    ): FscpOutcome<FscpV2BackupOutcomeDto> = fscpCommand(
         FfiAbi.COMMAND_FSCP_V2_ROTATE_KEY_BACKUP_PASSPHRASE,
         requestId,
-        encodePayload(FscpV2RotateKeyBackupPassphraseRequest.serializer(), request),
+        request,
         FfiAbi.EVENT_FSCP_V2_BACKUP_OUTCOME,
         timeoutMs,
-        { json.decodeFromString(FscpV2BackupOutcomeDto.serializer(), it) },
         { it.requestId },
     )
 
@@ -823,13 +803,12 @@ class FfiClient(
         request: FscpV2SignDeviceProofRequest,
         timeoutMs: Long = DEFAULT_COMMAND_TIMEOUT_MS,
         requestId: Long = nextRequestId(),
-    ): FscpOutcome<FscpV2DeviceProofDto> = runFscpTyped(
+    ): FscpOutcome<FscpV2DeviceProofDto> = fscpCommand(
         FfiAbi.COMMAND_FSCP_V2_SIGN_DEVICE_PROOF,
         requestId,
-        encodePayload(FscpV2SignDeviceProofRequest.serializer(), request),
+        request,
         FfiAbi.EVENT_FSCP_V2_DEVICE_PROOF,
         timeoutMs,
-        { json.decodeFromString(FscpV2DeviceProofDto.serializer(), it) },
         { it.requestId },
     )
 
@@ -921,6 +900,23 @@ class FfiClient(
         TypedOutcome.Unavailable -> ApiOutcome.Unavailable
         TypedOutcome.TimedOut -> ApiOutcome.TimedOut
     }
+
+    private suspend inline fun <reified Req, reified Res> fscpCommand(
+        kind: Int,
+        requestId: Long,
+        request: Req,
+        typedEventKind: Int,
+        timeoutMs: Long,
+        noinline typedRequestId: (Res) -> Long,
+    ): FscpOutcome<Res> = runFscpTyped(
+        kind = kind,
+        requestId = requestId,
+        payload = encodePayload(serializer<Req>(), request),
+        typedEventKind = typedEventKind,
+        timeoutMs = timeoutMs,
+        decodeTyped = { json.decodeFromString(serializer<Res>(), it) },
+        typedRequestId = typedRequestId,
+    )
 
     private suspend fun <T> runFscpTyped(
         kind: Int,

@@ -1,6 +1,7 @@
 package social.flora.mobile.feature.messages
 
 import android.content.Context
+import androidx.core.content.edit
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -58,12 +59,12 @@ internal class FscpV2AndroidHistoryBackupKeyStore(
     private fun writeOwners(owners: List<String>) {
         try {
             if (owners.isEmpty()) {
-                prefs.edit().remove(OWNERS_INDEX_KEY).apply()
+                prefs.edit { remove(OWNERS_INDEX_KEY) }
             } else {
                 val encoded = buildJsonArray {
                     owners.distinct().forEach { add(JsonPrimitive(it)) }
                 }.toString()
-                prefs.edit().putString(OWNERS_INDEX_KEY, encoded).apply()
+                prefs.edit { putString(OWNERS_INDEX_KEY, encoded) }
             }
         } catch (_: Exception) {
             // The index is only needed to wipe every key on logout.
@@ -118,7 +119,7 @@ internal class FscpV2AndroidHistoryBackupKeyStore(
                 put("iv", sealed.ivBase64)
                 put("ciphertext", sealed.ciphertextBase64)
             }.toString()
-            prefs.edit().putString(itemKey(owner), value).apply()
+            prefs.edit { putString(itemKey(owner), value) }
             rememberOwner(owner)
         } catch (_: Exception) {
             // Best-effort: the in-memory key still works for this process.
@@ -135,7 +136,7 @@ internal class FscpV2AndroidHistoryBackupKeyStore(
 
     private fun removeStored(owner: String) {
         try {
-            prefs.edit().remove(itemKey(owner)).apply()
+            prefs.edit { remove(itemKey(owner)) }
         } catch (_: Exception) {
             // Best-effort cleanup.
         }
@@ -145,10 +146,10 @@ internal class FscpV2AndroidHistoryBackupKeyStore(
     override fun clearAll() {
         try {
             val keys = prefs.all.keys.filter { it.startsWith(KEY_PREFIX) }
-            val editor = prefs.edit()
-            for (key in keys) editor.remove(key)
-            editor.remove(OWNERS_INDEX_KEY)
-            editor.apply()
+            prefs.edit {
+                for (key in keys) remove(key)
+                remove(OWNERS_INDEX_KEY)
+            }
         } catch (_: Exception) {
             // Best-effort cleanup.
         }

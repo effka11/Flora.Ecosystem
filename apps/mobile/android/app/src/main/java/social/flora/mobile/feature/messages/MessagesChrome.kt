@@ -1,12 +1,12 @@
 package social.flora.mobile.feature.messages
 
+import social.flora.ui.FloraCircularProgress
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -32,27 +31,21 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -73,10 +66,17 @@ import social.flora.i18n.FloraStrings
 import social.flora.i18n.format
 import social.flora.mobile.feature.feed.FeedAvatar
 import social.flora.mobile.feature.feed.feedProfileInitials
+import social.flora.ui.FloraHeaderIconButton
 import social.flora.ui.FloraSearchSwap
 import social.flora.ui.Ionicon
 import social.flora.ui.LocalFloraReduceMotion
 import social.flora.ui.RnChipTabs
+import social.flora.ui.RnRowText
+import social.flora.ui.RnSearchBar
+import social.flora.ui.floraClickable
+import social.flora.ui.floraMenuSurface
+import social.flora.ui.rnRowSubtitleLineStyle
+import social.flora.ui.rnRowTitleLineStyle
 import social.flora.ui.rnTextStyle
 import social.flora.ui.rnTrimTrailingTrackingPx
 import social.flora.ui.shouldSkipFloraMotion
@@ -92,51 +92,6 @@ internal fun messagesCopy(strings: FloraStrings): MessagesCopy = MessagesCopy(
 
 /** RN danger tint `#f6a8a8` used by destructive menu rows and group errors. */
 internal val MessagesDangerText: Color = Color(0xFFF6A8A8)
-
-/**
- * RN `Text` line box for 15/20 rows: exact `lineCount * 20 dp` and the 2 px
- * glyph shift compensating Compose's leading (parity with `CommunityRowText`).
- */
-@Composable
-internal fun MessagesRowText(
-    text: String,
-    style: TextStyle,
-    maxLines: Int,
-    modifier: Modifier = Modifier,
-    overflow: TextOverflow = TextOverflow.Clip,
-    trimTrailingTracking: Boolean = false,
-) {
-    var lineCount by remember(text) { mutableIntStateOf(maxLines) }
-    var ellipsized by remember(text) { mutableStateOf(false) }
-    val density = LocalDensity.current
-    val lineHeightPx = with(density) { sPx(20).sp.toPx() }
-    val shiftPx = with(density) { (-2f / 3f).dp.toPx() }
-    Text(
-        text = text,
-        modifier = modifier
-            .graphicsLayer { translationY = shiftPx }
-            .layout { measurable, constraints ->
-                val placeable = measurable.measure(constraints)
-                val exactHeight = (lineCount * lineHeightPx).toInt().coerceAtLeast(0)
-                val width = if (trimTrailingTracking && !ellipsized) {
-                    (placeable.width - 1).coerceAtLeast(0)
-                } else {
-                    placeable.width
-                }
-                layout(width, exactHeight) { placeable.place(0, 0) }
-            },
-        style = style,
-        maxLines = maxLines,
-        overflow = overflow,
-        onTextLayout = { result ->
-            lineCount = result.lineCount
-            if (trimTrailingTracking) {
-                val next = result.isLineEllipsized(0)
-                if (next != ellipsized) ellipsized = next
-            }
-        },
-    )
-}
 
 /** RN `TabScreenHeader` + `TabScreenSearchHeader` replica for the messages hub. */
 @Composable
@@ -207,7 +162,7 @@ internal fun MessagesHeader(
                                     .padding(horizontal = sPx(15).dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                MessagesHeaderIconButton(
+                                FloraHeaderIconButton(
                                     icon = "close-outline",
                                     iconSize = 26,
                                     color = palette.gray,
@@ -229,7 +184,7 @@ internal fun MessagesHeader(
                                     modifier = Modifier.padding(start = sPx(5).dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    MessagesHeaderIconButton(
+                                    FloraHeaderIconButton(
                                         icon = null,
                                         iconSize = 24,
                                         color = palette.gray,
@@ -249,7 +204,7 @@ internal fun MessagesHeader(
                                     .padding(horizontal = sPx(15).dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                MessagesHeaderIconButton(
+                                FloraHeaderIconButton(
                                     icon = "menu-outline",
                                     iconSize = 24,
                                     color = palette.gray,
@@ -276,11 +231,9 @@ internal fun MessagesHeader(
                                     Box(
                                         modifier = Modifier
                                             .size(sPx(45).dp)
-                                            .clickable(
-                                                interactionSource = remember { MutableInteractionSource() },
-                                                indication = null,
+                                            .floraClickable(
                                                 role = Role.Button,
-                                                onClick = onSearchOpen,
+                                                onClick = onSearchOpen
                                             )
                                             .semantics { contentDescription = searchLabel },
                                         contentAlignment = Alignment.Center,
@@ -308,7 +261,7 @@ internal fun MessagesHeader(
                                             },
                                         )
                                     }
-                                    MessagesHeaderIconButton(
+                                    FloraHeaderIconButton(
                                         icon = "add",
                                         iconSize = 24,
                                         color = palette.greenLight,
@@ -328,71 +281,14 @@ internal fun MessagesHeader(
                                 .padding(horizontal = sPx(15).dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = sPx(45).dp)
-                                    .border(1.dp, palette.greenDark, RoundedCornerShape(sPx(12).dp))
-                                    .padding(horizontal = sPx(14).dp + 1.dp, vertical = 1.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(sPx(10).dp),
-                            ) {
-                                Ionicon("search-outline", size = sPx(20).sp, color = palette.gray)
-                                Box(
-                                    modifier = Modifier.weight(1f).padding(start = 4.dp),
-                                    contentAlignment = Alignment.CenterStart,
-                                ) {
-                                    if (search.isEmpty()) {
-                                        Text(
-                                            text = placeholder,
-                                            style = rnTextStyle(
-                                                fontSize = 15,
-                                                weight = FontWeight.Light,
-                                                color = palette.gray,
-                                                letterSpacing = 0.45,
-                                            ),
-                                            maxLines = 1,
-                                        )
-                                    }
-                                    BasicTextField(
-                                        value = search,
-                                        onValueChange = onSearchChange,
-                                        singleLine = true,
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        textStyle = rnTextStyle(
-                                            fontSize = 15,
-                                            weight = FontWeight.Light,
-                                            color = palette.whiteTemplate,
-                                            letterSpacing = 0.45,
-                                        ),
-                                        cursorBrush = SolidColor(palette.greenLight),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .focusRequester(focusRequester),
-                                    )
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .size(sPx(28).dp)
-                                        .clickable(
-                                            interactionSource = remember { MutableInteractionSource() },
-                                            indication = null,
-                                            role = Role.Button,
-                                            onClick = onSearchClose,
-                                        )
-                                        .semantics {
-                                            contentDescription = strings.get("mobile.common.search_clear")
-                                        },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Ionicon(
-                                        name = "add",
-                                        size = sPx(24).sp,
-                                        color = palette.greenLight,
-                                        modifier = Modifier.graphicsLayer { rotationZ = 45f },
-                                    )
-                                }
-                            }
+                            RnSearchBar(
+                                value = search,
+                                placeholder = placeholder,
+                                clearLabel = strings.get("mobile.common.search_clear"),
+                                onValueChange = onSearchChange,
+                                onClose = onSearchClose,
+                                focusRequester = focusRequester,
+                            )
                         }
                     },
                 )
@@ -464,48 +360,6 @@ private fun messagesTitleStyle(color: Color): TextStyle = rnTextStyle(
     lineHeight = 28,
 )
 
-@Composable
-private fun MessagesHeaderIconButton(
-    icon: String?,
-    iconSize: Int,
-    color: Color,
-    label: String,
-    shiftXDp: Float,
-    shiftYDp: Float,
-    onClick: () -> Unit,
-    glyph: (@Composable () -> Unit)? = null,
-) {
-    val density = LocalDensity.current
-    val shiftX = with(density) { shiftXDp.dp.toPx() }
-    val shiftY = with(density) { shiftYDp.dp.toPx() }
-    Box(
-        modifier = Modifier
-            .size(sPx(45).dp)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                role = Role.Button,
-                onClick = onClick,
-            )
-            .semantics { contentDescription = label },
-        contentAlignment = Alignment.Center,
-    ) {
-        if (glyph != null) {
-            glyph()
-        } else if (icon != null) {
-            Ionicon(
-                name = icon,
-                size = sPx(iconSize).sp,
-                color = color,
-                modifier = Modifier.graphicsLayer {
-                    translationX = shiftX
-                    translationY = shiftY
-                },
-            )
-        }
-    }
-}
-
 /** RN `ChromeMoreIcon`: three dots r=1.35 in a 24 dp viewport. */
 @Composable
 internal fun MessagesMoreGlyph(color: Color, sizeDp: Int = 24) {
@@ -540,11 +394,11 @@ internal fun MessagesSortPicker(
     Box(
         modifier = Modifier
             .height(sPx(35).dp)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
+            // Size the trigger to its content so the open indicator spans only the button.
+            .width(IntrinsicSize.Max)
+            .floraClickable(
                 role = Role.Button,
-                onClick = onToggle,
+                onClick = onToggle
             )
             .semantics { contentDescription = accessibility },
     ) {
@@ -617,7 +471,7 @@ internal fun MessagesFoldersRow(
                     .width(sPx(36).dp)
                     .height(sPx(35).dp)
                     .combinedClickable(
-                        interactionSource = remember { MutableInteractionSource() },
+                        interactionSource = null,
                         indication = null,
                         role = Role.Button,
                         onClick = { onSelect(folder) },
@@ -736,20 +590,8 @@ internal fun MessagesConversationRow(
             }
         }
     }
-    val nameStyle = rnTextStyle(
-        fontSize = 15,
-        weight = FontWeight.Light,
-        color = palette.whiteTemplate,
-        letterSpacing = 0.45,
-        lineHeight = 20,
-    )
-    val previewStyle = rnTextStyle(
-        fontSize = 15,
-        weight = FontWeight.Light,
-        color = palette.gray,
-        letterSpacing = 0.45,
-        lineHeight = 20,
-    )
+    val nameStyle = rnRowTitleLineStyle(palette)
+    val previewStyle = rnRowSubtitleLineStyle(palette)
     val shellBackground = when {
         selected -> palette.overlay(0.12f)
         pressed -> palette.overlay(0.04f)
@@ -796,7 +638,7 @@ internal fun MessagesConversationRow(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(sPx(5).dp),
                 ) {
-                    MessagesRowText(
+                    RnRowText(
                         text = title,
                         style = nameStyle,
                         maxLines = 1,
@@ -818,7 +660,7 @@ internal fun MessagesConversationRow(
                             ),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        MessagesRowText(
+                        RnRowText(
                             text = preview,
                             style = previewStyle,
                             maxLines = 1,
@@ -1051,11 +893,9 @@ internal fun MessagesSortMenu(
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
+                .floraClickable(
                     role = Role.Button,
-                    onClick = onDismiss,
+                    onClick = onDismiss
                 )
                 .semantics { contentDescription = strings.get("mobile.common.close_menu") },
         )
@@ -1065,20 +905,9 @@ internal fun MessagesSortMenu(
                 .padding(start = sPx(15).dp, top = statusTop + sPx(108).dp)
                 .widthIn(min = sPx(200).dp, max = sPx(280).dp)
                 .width(IntrinsicSize.Max)
-                .shadow(
-                    elevation = 12.dp,
-                    shape = shape,
-                    clip = false,
-                    ambientColor = Color.Black,
-                    spotColor = Color.Black,
-                )
-                .clip(shape)
-                .background(palette.bg)
-                .border(1.dp, palette.overlay(0.06f), shape)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
+                .floraMenuSurface(palette, shape)
+                .floraClickable(
+                    onClick = {}
                 )
                 .padding(7.5.dp),
         ) {
@@ -1089,11 +918,9 @@ internal fun MessagesSortMenu(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(sPx(8).dp))
                         .background(if (selected) palette.overlay(0.06f) else Color.Transparent)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
+                        .floraClickable(
                             role = Role.Button,
-                            onClick = { onSelect(option) },
+                            onClick = { onSelect(option) }
                         )
                         .padding(horizontal = sPx(10).dp, vertical = 7.5.dp),
                 ) {
@@ -1128,11 +955,9 @@ internal fun MessagesCreateMenu(
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
+                .floraClickable(
                     role = Role.Button,
-                    onClick = onDismiss,
+                    onClick = onDismiss
                 )
                 .semantics { contentDescription = strings.get("mobile.common.close_menu") },
         )
@@ -1142,20 +967,9 @@ internal fun MessagesCreateMenu(
                 .padding(end = sPx(15).dp, top = statusTop + sPx(68).dp)
                 .widthIn(min = sPx(200).dp, max = sPx(280).dp)
                 .width(IntrinsicSize.Max)
-                .shadow(
-                    elevation = 12.dp,
-                    shape = shape,
-                    clip = false,
-                    ambientColor = Color.Black,
-                    spotColor = Color.Black,
-                )
-                .clip(shape)
-                .background(palette.bg)
-                .border(1.dp, palette.overlay(0.06f), shape)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
+                .floraMenuSurface(palette, shape)
+                .floraClickable(
+                    onClick = {}
                 )
                 .padding(7.5.dp),
         ) {
@@ -1187,9 +1001,8 @@ private fun MessagesCreateMenuItem(
             .fillMaxWidth()
             .clip(RoundedCornerShape(sPx(8).dp))
             .background(if (pressed) palette.overlay(0.06f) else Color.Transparent)
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
+            .floraClickable(
+                interaction = interaction,
                 role = Role.Button,
                 onClick = onClick,
             )
@@ -1241,11 +1054,9 @@ internal fun MessagesConversationMoreMenu(
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
+                .floraClickable(
                     role = Role.Button,
-                    onClick = onDismiss,
+                    onClick = onDismiss
                 )
                 .semantics { contentDescription = strings.get("mobile.chat.menu.close") },
         )
@@ -1255,20 +1066,9 @@ internal fun MessagesConversationMoreMenu(
                 .padding(end = sPx(15).dp, top = statusTop + sPx(98).dp)
                 .widthIn(min = sPx(220).dp, max = sPx(300).dp)
                 .width(IntrinsicSize.Max)
-                .shadow(
-                    elevation = 12.dp,
-                    shape = shape,
-                    clip = false,
-                    ambientColor = Color.Black,
-                    spotColor = Color.Black,
-                )
-                .clip(shape)
-                .background(palette.bg)
-                .border(1.dp, palette.overlay(0.06f), shape)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
+                .floraMenuSurface(palette, shape)
+                .floraClickable(
+                    onClick = {}
                 )
                 .padding(7.5.dp),
         ) {
@@ -1375,11 +1175,9 @@ private fun MessagesMoreMenuRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(sPx(8).dp))
             .background(if (active) palette.overlay(0.06f) else Color.Transparent)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
+            .floraClickable(
                 role = Role.Button,
-                onClick = onClick,
+                onClick = onClick
             )
             .padding(horizontal = sPx(10).dp, vertical = 7.5.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1434,12 +1232,10 @@ private fun MessagesMoreSubmenuRow(
             .fillMaxWidth()
             .graphicsLayer { alpha = if (disabled) 0.45f else 1f }
             .clip(RoundedCornerShape(sPx(8).dp))
-            .clickable(
+            .floraClickable(
                 enabled = !disabled,
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
                 role = Role.Button,
-                onClick = onClick,
+                onClick = onClick
             )
             .padding(horizontal = sPx(10).dp, vertical = 7.5.dp),
     ) {
@@ -1488,11 +1284,7 @@ internal fun MessagesLoadingHint(strings: FloraStrings) {
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(sPx(15).dp),
     ) {
-        CircularProgressIndicator(
-            color = palette.greenLight,
-            strokeWidth = 2.dp,
-            modifier = Modifier.size(sPx(20).dp),
-        )
+        FloraCircularProgress()
         MessagesEmptyHint(strings.get("mobile.shell.loading_chats"))
     }
 }

@@ -1,6 +1,7 @@
 package social.flora.mobile.app
 
 import android.content.Context
+import androidx.core.content.edit
 import social.flora.platform.apk.ApkChannelClient
 import social.flora.platform.apk.UpdateCoordinator
 import social.flora.platform.apk.UpdateStateStore
@@ -24,7 +25,7 @@ object FloraApkUpdateSync {
         val now = System.currentTimeMillis()
         val last = prefs.getLong(KEY_CATCH_UP_AT, 0L)
         if (!force && now - last < CATCH_UP_THROTTLE_MS) return
-        prefs.edit().putLong(KEY_CATCH_UP_AT, now).apply()
+        prefs.edit { putLong(KEY_CATCH_UP_AT, now) }
         val manifest = runCatching {
             ApkChannelClient.android(app).fetchLatestUpdateManifest()
         }.getOrNull() ?: return

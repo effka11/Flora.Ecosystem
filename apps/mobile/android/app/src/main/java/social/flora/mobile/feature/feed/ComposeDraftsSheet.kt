@@ -1,10 +1,10 @@
 package social.flora.mobile.feature.feed
 
+import social.flora.ui.FloraCircularProgress
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -25,7 +25,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -55,6 +54,10 @@ import social.flora.design.LocalFloraPalette
 import social.flora.design.sPx
 import social.flora.i18n.FloraStrings
 import social.flora.ui.Ionicon
+import social.flora.ui.floraClickable
+import social.flora.ui.floraPressable
+import social.flora.ui.rnRowSubtitleStyle
+import social.flora.ui.rnRowTitleStyle
 import social.flora.ui.rnTextStyle
 import social.flora.ui.rnTrimTrailingTrackingPx
 
@@ -118,10 +121,8 @@ internal fun ComposeDraftsSheet(
         modifier = Modifier
             .fillMaxSize()
             .background(palette.bg)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = {},
+            .floraClickable(
+                onClick = {}
             ),
     ) {
         Column(
@@ -229,11 +230,7 @@ internal fun ComposeDraftsSheet(
                         .weight(1f),
                     contentAlignment = Alignment.Center,
                 ) {
-                    CircularProgressIndicator(
-                        color = palette.greenLight,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(sPx(20).dp),
-                    )
+                    FloraCircularProgress()
                 }
             } else {
                 val filtered = remember(drafts, search) { filterComposeDrafts(drafts, search) }
@@ -345,15 +342,11 @@ private fun DraftsIconButton(
     onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
     Box(
         modifier = Modifier
             .size(sPx(45).dp)
-            .graphicsLayer { alpha = if (pressed) 0.72f else 1f }
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                role = Role.Button,
+            .floraPressable(
+                interaction = interaction,
                 onClick = onClick,
             )
             .semantics { contentDescription = label },
@@ -375,7 +368,6 @@ private fun DraftsSearchBox(
     val palette = LocalFloraPalette.current
     val shape = RoundedCornerShape(sPx(12).dp)
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
     Row(
         modifier = modifier
             .padding(start = sPx(10).dp)
@@ -393,12 +385,7 @@ private fun DraftsSearchBox(
             modifier = Modifier
                 .weight(1f)
                 .focusRequester(focusRequester),
-            textStyle = rnTextStyle(
-                fontSize = 15,
-                weight = FontWeight.Light,
-                color = palette.whiteTemplate,
-                letterSpacing = 0.45,
-            ),
+            textStyle = rnRowTitleStyle(palette),
             singleLine = true,
             cursorBrush = SolidColor(palette.greenLight),
             decorationBox = { innerTextField ->
@@ -406,12 +393,7 @@ private fun DraftsSearchBox(
                     if (value.isEmpty()) {
                         Text(
                             text = strings.get("mobile.compose.draft_search_placeholder"),
-                            style = rnTextStyle(
-                                fontSize = 15,
-                                weight = FontWeight.Light,
-                                color = palette.gray,
-                                letterSpacing = 0.45,
-                            ),
+                            style = rnRowSubtitleStyle(palette),
                             maxLines = 1,
                         )
                     }
@@ -422,15 +404,13 @@ private fun DraftsSearchBox(
         Box(
             modifier = Modifier
                 .size(sPx(28).dp)
-                .graphicsLayer { alpha = if (pressed) 0.72f else 1f }
-                .clip(RoundedCornerShape(sPx(14).dp))
-                .background(palette.overlay(0.12f))
-                .clickable(
-                    interactionSource = interaction,
-                    indication = null,
+                .floraPressable(
+                    interaction = interaction,
                     role = Role.Button,
                     onClick = onCloseSearch,
                 )
+                .clip(RoundedCornerShape(sPx(14).dp))
+                .background(palette.overlay(0.12f))
                 .semantics { contentDescription = strings.get("mobile.compose.close_search") },
             contentAlignment = Alignment.Center,
         ) {
@@ -454,7 +434,6 @@ private fun ComposeDraftRow(
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val deleteInteraction = remember { MutableInteractionSource() }
-    val deletePressed by deleteInteraction.collectIsPressedAsState()
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -502,10 +481,8 @@ private fun ComposeDraftRow(
         Box(
             modifier = Modifier
                 .size(sPx(36).dp)
-                .graphicsLayer { alpha = if (deletePressed) 0.72f else 1f }
-                .clickable(
-                    interactionSource = deleteInteraction,
-                    indication = null,
+                .floraPressable(
+                    interaction = deleteInteraction,
                     role = Role.Button,
                     onClick = onDeleteClick,
                 )
@@ -534,10 +511,8 @@ private fun ComposeRenameDialog(
         modifier = Modifier
             .fillMaxSize()
             .background(ComposeRenameScrim)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onDismiss,
+            .floraClickable(
+                onClick = onDismiss
             )
             .padding(sPx(30).dp),
         contentAlignment = Alignment.Center,
@@ -548,10 +523,8 @@ private fun ComposeRenameDialog(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(sPx(14).dp))
                 .background(palette.surfaceElevated)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
+                .floraClickable(
+                    onClick = {}
                 )
                 .padding(sPx(15).dp),
             verticalArrangement = Arrangement.spacedBy(sPx(10).dp),
@@ -621,10 +594,8 @@ private fun ComposeDraftsDialog(
         modifier = Modifier
             .fillMaxSize()
             .background(ComposeRenameScrim)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onDismiss,
+            .floraClickable(
+                onClick = onDismiss
             )
             .padding(sPx(30).dp),
         contentAlignment = Alignment.Center,
@@ -635,10 +606,8 @@ private fun ComposeDraftsDialog(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(sPx(14).dp))
                 .background(palette.surfaceElevated)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {},
+                .floraClickable(
+                    onClick = {}
                 )
                 .padding(sPx(15).dp),
             verticalArrangement = Arrangement.spacedBy(sPx(10).dp),
@@ -690,14 +659,10 @@ private fun DraftsDialogTextAction(
     onClick: () -> Unit,
 ) {
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
     Box(
         modifier = Modifier
-            .graphicsLayer { alpha = if (pressed) 0.72f else 1f }
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                role = Role.Button,
+            .floraPressable(
+                interaction = interaction,
                 onClick = onClick,
             )
             .padding(vertical = sPx(8).dp, horizontal = sPx(4).dp),

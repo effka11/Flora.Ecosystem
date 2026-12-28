@@ -1,13 +1,10 @@
 package social.flora.mobile.feature.messages
 
-import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -31,7 +28,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -56,6 +52,8 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.net.toUri
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.io.File
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
@@ -70,10 +68,12 @@ import social.flora.i18n.LocalFloraStrings
 import social.flora.i18n.format
 import social.flora.mobile.app.FloraRuntime
 import social.flora.mobile.feature.feed.ComposeEmojiPanel
+import social.flora.mobile.feature.profile.ProfileApi
 import social.flora.mobile.preload.FloraPreloadKeys
 import social.flora.mobile.preload.FloraPreloadTtl
 import social.flora.mobile.preload.LocalFloraDataCache
 import social.flora.mobile.preload.LocalFloraPreloadController
+import social.flora.mobile.preload.loadFloraViewerUuid
 import social.flora.mobile.push.FloraPushRuntime
 import social.flora.mobile.shell.FloraShellFixture
 import social.flora.mobile.shell.LocalFloraShellFixture
@@ -93,6 +93,7 @@ import social.flora.navigation.FloraSurface
 import social.flora.ui.FloraConfirmDialog
 import social.flora.ui.FloraListScrollActivity
 import social.flora.ui.FloraSurfaceScaffold
+import social.flora.ui.floraClickable
 import social.flora.ui.rnTextStyle
 
 /**
@@ -116,8 +117,8 @@ fun MessagesThreadScreen(runtime: FloraRuntime, route: FloraRoute) {
     val fixture = LocalFloraShellFixture.current
     val fixtureMode = ThreadFixture.isThreadFixture(fixture)
     val keyboardFixture = ThreadFixture.keyboard(fixture)
-    val locale by runtime.locale.collectAsState()
-    val sessionState by runtime.sessionStore.state.collectAsState()
+    val locale by runtime.locale.collectAsStateWithLifecycle()
+    val sessionState by runtime.sessionStore.state.collectAsStateWithLifecycle()
     val sessionAuthenticated = sessionState is FloraSessionState.Authenticated
     val language = locale.lang
     val density = LocalDensity.current.density
@@ -127,30 +128,13 @@ fun MessagesThreadScreen(runtime: FloraRuntime, route: FloraRoute) {
         ?: if (fixtureMode) MessagesFixture.KonstantinConversationUuid else ""
     val nowMillis = remember(fixture, conversationUuid) { System.currentTimeMillis() }
     val api = remember(runtime) { MessagesApi(runtime.apiClient) }
+    val profileApi = remember(runtime) { ProfileApi(runtime.apiClient) }
     val dataCache = if (fixture == FloraShellFixture.None) LocalFloraDataCache.current else null
     val preloadController = LocalFloraPreloadController.current
     val copy = rememberThreadCopy(strings)
     val scope = rememberCoroutineScope()
-    val controller = remember(runtime, fixture, fixtureMode) {
-        if (fixtureMode) {
-            FscpController.fixture(fscpScenarioForFixture(fixture))
-        } else {
-            FscpController.real(
-                ffiClient = runtime.ffiClient,
-                ownerProvider = { runtime.resolveAuthenticatedOwner() },
-                scope = scope,
-                apiClient = runtime.apiClient,
-                provisioner = runtime.v2Provisioner,
-                ownerDeviceIds = runtime.ownerDeviceIds,
-                historyBackup = runtime.v2HistoryBackup,
-            )
-        }
-    }
-    DisposableEffect(controller) {
-        controller.start()
-        onDispose { controller.close() }
-    }
-    val fscpState by controller.state.collectAsState()
+    val controller = rememberFscpController(runtime, fixture, fixtureMode, scope)
+    val fscpState by controller.state.collectAsStateWithLifecycle()
     val fscpReadiness = fscpReadinessKey(fscpState)
     val fscpChecking = fscpState.initialCheck == FscpInitialCheck.CHECKING
     DisposableEffect(conversationUuid) {
@@ -165,9 +149,6 @@ fun MessagesThreadScreen(runtime: FloraRuntime, route: FloraRoute) {
                 preloadController?.setActiveThread(null)
             }
         }
-    }
-    LaunchedEffect(fscpState.preview) {
-        FloraPushRuntime.setFscpPreviewStatus(fscpState.preview)
     }
     val listState = rememberLazyListState()
     FloraListScrollActivity(listState, listState)
@@ -269,7 +250,7 @@ fun MessagesThreadScreen(runtime: FloraRuntime, route: FloraRoute) {
     var pendingDeleteChat by remember { mutableStateOf(false) }
 
     fun deleteVoiceFile(voice: TranscodedVoice?) {
-        val path = voice?.uri?.let { Uri.parse(it).path } ?: return
+        val path = voice?.uri?.let { it.toUri().path } ?: return
         runCatching { File(path).delete() }
     }
 
@@ -300,7 +281,7 @@ fun MessagesThreadScreen(runtime: FloraRuntime, route: FloraRoute) {
 
     suspend fun applyThreadPage(page: ThreadMessagesPage, resolvedPeer: ThreadPeer) {
         hadRawMessages = page.items.isNotEmpty()
-        val owner = api.viewerUserUuid()
+        val owner = loadFloraViewerUuid(dataCache, profileApi) { api.viewerUserUuid() }
         val pagePeerUuid = page.items.firstOrNull { !it.isFromMe && it.senderUserUuid.isNotBlank() }
             ?.senderUserUuid
             .orEmpty()
@@ -433,11 +414,13 @@ fun MessagesThreadScreen(runtime: FloraRuntime, route: FloraRoute) {
     }
 
     val rows = remember(messages) { buildThreadRowsNewestFirst(messages) }
-    val presence = threadPresence(
-        isOnline = peer.isOnline,
-        lastSeenAt = peer.lastSeenAt,
-        nowMillis = nowMillis,
-    )
+    val presence = remember(peer.isOnline, peer.lastSeenAt, nowMillis) {
+        threadPresence(
+            isOnline = peer.isOnline,
+            lastSeenAt = peer.lastSeenAt,
+            nowMillis = nowMillis,
+        )
+    }
     val statusLabel = when (presence) {
         ThreadPresence.Typing -> copy.statusTyping
         ThreadPresence.Online -> copy.statusOnline
@@ -1424,11 +1407,9 @@ private fun ThreadJumpLatestButton(
         modifier = modifier
             .background(palette.greenDark, shape)
             .border(1.dp, palette.greenDark, shape)
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
+            .floraClickable(
                 role = Role.Button,
-                onClick = onClick,
+                onClick = onClick
             )
             .semantics { contentDescription = label }
             .padding(horizontal = THREAD_GRID_DP.dp, vertical = THREAD_GRID_FINE_DP.dp * 2f),

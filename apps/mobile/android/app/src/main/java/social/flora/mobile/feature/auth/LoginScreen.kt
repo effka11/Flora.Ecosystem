@@ -9,7 +9,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -22,6 +21,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
 import social.flora.ffi.FloraSessionState
 import social.flora.i18n.LocalFloraStrings
@@ -44,7 +44,7 @@ fun LoginScreen(runtime: FloraRuntime) {
     val strings = LocalFloraStrings.current
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
-    val sessionState by runtime.sessionStore.state.collectAsState()
+    val sessionState by runtime.sessionStore.state.collectAsStateWithLifecycle()
 
     var mode by rememberSaveable { mutableStateOf(LoginMode.LOGIN) }
     var email by rememberSaveable { mutableStateOf("") }
@@ -398,21 +398,12 @@ fun LoginScreen(runtime: FloraRuntime) {
                             testTag = "email_field_input",
                         )
 
-                        LoginMode.RESET_CODE -> AuthField(
+                        LoginMode.RESET_CODE, LoginMode.RESET_PASSWORD -> AuthField(
                             icon = AuthIcon.MAIL,
                             placeholder = strings.get("mobile.auth.field.email"),
                             value = email,
                             onValueChange = {},
-                            whiteTheme = true,
-                            editable = false,
-                            testTag = "email_field_input",
-                        )
-
-                        LoginMode.RESET_PASSWORD -> AuthField(
-                            icon = AuthIcon.MAIL,
-                            placeholder = strings.get("mobile.auth.field.email"),
-                            value = email,
-                            onValueChange = {},
+                            whiteTheme = mode == LoginMode.RESET_CODE,
                             editable = false,
                             testTag = "email_field_input",
                         )
@@ -421,33 +412,25 @@ fun LoginScreen(runtime: FloraRuntime) {
                     }
 
                     when (mode) {
-                        LoginMode.LOGIN -> AuthField(
-                            icon = AuthIcon.LOCK,
+                        LoginMode.LOGIN -> AuthPasswordField(
                             placeholder = strings.get("mobile.auth.field.password"),
                             value = password,
                             onValueChange = { if (!busy) password = it },
                             editable = !busy,
-                            isPassword = true,
-                            showPasswordToggle = true,
                             secureVisible = showPassword,
                             onToggleSecure = { showPassword = !showPassword },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                             imeAction = ImeAction.Done,
                             keyboardActions = KeyboardActions(onDone = { submit() }),
                             testTag = "password_field_input",
                         )
 
-                        LoginMode.TWO_FACTOR -> AuthField(
-                            icon = AuthIcon.LOCK,
+                        LoginMode.TWO_FACTOR -> AuthPasswordField(
                             placeholder = strings.get("mobile.auth.field.password"),
                             value = password,
                             onValueChange = { if (!busy) password = it },
                             editable = !busy,
-                            isPassword = true,
-                            showPasswordToggle = true,
                             secureVisible = showPassword,
                             onToggleSecure = { showPassword = !showPassword },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                             imeAction = ImeAction.Next,
                             keyboardActions = KeyboardActions(
                                 onNext = { focusManager.moveFocus(FocusDirection.Down) },
@@ -468,17 +451,13 @@ fun LoginScreen(runtime: FloraRuntime) {
                             testTag = "password_field_input",
                         )
 
-                        LoginMode.RESET_PASSWORD -> AuthField(
-                            icon = AuthIcon.LOCK,
+                        LoginMode.RESET_PASSWORD -> AuthPasswordField(
                             placeholder = strings.get("mobile.auth.field.new_password"),
                             value = newPassword,
                             onValueChange = { if (!busy) newPassword = it },
                             editable = !busy,
-                            isPassword = true,
-                            showPasswordToggle = true,
                             secureVisible = showPassword,
                             onToggleSecure = { showPassword = !showPassword },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                             imeAction = ImeAction.Next,
                             keyboardActions = KeyboardActions(
                                 onNext = { focusManager.moveFocus(FocusDirection.Down) },

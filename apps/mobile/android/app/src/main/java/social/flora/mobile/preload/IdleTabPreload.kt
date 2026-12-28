@@ -4,7 +4,7 @@ const val IDLE_TAB_PRELOAD_QUIET_MS = 400L
 const val IDLE_TAB_PRELOAD_SERIAL_GAP_MS = 120L
 
 enum class IdleTabStage {
-    MESSAGES, NOTIFICATIONS, PROFILE, MUSIC, PEOPLE, COMMUNITIES, SETTINGS, CONTRIBUTE;
+    MESSAGES, NOTIFICATIONS, PROFILE, MUSIC, PEOPLE, COMMUNITIES, SETTINGS, SEARCH, CONTRIBUTE;
 
     val predecessor: IdleTabStage? get() = entries.getOrNull(ordinal - 1)
 }
@@ -267,6 +267,30 @@ class IdleTabPreloadSerializer(
 fun abortQueuedIdleTabPrefetch(serializer: IdleTabPreloadSerializer, owner: Any, unlatch: () -> Unit) {
     serializer.dropQueued(owner)
     if (!serializer.isOwnerInFlight(owner)) unlatch()
+}
+
+/**
+ * Retry policy for a failed idle stage: the next attempt is allowed only
+ * after the 15 s default TTL, and only when a gate/route pass re-evaluates
+ * the stage (no self-scheduling timer).
+ */
+class IdleStageRetryGate(private val retryMs: Long = FloraPreloadTtl.DEFAULT_MS) {
+    private val nextAttemptAt = mutableMapOf<IdleTabStage, Long>()
+
+    fun canAttempt(stage: IdleTabStage, nowMs: Long): Boolean =
+        nextAttemptAt[stage]?.let { nowMs >= it } ?: true
+
+    fun onSuccess(stage: IdleTabStage) {
+        nextAttemptAt.remove(stage)
+    }
+
+    fun onFailure(stage: IdleTabStage, nowMs: Long) {
+        nextAttemptAt[stage] = nowMs + retryMs
+    }
+
+    fun reset() {
+        nextAttemptAt.clear()
+    }
 }
 
 private class StageState {

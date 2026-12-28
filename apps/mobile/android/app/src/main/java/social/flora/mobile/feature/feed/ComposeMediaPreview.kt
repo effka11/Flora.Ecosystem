@@ -2,10 +2,8 @@ package social.flora.mobile.feature.feed
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,13 +18,11 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -40,6 +36,7 @@ import social.flora.design.LocalFloraPalette
 import social.flora.design.sPx
 import social.flora.i18n.FloraStrings
 import social.flora.ui.Ionicon
+import social.flora.ui.floraPressable
 import social.flora.ui.rnTextStyle
 
 /** RN compose thumbnail overlay button colors. */
@@ -138,21 +135,18 @@ private fun ComposeMediaThumb(
     Box(modifier = Modifier.size(size)) {
         content()
         val interaction = remember { MutableInteractionSource() }
-        val pressed by interaction.collectIsPressedAsState()
         Box(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(sPx(4).dp)
                 .size(sPx(22).dp)
-                .graphicsLayer { alpha = if (pressed) 0.72f else 1f }
-                .clip(RoundedCornerShape(sPx(11).dp))
-                .background(ComposeMediaRemoveScrim)
-                .clickable(
-                    interactionSource = interaction,
-                    indication = null,
+                .floraPressable(
+                    interaction = interaction,
                     role = Role.Button,
                     onClick = onRemove,
                 )
+                .clip(RoundedCornerShape(sPx(11).dp))
+                .background(ComposeMediaRemoveScrim)
                 .semantics { contentDescription = removeLabel },
             contentAlignment = Alignment.Center,
         ) {

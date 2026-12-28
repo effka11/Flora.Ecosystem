@@ -6,19 +6,15 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import social.flora.ffi.FloraApiClient
-
-/** Signed-in viewer subset used by community pages. */
-data class CommunityViewer(
-    val username: String,
-    val userUuid: String,
-)
+import social.flora.mobile.feature.common.floraBoolean
+import social.flora.mobile.feature.common.floraNumber
+import social.flora.mobile.feature.common.floraPostEngagement
+import social.flora.mobile.feature.common.floraString
+import social.flora.mobile.feature.common.stripLeadingAt
 
 /** Result of `POST /api/auth/communities`. */
 sealed interface CommunityCreateResult {
@@ -156,21 +152,6 @@ class CommunitiesApi(private val api: FloraApiClient) {
         return api.delete("/api/auth/communities/${encode(id)}").isSuccess
     }
 
-    suspend fun myUsername(): String? = myViewer()?.username
-
-    suspend fun myViewer(): CommunityViewer? {
-        val result = api.get("/api/auth/me")
-        if (!result.isSuccess) return null
-        val obj = result.body as? JsonObject ?: return null
-        val username = obj.readString("username", "Username")
-            ?.replace(USERNAME_AT_PREFIX, "")
-            ?.lowercase(Locale.ROOT)
-            ?.takeIf { it.isNotEmpty() }
-            ?: return null
-        val uuid = obj.readString("userUuid", "UserUuid", "user_uuid").orEmpty()
-        return CommunityViewer(username = username, userUuid = uuid)
-    }
-
     private suspend fun getList(path: String): List<CommunityItem>? {
         val result = api.get(path)
         if (!result.isSuccess) return null
@@ -178,13 +159,9 @@ class CommunitiesApi(private val api: FloraApiClient) {
     }
 
     private fun handleForPath(username: String): String =
-        username.trim().replace(USERNAME_AT_PREFIX, "").lowercase(Locale.ROOT)
+        stripLeadingAt(username.trim()).lowercase(Locale.ROOT)
 
     private fun encode(value: String): String = URLEncoder.encode(value, "UTF-8")
-
-    private companion object {
-        val USERNAME_AT_PREFIX = Regex("^@+")
-    }
 }
 
 /** RN `parseCommunityListItem` (`contracts/communities.ts`). */
@@ -250,6 +227,8 @@ internal fun parseCommunityPost(raw: JsonElement?): CommunityPost? {
     }
     val directVideoUuid = obj.readString("videoUuid", "VideoUuid")?.takeIf { it.isNotEmpty() }
     val directVideoStatus = obj.readString("videoStatus", "VideoStatus")?.takeIf { it.isNotEmpty() }
+    val (commentsCount, likesCount, repostsCount, viewsCount, liked, reposted, imageUuids) =
+        obj.floraPostEngagement()
     return CommunityPost(
         postUuid = postUuid,
         content = obj.readString("content", "Content", "text", "Text").orEmpty(),
@@ -258,23 +237,13 @@ internal fun parseCommunityPost(raw: JsonElement?): CommunityPost? {
         authorUsername = obj.readString("authorUsername", "AuthorUsername").orEmpty(),
         authorDisplayName = obj.readString("authorDisplayName", "AuthorDisplayName").orEmpty(),
         authorAvatarUuid = obj.readString("authorAvatarUuid", "AuthorAvatarUuid")?.takeIf { it.isNotEmpty() },
-        commentsCount = obj.readNumber(
-            "commentsCount",
-            "CommentsCount",
-            "commentCount",
-            "CommentCount",
-        )?.toInt() ?: 0,
-        likesCount = obj.readNumber("likesCount", "LikesCount", "likeCount", "LikeCount")?.toInt() ?: 0,
-        repostsCount = obj.readNumber(
-            "repostsCount",
-            "RepostsCount",
-            "repostCount",
-            "RepostCount",
-        )?.toInt() ?: 0,
-        viewsCount = obj.readNumber("viewsCount", "ViewsCount", "viewCount", "ViewCount")?.toInt() ?: 0,
-        liked = obj.readBoolean("liked", "Liked", "likedByMe", "LikedByMe") ?: false,
-        reposted = obj.readBoolean("reposted", "Reposted", "repostedByMe", "RepostedByMe") ?: false,
-        imageUuids = obj.readImageUuids(),
+        commentsCount = commentsCount,
+        likesCount = likesCount,
+        repostsCount = repostsCount,
+        viewsCount = viewsCount,
+        liked = liked,
+        reposted = reposted,
+        imageUuids = imageUuids,
         videoUuid = videoUuidFromObject ?: directVideoUuid,
         videoStatus = videoStatusFromObject ?: directVideoStatus,
     )
@@ -286,44 +255,9 @@ internal fun parseCommunityPostsList(body: JsonElement?): List<CommunityPost> {
     return array.mapNotNull { parseCommunityPost(it) }
 }
 
-private fun JsonObject.readImageUuids(): List<String> {
-    val raw = (this["imageUuids"] ?: this["ImageUuids"]) as? JsonArray ?: return emptyList()
-    return raw.mapNotNull { item ->
-        val primitive = item as? JsonPrimitive ?: return@mapNotNull null
-        if (!primitive.isString) return@mapNotNull null
-        primitive.content.trim().takeIf { it.isNotEmpty() }
-    }
-}
+private fun JsonObject.readString(vararg names: String): String? = floraString(*names)
 
-private fun JsonObject.readString(vararg names: String): String? {
-    for (name in names) {
-        val value = this[name] ?: continue
-        if (value is JsonNull) continue
-        val primitive = value as? JsonPrimitive ?: continue
-        if (primitive.isString) return primitive.content
-    }
-    return null
-}
-
-private fun JsonObject.readBoolean(vararg names: String): Boolean? {
-    for (name in names) {
-        val value = this[name] ?: continue
-        if (value is JsonNull) continue
-        val primitive = value as? JsonPrimitive ?: continue
-        primitive.booleanOrNull?.let { return it }
-    }
-    return null
-}
+private fun JsonObject.readBoolean(vararg names: String): Boolean? = floraBoolean(*names)
 
 /** RN `readNum`: JSON numbers only (strings are ignored). */
-private fun JsonObject.readNumber(vararg names: String): Double? {
-    for (name in names) {
-        val value = this[name] ?: continue
-        if (value is JsonNull) continue
-        val primitive = value as? JsonPrimitive ?: continue
-        if (primitive.isString) continue
-        val number = primitive.content.toDoubleOrNull() ?: continue
-        if (number.isFinite()) return number
-    }
-    return null
-}
+private fun JsonObject.readNumber(vararg names: String): Double? = floraNumber(*names)

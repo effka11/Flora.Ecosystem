@@ -1,21 +1,23 @@
 package social.flora.mobile.feature.notifications
 
+import androidx.compose.runtime.Immutable
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import social.flora.ffi.FloraApiClient
+import social.flora.mobile.feature.common.floraField
+import social.flora.mobile.feature.common.floraFieldBoolean
+import social.flora.mobile.feature.common.floraFieldString
 import social.flora.i18n.FloraStrings
 import social.flora.i18n.format
 
 /** Token-free notification item parsed from the authenticated notifications endpoint. */
+@Immutable
 data class NotificationItem(
     val uuid: String,
     val type: String,
@@ -77,22 +79,11 @@ private fun parseNotification(raw: JsonElement): NotificationItem? {
     )
 }
 
-private fun JsonObject.field(name: String): JsonElement? {
-    val pascal = name.replaceFirstChar { it.uppercase(Locale.US) }
-    return this[name] ?: this[pascal]
-}
+private fun JsonObject.field(name: String): JsonElement? = floraField(name)
 
-private fun JsonObject.readString(name: String): String? {
-    val value = field(name) ?: return null
-    if (value is JsonNull) return null
-    return (value as? JsonPrimitive)?.takeIf { it.isString }?.content
-}
+private fun JsonObject.readString(name: String): String? = floraFieldString(name)
 
-private fun JsonObject.readBoolean(name: String): Boolean? {
-    val value = field(name) ?: return null
-    if (value is JsonNull) return null
-    return (value as? JsonPrimitive)?.booleanOrNull
-}
+private fun JsonObject.readBoolean(name: String): Boolean? = floraFieldBoolean(name)
 
 /** RN `formatNotificationTimeAgoRu` in the active locale. */
 internal fun formatNotificationTime(
@@ -120,15 +111,16 @@ internal fun formatNotificationTime(
     return SimpleDateFormat("d MMM", locale).format(Date(millis))
 }
 
+private val ISO_PATTERNS = listOf(
+    "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
+    "yyyy-MM-dd'T'HH:mm:ssXXX",
+    "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+    "yyyy-MM-dd'T'HH:mm:ss'Z'",
+)
+
 internal fun parseIsoMillis(iso: String): Long? {
     if (iso.isBlank()) return null
-    val patterns = listOf(
-        "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
-        "yyyy-MM-dd'T'HH:mm:ssXXX",
-        "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
-        "yyyy-MM-dd'T'HH:mm:ss'Z'",
-    )
-    for (pattern in patterns) {
+    for (pattern in ISO_PATTERNS) {
         val parsed = runCatching {
             SimpleDateFormat(pattern, Locale.US).apply {
                 isLenient = false

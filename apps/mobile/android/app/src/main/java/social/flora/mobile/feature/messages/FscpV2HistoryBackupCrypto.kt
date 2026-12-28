@@ -1,8 +1,10 @@
+@file:OptIn(kotlin.io.encoding.ExperimentalEncodingApi::class)
+
 package social.flora.mobile.feature.messages
 
 import java.security.MessageDigest
 import java.security.SecureRandom
-import java.util.Base64
+import kotlin.io.encoding.Base64
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlinx.coroutines.Dispatchers
@@ -190,13 +192,14 @@ private val HISTORY_PLAINTEXT_KEYS = setOf("version", "userUuid", "primaryKeyEpo
 private val HISTORY_ENTRY_KEYS = setOf("wireHashBase64Url", "createdAt", "plaintext")
 private val HISTORY_KEY_MATERIAL_KEYS = setOf("keyBase64Url", "kdf")
 
+private val HistoryBase64Url: Base64 =
+    Base64.UrlSafe.withPadding(Base64.PaddingOption.ABSENT_OPTIONAL)
+
 internal fun fscpHistoryBase64Url(bytes: ByteArray): String =
-    Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+    HistoryBase64Url.encode(bytes)
 
 internal fun fscpHistoryFromBase64Url(value: String): ByteArray =
-    Base64.getUrlDecoder().decode(value)
-
-private fun JsonElement?.asJsonObjectOrNull(): JsonObject? = this as? JsonObject
+    HistoryBase64Url.decode(value)
 
 private fun JsonElement?.asJsonStringOrNull(): String? {
     val primitive = this as? JsonPrimitive ?: return null

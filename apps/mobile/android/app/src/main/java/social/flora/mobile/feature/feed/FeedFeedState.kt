@@ -1,9 +1,12 @@
 package social.flora.mobile.feature.feed
 
+import androidx.compose.runtime.Immutable
+
 /**
  * Async state of one feed pane: first page, cursor pagination, refresh and the
  * first page `generatedAt` used by the has-new banner poll.
  */
+@Immutable
 data class FeedListState(
     val items: List<FeedPost> = emptyList(),
     val loading: Boolean = true,
@@ -83,6 +86,7 @@ internal fun bumpCommentCount(items: List<FeedPost>, postUuid: String): List<Fee
     }
 
 /** Listed search results state (RN `useQuery(["feed", "search", queryText])`). */
+@Immutable
 data class FeedSearchState(
     val query: String = "",
     val loading: Boolean = false,

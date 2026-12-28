@@ -1,11 +1,8 @@
 package social.flora.mobile.feature.contribute
 
 import android.content.Intent
-import android.net.Uri
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -37,13 +34,13 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.net.toUri
 import social.flora.design.LocalFloraPalette
 import social.flora.design.sPx
 import social.flora.i18n.LocalFloraStrings
@@ -59,6 +56,7 @@ import social.flora.ui.FloraTabPager
 import social.flora.ui.Ionicon
 import social.flora.ui.RnChipTabs
 import social.flora.ui.RnTabScreenHeader
+import social.flora.ui.floraPressable
 import social.flora.ui.rememberFloraTabPagerState
 import social.flora.ui.rnTextStyle
 
@@ -89,7 +87,7 @@ fun ContributeScreen(runtime: FloraRuntime) {
     val openUrl: (String) -> Unit = { url ->
         runCatching {
             context.startActivity(
-                Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                Intent(Intent.ACTION_VIEW, url.toUri())
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             )
         }
@@ -230,18 +228,14 @@ private fun ContributeButton(
 ) {
     val palette = LocalFloraPalette.current
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = sPx(45).dp)
             .clip(RoundedCornerShape(sPx(12).dp))
             .background(palette.greenLight)
-            .graphicsLayer { alpha = if (pressed) 0.72f else 1f }
-            .clickable(
-                interactionSource = interaction,
-                indication = null,
-                role = Role.Button,
+            .floraPressable(
+                interaction = interaction,
                 onClick = onClick,
             )
             .semantics { contentDescription = accessibleLabel }

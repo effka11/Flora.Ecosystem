@@ -499,6 +499,21 @@ data class ThreadBubbleLayout(
     val hasReceipt: Boolean = false,
 )
 
+/** Applies the resolved meta placement and widths shared by every bubble layout. */
+private fun ThreadBubbleLayout.withMeta(
+    meta: ThreadMetaLayout,
+    metaInnerWidthDp: Float,
+    belowMetaInnerWidthDp: Float,
+    inlineWrapWidthDp: Float,
+): ThreadBubbleLayout = copy(
+    placement = meta.placement,
+    inlineBlockWidthDp = meta.inlineBlockWidthDp,
+    metaWidthDp = meta.metaWidthDp,
+    metaInnerWidthDp = metaInnerWidthDp,
+    belowMetaInnerWidthDp = belowMetaInnerWidthDp,
+    inlineWrapWidthDp = inlineWrapWidthDp,
+)
+
 /** Text/emoji bubble layout from measured body lines. */
 fun layoutThreadTextBubble(
     ctx: ThreadBubbleContext,
@@ -528,15 +543,9 @@ fun layoutThreadTextBubble(
                 heightDp = lineCount * THREAD_BUBBLE_LINE_HEIGHT_DP + padV + quoteHeight,
                 replyQuoteHeightDp = quoteHeight,
                 lines = lines,
-                placement = meta.placement,
-                inlineBlockWidthDp = meta.inlineBlockWidthDp,
-                metaWidthDp = meta.metaWidthDp,
-                metaInnerWidthDp = metaInner,
-                belowMetaInnerWidthDp = belowMetaInner,
-                inlineWrapWidthDp = contentWidth,
                 timeLabelWidthDp = timeLabelWidthDp,
                 hasReceipt = hasReceipt,
-            )
+            ).withMeta(meta, metaInner, belowMetaInner, contentWidth)
         }
 
         ThreadTimePlacement.BELOW -> {
@@ -552,15 +561,9 @@ fun layoutThreadTextBubble(
                     THREAD_META_MIN_HEIGHT_DP + padV + quoteHeight,
                 replyQuoteHeightDp = quoteHeight,
                 lines = lines,
-                placement = meta.placement,
-                inlineBlockWidthDp = meta.inlineBlockWidthDp,
-                metaWidthDp = meta.metaWidthDp,
-                metaInnerWidthDp = metaInner,
-                belowMetaInnerWidthDp = belowMetaInner,
-                inlineWrapWidthDp = wrapWidth,
                 timeLabelWidthDp = timeLabelWidthDp,
                 hasReceipt = hasReceipt,
-            )
+            ).withMeta(meta, metaInner, belowMetaInner, wrapWidth)
         }
     }
 }
@@ -674,15 +677,9 @@ private fun layoutThreadMediaBubble(
         captionHeightDp = captionHeight,
         replyQuoteHeightDp = quoteHeight,
         lines = captionLines,
-        placement = meta.placement,
-        inlineBlockWidthDp = meta.inlineBlockWidthDp,
-        metaWidthDp = meta.metaWidthDp,
-        metaInnerWidthDp = metaInner,
-        belowMetaInnerWidthDp = belowMetaInner,
-        inlineWrapWidthDp = wrapWidth,
         timeLabelWidthDp = timeLabelWidthDp,
         hasReceipt = hasReceipt,
-    )
+    ).withMeta(meta, metaInner, belowMetaInner, wrapWidth)
 }
 
 /** Voice bubble: fixed RN height over a 45 dp voice card and optional caption. */
@@ -743,15 +740,9 @@ fun layoutThreadVoiceBubble(
         replyQuoteHeightDp = quoteHeight,
         contentTopOverrideDp = contentTop,
         lines = captionLines,
-        placement = meta.placement,
-        inlineBlockWidthDp = meta.inlineBlockWidthDp,
-        metaWidthDp = meta.metaWidthDp,
-        metaInnerWidthDp = metaInner,
-        belowMetaInnerWidthDp = belowMetaInner,
-        inlineWrapWidthDp = wrapWidth,
         timeLabelWidthDp = timeLabelWidthDp,
         hasReceipt = hasReceipt,
-    )
+    ).withMeta(meta, metaInner, belowMetaInner, wrapWidth)
 }
 
 // ---------------------------------------------------------------------------

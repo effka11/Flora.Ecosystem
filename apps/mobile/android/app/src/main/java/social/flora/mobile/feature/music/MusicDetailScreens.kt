@@ -45,6 +45,8 @@ import social.flora.i18n.LocalFloraStrings
 import social.flora.mobile.app.FloraRuntime
 import social.flora.mobile.app.FloraScreenProvider
 import social.flora.mobile.app.FloraScreenRegistry
+import social.flora.mobile.preload.FloraPreloadKeys
+import social.flora.mobile.preload.LocalFloraDataCache
 import social.flora.mobile.shell.FloraShellFixture
 import social.flora.mobile.shell.LocalFloraShellFixture
 import social.flora.navigation.FloraDeepLinks
@@ -204,22 +206,12 @@ fun MusicGenreScreen(runtime: FloraRuntime, route: FloraRoute) {
                         },
                     )
                 }
-                current.collections.forEach { collection ->
-                    MusicTracksList(
-                        title = collection.title,
-                        tracks = collection.tracks,
-                        strings = strings,
-                        playingId = playback.current?.id,
-                        playing = playback.playing,
-                        onPlayIndex = { index ->
-                            MusicPlayback.playQueue(
-                                tracks = musicTracksToPlayerTracks(collection.tracks),
-                                startIndex = index,
-                                sourceId = "genre:$tested:${collection.id}",
-                            )
-                        },
-                    )
-                }
+                MusicGenreCollections(
+                    collections = current.collections,
+                    strings = strings,
+                    playback = playback,
+                    sourcePrefix = "genre:$tested",
+                )
             }
         }
     }
@@ -311,24 +303,39 @@ fun MusicSubgenreScreen(runtime: FloraRuntime, route: FloraRoute) {
                         }
                     },
                 )
-                current.collections.forEach { collection ->
-                    MusicTracksList(
-                        title = collection.title,
-                        tracks = collection.tracks,
-                        strings = strings,
-                        playingId = playback.current?.id,
-                        playing = playback.playing,
-                        onPlayIndex = { index ->
-                            MusicPlayback.playQueue(
-                                tracks = musicTracksToPlayerTracks(collection.tracks),
-                                startIndex = index,
-                                sourceId = "genre:$tested:$testedSubgenre:${collection.id}",
-                            )
-                        },
-                    )
-                }
+                MusicGenreCollections(
+                    collections = current.collections,
+                    strings = strings,
+                    playback = playback,
+                    sourcePrefix = "genre:$tested:$testedSubgenre",
+                )
             }
         }
+    }
+}
+
+@Composable
+private fun MusicGenreCollections(
+    collections: List<MusicGenreCollection>,
+    strings: FloraStrings,
+    playback: MusicQueueState,
+    sourcePrefix: String,
+) {
+    collections.forEach { collection ->
+        MusicTracksList(
+            title = collection.title,
+            tracks = collection.tracks,
+            strings = strings,
+            playingId = playback.current?.id,
+            playing = playback.playing,
+            onPlayIndex = { index ->
+                MusicPlayback.playQueue(
+                    tracks = musicTracksToPlayerTracks(collection.tracks),
+                    startIndex = index,
+                    sourceId = "$sourcePrefix:${collection.id}",
+                )
+            },
+        )
     }
 }
 
@@ -497,6 +504,7 @@ fun MusicPlaylistScreen(runtime: FloraRuntime, route: FloraRoute) {
     val fixture = LocalFloraShellFixture.current
     val fixtureMode = MusicFixture.isFixtureMode(fixture)
     val api = remember(runtime) { MusicApi(runtime.apiClient) }
+    val dataCache = if (fixtureMode) null else LocalFloraDataCache.current
     val scope = rememberCoroutineScope()
     val routePlaylistId = route.param(FloraDeepLinks.PARAM_PLAYLIST_ID).orEmpty()
     val playlistId = if (fixtureMode) {
@@ -547,6 +555,8 @@ fun MusicPlaylistScreen(runtime: FloraRuntime, route: FloraRoute) {
                     tracks = remaining,
                     trackCount = maxOf(0, latest.trackCount - 1),
                 )
+                dataCache?.invalidatePrefix("music:")
+                dataCache?.invalidatePrefix("${FloraPreloadKeys.SEARCH_PREFIX}music:")
             }
         }
     }
@@ -560,6 +570,8 @@ fun MusicPlaylistScreen(runtime: FloraRuntime, route: FloraRoute) {
         }
         scope.launch {
             if (api.deletePlaylist(current.id)) {
+                dataCache?.invalidatePrefix("music:")
+                dataCache?.invalidatePrefix("${FloraPreloadKeys.SEARCH_PREFIX}music:")
                 runtime.navigator.back()
             }
         }
