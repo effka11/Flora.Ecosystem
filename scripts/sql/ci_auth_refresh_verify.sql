@@ -26,8 +26,8 @@ BEGIN
         RAISE EXCEPTION 'Auth replay indexes are missing';
     END IF;
 
-    IF (SELECT count(*) FROM flora_core.__flora_migrations_auth) <> 3 THEN
-        RAISE EXCEPTION 'expected exactly three recorded Auth migrations';
+    IF (SELECT count(*) FROM flora_core.__flora_migrations_auth) <> 7 THEN
+        RAISE EXCEPTION 'expected exactly seven recorded Auth migrations';
     END IF;
 
     IF to_regclass('flora_core.pending_password_resets') IS NULL

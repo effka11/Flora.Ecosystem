@@ -1,11 +1,13 @@
+@file:OptIn(kotlin.io.encoding.ExperimentalEncodingApi::class)
+
 package social.flora.mobile.media
 
 import java.security.GeneralSecurityException
 import java.security.SecureRandom
-import java.util.Base64
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
+import kotlin.io.encoding.Base64
 import org.bouncycastle.crypto.macs.Poly1305
 import org.bouncycastle.crypto.params.KeyParameter
 import social.flora.platform.media.MediaLogic
@@ -55,6 +57,8 @@ private val CHACHA20_SIGMA = intArrayOf(
 
 private val MAX_MEDIA_PLAIN_BYTES: Long = FSCP_MEDIA_VOICE_STREAM_CAP
 private val FSCP_MEDIA_RANDOM = SecureRandom()
+private val MediaBase64Url: Base64 =
+    Base64.UrlSafe.withPadding(Base64.PaddingOption.ABSENT_OPTIONAL)
 
 /** Result of sealing one §11 media stream: the opaque bytes plus the client-side descriptor. */
 class FscpSealedMediaStream(
@@ -206,7 +210,7 @@ private fun randomFscpBytes(size: Int): ByteArray = ByteArray(size).also(FSCP_ME
 
 /** Canonical unpadded base64url used by the FSCP media descriptor. */
 internal fun encodeFscpBase64Url(bytes: ByteArray): String =
-    Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+    MediaBase64Url.encode(bytes)
 
 /**
  * Opens a §11 `xchacha20-poly1305-stream` (libsodium
@@ -376,7 +380,7 @@ internal fun decodeFscpBase64Url(value: String): ByteArray? {
         if (!allowed) return null
     }
     return try {
-        Base64.getUrlDecoder().decode(unpadded)
+        MediaBase64Url.decode(unpadded)
     } catch (_: IllegalArgumentException) {
         null
     }

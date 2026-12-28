@@ -18,11 +18,19 @@ CREATE TABLE flora_core.user_accounts (
     -- setup -> воркер бэкфилла -> enable_two_factor не собирается.
     password_hash        text        NOT NULL,
     email                text        NULL,
+    email_verified       boolean     NOT NULL DEFAULT false,
     phone                text        NOT NULL,
     phone_verified       boolean     NOT NULL DEFAULT false,
     status               integer     NOT NULL DEFAULT 0,
     two_factor_enabled   boolean     NOT NULL DEFAULT false,
-    two_factor_secret    text        NULL
+    two_factor_secret    text        NULL,
+    last_login           timestamptz NULL,
+    services_mask        integer     NOT NULL DEFAULT 0,
+    privacy_accepted     boolean     NOT NULL DEFAULT false,
+    tos_accepted         boolean     NOT NULL DEFAULT false,
+    has_social_network   boolean     NOT NULL DEFAULT false,
+    has_email            boolean     NOT NULL DEFAULT false,
+    services_count       integer     NOT NULL DEFAULT 0
 );
 
 -- Stub for the Auth login path: `cleanup_expired_pending` + lockout counter.
@@ -36,6 +44,7 @@ CREATE TABLE flora_core.user_security_logs (
     password_updated_at timestamptz NULL,
     login_failures      smallint    NOT NULL DEFAULT 0,
     login_locked_until  timestamptz NULL,
+    last_login          timestamptz NULL,
     created_at          timestamptz NOT NULL DEFAULT now(),
     updated_at          timestamptz NOT NULL DEFAULT now()
 );

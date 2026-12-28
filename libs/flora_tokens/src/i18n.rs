@@ -216,7 +216,7 @@ pub fn generate_i18n_rust(catalogs: &[(&str, &Catalog)]) -> Result<String, I18nE
     let keys: Vec<&String> = reference.keys().collect();
     let _ = writeln!(
         out,
-        "pub const ALL_KEYS: [&str; {}] = [{}];\n",
+        "pub static ALL_KEYS: [&str; {}] = [{}];\n",
         keys.len(),
         keys.iter()
             .map(|key| format!("{key:?}"))

@@ -9,9 +9,9 @@
     "bytes": 30720
   },
   "baseline": {
-    "files": 13,
-    "total_lines": 3499,
-    "non_empty_lines": 3200,
-    "bytes": 130588
+    "files": 16,
+    "total_lines": 5112,
+    "non_empty_lines": 4653,
+    "bytes": 195580
   }
 }
