@@ -403,6 +403,25 @@ pub async fn get_user_devices_v2(
     }
 }
 
+/// `GET .../e2e/users/{userId}/devices/{deviceUuid}/bundle` (fcs2): published
+/// active bundle of one device in its owner's current primary epoch. A sender
+/// reads it for the signed-pre-key fallback when `GET .../pre-key` is denied;
+/// pending, revoked, other-epoch and unknown devices answer `404`.
+pub async fn get_published_device_bundle(
+    State(state): State<MessagingState>,
+    Extension(_user): Extension<CurrentUser>,
+    Path((user_uuid, device_uuid)): Path<(Uuid, Uuid)>,
+) -> Response {
+    match state
+        .fscp_v2_devices
+        .published_active_bundle(user_uuid, device_uuid)
+        .await
+    {
+        Ok(bundle) => Json(bundle).into_response(),
+        Err(reject) => lifecycle_reject(reject),
+    }
+}
+
 // ── Pending device list (D2D source) ───────────────────────────────────────
 
 /// `GET .../e2e/epochs/{keyEpochId}/pending-devices` (fcs2): pending devices of

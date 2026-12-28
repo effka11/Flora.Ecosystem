@@ -2,6 +2,7 @@ package social.flora.mobile.app
 
 import android.content.Context
 import androidx.compose.runtime.staticCompositionLocalOf
+import java.io.File
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -56,11 +57,14 @@ import social.flora.mobile.feature.settings.SettingsApi
 import social.flora.mobile.feature.settings.registerSettingsScreens
 import social.flora.mobile.push.FloraPushRuntime
 import social.flora.mobile.push.FloraPushTokenSync
+import social.flora.mobile.preload.FloraBackgroundPreload
 import social.flora.mobile.shell.shellUiBuildId
 import social.flora.navigation.FloraNavController
 import social.flora.platform.AndroidHostServices
+import social.flora.platform.StoredSessionIdentity
 import social.flora.platform.AndroidStateStore
 import social.flora.platform.media.AndroidHostServicesSandbox
+import social.flora.platform.system.cache.DiskCachePolicy
 import social.flora.platform.system.cache.PlatformDiskCache
 import social.flora.platform.system.connectivity.ConnectivitySnapshot
 import social.flora.platform.system.connectivity.SystemConnectivity
@@ -175,6 +179,35 @@ class FloraRuntime(
         _theme.value = themeId
     }
 
+    /** Directory holding D1 preload snapshots (wiped with the transient caches). */
+    val preloadSnapshotsDirectory: File
+        get() = File(applicationContext.cacheDir, DiskCachePolicy.DATA_CACHE_DIRECTORY)
+
+    /** Owner uuid bound to the encrypted session tokens when `/me` was verified earlier. */
+    fun storedSessionOwner(): String? = AndroidHostServices.storedSessionOwner()
+
+    /** Existence probe for the owner binding (no keystore work on the caller thread). */
+    fun hasStoredSessionOwner(): Boolean = AndroidHostServices.hasStoredSessionOwner()
+
+    /** Binds a verified owner uuid to the active token session after `/me` matched it. */
+    fun rememberSessionOwner(owner: String) {
+        if (sessionStore.state.value !is FloraSessionState.Authenticated) return
+        runCatching { AndroidHostServices.rememberSessionOwner(owner) }
+    }
+
+    /**
+     * Encrypted account label (owner uuid + public profile fields) stored next to the
+     * token session; lets the first frame render the account offline without `/me`.
+     */
+    fun storedSessionIdentity(): StoredSessionIdentity? =
+        runCatching { AndroidHostServices.storedSessionIdentity() }.getOrNull()
+
+    /** Binds the verified `/me` label to the same token session as the owner uuid. */
+    fun rememberSessionIdentity(identity: StoredSessionIdentity) {
+        if (sessionStore.state.value !is FloraSessionState.Authenticated) return
+        runCatching { AndroidHostServices.rememberSessionIdentity(identity) }
+    }
+
     /** Subscribes to FFI events and performs the bridge handshake once. */
     fun start() {
         if (started) return
@@ -200,6 +233,7 @@ class FloraRuntime(
             if (signedIn) {
                 requestPushTokenSync()
                 if (!previousSignedIn) {
+                    runCatching { FloraBackgroundPreload.schedulePeriodic(applicationContext) }
                     scope.launch { provisionV2ForCurrentOwner() }
                 }
             } else if (previousSignedIn &&
@@ -237,6 +271,8 @@ class FloraRuntime(
                 diskCache.clear()
                 PlatformDiskCache.clearAll(applicationContext)
                 AndroidHostServices.clearSandboxFiles()
+                AndroidHostServices.clearSessionOwner()
+                FloraBackgroundPreload.cancelAll(applicationContext)
             }
             runCatching { FloraPushRuntime.clearSessionState(applicationContext) }
         }
@@ -290,6 +326,7 @@ class FloraRuntime(
             sessionStore.state.value === session
         }
         if (sessionStore.state.value !== session) return null
+        runCatching { AndroidHostServices.rememberSessionOwner(owner) }
         return owner to won
     }
 

@@ -118,11 +118,22 @@ class FloraTabPagerTest {
     }
 
     @Test
-    fun `typical strip offsets center chips and require all layouts`() {
+    fun `typical strip offsets keep visible chips in place and require all layouts`() {
         assertEquals(
-            65f,
+            0f,
             FloraTabPagerMotion.typicalStripOffset(
                 layoutX = 200f,
+                layoutWidth = 100f,
+                viewportWidth = 400f,
+                maxOffset = 300f,
+                padX = 15f,
+            ),
+            delta,
+        )
+        assertEquals(
+            30f,
+            FloraTabPagerMotion.typicalStripOffset(
+                layoutX = 300f,
                 layoutWidth = 100f,
                 viewportWidth = 400f,
                 maxOffset = 300f,
@@ -138,7 +149,7 @@ class FloraTabPagerTest {
             FloraChipTabBounds(left = 300f, width = 100f),
         )
         assertEquals(
-            listOf(0f, 165f),
+            listOf(0f, 30f),
             FloraTabPagerMotion.typicalStripOffsets(
                 bounds = bounds,
                 viewportWidth = 400f,

@@ -5,12 +5,21 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 
+/** Receives successful L1 mutations so D1 snapshots can write through. */
+interface FloraDataCacheListener {
+    fun onPut(key: String, value: Any) {}
+    fun onInvalidate(key: String) {}
+    fun onInvalidatePrefix(prefix: String) {}
+    fun onClear() {}
+}
+
 /** In-memory, session-scoped LRU. A flight belongs to its initiating coroutine. */
 class FloraDataCache private constructor(
     private val clock: () -> Long,
     private val enabled: Boolean,
+    private val listener: FloraDataCacheListener?,
 ) {
-    constructor(clock: () -> Long = { System.currentTimeMillis() }) : this(clock, true)
+    constructor(clock: () -> Long = { System.currentTimeMillis() }) : this(clock, true, null)
 
     private data class Entry(val value: Any, val at: Long)
     private val lock = Any()
@@ -56,14 +65,19 @@ class FloraDataCache private constructor(
         try {
             val value = loader()
             currentCoroutineContext().ensureActive()
+            var stored = false
             synchronized(lock) {
                 // An invalidation detaches this flight, including its eventual write.
                 if (flights[key] === flight) {
-                    if (value != null) store(key, value)
+                    if (value != null) {
+                        store(key, value)
+                        stored = true
+                    }
                     flights.remove(key)
                     flight.complete(value)
                 }
             }
+            if (stored && value != null) listener?.onPut(key, value)
         } catch (cancelled: CancellationException) {
             synchronized(lock) {
                 if (flights[key] === flight) flights.remove(key)
@@ -81,32 +95,59 @@ class FloraDataCache private constructor(
 
     fun <T : Any> peek(key: String): T? = synchronized(lock) { cast(mapFor(key)[key]?.value) }
 
-    fun <T : Any> put(key: String, value: T) = synchronized(lock) {
-        if (enabled) {
+    fun <T : Any> put(key: String, value: T) {
+        val stored = synchronized(lock) {
+            if (!enabled) {
+                false
+            } else {
+                detach(key)
+                store(key, value)
+                true
+            }
+        }
+        if (stored) listener?.onPut(key, value)
+    }
+
+    /**
+     * Seeds a value with its original timestamp (D1 hydration). It supersedes an
+     * in-flight load but never triggers write-through to disk.
+     */
+    fun <T : Any> putAt(key: String, value: T, at: Long) {
+        synchronized(lock) {
+            if (!enabled) return
             detach(key)
-            store(key, value)
+            store(key, value, at)
         }
     }
 
-    fun invalidate(key: String) = synchronized(lock) {
-        entries.remove(key)
-        searchEntries.remove(key)
-        detach(key)
+    fun invalidate(key: String) {
+        synchronized(lock) {
+            entries.remove(key)
+            searchEntries.remove(key)
+            detach(key)
+        }
+        listener?.onInvalidate(key)
     }
 
-    fun invalidatePrefix(prefix: String) = synchronized(lock) {
-        entries.keys.removeAll { it.startsWith(prefix) }
-        searchEntries.keys.removeAll { it.startsWith(prefix) }
-        flights.keys.filter { it.startsWith(prefix) }.forEach(::detach)
+    fun invalidatePrefix(prefix: String) {
+        synchronized(lock) {
+            entries.keys.removeAll { it.startsWith(prefix) }
+            searchEntries.keys.removeAll { it.startsWith(prefix) }
+            flights.keys.filter { it.startsWith(prefix) }.forEach(::detach)
+        }
+        listener?.onInvalidatePrefix(prefix)
     }
 
-    fun clear() = synchronized(lock) {
-        entries.clear()
-        searchEntries.clear()
-        searchHistory.clear()
-        lastSearch.clear()
-        flights.values.forEach { it.complete(null) }
-        flights.clear()
+    fun clear() {
+        synchronized(lock) {
+            entries.clear()
+            searchEntries.clear()
+            searchHistory.clear()
+            lastSearch.clear()
+            flights.values.forEach { it.complete(null) }
+            flights.clear()
+        }
+        listener?.onClear()
     }
 
     fun ageMs(key: String): Long? = synchronized(lock) {
@@ -148,9 +189,9 @@ class FloraDataCache private constructor(
     private fun mapFor(key: String): LinkedHashMap<String, Entry> =
         if (key.startsWith(FloraPreloadKeys.SEARCH_PREFIX)) searchEntries else entries
 
-    private fun store(key: String, value: Any) {
+    private fun store(key: String, value: Any, at: Long = clock()) {
         val map = mapFor(key)
-        map[key] = Entry(value, clock())
+        map[key] = Entry(value, at)
         val limit = if (map === searchEntries) MAX_SEARCH_ENTRIES else MAX_ENTRIES
         while (map.size > limit) map.remove(map.keys.first())
     }
@@ -163,7 +204,11 @@ class FloraDataCache private constructor(
         internal const val MAX_SEARCH_ENTRIES = 16
         internal const val MAX_SEARCH_HISTORY_PER_SCOPE = 5
         private val WHITESPACE = Regex("\\s+")
-        internal fun noOp(): FloraDataCache = FloraDataCache({ 0L }, false)
+        fun withListener(
+            listener: FloraDataCacheListener,
+            clock: () -> Long = { System.currentTimeMillis() },
+        ): FloraDataCache = FloraDataCache(clock, true, listener)
+        internal fun noOp(): FloraDataCache = FloraDataCache({ 0L }, false, null)
     }
 }
 

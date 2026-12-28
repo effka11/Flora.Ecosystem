@@ -1,8 +1,10 @@
 package social.flora.mobile.feature.communities
 
 import androidx.compose.runtime.Immutable
+import kotlinx.serialization.Serializable
 
 /** RN `CommunityRole` (`Owner` / `Member` on the wire). */
+@Serializable
 enum class CommunityRole {
     OWNER,
     MEMBER;
@@ -18,6 +20,7 @@ enum class CommunityRole {
 
 /** Wire `CommunityListItemDto` / `CommunityProfileDto`. */
 @Immutable
+@Serializable
 data class CommunityItem(
     val communityId: String,
     val name: String,

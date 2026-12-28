@@ -44,6 +44,10 @@ internal object AndroidTokenStore {
         }
     }
 
+    fun exists(directory: File): Boolean = synchronized(lock) {
+        File(directory, FILE_NAME).exists()
+    }
+
     fun store(directory: File, bytes: ByteArray) = synchronized(lock) {
         val sealed = try {
             encrypt(bytes)

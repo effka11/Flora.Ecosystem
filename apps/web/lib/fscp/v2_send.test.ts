@@ -388,6 +388,28 @@ function sentRequest(calls: FakeCalls, index: number): SentRequest {
   return JSON.parse(raw) as SentRequest;
 }
 
+test("fails closed before establish when a fresh handshake plan has no bundle", async () => {
+  const calls = install();
+  const plan: FscpV2SendRecipientPlan = {
+    userUuid: PEER,
+    deviceUuid: PEER_DEVICE_A,
+    deviceKeyId: PEER_DEVICE_KEY_A,
+    oneTimePreKeyId: "otpk-a",
+  };
+
+  await assert.rejects(
+    sendV2Message(sendParams({ recipients: [plan] })),
+    (error: unknown) => {
+      assert.ok(error instanceof FscpV2FacadeError);
+      assert.equal(error.code, FSCP_V2_FACADE_ERROR_CODES.bundle);
+      return true;
+    },
+  );
+  assert.equal(calls.establishes.length, 0);
+  assert.equal(calls.sends.length, 0);
+  assert.equal(calls.persists, 0);
+});
+
 test("the first send establishes every recipient, announces each handshake and caches the session", async () => {
   const calls = install();
 

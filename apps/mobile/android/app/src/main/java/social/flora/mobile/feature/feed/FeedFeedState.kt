@@ -1,12 +1,14 @@
 package social.flora.mobile.feature.feed
 
 import androidx.compose.runtime.Immutable
+import kotlinx.serialization.Serializable
 
 /**
  * Async state of one feed pane: first page, cursor pagination, refresh and the
  * first page `generatedAt` used by the has-new banner poll.
  */
 @Immutable
+@Serializable
 data class FeedListState(
     val items: List<FeedPost> = emptyList(),
     val loading: Boolean = true,

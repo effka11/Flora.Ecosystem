@@ -1,25 +1,39 @@
 package social.flora.mobile.preload
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import social.flora.design.LocalFloraPalette
 import social.flora.ffi.FloraSessionState
 import social.flora.mobile.app.FloraRuntime
 import social.flora.mobile.feature.communities.CommunitiesApi
@@ -37,10 +51,14 @@ import social.flora.mobile.feature.settings.SettingsApi
 import social.flora.navigation.FloraDeepLinks
 import social.flora.navigation.FloraRoute
 import social.flora.navigation.FloraSurface
+import social.flora.platform.StoredSessionIdentity
 import social.flora.platform.system.connectivity.ConnectivityLogic
 
 val LocalFloraDataCache = staticCompositionLocalOf<FloraDataCache?> { null }
 val LocalFloraPreloadController = staticCompositionLocalOf<FloraPreloadController?> { null }
+
+/** Cold-start D1 hydration barrier before authenticated content is revealed. */
+internal const val PRELOAD_HYDRATION_BARRIER_MS: Long = 200L
 
 interface FloraPreloadController {
     fun setActiveThread(conversationUuid: String?)
@@ -75,10 +93,71 @@ fun FloraPreloadHost(
     settledSource: PreloadSettledSource,
     content: @Composable () -> Unit,
 ) {
-    val cache = remember(runtime, enabled) { if (enabled) FloraDataCache() else FloraDataCache.noOp() }
+    val snapshots = remember(runtime, enabled) {
+        if (enabled) FloraDiskSnapshots(runtime.preloadSnapshotsDirectory) else null
+    }
+    val diskScope = remember(snapshots) {
+        if (snapshots != null) CoroutineScope(SupervisorJob() + Dispatchers.IO) else null
+    }
+    val disk = remember(snapshots, diskScope) {
+        if (snapshots != null && diskScope != null) FloraDiskSync(snapshots, diskScope) else null
+    }
+    val storedIdentity = remember(runtime, enabled) {
+        if (enabled) runtime.storedSessionIdentity() else null
+    }
+    val cache = remember(runtime, enabled, disk, storedIdentity) {
+        val built = when {
+            !enabled -> FloraDataCache.noOp()
+            disk != null -> FloraDataCache.withListener(disk)
+            else -> FloraDataCache()
+        }
+        if (enabled && storedIdentity != null) {
+            // Stale by timestamp: `peek` paints the first frame, `fetch` still refreshes `/me`.
+            built.putAt(FloraPreloadKeys.AUTH_ME, storedIdentity.toProfileMe(), at = 0L)
+        }
+        built
+    }
     val controller = remember(runtime, enabled) { HostPreloadController() }
+    // Only cold starts that have both a stored owner binding and D1 entries wait for
+    // critical hydration; the wait is bounded so the first frame never hangs.
+    val gateFirstFrame = remember(runtime, enabled, snapshots) {
+        enabled && snapshots != null && runtime.hasStoredSessionOwner() && snapshots.hasEntries()
+    }
+    var hydrationDone by remember(runtime, enabled, snapshots) { mutableStateOf(!gateFirstFrame) }
+    // Bumped on the auth-boundary cache clear so hydrated keys are restored if the
+    // session became Authenticated after the first hydration pass had started.
+    var hydrationEpoch by remember(runtime, enabled) { mutableIntStateOf(0) }
+    LaunchedEffect(gateFirstFrame, snapshots, disk, cache, hydrationEpoch) {
+        if (!gateFirstFrame || snapshots == null || disk == null) return@LaunchedEffect
+        val io = diskScope ?: return@LaunchedEffect
+        // Critical hydration runs on the IO scope so the first-frame barrier can stop
+        // waiting without cancelling the disk reads: after a slow cold start the cache
+        // still fills in and deferred hydration follows once the owner is resolved.
+        val critical = io.async {
+            try {
+                val owner = runtime.storedSessionOwner() ?: return@async null
+                disk.setOwner(owner)
+                disk.hydrateKeys(
+                    cache,
+                    FloraSnapshotKeys.criticalKeys(runtime.navigator.route.value),
+                    owner,
+                )
+                owner
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+        }
+        val hydratedOwner = withTimeoutOrNull(PRELOAD_HYDRATION_BARRIER_MS) { critical.await() }
+        hydrationDone = true
+        val owner = hydratedOwner ?: critical.await()
+        if (owner != null) {
+            disk.hydrateDeferredRest(cache, owner)
+        }
+    }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    DisposableEffect(runtime, enabled, settledSource, lifecycle, cache) {
+    DisposableEffect(runtime, enabled, settledSource, lifecycle, cache, disk) {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         var session: PreloadSession? = null
         var wasAuthenticated = false
@@ -101,8 +180,19 @@ fun FloraPreloadHost(
                     if (preloadSessionShouldReset(wasAuthenticated, isAuthenticated)) {
                         session?.dispose()
                         cache.clear()
+                        if (wasAuthenticated && !isAuthenticated) disk?.wipe()
+                        if (isAuthenticated && storedIdentity != null) {
+                            // Re-seed after the auth-boundary clear so the first authenticated
+                            // frame still has the account label while `/me` is loading/offline.
+                            cache.putAt(
+                                FloraPreloadKeys.AUTH_ME,
+                                storedIdentity.toProfileMe(),
+                                at = 0L,
+                            )
+                        }
+                        if (isAuthenticated) hydrationEpoch += 1
                         session = if (isAuthenticated) {
-                            PreloadSession(scope, runtime, cache, controller, settledSource)
+                            PreloadSession(scope, runtime, cache, controller, settledSource, disk)
                         } else null
                     }
                     wasAuthenticated = isAuthenticated
@@ -127,14 +217,37 @@ fun FloraPreloadHost(
             session?.dispose()
             scope.cancel()
             cache.clear()
+            diskScope?.cancel()
         }
     }
-    CompositionLocalProvider(LocalFloraDataCache provides cache,
-        LocalFloraPreloadController provides controller, content = content)
+    CompositionLocalProvider(
+        LocalFloraDataCache provides cache,
+        LocalFloraPreloadController provides controller,
+    ) {
+        if (hydrationDone) {
+            content()
+        } else {
+            Box(modifier = Modifier.fillMaxSize().background(LocalFloraPalette.current.bg))
+        }
+    }
 }
 
 internal fun preloadSessionShouldReset(wasAuthenticated: Boolean, nowAuthenticated: Boolean): Boolean =
     wasAuthenticated != nowAuthenticated
+
+internal fun ProfileMe.toStoredIdentity(owner: String): StoredSessionIdentity = StoredSessionIdentity(
+    owner = owner,
+    username = username.trim(),
+    displayName = displayName.trim(),
+    avatarUuid = avatarUuid?.trim()?.takeIf { it.isNotEmpty() },
+)
+
+internal fun StoredSessionIdentity.toProfileMe(): ProfileMe = ProfileMe(
+    userUuid = owner,
+    username = username,
+    displayName = displayName,
+    avatarUuid = avatarUuid,
+)
 
 private fun coroutineSchedule(scope: CoroutineScope): IdlePreloadSchedule = { wait, callback ->
     val job = scope.launch { delay(wait); callback() }
@@ -149,6 +262,7 @@ private class PreloadSession(
     private val cache: FloraDataCache,
     private val controller: HostPreloadController,
     private val settledSource: PreloadSettledSource,
+    private val disk: FloraDiskSync?,
 ) {
     private val scope = CoroutineScope(parentScope.coroutineContext + SupervisorJob(parentScope.coroutineContext[Job]))
     private val schedule = coroutineSchedule(scope)
@@ -164,6 +278,7 @@ private class PreloadSession(
     private var gateOpen = false
     private var identityReady = false
     private var identityJob: Job? = null
+    private var ownerCheckJob: Job? = null
     private var owner: String? = null
     private var disposed = false
     private var route = runtime.navigator.route.value
@@ -227,6 +342,7 @@ private class PreloadSession(
             identityReady = owner != null
             idle.values.toList().forEach { it.evaluate() }
             threads.request()
+            verifyOwnerWhenComplete()
             return
         }
         // Share the me request with screens. Authenticated currently has no stable owner field.
@@ -240,18 +356,61 @@ private class PreloadSession(
                     delay(FloraPreloadTtl.DEFAULT_MS)
                     continue
                 }
-                if (owner != null && !sameThreadUuid(owner, me.userUuid)) {
-                    jobs.values.toList().forEach { it.cancel() }
-                    threads.pause()
-                    cache.clear()
-                    cache.put(FloraPreloadKeys.AUTH_ME, me)
-                    resetStages()
+                val storedOwner = owner ?: disk?.owner()
+                if (storedOwner != null && !sameThreadUuid(storedOwner, me.userUuid)) {
+                    resetOwnerState(me.userUuid, me)
+                } else {
+                    bindOwner(me.userUuid, me)
                 }
-                owner = me.userUuid
                 identityReady = true
                 idle.values.toList().forEach { it.evaluate() }
                 threads.request()
                 return@launch
+            }
+        }
+    }
+
+    private fun bindOwner(userUuid: String, me: ProfileMe) {
+        owner = userUuid
+        disk?.setOwner(userUuid)
+        runtime.rememberSessionOwner(userUuid)
+        runtime.rememberSessionIdentity(me.toStoredIdentity(userUuid))
+        cache.put(FloraPreloadKeys.AUTH_ME, me)
+        val disk = disk ?: return
+        disk.hydrateDeferred(cache, FloraSnapshotKeys.staticLists, userUuid)
+        val username = me.username.takeIf { it.isNotBlank() }
+        if (username != null) {
+            disk.hydrateDeferred(cache, FloraSnapshotKeys.handleKeys(username), userUuid)
+        }
+        disk.hydrateDeferredAfterChatList(cache, userUuid)
+    }
+
+    /**
+     * Owner changed for the same auth boundary (e.g. restored tokens belonged to another
+     * account): drop queued jobs, L1 and D1, reset the idle chain and bind the new owner.
+     */
+    private fun resetOwnerState(userUuid: String, me: ProfileMe) {
+        jobs.values.toList().forEach { it.cancel() }
+        threads.pause()
+        cache.clear()
+        disk?.wipe()
+        resetStages()
+        bindOwner(userUuid, me)
+    }
+
+    /** Re-checks `/me` (TTL-cached) on gate reopen after the chain completed. */
+    private fun verifyOwnerWhenComplete() {
+        val expected = owner ?: return
+        if (disposed || ownerCheckJob?.isActive == true) return
+        ownerCheckJob = scope.launch {
+            val me = me(force = false) ?: return@launch
+            val userUuid = me.userUuid.takeIf { it.isNotBlank() } ?: return@launch
+            if (disposed) return@launch
+            if (!sameThreadUuid(expected, userUuid)) {
+                resetOwnerState(userUuid, me)
+                identityReady = true
+                idle.values.toList().forEach { it.evaluate() }
+                threads.request()
             }
         }
     }
@@ -406,6 +565,7 @@ private class PreloadSession(
     fun dispose() {
         if (disposed) return
         disposed = true
+        ownerCheckJob?.cancel()
         idle.values.forEach { it.dispose() }
         threads.pause()
         serializer.dispose()

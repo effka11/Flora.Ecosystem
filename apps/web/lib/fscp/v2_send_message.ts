@@ -22,13 +22,18 @@ import {
   type FscpV2Facade,
 } from "@flora/client-core/fscp/v2";
 import {
+  getPublishedDeviceBundleV2,
   getUserDevicesV2,
   leasePreKeyV2,
   type E2eV2Fetch,
 } from "../messaging_e2e_v2_api";
 import { normalizeOwnerNorm as normalizeId } from "./legacy_sources";
 import { getV2Facade } from "./v2_facade";
-import { sendV2Message, type FscpV2SendRecipientPlan } from "./v2_send";
+import {
+  hasEstablishedV2SendSession,
+  sendV2Message,
+  type FscpV2SendRecipientPlan,
+} from "./v2_send";
 import {
   prepareV2SendRecipients,
   type FscpV2RecipientsApi,
@@ -196,6 +201,8 @@ export async function sendV2Dm(params: SendV2DmParams, deps?: SendV2DmDeps): Pro
   const api: FscpV2RecipientsApi = {
     getUserDevicesV2: (userUuid) => getUserDevicesV2(userUuid, deps?.fetchImpl),
     leasePreKeyV2: (request) => leasePreKeyV2(request, deps?.fetchImpl),
+    getPublishedDeviceBundleV2: (request) =>
+      getPublishedDeviceBundleV2(request, deps?.fetchImpl),
   };
   const prepare = (
     recipient: string,
@@ -207,6 +214,8 @@ export async function sendV2Dm(params: SendV2DmParams, deps?: SendV2DmDeps): Pro
         senderUserUuid: owner,
         senderDeviceUuid: deviceUuid,
         senderKeyEpochId: keyEpochId,
+        hasEstablishedSession: (recipientDeviceKeyId) =>
+          hasEstablishedV2SendSession(owner, recipientDeviceKeyId),
       },
       recipientsApi,
     );

@@ -1,9 +1,11 @@
 package social.flora.mobile.feature.profile
 
 import androidx.compose.runtime.Immutable
+import kotlinx.serialization.Serializable
 
 /** Public profile payload of `GET /api/auth/profile/{username}` (wire `PublicProfileDto`). */
 @Immutable
+@Serializable
 data class PublicProfile(
     val userUuid: String,
     val username: String,
@@ -21,6 +23,7 @@ data class PublicProfile(
 
 /** One profile post of `GET /api/auth/profile/{username}/posts` (wire `ProfilePostDto`). */
 @Immutable
+@Serializable
 data class ProfilePost(
     val postUuid: String,
     val content: String,

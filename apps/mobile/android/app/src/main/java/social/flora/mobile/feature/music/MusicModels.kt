@@ -2,6 +2,7 @@ package social.flora.mobile.feature.music
 
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
+import kotlinx.serialization.Serializable
 
 /** Browse tabs of the music hub (`(tabs)/music/index.tsx`). */
 enum class MusicBrowseTab(val key: String) {
@@ -11,6 +12,7 @@ enum class MusicBrowseTab(val key: String) {
 
 /** Wire `TrackArtistCredit`. */
 @Immutable
+@Serializable
 data class MusicArtistCredit(
     val artistUuid: String,
     val displayName: String,
@@ -19,6 +21,7 @@ data class MusicArtistCredit(
 
 /** Wire `MusicTrackDto` / `MusicFlowTrackDto` mapped like RN `mapMusicTrackDto`. */
 @Immutable
+@Serializable
 data class MusicTrack(
     val id: String,
     val title: String,
@@ -96,6 +99,7 @@ data class PagedMusicTracks(
 
 /** Wire `MusicPlaylistDetailDto` (with tracks) and summary (tracks == null). */
 @Immutable
+@Serializable
 data class MusicPlaylist(
     val id: String,
     val title: String,

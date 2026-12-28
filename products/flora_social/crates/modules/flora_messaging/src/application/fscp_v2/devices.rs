@@ -375,6 +375,48 @@ impl FscpV2DeviceService {
         })
     }
 
+    /// `GET .../e2e/users/{userId}/devices/{deviceUuid}/bundle` (fcs2): the
+    /// published active bundle of one device in its owner's current v2 primary
+    /// epoch. Senders read it for the signed-pre-key fallback when
+    /// `GET .../pre-key` is denied (§3.3); no OPK is reserved or consumed.
+    /// Unknown, pending, revoked and other-epoch devices yield `404` without
+    /// revealing whether another account's device exists.
+    pub async fn published_active_bundle(
+        &self,
+        user_uuid: Uuid,
+        device_uuid: Uuid,
+    ) -> Result<UserDeviceKeyV2Dto, FscpV2LifecycleReject> {
+        let Some(primary_key_epoch_id) = self
+            .store
+            .current_primary_epoch(user_uuid)
+            .await
+            .map_err(lifecycle_internal)?
+        else {
+            return Err(FscpV2LifecycleReject::NotFound(format!(
+                "Device {device_uuid} not found in a primary epoch."
+            )));
+        };
+        let records = self
+            .store
+            .device_records(user_uuid, device_uuid)
+            .await
+            .map_err(lifecycle_internal)?;
+        let record = records
+            .iter()
+            .find(|record| {
+                record.key_epoch_id == primary_key_epoch_id
+                    && record.status == DeviceKeyStatusV2::Active
+            })
+            .ok_or_else(|| {
+                FscpV2LifecycleReject::NotFound(format!(
+                    "Device {device_uuid} not found in a primary epoch."
+                ))
+            })?;
+        let bundle: UserDeviceKeyV2Dto = serde_json::from_str(&record.bundle_canonical_json)
+            .map_err(|error| lifecycle_internal(format!("stored device bundle: {error}")))?;
+        Ok(bundle)
+    }
+
     /// `GET .../epochs/{keyEpochId}/pending-devices` (owner-scoped): pending
     /// enrollments of `user_uuid` in `key_epoch_id` for the D2D source flow.
     /// `deviceKeyId` is derived server-side from `(user, device, epoch)` rather

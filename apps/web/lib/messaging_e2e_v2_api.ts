@@ -178,6 +178,32 @@ export async function getUserDevicesV2(
 }
 
 /**
+ * Published active bundle of one device in the user's current primary epoch.
+ *
+ * A sender reads it only for the signed-pre-key fallback after a denied pre-key lease; no OPK
+ * is reserved or consumed by this call.
+ */
+export async function getPublishedDeviceBundleV2(
+  params: Readonly<{ userUuid: string; deviceUuid: string }>,
+  fetchImpl: E2eV2Fetch = authorizedFetch,
+): Promise<Record<string, unknown>> {
+  const userUuid = requireV2Uuid(params.userUuid, "userUuid");
+  const deviceUuid = requireV2Uuid(params.deviceUuid, "deviceUuid");
+  const path =
+    `/api/messaging/e2e/users/${encodeURIComponent(userUuid)}` +
+    `/devices/${encodeURIComponent(deviceUuid)}/bundle`;
+  const response = await fetchImpl(path, { method: "GET" });
+  if (!response.ok) {
+    return throwApiRequestError(response);
+  }
+  const raw = await readJson(response);
+  if (!isRecord(raw)) {
+    throw new Error("FCS2 v2 devices API: published bundle response must be a JSON object.");
+  }
+  return raw;
+}
+
+/**
  * Reserve a single one-time pre-key of a recipient device. The path carries the
  * requesting `keyEpochId`/`deviceUuid`; the body carries the four recipient and
  * idempotency fields exactly as `PreKeyLeaseRequestV2Dto` expects.

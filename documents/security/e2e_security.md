@@ -1472,6 +1472,7 @@ flora.messaging.unlock-complete.v1 | userUuid | resetRequestId | challengeId | b
 | Method | Path | Назначение |
 | --- | --- | --- |
 | `GET` | `/api/messaging/e2e/epochs/{keyEpochId}/devices` | Список устройств, привязанных к данной key epoch |
+| `GET` | `/api/messaging/e2e/users/{userUuid}/devices/{deviceUuid}/bundle` | Published active bundle устройства в текущей primary-эпохе владельца (только `active`, иначе `404`; OPK не резервируется); вход для signed-pre-key fallback при отказе pre-key lease |
 | `POST` | `/api/messaging/e2e/epochs/{keyEpochId}/devices/pending` | Создать pending device для этой epoch |
 | `POST` | `/api/messaging/e2e/epochs/{keyEpochId}/devices/{deviceId}/approve` | Подтвердить устройство в scope epoch |
 | `POST` | `/api/messaging/e2e/epochs/{keyEpochId}/devices/{deviceUuid}/auto-approve-consent` | Отключён: всегда `403 messaging.e2e.devices.auto_approve_disabled` (автоматическое подтверждение доверия убрано, D74) |

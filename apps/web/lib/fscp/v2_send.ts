@@ -29,8 +29,8 @@ export type FscpV2SendRecipientPlan = Readonly<{
   userUuid: string;
   deviceUuid: string;
   deviceKeyId: string;
-  /** Verified active bundle of the recipient device (JSON object). */
-  bundle: Record<string, unknown>;
+  /** Verified active bundle of the recipient device; required when its session is not cached. */
+  bundle?: Record<string, unknown>;
   /** Lease id, or null for the signed-pre-key fallback. */
   oneTimePreKeyId?: string | null;
 }>;
@@ -86,6 +86,16 @@ function rememberEstablishedSession(key: string, sessionId: string, generation: 
     establishedSessions.delete(oldest.value);
   }
   establishedSessions.set(key, sessionId);
+}
+
+/** Whether a directed session of `deviceKeyId` is already cached for `ownerUserUuid`. */
+export function hasEstablishedV2SendSession(
+  ownerUserUuid: string,
+  deviceKeyId: string,
+): boolean {
+  const owner = normalizeOwnerNorm(ownerUserUuid);
+  if (!owner) return false;
+  return establishedSessions.has(sessionCacheKey(owner, deviceKeyId));
 }
 
 /** Return the cached session and mark it as the most recently used entry. */
@@ -196,6 +206,12 @@ async function resolveRecipients(
       continue;
     }
 
+    if (plan.bundle === undefined) {
+      throw new FscpV2FacadeError(
+        `FSCP v2 send recipient ${plan.deviceUuid} has no bundle for a new handshake`,
+        FSCP_V2_FACADE_ERROR_CODES.bundle,
+      );
+    }
     const established = await facade.establishOutbound(
       plan.bundle,
       plan.oneTimePreKeyId ?? null,

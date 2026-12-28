@@ -106,11 +106,22 @@ class SettingsPagerMotionTest {
     }
 
     @Test
-    fun `typical strip offset centers chip and clamps to range`() {
+    fun `typical strip offset keeps a visible chip in place and clamps to range`() {
         assertEquals(
-            65f,
+            0f,
             SettingsPagerMotion.typicalStripOffset(
                 layoutX = 200f,
+                layoutWidth = 100f,
+                viewportWidth = 400f,
+                maxOffset = 300f,
+                padX = 15f,
+            ),
+            delta,
+        )
+        assertEquals(
+            30f,
+            SettingsPagerMotion.typicalStripOffset(
+                layoutX = 300f,
                 layoutWidth = 100f,
                 viewportWidth = 400f,
                 maxOffset = 300f,
@@ -159,7 +170,7 @@ class SettingsPagerMotionTest {
             FloraChipTabBounds(left = 300f, width = 100f),
         )
         assertEquals(
-            listOf(0f, 165f),
+            listOf(0f, 30f),
             SettingsPagerMotion.typicalStripOffsets(
                 bounds = bounds,
                 viewportWidth = 400f,

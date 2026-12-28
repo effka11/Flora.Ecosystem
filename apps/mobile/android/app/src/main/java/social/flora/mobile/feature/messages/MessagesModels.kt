@@ -1,6 +1,7 @@
 package social.flora.mobile.feature.messages
 
 import androidx.compose.runtime.Immutable
+import kotlinx.serialization.Serializable
 
 /** Sort options of the RN `TabDropdownPicker` (labels come from `mobile.messages.tab.*`). */
 enum class MessagesSort(val id: String, val labelKey: String) {
@@ -67,6 +68,7 @@ data class MessagesCopy(
 
 /** RN `MsgConversationDto` subset used by the list surface. */
 @Immutable
+@Serializable
 data class MessagesConversation(
     val conversationUuid: String,
     val otherUserUuid: String,
@@ -90,6 +92,7 @@ data class MessagesConversation(
 
 /** RN `GroupChat` / `MsgGroupListItem` subset used by the list surface. */
 @Immutable
+@Serializable
 data class MessagesGroup(
     val conversationUuid: String,
     val title: String,
@@ -104,6 +107,7 @@ data class MessagesGroup(
 
 /** RN `ChatListCustomEntity` (folder or `kind: "group"` overlay entry). */
 @Immutable
+@Serializable
 data class MessagesFolder(
     val id: String,
     val label: String,
@@ -115,6 +119,7 @@ data class MessagesFolder(
 
 /** RN `ChatListOverlayState` subset decoded from `/api/messaging/chat-list-overlay`. */
 @Immutable
+@Serializable
 data class MessagesOverlay(
     val entities: List<MessagesFolder> = emptyList(),
     val archivedByPeer: Set<String> = emptySet(),
@@ -124,6 +129,7 @@ data class MessagesOverlay(
 
 /** One page of `GET /api/messaging/conversations`. */
 @Immutable
+@Serializable
 data class MessagesConversationsPage(
     val items: List<MessagesConversation>,
     val nextCursor: String?,

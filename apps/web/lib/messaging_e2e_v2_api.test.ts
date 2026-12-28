@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { ApiRequestError } from "@/lib/authorized_fetch";
 import {
+  getPublishedDeviceBundleV2,
   getUserDevicesV2,
   leasePreKeyV2,
   type E2eV2Fetch,
@@ -236,6 +237,73 @@ test("getUserDevicesV2 caps the device list at 16 entries and normalizes UUIDs",
     jsonResponse({ primaryKeyEpochId: EPOCH, devices: makeDevices(17) }),
   );
   await expectPlainError(() => getUserDevicesV2(USER, seventeen.fetchImpl), "17 devices");
+});
+
+// ── getPublishedDeviceBundleV2 ───────────────────────────────────────────────
+
+test("getPublishedDeviceBundleV2 reads the published bundle route", async () => {
+  const bundle = { version: 2, deviceKeyId: RECIPIENT_KEY };
+  const { fetchImpl, calls } = recordingFetch(() => jsonResponse(bundle));
+
+  const result = await getPublishedDeviceBundleV2(
+    {
+      userUuid: ` ${RECIPIENT_USER.toUpperCase()} `,
+      deviceUuid: ` ${RECIPIENT_DEVICE.toUpperCase()} `,
+    },
+    fetchImpl,
+  );
+
+  assert.deepEqual(result, bundle);
+  assert.equal(calls.length, 1);
+  assert.equal(
+    calls[0]?.path,
+    `/api/messaging/e2e/users/${RECIPIENT_USER}/devices/${RECIPIENT_DEVICE}/bundle`,
+  );
+  assert.equal(calls[0]?.method, "GET");
+  assert.equal(calls[0]?.body, null);
+});
+
+test("getPublishedDeviceBundleV2 rejects non-UUID ids before any fetch", async () => {
+  for (const params of [
+    { userUuid: "not-a-uuid", deviceUuid: RECIPIENT_DEVICE },
+    { userUuid: RECIPIENT_USER, deviceUuid: "not-a-uuid" },
+  ]) {
+    const { fetchImpl, calls } = recordingFetch(() => jsonResponse({}));
+    await expectPlainError(() => getPublishedDeviceBundleV2(params, fetchImpl), params.userUuid);
+    assert.equal(calls.length, 0);
+  }
+});
+
+test("getPublishedDeviceBundleV2 propagates an HTTP error as an ApiRequestError", async () => {
+  const { fetchImpl } = recordingFetch(() =>
+    jsonResponse({ error: "Device not found" }, 404),
+  );
+
+  await assert.rejects(
+    () =>
+      getPublishedDeviceBundleV2(
+        { userUuid: RECIPIENT_USER, deviceUuid: RECIPIENT_DEVICE },
+        fetchImpl,
+      ),
+    (error: unknown) => {
+      assert.ok(error instanceof ApiRequestError);
+      assert.equal(error.status, 404);
+      return true;
+    },
+  );
+});
+
+test("getPublishedDeviceBundleV2 rejects a non-object response", async () => {
+  const { fetchImpl } = recordingFetch(() => jsonResponse(["x"]));
+
+  await expectPlainError(
+    () =>
+      getPublishedDeviceBundleV2(
+        { userUuid: RECIPIENT_USER, deviceUuid: RECIPIENT_DEVICE },
+        fetchImpl,
+      ),
+    "non-object",
+  );
 });
 
 // ── leasePreKeyV2 ────────────────────────────────────────────────────────────

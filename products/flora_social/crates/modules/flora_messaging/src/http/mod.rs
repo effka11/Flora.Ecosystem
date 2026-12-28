@@ -393,6 +393,12 @@ pub fn protected_router(
             "/api/messaging/e2e/users/{user_uuid}/devices",
             get(e2e_v2::get_user_devices_v2),
         )
+        // Published active bundle of one device for the signed-pre-key fallback
+        // when the pre-key lease is denied (OPK pool exhausted / rate limit).
+        .route(
+            "/api/messaging/e2e/users/{user_uuid}/devices/{device_uuid}/bundle",
+            get(e2e_v2::get_published_device_bundle),
+        )
         // Wave 193d: owner-scoped pending devices of the caller's account in
         // one epoch for the D2D source flow (distinct from POST `.../devices/pending`).
         .route(
@@ -1397,6 +1403,42 @@ mod route_tests {
             send(&router, Method::POST, path).await,
             StatusCode::METHOD_NOT_ALLOWED,
             "POST {path}: the route is registered for GET only"
+        );
+    }
+
+    /// Published active bundle read for the signed-pre-key fallback is mounted
+    /// only in the `fcs2` profile and requires an authenticated caller.
+    #[cfg(feature = "fcs2")]
+    #[tokio::test]
+    async fn published_device_bundle_route_is_wired_in_the_fcs2_profile() {
+        let status: Arc<dyn AccountSanctionStatus> = Arc::new(StubSanctionStatus);
+        let router = protected_router(test_state(), status);
+        let path = "/api/messaging/e2e/users/00000000-0000-4000-8000-0000000000d3/devices/00000000-0000-4000-8000-0000000000d4/bundle";
+
+        // Without `CurrentUser` the handler cannot pass the extractor, so 404 is excluded.
+        assert_eq!(
+            send(&router, Method::GET, path).await,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "GET {path}: handler reached"
+        );
+        assert_eq!(
+            send(&router, Method::POST, path).await,
+            StatusCode::METHOD_NOT_ALLOWED,
+            "POST {path}: the route is registered for GET only"
+        );
+    }
+
+    #[cfg(not(feature = "fcs2"))]
+    #[tokio::test]
+    async fn published_device_bundle_route_is_absent_without_fcs2() {
+        let status: Arc<dyn AccountSanctionStatus> = Arc::new(StubSanctionStatus);
+        let router = protected_router(test_state(), status);
+        let path = "/api/messaging/e2e/users/00000000-0000-4000-8000-0000000000d3/devices/00000000-0000-4000-8000-0000000000d4/bundle";
+
+        assert_eq!(
+            send(&router, Method::GET, path).await,
+            StatusCode::NOT_FOUND,
+            "GET {path}: no route outside fcs2"
         );
     }
 

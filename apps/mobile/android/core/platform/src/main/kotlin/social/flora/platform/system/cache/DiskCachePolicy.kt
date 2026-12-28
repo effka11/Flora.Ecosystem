@@ -33,6 +33,9 @@ data class DiskCacheStats(
 object DiskCachePolicy {
     const val DEFAULT_CACHE_DIRECTORY = "flora_disk_cache"
 
+    /** D1 preload snapshots (server-visible data, private cacheDir). */
+    const val DATA_CACHE_DIRECTORY = "flora_data_cache"
+
     /** `frc_image_cache.ts` defaults. */
     const val DEFAULT_MAX_BYTES = 192L * 1024L * 1024L
     const val DEFAULT_MAX_ENTRIES = 2000
@@ -50,6 +53,7 @@ object DiskCachePolicy {
     /** Cache directories cleared on logout / local wipe (all transient by definition). */
     val WIPE_CACHE_DIRECTORIES: List<String> = listOf(
         DEFAULT_CACHE_DIRECTORY,
+        DATA_CACHE_DIRECTORY,
         "flora_media",
         "flora_files",
         "flora_camera",

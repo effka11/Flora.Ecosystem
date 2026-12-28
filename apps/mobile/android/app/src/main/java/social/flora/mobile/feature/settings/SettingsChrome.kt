@@ -321,11 +321,12 @@ internal fun SettingsSectionStrip(
         ) {
             Layout(
                 modifier = Modifier
-                    .graphicsLayer { translationX = -displayStripOffset() }
-                    .onSizeChanged { contentWidthPx = it.width },
+                    .graphicsLayer { translationX = -displayStripOffset() },
                 content = {
                     Row(
-                        modifier = Modifier.height(sPx(35).dp),
+                        modifier = Modifier
+                            .height(sPx(35).dp)
+                            .onSizeChanged { contentWidthPx = it.width },
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Spacer(Modifier.width(sPx(15).dp))
@@ -476,9 +477,14 @@ internal fun SettingsSectionStrip(
                 val placeables = measurables.map { measurable ->
                     measurable.measure(unbounded)
                 }
-                val width = placeables.maxOfOrNull { placeable -> placeable.width } ?: 0
-                val height = placeables.maxOfOrNull { placeable -> placeable.height } ?: 0
-                layout(width, height) {
+                val contentWidth = placeables.maxOfOrNull { placeable -> placeable.width } ?: 0
+                val contentHeight = placeables.maxOfOrNull { placeable -> placeable.height } ?: 0
+                // The strip track overflows the viewport horizontally on purpose;
+                // report a constrained size so the parent places it at the origin.
+                layout(
+                    contentWidth.coerceIn(constraints.minWidth, constraints.maxWidth),
+                    contentHeight.coerceIn(constraints.minHeight, constraints.maxHeight),
+                ) {
                     placeables.forEach { placeable -> placeable.placeRelative(0, 0) }
                 }
             }

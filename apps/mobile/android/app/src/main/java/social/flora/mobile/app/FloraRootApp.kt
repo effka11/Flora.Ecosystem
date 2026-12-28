@@ -42,6 +42,7 @@ import social.flora.mobile.preload.FloraPreloadKeys
 import social.flora.mobile.preload.FloraPreloadTtl
 import social.flora.mobile.preload.LocalFloraDataCache
 import social.flora.mobile.preload.PreloadSettledSource
+import social.flora.mobile.preload.toStoredIdentity
 import social.flora.mobile.shell.FloraShellFixture
 import social.flora.mobile.shell.LocalFloraShellFixture
 import social.flora.navigation.FloraRoute
@@ -147,7 +148,10 @@ fun FloraRootApp(
                     } else {
                         profileApi.getMe()
                     }
-                    if (loaded != null) accountMe = loaded
+                    if (loaded != null) {
+                        accountMe = loaded
+                        runtime.rememberSessionIdentity(loaded.toStoredIdentity(loaded.userUuid))
+                    }
                 }
                 val effectiveRoute = when {
                     forcedRoute != null && !forcedSeeded -> forcedRoute

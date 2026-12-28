@@ -3424,5 +3424,79 @@ fn get_device_bundle_fails_closed_on_broken_stored_json() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Published active bundle read for the signed-pre-key fallback
+// ---------------------------------------------------------------------------
+
+#[test]
+fn published_active_bundle_returns_the_current_primary_epoch_active_bundle() {
+    let state = base_state();
+    let expected: Value = serde_json::from_str(
+        &state
+            .records
+            .iter()
+            .find(|record| record.user_uuid == SENDER && record.device_uuid == SENDER_DEVICE)
+            .expect("sender record")
+            .bundle_canonical_json,
+    )
+    .expect("stored bundle json");
+    let service = device_service(store(state));
+
+    let dto = block_on(service.published_active_bundle(SENDER, SENDER_DEVICE)).expect("bundle");
+
+    assert_eq!(serde_json::to_value(&dto).expect("dto json"), expected);
+}
+
+#[test]
+fn published_active_bundle_rejects_non_active_non_primary_and_unknown_devices() {
+    for status in [DeviceKeyStatusV2::Pending, DeviceKeyStatusV2::Revoked] {
+        let mut state = base_state();
+        for record in &mut state.records {
+            if record.user_uuid == SENDER && record.device_uuid == SENDER_DEVICE {
+                record.status = status;
+            }
+        }
+        let service = device_service(store(state));
+        match block_on(service.published_active_bundle(SENDER, SENDER_DEVICE)) {
+            Err(reject) => assert_eq!(reject.status(), 404, "{status:?}: {reject:?}"),
+            Ok(value) => panic!("{status:?}: expected 404, got {value:?}"),
+        }
+    }
+
+    let mut no_primary = base_state();
+    no_primary.primaries.remove(&SENDER);
+    let service = device_service(store(no_primary));
+    match block_on(service.published_active_bundle(SENDER, SENDER_DEVICE)) {
+        Err(reject) => assert_eq!(reject.status(), 404, "{reject:?}"),
+        Ok(value) => panic!("no primary: expected 404, got {value:?}"),
+    }
+
+    let mut wrong_epoch = base_state();
+    wrong_epoch.primaries.insert(SENDER, OTHER_EPOCH);
+    let service = device_service(store(wrong_epoch));
+    for device in [SENDER_DEVICE, Uuid::from_u128(0xdead_0400)] {
+        match block_on(service.published_active_bundle(SENDER, device)) {
+            Err(reject) => assert_eq!(reject.status(), 404, "{device}: {reject:?}"),
+            Ok(value) => panic!("{device}: expected 404, got {value:?}"),
+        }
+    }
+}
+
+#[test]
+fn published_active_bundle_fails_closed_on_broken_stored_json() {
+    let mut state = base_state();
+    for record in &mut state.records {
+        if record.user_uuid == SENDER && record.device_uuid == SENDER_DEVICE {
+            record.bundle_canonical_json = "{broken".into();
+        }
+    }
+    let service = device_service(store(state));
+
+    match block_on(service.published_active_bundle(SENDER, SENDER_DEVICE)) {
+        Err(reject) => assert_eq!(reject.status(), 500, "{reject:?}"),
+        Ok(value) => panic!("expected internal error, got {value:?}"),
+    }
+}
+
 #[path = "lifecycle_tests.rs"]
 pub(super) mod lifecycle_tests;

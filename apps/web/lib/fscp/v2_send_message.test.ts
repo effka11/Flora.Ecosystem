@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { ApiRequestError } from "@flora/client-core/api";
 import {
   FSCP_V2_FACADE_ERROR_CODES,
   FscpV2FacadeError,
@@ -108,9 +109,12 @@ function dmParams(overrides: Partial<SendV2DmParams> = {}): SendV2DmParams {
 type ApiLog = {
   deviceLists: string[];
   leases: Array<Readonly<{ path: string; body: Record<string, unknown> }>>;
+  bundleReads?: string[];
 };
 
 const USER_DEVICES_RE = /^\/api\/messaging\/e2e\/users\/([^/]+)\/devices$/;
+const PUBLISHED_BUNDLE_RE =
+  /^\/api\/messaging\/e2e\/users\/([^/]+)\/devices\/([^/]+)\/bundle$/;
 const PRE_KEY_RE = /^\/api\/messaging\/e2e\/epochs\/([^/]+)\/devices\/([^/]+)\/pre-key$/;
 
 function jsonResponse(body: unknown): Response {
@@ -144,6 +148,11 @@ function makeApi(
      * abort the self-copy prepare after the peer prepare already leased.
      */
     leaseError?: (body: Record<string, unknown>) => Error | null;
+    /** Optional answer of the published-bundle fallback route; an `Error` is thrown. */
+    publishedBundle?: (params: {
+      userUuid: string;
+      deviceUuid: string;
+    }) => Record<string, unknown> | Error;
   }>,
   log: ApiLog,
 ): E2eV2Fetch {
@@ -162,6 +171,19 @@ function makeApi(
       }
       const primary = answer.primaryKeyEpochId;
       primaryEpochs.set(userUuid, primary === null ? null : primary.trim().toLowerCase());
+      return jsonResponse(answer);
+    }
+
+    if (PUBLISHED_BUNDLE_RE.test(path)) {
+      const bundleMatch = matchOrThrow(PUBLISHED_BUNDLE_RE, path);
+      const userUuid = group(bundleMatch, 1);
+      const deviceUuid = group(bundleMatch, 2);
+      log.bundleReads?.push(`${userUuid}/${deviceUuid}`);
+      const answer = config.publishedBundle?.({ userUuid, deviceUuid });
+      if (answer === undefined) {
+        throw new Error(`test API: no published bundle for ${deviceUuid}`);
+      }
+      if (answer instanceof Error) throw answer;
       return jsonResponse(answer);
     }
 
@@ -553,6 +575,7 @@ test("a repeat send reuses the session and drops both the handshake and the bund
   await sendV2Dm(dmParams(), { fetchImpl });
   await sendV2Dm(dmParams(), { fetchImpl });
 
+  assert.equal(log.leases.length, 1, "a cached session must not lease another OPK");
   assert.equal(calls.establishes.length, 1);
   assert.equal(calls.sends.length, 2);
   const second = sentRequest(calls, 1);
@@ -560,6 +583,46 @@ test("a repeat send reuses the session and drops both the handshake and the bund
   assert.equal(second.senderDeviceKeyBundle, null);
   assert.equal(second.senderDeviceUuid, OWNER_DEVICE);
   assert.equal(calls.persists, 2);
+});
+
+test("falls back to the published bundle when the pre-key lease is denied", async () => {
+  const calls = install();
+  const log: ApiLog = { deviceLists: [], leases: [], bundleReads: [] };
+  const fallbackBundle: Record<string, unknown> = {
+    userUuid: PEER,
+    deviceUuid: PEER_DEVICE,
+    deviceKeyId: PEER_DEVICE_KEY,
+    keyEpochId: PEER_EPOCH,
+    signedPreKeyId: "00000000-0000-4000-8000-000000000004",
+    oneTimePreKeys: [],
+  };
+  const fetchImpl = makeApi(
+    {
+      own: OWN_DEVICES,
+      peer: PEER_DEVICES,
+      leaseError: () =>
+        new ApiRequestError(
+          400,
+          "pre-key lease request: отклонён.",
+          "messaging.e2e.devices.prekey_lease_request_invalid",
+        ),
+      publishedBundle: () => fallbackBundle,
+    },
+    log,
+  );
+
+  const wire = await sendV2Dm(dmParams(), { fetchImpl });
+
+  assert.equal(wire, "fscp2:test-wire");
+  assert.equal(log.leases.length, 1);
+  assert.deepEqual(log.bundleReads, [`${PEER}/${PEER_DEVICE}`]);
+  assert.equal(calls.establishes.length, 1);
+  assert.deepEqual(JSON.parse(calls.establishes[0] ?? "{}"), fallbackBundle);
+  const sent = sentRequest(calls, 0);
+  assert.equal(sent.recipients[0]?.handshake?.recipientOneTimePreKeyId, null);
+  assert.deepEqual(sent.senderDeviceKeyBundle, ENVELOPE_BUNDLE);
+  assert.equal(calls.sends.length, 1);
+  assert.equal(calls.persists, 1);
 });
 
 test("a second own device is carried in senderDevices while the request stays local", async () => {

@@ -1,6 +1,7 @@
 package social.flora.mobile.feature.messages
 
 import androidx.compose.runtime.Immutable
+import kotlinx.serialization.Serializable
 
 /** Bubble content kind of a thread message (RN `ThreadBubbleItem` blocks). */
 enum class ThreadMessageKind { TEXT, PHOTO, VOICE }
@@ -104,6 +105,7 @@ sealed interface ThreadRow {
 
 /** RN `MsgMessageDto` subset parsed from `/api/messaging/conversations/{uuid}/messages`. */
 @Immutable
+@Serializable
 data class ThreadMessageDto(
     val messageUuid: String,
     val conversationUuid: String = "",
@@ -116,6 +118,7 @@ data class ThreadMessageDto(
 
 /** Oldest-first page returned by [MessagesApi.getMessages]. */
 @Immutable
+@Serializable
 data class ThreadMessagesPage(
     val items: List<ThreadMessageDto>,
     val nextCursor: String?,

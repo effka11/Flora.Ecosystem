@@ -1,10 +1,12 @@
 package social.flora.mobile.feature.feed
 
 import androidx.compose.runtime.Immutable
+import kotlinx.serialization.Serializable
 import social.flora.mobile.shell.FloraShellFixture
 
 /** Token-free feed post parsed from `/api/auth/feed` (wire `FeedPostDto`). */
 @Immutable
+@Serializable
 data class FeedPost(
     val postUuid: String,
     val authorUserUuid: String,

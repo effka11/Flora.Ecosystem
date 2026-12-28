@@ -4,6 +4,7 @@ import android.util.Log
 import com.google.firebase.messaging.FirebaseMessagingService
 import com.google.firebase.messaging.RemoteMessage
 import social.flora.mobile.app.FloraRuntime
+import social.flora.mobile.preload.FloraBackgroundPreload
 import social.flora.platform.PushPayload
 import social.flora.platform.PushPayloadIntent
 
@@ -28,6 +29,9 @@ class FloraPushMessagingService : FirebaseMessagingService() {
         if (intent is PushPayloadIntent.Ignore) {
             Log.d(TAG, "push ignored reason=${intent.reason}")
             return
+        }
+        if (intent is PushPayloadIntent.Message) {
+            runCatching { FloraBackgroundPreload.scheduleChatWarm(applicationContext, intent.conversationUuid) }
         }
         val plan = FloraPushRuntime.planner(applicationContext).plan(
             intent = intent,

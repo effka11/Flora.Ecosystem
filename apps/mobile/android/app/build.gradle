@@ -1,6 +1,7 @@
 apply plugin: "com.android.application"
 apply plugin: "org.jetbrains.kotlin.android"
 apply plugin: "org.jetbrains.kotlin.plugin.compose"
+apply plugin: "org.jetbrains.kotlin.plugin.serialization"
 apply plugin: "com.google.gms.google-services"
 
 def enableMinifyInReleaseBuilds = (findProperty('android.enableMinifyInReleaseBuilds') ?: false).toBoolean()
@@ -94,6 +95,10 @@ dependencies {
     implementation project(':core:ui')
     implementation project(':core:ffi')
     implementation project(':core:platform')
+    implementation libs.kotlinx.serialization.json
+    // Background preload worker (§7): WorkManager + foreground lifecycle check.
+    implementation "androidx.work:work-runtime-ktx:2.9.1"
+    implementation "androidx.lifecycle:lifecycle-process:2.8.7"
 
     implementation name: 'ffmpeg-kit-full-gpl', ext: 'aar'
     implementation libs.arthenica.smart.exception.java

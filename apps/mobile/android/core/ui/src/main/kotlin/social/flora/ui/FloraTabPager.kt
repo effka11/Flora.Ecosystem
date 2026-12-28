@@ -161,7 +161,12 @@ object FloraTabPagerMotion {
     fun maxStripOffset(contentWidthPx: Float, viewportWidthPx: Float): Float =
         max(0f, contentWidthPx - viewportWidthPx)
 
-    /** RN `typicalChipStripOffset`: center the active chip when the strip overflows. */
+    /**
+     * Target strip offset that keeps the active chip fully inside the viewport
+     * (with the track padding as an edge margin). When the chip already fits the
+     * strip stays put, so selecting a visible tab never shifts its neighbours out
+     * of view; otherwise the strip scrolls the minimum distance needed.
+     */
     fun typicalStripOffset(
         layoutX: Float,
         layoutWidth: Float,
@@ -170,8 +175,15 @@ object FloraTabPagerMotion {
         padX: Float,
     ): Float {
         if (maxOffset <= 0f || viewportWidth <= 0f) return 0f
-        val focus = padX + layoutX + layoutWidth / 2f
-        return (focus - viewportWidth / 2f).coerceIn(0f, maxOffset)
+        val left = padX + layoutX
+        val right = left + layoutWidth
+        val margin = padX.coerceIn(0f, viewportWidth / 2f)
+        val offset = when {
+            left < margin -> left - margin
+            right > viewportWidth - margin -> right - (viewportWidth - margin)
+            else -> 0f
+        }
+        return offset.coerceIn(0f, maxOffset)
     }
 
     /** Typical strip offsets for every chip; null until every chip has a layout. */

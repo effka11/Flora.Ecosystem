@@ -3,6 +3,7 @@ package social.flora.mobile.feature.people
 import androidx.compose.runtime.Immutable
 import java.net.URLEncoder
 import java.util.Locale
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -17,6 +18,7 @@ import social.flora.mobile.feature.common.stripLeadingAt
 
 /** Token-free people row parsed from the authenticated users endpoints. */
 @Immutable
+@Serializable
 data class PeopleUser(
     val username: String,
     val displayName: String,

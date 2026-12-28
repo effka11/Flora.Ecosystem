@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { ApiRequestError } from "@flora/client-core/api";
 import {
   FSCP_V2_FACADE_ERROR_CODES,
   FscpV2FacadeError,
@@ -60,13 +61,19 @@ function isBundleError(error: unknown): boolean {
 function makeApi(config: Readonly<{
   devices: UserDevicesV2 | (() => Promise<UserDevicesV2>);
   lease: (request: PreKeyLeaseRequestV2) => Promise<PreKeyLeaseResponseV2>;
+  publishedBundle?: (params: {
+    userUuid: string;
+    deviceUuid: string;
+  }) => Promise<Record<string, unknown>>;
 }>): Readonly<{
   api: FscpV2RecipientsApi;
   deviceCalls: string[];
   leaseCalls: PreKeyLeaseRequestV2[];
+  bundleCalls: Array<{ userUuid: string; deviceUuid: string }>;
 }> {
   const deviceCalls: string[] = [];
   const leaseCalls: PreKeyLeaseRequestV2[] = [];
+  const bundleCalls: Array<{ userUuid: string; deviceUuid: string }> = [];
   const api: FscpV2RecipientsApi = {
     getUserDevicesV2: async (userUuid: string) => {
       deviceCalls.push(userUuid);
@@ -76,8 +83,19 @@ function makeApi(config: Readonly<{
       leaseCalls.push(request);
       return config.lease(request);
     },
+    ...(config.publishedBundle === undefined
+      ? {}
+      : {
+          getPublishedDeviceBundleV2: async (params: {
+            userUuid: string;
+            deviceUuid: string;
+          }) => {
+            bundleCalls.push(params);
+            return config.publishedBundle!(params);
+          },
+        }),
   };
-  return { api, deviceCalls, leaseCalls };
+  return { api, deviceCalls, leaseCalls, bundleCalls };
 }
 
 /** Answer a lease with a bundle that matches the request, as a faithful server would. */
@@ -501,4 +519,139 @@ test("normalizes ids case-insensitively and returns canonical lowercase values",
   assert.equal(result.plans[0]?.deviceKeyId, RECIPIENT_KEY_A);
   assert.equal(result.receiverDevices[0]?.userUuid, RECIPIENT_USER);
   assert.equal(result.receiverDevices[0]?.deviceUuid, RECIPIENT_DEVICE_A);
+});
+
+// ── cached sessions and signed-pre-key fallback ──────────────────────────────
+
+function publishedBundleFor(
+  deviceUuid: string,
+  deviceKeyId: string,
+  overrides: Record<string, unknown> = {},
+): Record<string, unknown> {
+  return {
+    userUuid: RECIPIENT_USER,
+    deviceUuid,
+    deviceKeyId,
+    keyEpochId: EPOCH,
+    signedPreKeyId: "00000000-0000-4000-8000-000000000004",
+    oneTimePreKeys: [],
+    ...overrides,
+  };
+}
+
+const LEASE_DENIED = new ApiRequestError(
+  400,
+  "pre-key lease request: отклонён.",
+  "messaging.e2e.devices.prekey_lease_request_invalid",
+);
+
+test("skips the lease for a device with a cached directed session", async () => {
+  const { api, leaseCalls } = makeApi({
+    devices: ONE_DEVICE,
+    lease: async (request) => matchingLease(request),
+  });
+
+  const result = await prepareV2SendRecipients(
+    prepareParams({ hasEstablishedSession: (deviceKeyId) => deviceKeyId === RECIPIENT_KEY_A }),
+    api,
+  );
+
+  assert.deepEqual(leaseCalls, []);
+  assert.deepEqual(result.plans, [
+    {
+      userUuid: RECIPIENT_USER,
+      deviceUuid: RECIPIENT_DEVICE_A,
+      deviceKeyId: RECIPIENT_KEY_A,
+      oneTimePreKeyId: null,
+    },
+  ]);
+  assert.deepEqual(result.receiverDevices, [
+    { userUuid: RECIPIENT_USER, deviceUuid: RECIPIENT_DEVICE_A, deviceKeyId: RECIPIENT_KEY_A },
+  ]);
+});
+
+test("falls back to the published bundle with the signed pre-key when the lease is denied", async () => {
+  const bundle = publishedBundleFor(RECIPIENT_DEVICE_A, RECIPIENT_KEY_A);
+  const { api, leaseCalls, bundleCalls } = makeApi({
+    devices: ONE_DEVICE,
+    lease: async () => {
+      throw LEASE_DENIED;
+    },
+    publishedBundle: async () => bundle,
+  });
+
+  const result = await prepareV2SendRecipients(prepareParams(), api);
+
+  assert.equal(leaseCalls.length, 1);
+  assert.deepEqual(bundleCalls, [
+    { userUuid: RECIPIENT_USER, deviceUuid: RECIPIENT_DEVICE_A },
+  ]);
+  assert.deepEqual(result.plans, [
+    {
+      userUuid: RECIPIENT_USER,
+      deviceUuid: RECIPIENT_DEVICE_A,
+      deviceKeyId: RECIPIENT_KEY_A,
+      bundle,
+      oneTimePreKeyId: null,
+    },
+  ]);
+});
+
+test("falls back on a 429 lease rate limit without a §16 code", async () => {
+  const { api } = makeApi({
+    devices: ONE_DEVICE,
+    lease: async () => {
+      throw new ApiRequestError(429, "too many leases");
+    },
+    publishedBundle: async () => publishedBundleFor(RECIPIENT_DEVICE_A, RECIPIENT_KEY_A),
+  });
+
+  const result = await prepareV2SendRecipients(prepareParams(), api);
+
+  assert.equal(result.plans[0]?.oneTimePreKeyId, null);
+  assert.equal(result.plans[0]?.bundle?.deviceUuid, RECIPIENT_DEVICE_A);
+});
+
+test("rethrows the lease denial when the published bundle read fails", async () => {
+  const { api } = makeApi({
+    devices: ONE_DEVICE,
+    lease: async () => {
+      throw LEASE_DENIED;
+    },
+    publishedBundle: async () => {
+      throw new Error("bundle read failed");
+    },
+  });
+
+  await assert.rejects(prepareV2SendRecipients(prepareParams(), api), (error: unknown) => {
+    assert.equal(error, LEASE_DENIED);
+    return true;
+  });
+});
+
+test("propagates the lease denial unchanged without a fallback bundle reader", async () => {
+  const { api } = makeApi({
+    devices: ONE_DEVICE,
+    lease: async () => {
+      throw LEASE_DENIED;
+    },
+  });
+
+  await assert.rejects(prepareV2SendRecipients(prepareParams(), api), (error: unknown) => {
+    assert.equal(error, LEASE_DENIED);
+    return true;
+  });
+});
+
+test("rejects a fallback bundle that names another device with a bundle error", async () => {
+  const { api } = makeApi({
+    devices: ONE_DEVICE,
+    lease: async () => {
+      throw LEASE_DENIED;
+    },
+    publishedBundle: async () =>
+      publishedBundleFor(RECIPIENT_DEVICE_A, RECIPIENT_KEY_A, { deviceKeyId: OTHER_KEY }),
+  });
+
+  await assert.rejects(prepareV2SendRecipients(prepareParams(), api), isBundleError);
 });

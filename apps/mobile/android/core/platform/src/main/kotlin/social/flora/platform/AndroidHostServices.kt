@@ -310,12 +310,53 @@ object AndroidHostServices : FfiHostServices {
 
     override fun tokenStore(bytes: ByteArray) {
         val directory = tokenDirectory ?: throw FfiHostCallException(FfiHostStatus.INTERNAL)
+        val hadTokens = AndroidTokenStore.exists(directory)
         AndroidTokenStore.store(directory, bytes)
+        // A fresh login into an empty store invalidates the previous owner binding;
+        // token rotation keeps the binding of the same authenticated session.
+        if (!hadTokens) AndroidSessionOwnerStore.clear(directory)
     }
 
     override fun tokenClear() {
         val directory = tokenDirectory ?: throw FfiHostCallException(FfiHostStatus.INTERNAL)
         AndroidTokenStore.clear(directory)
+        AndroidSessionOwnerStore.clear(directory)
+    }
+
+    /** Owner uuid bound to the stored token pair, used for D1 cold-start hydration. */
+    fun storedSessionOwner(): String? {
+        val directory = tokenDirectory ?: return null
+        return AndroidSessionOwnerStore.load(directory)
+    }
+
+    /** Encrypted public account label bound to the same token session as the owner. */
+    fun storedSessionIdentity(): StoredSessionIdentity? {
+        val directory = tokenDirectory ?: return null
+        return AndroidSessionOwnerStore.loadIdentity(directory)
+    }
+
+    /** Cheap existence probe (no keystore decrypt) for deciding whether to gate first frame. */
+    fun hasStoredSessionOwner(): Boolean {
+        val directory = tokenDirectory ?: return false
+        return AndroidSessionOwnerStore.hasFile(directory)
+    }
+
+    /** Binds a verified `/me` owner uuid to the active token session. */
+    fun rememberSessionOwner(owner: String) {
+        val directory = tokenDirectory ?: return
+        AndroidSessionOwnerStore.store(directory, owner)
+    }
+
+    /** Binds the verified public account label next to the owner uuid. */
+    fun rememberSessionIdentity(identity: StoredSessionIdentity) {
+        val directory = tokenDirectory ?: return
+        AndroidSessionOwnerStore.storeIdentity(directory, identity)
+    }
+
+    /** Drops the owner binding on logout or explicit session wipe. */
+    fun clearSessionOwner() {
+        val directory = tokenDirectory ?: return
+        AndroidSessionOwnerStore.clear(directory)
     }
 
     /** Validates and canonicalizes an API origin: scheme, host and optional non-default port. */
