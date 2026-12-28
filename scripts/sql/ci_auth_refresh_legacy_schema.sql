@@ -88,6 +88,12 @@ CREATE TABLE flora_core.user_messages (
     is_read              boolean     NOT NULL DEFAULT false
 );
 
+-- Stub for Content migration 0004 (community_avatars FK to communities).
+-- Cutover-owned; not created by flora-migrate.
+CREATE TABLE flora_core.communities (
+    community_id uuid NOT NULL PRIMARY KEY
+);
+
 -- Stub for Content migration 0002 (ALTER user_posts / post_images / post_videos).
 -- Cutover-owned; not created by flora-migrate. UNIQUE(post_uuid) on post_videos
 -- models the live unique that 0002 replaces with ux_post_videos_current_post.
