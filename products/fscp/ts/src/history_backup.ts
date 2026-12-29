@@ -69,7 +69,11 @@ export type HistoryBackupAeadParamsV2 = Readonly<{
 
 /** One decrypted message captured for another device of the same account. */
 export type HistoryBackupEntryV2 = Readonly<{
-  /** `b64u(SHA-256(UTF8(exact fscp2 wire)))`; identifies the message uniquely across devices. */
+  /**
+   * `b64u(SHA-256(UTF8(exact wire)))`; identifies the message uniquely across devices.
+   * The wire is `fscp2`, or a legacy `fscp1` wire whose plaintext a device that still held v1
+   * material opened before the cutover removed v1 key transfer.
+   */
   wireHashBase64Url: string;
   /** Message `clientCreatedAt` (or the capturing time when absent); ordering/prune key. */
   createdAt: string;

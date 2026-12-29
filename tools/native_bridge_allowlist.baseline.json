@@ -7,6 +7,7 @@
   ],
   "files": [
     "apps/mobile/android/app/src/main/java/social/flora/mobile/shell/FloraShellFfi.kt",
+    "apps/mobile/android/app/src/testDebug/java/social/flora/mobile/app/FakeAuthMeFfiTransport.kt",
     "apps/mobile/android/app/src/testDebug/java/social/flora/mobile/shell/FloraShellFfiTest.kt",
     "apps/mobile/android/core/ffi/src/generated/kotlin/social/flora/ffi/contracts/BridgeContracts.kt",
     "apps/mobile/android/core/ffi/src/main/cpp/flora_client_ffi_jni.c",

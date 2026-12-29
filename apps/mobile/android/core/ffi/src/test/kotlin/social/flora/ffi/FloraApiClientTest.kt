@@ -2,6 +2,10 @@ package social.flora.ffi
 
 import java.io.File
 import java.nio.file.Files
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -990,5 +994,205 @@ class FloraApiClientTest {
                     transport.commands.map { it.kind },
                 )
             }
+        }
+
+    @Test
+    fun `auth me single flights concurrent calls into one api request`() =
+        runClient { client, transport ->
+            val pending = ArrayList<Long>()
+            transport.onCommand = { kind, requestId, _ ->
+                if (kind == FfiAbi.COMMAND_API_REQUEST) pending += requestId
+                FfiAbi.OK
+            }
+            val api = FloraApiClient(client, clock = { 0L })
+            coroutineScope {
+                val first = async(start = CoroutineStart.UNDISPATCHED) { api.getAuthMe() }
+                val second = async(start = CoroutineStart.UNDISPATCHED) { api.getAuthMe() }
+                assertEquals(1, transport.commands.size)
+                val requestId = pending.single()
+                transport.enqueueFrames(
+                    encodeFrame(
+                        FfiAbi.EVENT_API_RESPONSE,
+                        apiResponseJson(requestId, 200, "{\"userUuid\":\"u1\"}"),
+                    ),
+                    encodeFrame(FfiAbi.EVENT_COMMAND_COMPLETED, completedJson(requestId)),
+                )
+                transport.wake()
+                val results = listOf(first.await(), second.await())
+                assertTrue(results.all { it is ApiResult.Response && it.isSuccess })
+            }
+            assertEquals(
+                listOf(FfiAbi.COMMAND_API_REQUEST),
+                transport.commands.map { it.kind },
+            )
+        }
+
+    @Test
+    fun `auth me caches success for the ttl and refetches after expiry`() =
+        runClient { client, transport ->
+            respondWith(transport, 200, "{\"userUuid\":\"u1\"}")
+            var now = 1_000L
+            val api = FloraApiClient(client, clock = { now })
+            val first = api.getAuthMe() as ApiResult.Response
+            assertEquals("u1", first.body?.jsonObject?.get("userUuid")?.jsonPrimitive?.content)
+            val cached = api.getAuthMe() as ApiResult.Response
+            assertEquals(first.rawBody, cached.rawBody)
+            assertEquals(1, transport.commands.size)
+
+            now += FloraApiClient.AUTH_ME_TTL_MS - 1
+            api.getAuthMe()
+            assertEquals(1, transport.commands.size)
+
+            now += 1
+            api.getAuthMe()
+            assertEquals(2, transport.commands.size)
+        }
+
+    @Test
+    fun `invalidateAuthMe drops the cached response so the next call goes to the network`() =
+        runClient { client, transport ->
+            respondWith(transport, 200, "{\"userUuid\":\"u1\"}")
+            val api = FloraApiClient(client, clock = { 0L })
+            api.getAuthMe()
+            api.getAuthMe()
+            assertEquals(1, transport.commands.size)
+
+            api.invalidateAuthMe()
+
+            api.getAuthMe()
+            assertEquals(2, transport.commands.size)
+        }
+
+    @Test
+    fun `invalidateAuthMe detaches an in flight call so a late response is not cached`() =
+        runClient { client, transport ->
+            val requests = ArrayList<Long>()
+            transport.onCommand = { kind, requestId, _ ->
+                if (kind == FfiAbi.COMMAND_API_REQUEST) requests += requestId
+                FfiAbi.OK
+            }
+            val api = FloraApiClient(client, clock = { 0L })
+            coroutineScope {
+                val late = async(start = CoroutineStart.UNDISPATCHED) { api.getAuthMe() }
+                assertEquals(1, requests.size)
+                val lateId = requests.single()
+                api.invalidateAuthMe()
+                transport.enqueueFrames(
+                    encodeFrame(
+                        FfiAbi.EVENT_API_RESPONSE,
+                        apiResponseJson(lateId, 200, "{\"userUuid\":\"stale\"}"),
+                    ),
+                    encodeFrame(FfiAbi.EVENT_COMMAND_COMPLETED, completedJson(lateId)),
+                )
+                transport.wake()
+                val lateResult = late.await() as ApiResult.Response
+                assertEquals(
+                    "stale",
+                    lateResult.body?.jsonObject?.get("userUuid")?.jsonPrimitive?.content,
+                )
+
+                val next = async(start = CoroutineStart.UNDISPATCHED) { api.getAuthMe() }
+                assertEquals(2, requests.size)
+                val nextId = requests.last()
+                transport.enqueueFrames(
+                    encodeFrame(
+                        FfiAbi.EVENT_API_RESPONSE,
+                        apiResponseJson(nextId, 200, "{\"userUuid\":\"fresh\"}"),
+                    ),
+                    encodeFrame(FfiAbi.EVENT_COMMAND_COMPLETED, completedJson(nextId)),
+                )
+                transport.wake()
+                val fresh = next.await() as ApiResult.Response
+                assertEquals(
+                    "fresh",
+                    fresh.body?.jsonObject?.get("userUuid")?.jsonPrimitive?.content,
+                )
+            }
+            assertEquals(2, transport.commands.size)
+        }
+
+    @Test
+    fun `auth me does not cache non 2xx responses`() = runClient { client, transport ->
+        respondWith(transport, 503, "{\"error\":\"unavailable\"}")
+        val api = FloraApiClient(client, clock = { 0L })
+        val failed = api.getAuthMe() as ApiResult.Response
+        assertEquals(503, failed.status)
+        assertFalse(failed.isSuccess)
+        assertEquals(1, transport.commands.size)
+
+        respondWith(transport, 200, "{\"userUuid\":\"u1\"}")
+        val retried = api.getAuthMe() as ApiResult.Response
+        assertTrue(retried.isSuccess)
+        assertEquals(2, transport.commands.size)
+
+        api.getAuthMe()
+        assertEquals(2, transport.commands.size)
+    }
+
+    @Test
+    fun `auth me force bypasses the cache and refreshes the stored response`() =
+        runClient { client, transport ->
+            var version = 1
+            transport.onCommand = { _, requestId, _ ->
+                transport.enqueueFrames(
+                    encodeFrame(
+                        FfiAbi.EVENT_API_RESPONSE,
+                        apiResponseJson(requestId, 200, "{\"v\":$version}"),
+                    ),
+                    encodeFrame(FfiAbi.EVENT_COMMAND_COMPLETED, completedJson(requestId)),
+                )
+                transport.wake()
+                FfiAbi.OK
+            }
+            val api = FloraApiClient(client, clock = { 0L })
+            fun versionOf(result: ApiResult): String? =
+                result.body?.jsonObject?.get("v")?.jsonPrimitive?.content
+            assertEquals("1", versionOf(api.getAuthMe()))
+            assertEquals("1", versionOf(api.getAuthMe()))
+            assertEquals(1, transport.commands.size)
+
+            version = 2
+            assertEquals("2", versionOf(api.getAuthMe(force = true)))
+            assertEquals(2, transport.commands.size)
+            assertEquals("2", versionOf(api.getAuthMe()))
+            assertEquals(2, transport.commands.size)
+        }
+
+    @Test
+    fun `cancelling the auth me owner fails waiters with cancelled and clears the in flight slot`() =
+        runClient { client, transport ->
+            val pending = ArrayList<Long>()
+            transport.onCommand = { kind, requestId, _ ->
+                if (kind == FfiAbi.COMMAND_API_REQUEST) pending += requestId
+                FfiAbi.OK
+            }
+            val api = FloraApiClient(client, clock = { 0L })
+            coroutineScope {
+                val owner = async(start = CoroutineStart.UNDISPATCHED) { api.getAuthMe() }
+                val waiter = async(start = CoroutineStart.UNDISPATCHED) { api.getAuthMe() }
+                assertEquals(1, transport.commands.size)
+                owner.cancelAndJoin()
+
+                val waiterFailure = waiter.await() as ApiResult.Failure
+                assertEquals(ApiErrorKind.CANCELLED, waiterFailure.error.kind)
+
+                val next = async(start = CoroutineStart.UNDISPATCHED) { api.getAuthMe() }
+                assertEquals(2, transport.commands.size)
+                val nextId = pending.last()
+                transport.enqueueFrames(
+                    encodeFrame(
+                        FfiAbi.EVENT_API_RESPONSE,
+                        apiResponseJson(nextId, 200, "{\"userUuid\":\"u1\"}"),
+                    ),
+                    encodeFrame(FfiAbi.EVENT_COMMAND_COMPLETED, completedJson(nextId)),
+                )
+                transport.wake()
+                val fresh = next.await() as ApiResult.Response
+                assertEquals(
+                    "u1",
+                    fresh.body?.jsonObject?.get("userUuid")?.jsonPrimitive?.content,
+                )
+            }
+            assertEquals(2, transport.commands.size)
         }
 }

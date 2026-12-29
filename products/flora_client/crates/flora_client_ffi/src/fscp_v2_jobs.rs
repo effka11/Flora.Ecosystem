@@ -66,6 +66,12 @@ pub(crate) fn material_ensure(request_id: u64, request: FscpV2MaterialEnsureRequ
         Err(error) => return failed("fscp.v2.materialEnsure", error),
     };
     let store = lock_store(&store);
+    // An unaccepted bootstrap's genesis material belongs to an epoch the server never created.
+    // Replacing it for the requested server epoch lets enrollment recover after another device
+    // initialized the account; valid material of the target epoch is never touched.
+    if let Err(error) = store.discard_unaccepted_bootstrap_material_for_epoch(spec.key_epoch_id) {
+        return failed("fscp.v2.materialEnsure", format!("{error}"));
+    }
     match store.ensure_device_material(&spec) {
         Ok(material) => JobOutcome::V2MaterialState(FscpV2MaterialStateDto {
             request_id,
@@ -89,6 +95,19 @@ pub(crate) fn device_bundles(request_id: u64, request: FscpV2DeviceBundlesReques
         Err(error) => return blank_owner(error),
     };
     let store = lock_store(&store);
+    match store.has_unaccepted_bootstrap_material() {
+        Ok(true) => {
+            // The bootstrap POST has not been accepted yet: this material is not a published
+            // device identity, so provisioning treats the store as holding no material and
+            // enrolls into the server primary epoch or resumes the pending bootstrap.
+            return failed(
+                "fscp.v2.deviceBundles",
+                "the pending bootstrap has not been accepted".to_owned(),
+            );
+        }
+        Ok(false) => {}
+        Err(error) => return failed("fscp.v2.deviceBundles", format!("{error}")),
+    }
     match store.device_bundles() {
         Ok(bundles) => {
             let (Some(pending_bundle), Some(active_bundle)) = (
@@ -1044,6 +1063,12 @@ where
     F: FnOnce() -> JobOutcome,
 {
     let outcome = run();
+    persist_outcome_after(owner_user_uuid, outcome)
+}
+
+fn persist_outcome_after(owner_user_uuid: &str, outcome: JobOutcome) -> JobOutcome {
+    #[cfg(test)]
+    PERSIST_OUTCOME_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let slot = crate::lock_runtime().v2_store_existing(owner_user_uuid);
     if let Some(slot) = slot
         && let Err(error) = slot.persist_if_loaded()
@@ -1052,6 +1077,40 @@ where
     }
     outcome
 }
+
+/// `fscp.v2.receiveDm` wrapper: skip the flush when the kernel replay gate mutated nothing.
+///
+/// `receive_dm_v2`/`receive_dm_checked_v2` (`flora_client_fscp/src/v2.rs`) return both terminal
+/// duplicate verdicts before verification, unwrap, session access or any store write; the doc
+/// comments there require that they "mutate nothing". `received_dto` maps the kernel
+/// `ExactStoredReplay` to bridge `Stored` and `DuplicateWithoutStoredResult` to bridge `Dropped`.
+/// An `Opened` receive and every failure still flush: a first-contact handshake may have written
+/// session state before a later error.
+pub(crate) fn persist_after_receive_dm<F>(owner_user_uuid: &str, run: F) -> JobOutcome
+where
+    F: FnOnce() -> JobOutcome,
+{
+    let outcome = run();
+    if receive_dm_mutates_nothing(&outcome) {
+        return outcome;
+    }
+    persist_outcome_after(owner_user_uuid, outcome)
+}
+
+fn receive_dm_mutates_nothing(outcome: &JobOutcome) -> bool {
+    matches!(
+        outcome,
+        JobOutcome::V2Received(dto)
+            if matches!(
+                dto.outcome,
+                FscpV2ReceiveOutcome::Stored | FscpV2ReceiveOutcome::Dropped
+            )
+    )
+}
+
+#[cfg(test)]
+static PERSIST_OUTCOME_CALLS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
 
 fn failed(operation: &str, detail: String) -> JobOutcome {
     JobOutcome::Failed(format!("{operation}: {detail}"))
@@ -1313,6 +1372,96 @@ fn sender_identity_dto(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::Ordering;
+
+    fn received_outcome(outcome: FscpV2ReceiveOutcome) -> JobOutcome {
+        JobOutcome::V2Received(FscpV2ReceivedDto {
+            request_id: 7,
+            outcome,
+            plaintext_json: None,
+            rejection: None,
+            identity_verdict: None,
+            sender_identity: None,
+        })
+    }
+
+    fn persist_calls() -> usize {
+        PERSIST_OUTCOME_CALLS.load(Ordering::SeqCst)
+    }
+
+    #[test]
+    fn a_replayed_receive_skips_the_post_job_flush() {
+        crate::tests::scoped(|| {
+            let owner = user_uuid().to_string();
+            let before = persist_calls();
+            let outcome =
+                persist_after_receive_dm(&owner, || received_outcome(FscpV2ReceiveOutcome::Stored));
+            assert!(matches!(
+                outcome,
+                JobOutcome::V2Received(dto) if dto.outcome == FscpV2ReceiveOutcome::Stored
+            ));
+            assert_eq!(
+                persist_calls(),
+                before,
+                "a stored replay mutates nothing and must not flush the store"
+            );
+        });
+    }
+
+    #[test]
+    fn a_dropped_duplicate_receive_skips_the_post_job_flush() {
+        crate::tests::scoped(|| {
+            let owner = user_uuid().to_string();
+            let before = persist_calls();
+            let outcome = persist_after_receive_dm(&owner, || {
+                received_outcome(FscpV2ReceiveOutcome::Dropped)
+            });
+            assert!(matches!(
+                outcome,
+                JobOutcome::V2Received(dto) if dto.outcome == FscpV2ReceiveOutcome::Dropped
+            ));
+            assert_eq!(
+                persist_calls(),
+                before,
+                "a duplicate without a stored result mutates nothing and must not flush"
+            );
+        });
+    }
+
+    #[test]
+    fn an_opened_receive_and_rejections_still_flush() {
+        crate::tests::scoped(|| {
+            let owner = user_uuid().to_string();
+            for outcome in [
+                received_outcome(FscpV2ReceiveOutcome::Opened),
+                received_outcome(FscpV2ReceiveOutcome::Rejected),
+                JobOutcome::Failed("fscp.v2.receiveDm: bad envelope".to_owned()),
+                JobOutcome::FailedCode {
+                    code: FFI_FSCP_IDENTITY_REBIND,
+                    detail: "fscp.v2.receiveDm: identity rebind".to_owned(),
+                },
+            ] {
+                let before = persist_calls();
+                let _ = persist_after_receive_dm(&owner, || outcome);
+                assert_eq!(
+                    persist_calls(),
+                    before + 1,
+                    "a mutating or failed receive must still flush"
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn persist_after_still_flushes_every_other_v2_job() {
+        crate::tests::scoped(|| {
+            let owner = user_uuid().to_string();
+            let before = persist_calls();
+            let outcome = persist_after(&owner, || JobOutcome::Done);
+            assert!(matches!(outcome, JobOutcome::Done));
+            assert_eq!(persist_calls(), before + 1);
+        });
+    }
 
     fn user_uuid() -> Uuid {
         Uuid::parse_str("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa").expect("user uuid")

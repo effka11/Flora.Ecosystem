@@ -143,9 +143,9 @@ class FeedApi(private val api: FloraApiClient) {
         return parseComposeCommunities(result.body)
     }
 
-    /** GET `/api/auth/me` viewer fields of the compose author card; null on failure. */
+    /** GET `/api/auth/me` viewer fields through the shared cached read; null on failure. */
     suspend fun myProfile(): ComposeViewer? {
-        val result = api.get("/api/auth/me")
+        val result = api.getAuthMe()
         if (!result.isSuccess) return null
         return parseComposeViewer(result.body)
     }

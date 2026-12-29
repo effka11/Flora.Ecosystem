@@ -28,8 +28,10 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import social.flora.design.LocalFloraPalette
 import social.flora.design.sPx
 import social.flora.ffi.FloraSessionState
@@ -39,6 +41,7 @@ import social.flora.i18n.format
 import social.flora.mobile.app.FloraRuntime
 import social.flora.mobile.app.FloraScreenProvider
 import social.flora.mobile.app.FloraScreenRegistry
+import social.flora.mobile.feature.common.loadConcurrently
 import social.flora.mobile.feature.profile.ProfileApi
 import social.flora.mobile.feature.shell.LocalFloraShellMenu
 import social.flora.mobile.media.FloraImageStore
@@ -171,6 +174,9 @@ fun MessagesScreen(runtime: FloraRuntime) {
     var previewByConversation by remember(fixture) {
         mutableStateOf(MessagesFixture.previewStates(fixture))
     }
+    var previewWireByConversation by remember(fixture) {
+        mutableStateOf<Map<String, String>>(emptyMap())
+    }
     var viewerUuid by remember(runtime, dataCache) {
         mutableStateOf<String?>(
             if (fixtureMode) {
@@ -193,22 +199,35 @@ fun MessagesScreen(runtime: FloraRuntime) {
         strings.get("mobile.messages.archive_label"),
     )
     val customFolderCount = overlay.entities.size
-    val membershipByFolderId = overlay.entities.associate { it.id to it.memberPeerUuids }
     val activeFolder = normalizeChatListFolder(
         folderState,
         archivedCount,
         overlay.entities.map { it.id }.toSet(),
     )
-    fun rowsFor(folderId: String): List<MessagesListRow> = buildMessagesListRows(
-        conversations = conversations,
-        groups = groups,
-        folder = folderId,
-        sortBy = sortBy,
-        archivedByPeer = overlay.archivedByPeer,
-        archivedByConversation = overlay.archivedByConversation,
-        membershipByFolderId = membershipByFolderId,
-    )
-    val listRows = rowsFor(activeFolder)
+    // Row lists depend only on list/overlay/sort inputs; preview updates must not re-sort them.
+    val rowsFor: (String) -> List<MessagesListRow> = remember(
+        conversations,
+        groups,
+        overlay,
+        sortBy,
+    ) {
+        val archivedByPeer = overlay.archivedByPeer
+        val archivedByConversation = overlay.archivedByConversation
+        val membershipByFolderId = overlay.entities.associate { it.id to it.memberPeerUuids }
+        val build: (String) -> List<MessagesListRow> = { folderId ->
+            buildMessagesListRows(
+                conversations = conversations,
+                groups = groups,
+                folder = folderId,
+                sortBy = sortBy,
+                archivedByPeer = archivedByPeer,
+                archivedByConversation = archivedByConversation,
+                membershipByFolderId = membershipByFolderId,
+            )
+        }
+        build
+    }
+    val listRows = remember(rowsFor, activeFolder) { rowsFor(activeFolder) }
     val hasSearch = search.trim().isNotEmpty()
     val searchRows = if (hasSearch) {
         searchMessagesListRows(listRows, search, copy)
@@ -291,24 +310,36 @@ fun MessagesScreen(runtime: FloraRuntime) {
 
     fun previewForRow(row: MessagesListRow): String? {
         if (row !is MessagesListRow.Dm) return null
+        val wire = messagesPreviewWire(row.conversation) ?: return null
+        if (!fixtureMode && previewWireByConversation[row.conversation.conversationUuid] != wire) {
+            return null
+        }
         val state = previewByConversation[row.conversation.conversationUuid] ?: return null
         return fscpPreviewDisplay(state, strings)
     }
 
     suspend fun fetchAll(force: Boolean = false): Boolean {
         val cache = if (fixtureMode) null else dataCache
-        val page = cache.fetchOrLoad(
-            FloraPreloadKeys.MESSAGES_CONVERSATIONS,
-            force = force,
-        ) { api.loadConversations() }
-        val loadedGroups = cache.fetchOrLoad(
-            FloraPreloadKeys.MESSAGES_GROUPS,
-            force = force,
-        ) { api.listGroups() }
-        val loadedOverlay = cache.fetchOrLoad(
-            FloraPreloadKeys.MESSAGES_OVERLAY,
-            force = force,
-        ) { api.getOverlay() }
+        val (page, loadedGroups, loadedOverlay) = loadConcurrently(
+            {
+                cache.fetchOrLoad(
+                    FloraPreloadKeys.MESSAGES_CONVERSATIONS,
+                    force = force,
+                ) { api.loadConversations() }
+            },
+            {
+                cache.fetchOrLoad(
+                    FloraPreloadKeys.MESSAGES_GROUPS,
+                    force = force,
+                ) { api.listGroups() }
+            },
+            {
+                cache.fetchOrLoad(
+                    FloraPreloadKeys.MESSAGES_OVERLAY,
+                    force = force,
+                ) { api.getOverlay() }
+            },
+        )
         if (page != null) conversations = page.items
         if (loadedGroups != null) groups = loadedGroups
         if (loadedOverlay != null) overlay = loadedOverlay
@@ -318,6 +349,13 @@ fun MessagesScreen(runtime: FloraRuntime) {
     LaunchedEffect(fixtureMode, controller, sessionAuthenticated) {
         if (!fixtureMode && sessionAuthenticated) controller.refreshBootstrapState()
     }
+    FscpBootstrapAutoRetry(
+        controller = controller,
+        initialCheck = fscpState.initialCheck,
+        fixtureMode = fixtureMode,
+        sessionAuthenticated = sessionAuthenticated,
+        scope = scope,
+    )
 
     LaunchedEffect(fixtureMode, dataCache) {
         if (!fixtureMode) {
@@ -329,21 +367,52 @@ fun MessagesScreen(runtime: FloraRuntime) {
 
     LaunchedEffect(fixtureMode, conversations, fscpReadiness, fscpChecking) {
         if (fixtureMode) return@LaunchedEffect
+        val owner = viewerUuid ?: if (fscpChecking) {
+            // Persisted legacy-unreadable verdicts must hide the decrypt placeholder before the
+            // initial check settles; the stored session owner answers without FFI or network.
+            withContext(Dispatchers.IO) { runtime.storedSessionOwner() }
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+        } else {
+            loadFloraViewerUuid(dataCache, profileApi) { api.viewerUserUuid() }?.also { viewerUuid = it }
+        }
+        val targets = messagesPreviewTargets(conversations)
+        val matching = messagesPreviewsMatchingWires(
+            targets = targets,
+            previews = previewByConversation,
+            resolvedWireByConversation = previewWireByConversation,
+        )
+        // Seed terminal previews (including persisted legacy-unreadable verdicts) before the
+        // gated decrypt pass so re-entry and refresh never show a decrypt placeholder for a closed
+        // row and skip its FFI/history calls.
+        val seeded = if (owner != null) {
+            withContext(Dispatchers.IO) {
+                messagesPreviewsWithCache(
+                    targets = targets,
+                    current = matching,
+                    cachedPreview = { wire ->
+                        runtime.fscpMessageCache.getTerminalPreview(owner, wire)
+                    },
+                )
+            }
+        } else {
+            matching
+        }
+        if (seeded !== previewByConversation) previewByConversation = seeded
+        val seededWires = messagesPreviewWires(targets, seeded)
+        if (seededWires != previewWireByConversation) previewWireByConversation = seededWires
         // Decrypt previews only after the initial check lands; `fscpChecking` is a key so a locked
         // verdict (readiness stays locked) still reloads once the check stops polling.
         if (fscpChecking) return@LaunchedEffect
-        val owner = viewerUuid ?: run {
-            val resolved = loadFloraViewerUuid(dataCache, profileApi) { api.viewerUserUuid() }
-            resolved?.also { viewerUuid = it }
-        }
-        val next = LinkedHashMap<String, FscpPreviewUiState>()
-        for (item in conversations) {
-            val wire = item.lastMessageWire?.trim().orEmpty()
-            if (item.lastMessageContent.isNullOrBlank() && wire.isNotEmpty()) {
-                next[item.conversationUuid] = controller.loadPreview(owner, wire)
-            }
-        }
-        previewByConversation = next
+        resolveMessagesPreviews(
+            targets = targets,
+            initial = seeded,
+            onPreview = { next ->
+                previewByConversation = next
+                previewWireByConversation = messagesPreviewWires(targets, next)
+            },
+            loadPreview = { wire -> controller.loadPreview(owner, wire) },
+        )
     }
 
     LaunchedEffect(activeFolder) {
@@ -650,6 +719,7 @@ fun MessagesScreen(runtime: FloraRuntime) {
     }
 
     val folderPageIds = chatListFolderPageIds(visibleFolders)
+    val rowsByFolder = remember(rowsFor, folderPageIds) { folderPageIds.associateWith(rowsFor) }
     val initialFolderIndex = remember(fixture) {
         chatListFolderPageIndex(folderPageIds, activeFolder)
     }
@@ -762,7 +832,7 @@ fun MessagesScreen(runtime: FloraRuntime) {
                                 modifier = Modifier.fillMaxSize(),
                             ) {
                                 MessagesListBody(
-                                    rows = rowsFor(folderId),
+                                    rows = rowsByFolder[folderId] ?: rowsFor(folderId),
                                     copy = copy,
                                     strings = strings,
                                     selectionMode = selected != null,

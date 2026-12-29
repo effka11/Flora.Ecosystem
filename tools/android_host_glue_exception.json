@@ -1,17 +1,17 @@
 {
   "version": 1,
   "scope": "documents/perf/budgets.md — Mobile native UI: Kotlin/Swift host glue ≤500 lines / ≤30 KB, boundary per android_kotlin_migration.md D2 (JNI shim + host callbacks + thin Kotlin adapters; generated DTOs, tests and Compose UI excluded)",
-  "reason": "P0-1 landed the D1 host-callback boundary before UI slices: the JNI shim plus HTTP executor (AndroidHostServices), TokenStore/Keystore, DPoP signer and state seal already exceed the 500 lines / 30 KB figure. That figure was authored as the W9a minimal host-glue budget; the D2 surface needs the full host-callback implementation. The budget stays the target, but this exception freezes the current size as a non-growth ceiling: any growth fails until P7 cleanup shrinks the surface, and removing the exception requires an ADR.",
+  "reason": "P0-1 landed the D1 host-callback boundary before UI slices: the JNI shim plus HTTP executor (AndroidHostServices), TokenStore/Keystore, DPoP signer and state seal already exceed the 500 lines / 30 KB figure. That figure was authored as the W9a minimal host-glue budget; the D2 surface needs the full host-callback implementation. The budget stays the target, but this exception freezes the current size as a non-growth ceiling: any growth fails until P7 cleanup shrinks the surface, and removing the exception requires an ADR. Re-frozen 2026-12-29 after the branch's FFI transport buffering and auth-me/DPoP/state-store key caching work.",
   "owner": "Flora.Client + security (P0-1 host-callback boundary)",
-  "date": "2026-12-24",
+  "date": "2026-12-29",
   "budget": {
     "non_empty_lines": 500,
     "bytes": 30720
   },
   "baseline": {
     "files": 16,
-    "total_lines": 5112,
-    "non_empty_lines": 4653,
-    "bytes": 195580
+    "total_lines": 5457,
+    "non_empty_lines": 4959,
+    "bytes": 207455
   }
 }

@@ -36,6 +36,7 @@ import social.flora.i18n.LocalFloraStrings
 import social.flora.mobile.app.FloraRuntime
 import social.flora.mobile.app.FloraScreenProvider
 import social.flora.mobile.app.FloraScreenRegistry
+import social.flora.mobile.feature.common.loadConcurrently
 import social.flora.mobile.feature.profile.ProfileApi
 import social.flora.mobile.feature.profile.ProfileMe
 import social.flora.mobile.feature.shell.LocalFloraShellMenu
@@ -146,22 +147,29 @@ fun CommunitiesScreen(runtime: FloraRuntime) {
             loading = recommendedState.items.isEmpty(),
             error = false,
         )
-        val recommended = loadCommunitiesList(
-            dataCache,
-            FloraPreloadKeys.COMMUNITIES_RECOMMENDED,
-            force,
-        ) { api.recommended(30) }
+        val (recommended, owned, username) = loadConcurrently(
+            {
+                loadCommunitiesList(
+                    dataCache,
+                    FloraPreloadKeys.COMMUNITIES_RECOMMENDED,
+                    force,
+                ) { api.recommended(30) }
+            },
+            {
+                loadCommunitiesList(
+                    dataCache,
+                    FloraPreloadKeys.COMMUNITIES_OWNED,
+                    force,
+                ) { api.owned() }
+            },
+            { loadFloraAuthMe(dataCache, profileApi, force)?.username.orEmpty() },
+        )
         recommendedState = if (recommended == null) {
             HubListState(items = recommendedState.items, error = true)
         } else {
             HubListState(items = recommended)
         }
-        ownedItems = loadCommunitiesList(
-            dataCache,
-            FloraPreloadKeys.COMMUNITIES_OWNED,
-            force,
-        ) { api.owned() }.orEmpty()
-        val username = loadFloraAuthMe(dataCache, profileApi, force)?.username.orEmpty()
+        ownedItems = owned.orEmpty()
         if (username.isEmpty()) {
             subscriptionsState = HubListState()
             return@LaunchedEffect

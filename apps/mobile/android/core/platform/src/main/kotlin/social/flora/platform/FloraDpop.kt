@@ -20,147 +20,48 @@ data class DpopPublicKey(val x: String, val y: String)
 /** DPoP failure identified by a stable code; the message repeats the code only. */
 class DpopException(val code: String) : Exception(code)
 
-/**
- * AndroidKeyStore-backed P-256 device key for DPoP proof signing.
- *
- * The alias is part of the frozen native contract (the same tag is used by
- * iOS). Signatures, hashes and coordinates use base64url without padding,
- * equivalent to `URL_SAFE or NO_WRAP or NO_PADDING` of the original module.
- */
-object FloraDpop {
-    private const val KEY_ALIAS = "social.flora.dpop.v1"
-    private const val ANDROID_KEY_STORE = "AndroidKeyStore"
-    private const val CURVE_NAME = "secp256r1"
-    private const val COORDINATE_LENGTH_BYTES = 32
-    private const val SIGNATURE_ALGORITHM = "SHA256withECDSA"
-    private const val HASH_ALGORITHM = "SHA-256"
+private const val KEY_ALIAS = "social.flora.dpop.v1"
+private const val ANDROID_KEY_STORE = "AndroidKeyStore"
+private const val CURVE_NAME = "secp256r1"
+private const val COORDINATE_LENGTH_BYTES = 32
+private const val SIGNATURE_ALGORITHM = "SHA256withECDSA"
+private const val HASH_ALGORITHM = "SHA-256"
 
-    const val ERROR_UNAVAILABLE = "dpop_unavailable"
-    const val ERROR_KEY_MISSING = "dpop_key_missing"
-    const val ERROR_SIGNING_FAILED = "dpop_signing_failed"
-    const val ERROR_INVALID_INPUT = "dpop_invalid_input"
+/** Platform keystore access for [DpopKeyStoreCache]; internal so JVM tests can supply a fake. */
+internal interface DpopKeyStoreAccess {
+    fun loadKeyStore(): KeyStore
 
-    // Key generation and deletion run on background threads and can overlap; the OS keystore
-    // keeps one entry per alias, so replacing a key while another call signs would break the pair.
-    private val KEY_LOCK = Any()
+    fun getEntry(keyStore: KeyStore, alias: String): KeyStore.Entry?
 
-    private const val BASE64_URL_ALPHABET =
-        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+    fun containsAlias(keyStore: KeyStore, alias: String): Boolean
 
-    fun isAvailable(): Boolean = try {
-        loadKeyStore()
-        true
-    } catch (_: Exception) {
-        false
-    }
+    fun deleteEntry(keyStore: KeyStore, alias: String)
 
-    /** Creates or reuses the device key pair and returns its public P-256 coordinates. */
-    fun ensureKey(): DpopPublicKey = publicCoordinates(ensurePublicKey())
+    fun generateKeyPair(): KeyPair
+}
 
-    /** Signs [signingInput] UTF-8 bytes with SHA256withECDSA; returns DER base64url. */
-    fun sign(signingInput: String): String {
-        if (signingInput.isEmpty()) {
-            throw DpopException(ERROR_INVALID_INPUT)
-        }
-        val privateKey = loadPrivateKey() ?: throw DpopException(ERROR_KEY_MISSING)
-        val der = try {
-            val signature = Signature.getInstance(SIGNATURE_ALGORITHM)
-            signature.initSign(privateKey)
-            signature.update(signingInput.toByteArray(Charsets.UTF_8))
-            signature.sign()
-        } catch (_: Exception) {
-            throw DpopException(ERROR_SIGNING_FAILED)
-        }
-        return encodeBase64Url(der)
-    }
-
-    /** SHA-256 of the access token, base64url without padding. */
-    fun accessTokenHash(accessToken: String): String {
-        if (accessToken.isEmpty()) {
-            throw DpopException(ERROR_INVALID_INPUT)
-        }
-        return hashBase64Url(accessToken)
-    }
-
-    /** SHA-256 of [input] UTF-8 bytes, base64url without padding. */
-    fun sha256Base64Url(input: String): String {
-        if (input.isEmpty()) {
-            throw DpopException(ERROR_INVALID_INPUT)
-        }
-        return hashBase64Url(input)
-    }
-
-    /** Deletes the alias; returns `true` when an existing key was removed. */
-    fun deleteKey(): Boolean {
-        val keyStore = try {
-            loadKeyStore()
-        } catch (_: Exception) {
-            return false
-        }
-        val existed = try {
-            keyStore.containsAlias(KEY_ALIAS)
-        } catch (_: Exception) {
-            return false
-        }
-        if (!existed) {
-            return false
-        }
-        return try {
-            keyStore.deleteEntry(KEY_ALIAS)
-            true
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    private fun loadKeyStore(): KeyStore =
+private object AndroidKeyStoreAccess : DpopKeyStoreAccess {
+    override fun loadKeyStore(): KeyStore =
         KeyStore.getInstance(ANDROID_KEY_STORE).apply { load(null) }
 
-    private fun ensurePublicKey(): PublicKey {
-        val keyPair = synchronized(KEY_LOCK) { loadKeyPairOrGenerate() }
-        return keyPair.public
+    override fun getEntry(keyStore: KeyStore, alias: String): KeyStore.Entry? =
+        keyStore.getEntry(alias, null)
+
+    override fun containsAlias(keyStore: KeyStore, alias: String): Boolean =
+        keyStore.containsAlias(alias)
+
+    override fun deleteEntry(keyStore: KeyStore, alias: String) {
+        keyStore.deleteEntry(alias)
     }
 
-    private fun loadKeyPairOrGenerate(): KeyPair {
-        val keyStore = try {
-            loadKeyStore()
-        } catch (_: Exception) {
-            throw DpopException(ERROR_UNAVAILABLE)
-        }
-        val entry = try {
-            keyStore.getEntry(KEY_ALIAS, null)
-        } catch (_: Exception) {
-            null
-        }
-        if (entry is KeyStore.PrivateKeyEntry) {
-            val publicKey = entry.certificate?.publicKey
-            if (entry.privateKey.algorithm == KeyProperties.KEY_ALGORITHM_EC && publicKey is ECPublicKey) {
-                return KeyPair(publicKey, entry.privateKey)
-            }
-            // The alias belongs to this module but no longer holds a P-256 signing pair.
-            try {
-                keyStore.deleteEntry(KEY_ALIAS)
-            } catch (_: Exception) {
-                throw DpopException(ERROR_UNAVAILABLE)
-            }
-        } else if (entry != null) {
-            try {
-                keyStore.deleteEntry(KEY_ALIAS)
-            } catch (_: Exception) {
-                throw DpopException(ERROR_UNAVAILABLE)
-            }
-        }
-        return generateKeyPair()
-    }
-
-    private fun generateKeyPair(): KeyPair {
+    override fun generateKeyPair(): KeyPair {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             try {
                 return generateKeyPair(strongBox = true)
             } catch (_: Exception) {
                 // StrongBox is optional: some devices expose the feature and still refuse the key.
                 try {
-                    loadKeyStore().deleteEntry(KEY_ALIAS)
+                    deleteEntry(loadKeyStore(), KEY_ALIAS)
                 } catch (_: Exception) {
                     // Nothing to clean up when the failed attempt left no alias.
                 }
@@ -169,7 +70,7 @@ object FloraDpop {
         return try {
             generateKeyPair(strongBox = false)
         } catch (_: Exception) {
-            throw DpopException(ERROR_UNAVAILABLE)
+            throw DpopException(FloraDpop.ERROR_UNAVAILABLE)
         }
     }
 
@@ -188,9 +89,168 @@ object FloraDpop {
         generator.initialize(builder.build())
         return generator.generateKeyPair()
     }
+}
+
+/**
+ * Process-wide cache of the AndroidKeyStore DPoP signing pair.
+ *
+ * Key generation, deletion and cache updates are serialized by [KEY_LOCK]. A cache hit avoids
+ * opening AndroidKeyStore; signing and keystore failures clear the cache so the next call
+ * reloads or regenerates the pair instead of reusing a stale key.
+ */
+internal class DpopKeyStoreCache(
+    private val access: DpopKeyStoreAccess,
+) {
+    // Key generation and deletion run on background threads and can overlap; the OS keystore
+    // keeps one entry per alias, so replacing a key while another call signs would break the pair.
+    private val KEY_LOCK = Any()
+
+    private var cachedPrivateKey: PrivateKey? = null
+    private var cachedPublicCoordinates: DpopPublicKey? = null
+
+    fun isAvailable(): Boolean = try {
+        access.loadKeyStore()
+        true
+    } catch (_: Exception) {
+        false
+    }
+
+    fun ensureKey(): DpopPublicKey = synchronized(KEY_LOCK) {
+        cachedPublicCoordinates?.let { return@synchronized it }
+        val keyPair = try {
+            loadKeyPairOrGenerate()
+        } catch (error: Exception) {
+            clearCacheLocked()
+            throw error
+        }
+        val coordinates = try {
+            publicCoordinates(keyPair.public)
+        } catch (error: Exception) {
+            clearCacheLocked()
+            throw error
+        }
+        cachedPrivateKey = keyPair.private
+        cachedPublicCoordinates = coordinates
+        coordinates
+    }
+
+    fun sign(signingInput: String): String {
+        if (signingInput.isEmpty()) {
+            throw DpopException(FloraDpop.ERROR_INVALID_INPUT)
+        }
+        val loadedKey = try {
+            loadPrivateKey()
+        } catch (error: Exception) {
+            clearCache()
+            throw error
+        }
+        val privateKey = loadedKey ?: run {
+            clearCache()
+            throw DpopException(FloraDpop.ERROR_KEY_MISSING)
+        }
+        val der = try {
+            val signature = Signature.getInstance(SIGNATURE_ALGORITHM)
+            signature.initSign(privateKey)
+            signature.update(signingInput.toByteArray(Charsets.UTF_8))
+            signature.sign()
+        } catch (_: Exception) {
+            clearCache()
+            throw DpopException(FloraDpop.ERROR_SIGNING_FAILED)
+        }
+        return FloraDpop.encodeBase64Url(der)
+    }
+
+    fun deleteKey(): Boolean = synchronized(KEY_LOCK) {
+        clearCacheLocked()
+        val keyStore = try {
+            access.loadKeyStore()
+        } catch (_: Exception) {
+            return@synchronized false
+        }
+        val existed = try {
+            access.containsAlias(keyStore, KEY_ALIAS)
+        } catch (_: Exception) {
+            return@synchronized false
+        }
+        if (!existed) {
+            return@synchronized false
+        }
+        try {
+            access.deleteEntry(keyStore, KEY_ALIAS)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun loadPrivateKey(): PrivateKey? = synchronized(KEY_LOCK) {
+        cachedPrivateKey?.let { return@synchronized it }
+        val keyStore = try {
+            access.loadKeyStore()
+        } catch (_: Exception) {
+            throw DpopException(FloraDpop.ERROR_UNAVAILABLE)
+        }
+        val entry = try {
+            access.getEntry(keyStore, KEY_ALIAS)
+        } catch (_: Exception) {
+            throw DpopException(FloraDpop.ERROR_UNAVAILABLE)
+        }
+        val privateKeyEntry = entry as? KeyStore.PrivateKeyEntry ?: return@synchronized null
+        val privateKey = privateKeyEntry.privateKey
+        cachedPrivateKey = privateKey
+        // Seed coordinates only for a pair ensureKey itself accepts, so a later ensureKey
+        // never serves coordinates of an entry it would otherwise replace.
+        val publicKey = privateKeyEntry.certificate?.publicKey
+        if (privateKey.algorithm == KeyProperties.KEY_ALGORITHM_EC && publicKey is ECPublicKey) {
+            try {
+                cachedPublicCoordinates = publicCoordinates(publicKey)
+            } catch (_: Exception) {
+                // Coordinates belong to ensureKey; sign only needs the private key.
+            }
+        }
+        privateKey
+    }
+
+    private fun loadKeyPairOrGenerate(): KeyPair {
+        val keyStore = try {
+            access.loadKeyStore()
+        } catch (_: Exception) {
+            throw DpopException(FloraDpop.ERROR_UNAVAILABLE)
+        }
+        val entry = try {
+            access.getEntry(keyStore, KEY_ALIAS)
+        } catch (_: Exception) {
+            null
+        }
+        if (entry is KeyStore.PrivateKeyEntry) {
+            val publicKey = entry.certificate?.publicKey
+            if (entry.privateKey.algorithm == KeyProperties.KEY_ALGORITHM_EC && publicKey is ECPublicKey) {
+                return KeyPair(publicKey, entry.privateKey)
+            }
+            // The alias belongs to this module but no longer holds a P-256 signing pair.
+            try {
+                access.deleteEntry(keyStore, KEY_ALIAS)
+            } catch (_: Exception) {
+                throw DpopException(FloraDpop.ERROR_UNAVAILABLE)
+            }
+        } else if (entry != null) {
+            try {
+                access.deleteEntry(keyStore, KEY_ALIAS)
+            } catch (_: Exception) {
+                throw DpopException(FloraDpop.ERROR_UNAVAILABLE)
+            }
+        }
+        return try {
+            access.generateKeyPair()
+        } catch (error: DpopException) {
+            throw error
+        } catch (_: Exception) {
+            throw DpopException(FloraDpop.ERROR_UNAVAILABLE)
+        }
+    }
 
     private fun publicCoordinates(publicKey: PublicKey): DpopPublicKey {
-        val ecKey = publicKey as? ECPublicKey ?: throw DpopException(ERROR_UNAVAILABLE)
+        val ecKey = publicKey as? ECPublicKey ?: throw DpopException(FloraDpop.ERROR_UNAVAILABLE)
         return DpopPublicKey(
             x = encodeCoordinate(ecKey.w.affineX),
             y = encodeCoordinate(ecKey.w.affineY),
@@ -205,26 +265,67 @@ object FloraDpop {
         }
         val significant = raw.size - start
         if (significant <= 0 || significant > COORDINATE_LENGTH_BYTES) {
-            throw DpopException(ERROR_UNAVAILABLE)
+            throw DpopException(FloraDpop.ERROR_UNAVAILABLE)
         }
         val padded = ByteArray(COORDINATE_LENGTH_BYTES)
         System.arraycopy(raw, start, padded, COORDINATE_LENGTH_BYTES - significant, significant)
-        return encodeBase64Url(padded)
+        return FloraDpop.encodeBase64Url(padded)
     }
 
-    private fun loadPrivateKey(): PrivateKey? {
-        val keyStore = try {
-            loadKeyStore()
-        } catch (_: Exception) {
-            throw DpopException(ERROR_UNAVAILABLE)
-        }
-        val entry = try {
-            keyStore.getEntry(KEY_ALIAS, null)
-        } catch (_: Exception) {
-            throw DpopException(ERROR_UNAVAILABLE)
-        }
-        return (entry as? KeyStore.PrivateKeyEntry)?.privateKey
+    private fun clearCache() {
+        synchronized(KEY_LOCK) { clearCacheLocked() }
     }
+
+    private fun clearCacheLocked() {
+        cachedPrivateKey = null
+        cachedPublicCoordinates = null
+    }
+}
+
+/**
+ * AndroidKeyStore-backed P-256 device key for DPoP proof signing.
+ *
+ * The alias is part of the frozen native contract (the same tag is used by
+ * iOS). Signatures, hashes and coordinates use base64url without padding,
+ * equivalent to `URL_SAFE or NO_WRAP or NO_PADDING` of the original module.
+ */
+object FloraDpop {
+    const val ERROR_UNAVAILABLE = "dpop_unavailable"
+    const val ERROR_KEY_MISSING = "dpop_key_missing"
+    const val ERROR_SIGNING_FAILED = "dpop_signing_failed"
+    const val ERROR_INVALID_INPUT = "dpop_invalid_input"
+
+    private const val BASE64_URL_ALPHABET =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+    private val keyCache = DpopKeyStoreCache(AndroidKeyStoreAccess)
+
+    fun isAvailable(): Boolean = keyCache.isAvailable()
+
+    /** Creates or reuses the device key pair and returns its public P-256 coordinates. */
+    fun ensureKey(): DpopPublicKey = keyCache.ensureKey()
+
+    /** Signs [signingInput] UTF-8 bytes with SHA256withECDSA; returns DER base64url. */
+    fun sign(signingInput: String): String = keyCache.sign(signingInput)
+
+    /** SHA-256 of the access token, base64url without padding. */
+    fun accessTokenHash(accessToken: String): String {
+        if (accessToken.isEmpty()) {
+            throw DpopException(ERROR_INVALID_INPUT)
+        }
+        return hashBase64Url(accessToken)
+    }
+
+    /** SHA-256 of [input] UTF-8 bytes, base64url without padding. */
+    fun sha256Base64Url(input: String): String {
+        if (input.isEmpty()) {
+            throw DpopException(ERROR_INVALID_INPUT)
+        }
+        return hashBase64Url(input)
+    }
+
+    /** Deletes the alias; returns `true` when an existing key was removed. */
+    fun deleteKey(): Boolean = keyCache.deleteKey()
 
     private fun hashBase64Url(value: String): String {
         val digest = try {

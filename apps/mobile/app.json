@@ -17,7 +17,7 @@
     "android": {
       "package": "social.flora.mobile",
       "softwareKeyboardLayoutMode": "resize",
-      "versionCode": 900015,
+      "versionCode": 900017,
       "googleServicesFile": "./google-services.json",
       "backgroundColor": "#0a0a0a",
       "navigationBar": {

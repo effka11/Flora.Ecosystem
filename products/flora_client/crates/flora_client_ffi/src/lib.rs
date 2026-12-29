@@ -12,23 +12,26 @@
 //!   [`FfiEnvelope`] header followed by UTF-8 JSON. `BufferTooSmall` reports the required size
 //!   and consumes nothing.
 //! - `ffi_command`/`ffi_cancel` — synchronous commands execute inline and non-blocking in the
-//!   caller; the async FSCP commands (`fscp.resolve`/`fscp.syncOnLogin`/`fscp.checkEpoch`) are
-//!   validated by the caller, recorded in flight and executed by one worker thread. Completions
-//!   arrive as `command.completed` events correlated by `request_id`; typed results arrive as the
-//!   `fscp.bootstrap`/`fscp.epoch` events immediately before that completion. A duplicate
-//!   `request_id` replays the recorded outcome instead of executing twice.
+//!   caller; async commands are validated by the caller, recorded in flight and executed by
+//!   worker threads. `fscp.*`, `fscp.v2.*` and `session.*` run sequentially on one FIFO
+//!   `flora-ffi-worker`; `api.request`/`api.upload`/`api.download` run on a dedicated pool of
+//!   `FFI_API_WORKER_THREADS` (4) `flora-ffi-api-*` threads sharing a FIFO queue, all under the
+//!   common in-flight limit, cancellation and replay rules. Completions arrive as
+//!   `command.completed` events correlated by `request_id`; typed results arrive as the
+//!   `fscp.bootstrap`/`fscp.epoch`/`session.auth`/`api.response` events immediately before that
+//!   completion. A duplicate `request_id` replays the recorded outcome instead of executing twice.
 //! - The FCS-2 commands (`fscp.v2.materialEnsure`/`establishOutbound`/`establishInbound`/`sendDm`/
-//!   `receiveDm`, `feature = "fcs2"`) run on the same worker against a per-owner v2 store and
-//!   answer with the `fscp.v2.material`/`session`/`sent`/`received` event before their
+//!   `receiveDm`, `feature = "fcs2"`) run on the same single worker against a per-owner v2 store
+//!   and answer with the `fscp.v2.material`/`session`/`sent`/`received` event before their
 //!   completion. Without the feature the kinds are [`FFI_UNSUPPORTED_KIND`].
 //! - `transport.request`/`transport.response` — the host transport seam: the core names one
 //!   operation from a closed table (no URL, no credential), the host performs the HTTP call and
-//!   answers with `ffi_command(TRANSPORT_RESPONSE, …)`.
-//! - `session.*`/`api.*` commands run on the same worker and answer with the typed
-//!   `session.auth`/`api.response` event before their completion. The host installs the
-//!   host-call boundary (`http_execute`, `http_transfer`, `dpop_sign`, token store callbacks)
-//!   with [`flora_ffi_set_host_services`]; tokens, passwords and server verification tokens
-//!   never cross the bridge (`ffi_abi.md` §2.5).
+//!   answers with `ffi_command(TRANSPORT_RESPONSE, …)`. The transport request slot stays on the
+//!   single worker; API pool threads never touch it.
+//! - `session.*`/`api.*` commands answer with the typed `session.auth`/`api.response` event
+//!   before their completion. The host installs the host-call boundary (`http_execute`,
+//!   `http_transfer`, `dpop_sign`, token store callbacks) with [`flora_ffi_set_host_services`];
+//!   tokens, passwords and server verification tokens never cross the bridge (`ffi_abi.md` §2.5).
 //!
 //! ## Boundaries
 //!
@@ -3407,6 +3410,73 @@ mod tests {
                 assert_eq!(
                     bundles.active["oneTimePreKeys"].as_array().map(Vec::len),
                     Some(2)
+                );
+            });
+        }
+
+        #[test]
+        fn an_unaccepted_bootstrap_material_does_not_block_enrollment_for_the_server_epoch() {
+            scoped(|| {
+                assert_eq!(handshake(1), FFI_OK);
+                poll_frames();
+                let request = bootstrap_request(A_USER, A_DEVICE, A_EPOCH, A_SIGNED_PRE_KEY);
+                assert_eq!(
+                    command(
+                        command_kind::FSCP_V2_BOOTSTRAP_EPOCH,
+                        911,
+                        &payload(&request)
+                    ),
+                    FFI_OK
+                );
+                let frames = drive_async(911, timeout_response);
+                let completion = completion_for(&frames, 911).expect("completion");
+                assert_eq!(completion["status"], "rejected");
+                assert_eq!(completion["errorCode"], FFI_FSCP_ERROR);
+
+                // The failed bootstrap persisted its genesis material, but that material was
+                // never published: deviceBundles must treat the store as holding none.
+                let bundles_request = serde_json::json!({"ownerUserUuid": A_USER});
+                assert_eq!(
+                    command(
+                        command_kind::FSCP_V2_DEVICE_BUNDLES,
+                        912,
+                        &payload(&bundles_request)
+                    ),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(912);
+                assert!(frames_of(&frames, event_kind::FSCP_V2_BUNDLES).is_empty());
+                let completion = completion_for(&frames, 912).expect("completion");
+                assert_eq!(completion["status"], "rejected");
+                assert_eq!(completion["errorCode"], FFI_FSCP_ERROR);
+
+                // Enrollment for the server primary epoch replaces the orphaned bootstrap and
+                // lets the fresh bundles be published.
+                let facts = ensure(913, A_USER, A_DEVICE, A_EPOCH_NEXT, A_SIGNED_PRE_KEY);
+                assert_eq!(facts.key_epoch_id, A_EPOCH_NEXT);
+                assert_eq!(
+                    command(
+                        command_kind::FSCP_V2_DEVICE_BUNDLES,
+                        914,
+                        &payload(&bundles_request)
+                    ),
+                    FFI_OK
+                );
+                let frames = wait_for_completion(914);
+                let bundles = frames_of(&frames, event_kind::FSCP_V2_BUNDLES);
+                assert_eq!(bundles.len(), 1);
+                assert_eq!(bundles[0]["pendingBundle"]["keyEpochId"], A_EPOCH_NEXT);
+                assert_eq!(bundles[0]["activeBundle"]["keyEpochId"], A_EPOCH_NEXT);
+                assert_eq!(
+                    completion_for(&frames, 914).expect("completion")["status"],
+                    "ok"
+                );
+                let store = v2_store(A_USER).expect("materialEnsure created the store");
+                let store = store.lock().unwrap_or_else(|poison| poison.into_inner());
+                assert!(
+                    !store
+                        .has_unaccepted_bootstrap_material()
+                        .expect("the store is readable")
                 );
             });
         }

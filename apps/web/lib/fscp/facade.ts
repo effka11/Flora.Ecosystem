@@ -960,6 +960,13 @@ export async function openThreadEnvelope(
       { messageUuid: params.messageUuid, wire: params.wire },
     );
   }
+  // A legacy `fscp1:` row only opens on a device that still holds v1 material. Publishing the
+  // opened plaintext into the account's encrypted v2 history is what lets a v2-only device (a
+  // fresh install, which never receives v1 keys after the cutover) render the same history.
+  const rememberLegacy = (plain: FscpMessagePlaintext): FscpMessagePlaintext => {
+    captureV2HistoryBackupPlaintext(params.ownerUserUuid, params.wire, plain);
+    return plain;
+  };
   const profile = await ensureFacadeProfile(params.ownerUserUuid);
   const facade = await getFscpFacade();
   if (profile.recordJson === null) {
@@ -985,7 +992,7 @@ export async function openThreadEnvelope(
         FSCP_FACADE_ERROR_CODES.senderMismatch,
       );
     }
-    return toMessagePlaintext(opened.plaintext);
+    return rememberLegacy(toMessagePlaintext(opened.plaintext));
   }
   const state = getSessionState(profile, profile.recordJson, facade);
   const opened = facade.openDmEnvelope({
@@ -998,9 +1005,10 @@ export async function openThreadEnvelope(
       ? { allowUnsignedLegacy: params.allowUnsignedLegacy }
       : {}),
   });
-  return toMessagePlaintext(opened);
+  return rememberLegacy(toMessagePlaintext(opened));
 }
 
+/** Parameters of {@link openPreviewEnvelope}. */
 /** Parameters of {@link openGroupWire}. */
 export type FacadeOpenGroupWireParams = Readonly<{
   /** Authenticated viewer and owner of the facade profile. */

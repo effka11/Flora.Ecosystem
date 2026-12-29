@@ -69,6 +69,7 @@ import social.flora.mobile.app.FloraScreenRegistry
 import social.flora.mobile.app.LocalFloraThemeCrossfade
 import social.flora.mobile.feature.auth.signOutFailedKey
 import social.flora.mobile.feature.common.decodeAvatarBitmap
+import social.flora.mobile.feature.common.loadConcurrently
 import social.flora.mobile.feature.shell.LocalFloraShellMenu
 import social.flora.mobile.preload.FloraPreloadKeys
 import social.flora.mobile.preload.LocalFloraDataCache
@@ -217,19 +218,27 @@ fun SettingsScreen(
 
     LaunchedEffect(fixtureMode, cache) {
         if (fixtureMode) return@LaunchedEffect
-        val status = cache.fetchOrLoad(FloraPreloadKeys.SETTINGS_SECURITY) {
-            api.getSecurityStatus()
-        }
+        val (status, fetchedFeed, fetchedPrivacy) = loadConcurrently(
+            {
+                cache.fetchOrLoad(FloraPreloadKeys.SETTINGS_SECURITY) {
+                    api.getSecurityStatus()
+                }
+            },
+            {
+                cache.fetchOrLoad(FloraPreloadKeys.SETTINGS_FEED) {
+                    api.getFeedSettings()
+                }
+            },
+            {
+                cache.fetchOrLoad(FloraPreloadKeys.SETTINGS_PRIVACY) {
+                    api.getPrivacySettings()
+                }
+            },
+        )
         if (status != null) securityStatus = status
-        val fetchedFeed = cache.fetchOrLoad(FloraPreloadKeys.SETTINGS_FEED) {
-            api.getFeedSettings()
-        }
         if (fetchedFeed != null && settingsFeedDraftEqual(feed, feedBaseline)) {
             feed = fetchedFeed
             feedBaseline = fetchedFeed
-        }
-        val fetchedPrivacy = cache.fetchOrLoad(FloraPreloadKeys.SETTINGS_PRIVACY) {
-            api.getPrivacySettings()
         }
         if (fetchedPrivacy != null && settingsPrivacyDraftEqual(privacy, privacyBaseline)) {
             privacy = fetchedPrivacy

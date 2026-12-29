@@ -610,6 +610,7 @@
       "@flora/client-core/fscp"
     ],
     "apps/web/lib/fscp/facade.test.ts": [
+      "@flora/client-core/fscp",
       "@flora/client-core/fscp/v2",
       "@flora/client-core/fscp/wasm"
     ],

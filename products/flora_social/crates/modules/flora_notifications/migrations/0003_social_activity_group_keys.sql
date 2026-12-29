@@ -5,7 +5,7 @@
 --
 -- ROLLBACK: restore DB snapshot taken before apply (collapse DELETE is irreversible).
 -- Do NOT apply to prod without a snapshot.
--- Ops: snapshot → flora-migrate → tools/sql/verify_social_notification_groups.sql → binary.
+-- Ops: snapshot → flora-migrate → tools/sql/verify-social-notification-groups.sql → binary.
 
 -- Collapse keyed legacy like:{uuid} + unkeyed like into one "like" row per recipient.
 WITH keyed AS (

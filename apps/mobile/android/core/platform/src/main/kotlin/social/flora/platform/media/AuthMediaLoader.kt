@@ -5,6 +5,7 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import social.flora.ffi.ApiDownloadSandbox
 import social.flora.ffi.ApiOutcome
 import social.flora.ffi.ApiUploadSandbox
@@ -68,6 +69,7 @@ sealed interface MediaLoadResult {
         val sizeBytes: Long,
         val contentType: String?,
         val fromMemoryCache: Boolean,
+        val fromDiskCache: Boolean = false,
     ) : MediaLoadResult
 
     data class Failure(val error: MediaLoadError) : MediaLoadResult
@@ -88,7 +90,11 @@ sealed interface MediaUploadResult {
  *
  * Downloads stream into a host sandbox file (bytes never cross the FFI bridge),
  * are bounded by [maxDownloadBytes] and published into [cacheDir]. A small
- * in-memory [MediaLruCache] remembers recently loaded paths. Uploads accept only
+ * in-memory [MediaLruCache] remembers recently loaded paths, and a published
+ * file is served from [cacheDir] on later cold starts without another download,
+ * located through a lazy hash index whether or not the caller supplies a
+ * deterministic [contentType]. Identical concurrent loads of one path share a
+ * single download; failures are not cached. Uploads accept only
  * local files inside [uploadRoots] (default: [cacheDir]) and reject paths that
  * escape them. The loader maps every [ApiOutcome] to a closed error and cancels
  * the active FFI request when its coroutine is cancelled.
@@ -114,6 +120,9 @@ class AuthMediaLoader(
     private val uploadRoots: List<File> = listOf(cacheDir),
 ) {
     private val activeRequests = ConcurrentHashMap.newKeySet<Long>()
+    private val inFlightLoads = ConcurrentHashMap<String, CompletableDeferred<MediaLoadResult>>()
+    private val diskIndexLock = Any()
+    private var diskIndex: MutableMap<String, File>? = null
 
     fun cached(pathAndQuery: String): CachedMedia? {
         val cached = memoryCache.get(pathAndQuery) ?: return null
@@ -126,6 +135,63 @@ class AuthMediaLoader(
 
     fun clearMemoryCache() {
         memoryCache.clear()
+    }
+
+    /**
+     * A file published by an earlier process, found by the sha256 of its path
+     * through a lazy index of `<64 hex>.<ext>` files in [cacheDir].
+     */
+    private fun diskCached(pathAndQuery: String, contentType: String?): CachedMedia? {
+        val hash = MediaLogic.sha256Hex(pathAndQuery)
+        var target: File? = null
+        var sizeBytes = 0L
+        synchronized(diskIndexLock) {
+            val index = diskIndex ?: buildDiskIndex().also { diskIndex = it }
+            val candidate = index[hash] ?: return null
+            val length = candidate.length()
+            if (!candidate.isFile || length <= 0L || length > maxDownloadBytes) {
+                index.remove(hash)
+                return null
+            }
+            target = candidate
+            sizeBytes = length
+        }
+        val file = target ?: return null
+        val match = CACHE_FILE_NAME.matchEntire(file.name) ?: return null
+        val resolvedContentType = contentTypeForExtension(match.groupValues[2]) ?: contentType
+        val uri = MediaLogic.toFileUri(file.path) ?: "file://${file.path}"
+        return CachedMedia(
+            key = pathAndQuery,
+            path = file.path,
+            uri = uri,
+            sizeBytes = sizeBytes,
+            contentType = resolvedContentType,
+        )
+    }
+
+    /** Caller must hold [diskIndexLock]. */
+    private fun buildDiskIndex(): MutableMap<String, File> {
+        val index = HashMap<String, File>()
+        for (file in cacheDir.listFiles().orEmpty()) {
+            if (!file.isFile) continue
+            val match = CACHE_FILE_NAME.matchEntire(file.name) ?: continue
+            val length = file.length()
+            if (length <= 0L || length > maxDownloadBytes) continue
+            val hash = match.groupValues[1]
+            val existing = index[hash]
+            if (existing == null || file.lastModified() > existing.lastModified()) {
+                index[hash] = file
+            }
+        }
+        return index
+    }
+
+    private fun indexPublishedFile(file: File) {
+        val match = CACHE_FILE_NAME.matchEntire(file.name) ?: return
+        val hash = match.groupValues[1]
+        synchronized(diskIndexLock) {
+            diskIndex?.set(hash, file)
+        }
     }
 
     /** Cancels one in-flight FFI transfer by request id. */
@@ -152,7 +218,42 @@ class AuthMediaLoader(
                 fromMemoryCache = true,
             )
         }
+        diskCached(pathAndQuery, contentType)?.let { hit ->
+            memoryCache.put(pathAndQuery, hit)
+            return MediaLoadResult.Success(
+                path = hit.path,
+                uri = hit.uri,
+                sizeBytes = hit.sizeBytes,
+                contentType = hit.contentType,
+                fromMemoryCache = false,
+                fromDiskCache = true,
+            )
+        }
 
+        val own = CompletableDeferred<MediaLoadResult>()
+        val leader = inFlightLoads.putIfAbsent(pathAndQuery, own)
+        if (leader != null) return leader.await()
+        try {
+            val result = download(pathAndQuery, contentType, fileName, timeoutMs)
+            own.complete(result)
+            return result
+        } catch (error: CancellationException) {
+            own.cancel(error)
+            throw error
+        } catch (error: Throwable) {
+            own.completeExceptionally(error)
+            throw error
+        } finally {
+            inFlightLoads.remove(pathAndQuery, own)
+        }
+    }
+
+    private suspend fun download(
+        pathAndQuery: String,
+        contentType: String?,
+        fileName: String?,
+        timeoutMs: Long,
+    ): MediaLoadResult {
         val requestId = nextRequestId()
         val sandboxName = MediaLogic.sandboxFileName(prefix, requestId, pathAndQuery)
         val handle = sandbox.register(sandboxName)
@@ -344,10 +445,22 @@ class AuthMediaLoader(
         }
         val extension = extensionForContentType(contentType ?: response.headers.contentType)
         val target = File(cacheDir, MediaLogic.mediaCacheFileName(pathAndQuery, extension))
-        return try {
-            if (target.exists()) target.delete()
-            copyFile(sandboxFile, target)
+        val temp = try {
+            File.createTempFile(target.name, ".tmp", cacheDir)
+        } catch (_: IOException) {
             deleteQuietly(sandboxFile)
+            return MediaLoadResult.Failure(MediaLoadError(MediaLoadErrorKind.IO))
+        }
+        return try {
+            // Publish atomically: a crash mid-copy must not leave a partial cache file
+            // that a later cold start would serve as a complete image.
+            copyFile(sandboxFile, temp)
+            if (target.exists()) target.delete()
+            if (!temp.renameTo(target)) {
+                throw IOException("cannot publish media cache file")
+            }
+            deleteQuietly(sandboxFile)
+            indexPublishedFile(target)
             val uri = MediaLogic.toFileUri(target.path) ?: "file://${target.path}"
             val cached = CachedMedia(
                 key = pathAndQuery,
@@ -365,8 +478,8 @@ class AuthMediaLoader(
                 fromMemoryCache = false,
             )
         } catch (_: IOException) {
+            deleteQuietly(temp)
             deleteQuietly(sandboxFile)
-            deleteQuietly(target)
             MediaLoadResult.Failure(MediaLoadError(MediaLoadErrorKind.IO))
         }
     }
@@ -375,6 +488,20 @@ class AuthMediaLoader(
         FfiAbi.PAYLOAD_TOO_LARGE -> MediaLoadError(MediaLoadErrorKind.OVERSIZED, errorCode = errorCode)
         FfiAbi.HOST_ERROR -> MediaLoadError(MediaLoadErrorKind.NETWORK, errorCode = errorCode)
         else -> MediaLoadError(MediaLoadErrorKind.REJECTED, errorCode = errorCode)
+    }
+
+    private fun contentTypeForExtension(extension: String): String? = when (extension) {
+        "jpg" -> "image/jpeg"
+        "png" -> "image/png"
+        "webp" -> "image/webp"
+        "fri" -> "image/x-flora-frc-i"
+        "mp4" -> "video/mp4"
+        "mov" -> "video/quicktime"
+        "webm" -> "video/webm"
+        "m4a" -> "audio/mp4"
+        "mp3" -> "audio/mpeg"
+        "json" -> "application/json"
+        else -> null
     }
 
     private fun extensionForContentType(contentType: String?): String {
@@ -414,6 +541,7 @@ class AuthMediaLoader(
         const val DEFAULT_MEMORY_ENTRIES = 64
         const val DEFAULT_MEMORY_BYTES = 64L * 1024L * 1024L
         private const val BUFFER_BYTES = 64 * 1024
+        private val CACHE_FILE_NAME = Regex("^([0-9a-f]{64})\\.([a-z0-9]+)$")
 
         fun fromFfiClient(
             cacheDir: File,

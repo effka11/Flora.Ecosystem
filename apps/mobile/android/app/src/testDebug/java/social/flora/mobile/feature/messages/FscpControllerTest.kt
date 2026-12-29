@@ -6,6 +6,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
@@ -329,10 +330,11 @@ class FscpControllerTest {
         "fscp2:" + Base64.getUrlEncoder().withoutPadding()
             .encodeToString(obj.toString().toByteArray(Charsets.UTF_8))
 
-    private fun factsWire(): String = wireOf(
+    private fun factsWire(marker: String = ""): String = wireOf(
         buildJsonObject {
             put("senderUserUuid", peer)
             put("senderDeviceUuid", device)
+            if (marker.isNotEmpty()) put("marker", marker)
         },
     )
 
@@ -722,7 +724,7 @@ class FscpControllerTest {
         assertFalse(controller.state.value.toString().contains("hi"))
 
         gateway.receiveResult = FscpOutcome.Rejected(FfiAbi.FSCP_IDENTITY_REBIND, "rebind")
-        val rebind = controller.receiveWire(owner, wire, peerUserUuid = peer)
+        val rebind = controller.receiveWire(owner, factsWire("rebind"), peerUserUuid = peer)
         assertEquals(FscpReceiveUiOutcome.Rebind, rebind)
         val warning = controller.state.value.identityWarnings.single()
         assertEquals(peer, warning.peerUserUuid)
@@ -825,11 +827,11 @@ class FscpControllerTest {
         assertEquals(FscpPreviewStatus.PASSTHROUGH, controller.state.value.preview)
 
         gateway.previewResult = FscpOutcome.Rejected(FfiAbi.FSCP_ERROR, "x")
-        assertEquals(FscpPreviewUiState.Failed, controller.loadPreview(owner, factsWire()))
+        assertEquals(FscpPreviewUiState.Failed, controller.loadPreview(owner, factsWire("failed")))
         assertEquals(FscpPreviewStatus.FAILED, controller.state.value.preview)
 
         gateway.previewResult = FscpOutcome.Unavailable
-        assertEquals(FscpPreviewUiState.Unavailable, controller.loadPreview(owner, factsWire()))
+        assertEquals(FscpPreviewUiState.Unavailable, controller.loadPreview(owner, factsWire("unavailable")))
         assertEquals(FscpPreviewStatus.UNAVAILABLE, controller.state.value.preview)
     }
 
@@ -1962,6 +1964,50 @@ class FscpControllerTest {
         nowIso = { "2026-12-26T12:00:00.000Z" },
     )
 
+    private fun explicitProvisioner(
+        gateway: FakeGateway,
+        api: FakeFscpV2Api,
+        password: String? = null,
+    ) = FscpV2Provisioner(
+        commands = gateway,
+        api = api,
+        deviceUuidProvider = { device },
+        passwordProvider = { password },
+        newUuid = fscpV2TestUuidSequence(),
+        nowIso = { "2026-12-26T12:00:00.000Z" },
+    )
+
+    private fun activeBundles(): FscpV2DeviceBundlesDto = bundlesDto(
+        pending = fscpV2PendingBundleJson(owner, device, epoch),
+        active = fscpV2ActiveBundleJson(owner, device, epoch),
+    )
+
+    private fun activeDeviceApi(): FakeFscpV2Api = FakeFscpV2Api().apply {
+        deviceListResult = FscpV2DeviceListRead.Ok(
+            epoch,
+            listOf(FscpV2DeviceRef(device, "device-key-id")),
+        )
+        deviceBundleResult = FscpV2DeviceBundleRead.Found(
+            "active",
+            fscpV2ActiveBundleJson(owner, device, epoch),
+        )
+    }
+
+    private suspend fun awaitHistoryLookup(
+        session: FscpV2HistoryBackupSession,
+        ownerUserUuid: String,
+        wire: String,
+        timeoutMs: Long = 5_000L,
+    ) {
+        val deadline = System.nanoTime() + timeoutMs * 1_000_000L
+        while (session.lookup(ownerUserUuid, wire) == null) {
+            if (System.nanoTime() >= deadline) {
+                fail("history sync did not finish within ${timeoutMs}ms")
+            }
+            delay(5L)
+        }
+    }
+
     /** v2 account whose server-side pending bundle exists but the backup opens under an older password. */
     private fun pendingBackupGateway(): FakeGateway = FakeGateway().apply {
         resolveResult = FscpOutcome.Completed(bootstrapEvent(BridgeFscpBootstrapStatus.NeedsRestore))
@@ -2359,6 +2405,7 @@ class FscpControllerTest {
             assertNull(fscpListBanner(controller.state.value))
             assertFalse(controller.state.value.toString().contains("correct-pass"))
             // History opened with the same password as its bounded fallback.
+            awaitHistoryLookup(session, owner, historyWire)
             assertEquals(
                 "from history",
                 fscpPreviewText(session.lookup(owner, historyWire).toString()),
@@ -2462,6 +2509,7 @@ class FscpControllerTest {
             assertEquals(FscpProvisioningState.Active, controller.state.value.provisioning)
             assertEquals("old-pass", gateway.restoreRequests.last().password)
             // One history pass: the stored login password misses, the proved sheet one opens it.
+            awaitHistoryLookup(session, owner, historyWire)
             assertEquals("from history", fscpPreviewText(session.lookup(owner, historyWire).toString()))
             assertEquals(1, transport.requests.count { it.first == BridgeHttpMethod.GET })
             // Restore-only: the proved sheet password never replaced the login password.
@@ -2715,6 +2763,168 @@ class FscpControllerTest {
     }
 
     @Test
+    fun `receiveWire opens a legacy fscp1 wire from the account history backup`() = runBlocking {
+        FscpV2OwnPlaintext.clear()
+        val gateway = FakeGateway()
+        val transport = HistoryTransport()
+        val wire = "fscp1:legacy-history"
+        val storedEntry = buildHistoryBackupEntryV2(
+            wire = wire,
+            plaintext = fscpTextPlaintextJson("legacy from web", "2025-11-09T12:00:00.000Z"),
+            createdAt = "2025-11-09T12:00:00.000Z",
+        )
+        val stored = historyRecord(listOf(storedEntry))
+        transport.responder = { method ->
+            if (method == BridgeHttpMethod.GET) {
+                FscpV2HttpResponse(200, buildJsonObject { put("historyBackup", stored.toJson()) })
+            } else {
+                FscpV2HttpResponse(204, null)
+            }
+        }
+        val controller = controller(gateway, historyBackup = historySession(transport))
+
+        val opened = controller.receiveWire(owner, wire)
+        assertTrue(opened is FscpReceiveUiOutcome.Opened)
+        assertEquals("legacy from web", (opened as FscpReceiveUiOutcome.Opened).text)
+        assertTrue(gateway.receiveRequests.isEmpty())
+
+        assertEquals(
+            FscpReceiveUiOutcome.Unreadable,
+            controller.receiveWire(owner, "fscp1:not-in-history"),
+        )
+        assertEquals(
+            FscpReceiveUiOutcome.Unreadable,
+            controller.receiveWire(owner, "fscp1:not-in-history"),
+        )
+        assertEquals(1, transport.requests.size)
+    }
+
+    @Test
+    fun `loadPreview resolves a legacy fscp1 row from history and marks a miss unavailable`() = runBlocking {
+        val transport = HistoryTransport()
+        val wire = "fscp1:legacy-preview"
+        val storedEntry = buildHistoryBackupEntryV2(
+            wire = wire,
+            plaintext = fscpTextPlaintextJson("old preview", "2025-11-09T12:00:00.000Z"),
+            createdAt = "2025-11-09T12:00:00.000Z",
+        )
+        val stored = historyRecord(listOf(storedEntry))
+        transport.responder = { method ->
+            if (method == BridgeHttpMethod.GET) {
+                FscpV2HttpResponse(200, buildJsonObject { put("historyBackup", stored.toJson()) })
+            } else {
+                FscpV2HttpResponse(204, null)
+            }
+        }
+        val controller = controller(FakeGateway(), historyBackup = historySession(transport))
+
+        assertEquals(FscpPreviewUiState.Ready("old preview"), controller.loadPreview(owner, wire))
+        assertEquals(
+            FscpPreviewUiState.Unavailable,
+            controller.loadPreview(owner, "fscp1:not-in-history"),
+        )
+        assertEquals(
+            FscpPreviewUiState.Unavailable,
+            controller.loadPreview(owner, "fscp1:not-in-history"),
+        )
+        assertEquals(
+            FscpPreviewUiState.Passthrough,
+            controller.loadPreview(owner, "plain body"),
+        )
+    }
+
+    @Test
+    fun `legacy fscp1 miss without history is cached as terminal and never looked up again`() = runBlocking {
+        val gateway = FakeGateway()
+        val transport = HistoryTransport()
+        val cache = FscpMessageCache()
+        var nowMs = 1L
+        val session = FscpV2HistoryBackupSession(
+            transport = transport,
+            getPassword = { null },
+            getDeviceUuid = { device },
+            keyStore = object : FscpV2HistoryBackupKeyStore {
+                override fun load(ownerUserUuid: String): FscpHistoryBackupKeyMaterial = historyMaterial
+                override fun save(ownerUserUuid: String, material: FscpHistoryBackupKeyMaterial) {}
+                override fun clear(ownerUserUuid: String) {}
+                override fun clearAll() {}
+            },
+            getPrimaryKeyEpochId = { epoch },
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            now = { "2025-12-20T12:00:00.000Z" },
+            nowMs = { nowMs },
+            flushDelayMs = 0L,
+        )
+        val controller = FscpController.forTest(
+            gateway = gateway,
+            ownerProvider = { owner },
+            historyBackup = session,
+            messageCache = cache,
+        )
+        val wire = "fscp1:missing-everywhere"
+
+        assertEquals(FscpPreviewUiState.Unavailable, controller.loadPreview(owner, wire))
+        assertTrue(cache.isUnreadable(owner, wire))
+        assertEquals(FscpPreviewUiState.Unavailable, cache.getPreview(owner, wire))
+        assertEquals(FscpReceiveUiOutcome.Unreadable, controller.receiveWire(owner, wire))
+        val requestsAfterFirstPass = transport.requests.size
+        assertEquals(1, requestsAfterFirstPass)
+
+        nowMs += 60_000L
+        assertEquals(FscpPreviewUiState.Unavailable, controller.loadPreview(owner, wire))
+        assertEquals(FscpReceiveUiOutcome.Unreadable, controller.receiveWire(owner, wire))
+        assertEquals(requestsAfterFirstPass, transport.requests.size)
+        assertTrue(gateway.receiveRequests.isEmpty())
+    }
+
+    @Test
+    fun `legacy fscp1 unreadable verdict survives a process restart without history lookups`() = runBlocking {
+        val gateway = FakeGateway()
+        val transport = HistoryTransport()
+        val store = object : FscpLegacyUnreadableStore {
+            private val byOwner = mutableMapOf<String, MutableSet<String>>()
+            override fun contains(ownerUserUuid: String, wireHash: String): Boolean =
+                byOwner[ownerUserUuid]?.contains(wireHash) == true
+
+            override fun add(ownerUserUuid: String, wireHash: String) {
+                byOwner.getOrPut(ownerUserUuid) { mutableSetOf() }.add(wireHash)
+            }
+
+            override fun clear(ownerUserUuid: String?) {
+                if (ownerUserUuid == null) byOwner.clear() else byOwner.remove(ownerUserUuid)
+            }
+        }
+        val wire = "fscp1:unreadable-after-restart"
+        val firstCache = FscpMessageCache(unreadableStore = store)
+        val first = FscpController.forTest(
+            gateway = gateway,
+            ownerProvider = { owner },
+            historyBackup = historySession(transport),
+            messageCache = firstCache,
+        )
+        assertEquals(FscpPreviewUiState.Unavailable, first.loadPreview(owner, wire))
+        assertTrue(firstCache.isUnreadable(owner, wire))
+        assertEquals(1, transport.requests.size)
+
+        transport.requests.clear()
+        val restartedCache = FscpMessageCache(unreadableStore = store)
+        val restarted = FscpController.forTest(
+            gateway = gateway,
+            ownerProvider = { owner },
+            historyBackup = historySession(transport),
+            messageCache = restartedCache,
+        )
+        assertEquals(
+            FscpPreviewUiState.Unavailable,
+            restartedCache.getTerminalPreview(owner, wire),
+        )
+        assertEquals(FscpPreviewUiState.Unavailable, restarted.loadPreview(owner, wire))
+        assertEquals(FscpReceiveUiOutcome.Unreadable, restarted.receiveWire(owner, wire))
+        assertTrue(transport.requests.isEmpty())
+        assertTrue(gateway.receiveRequests.isEmpty())
+    }
+
+    @Test
     fun `sendDm records own plaintext and captures history on upload ack`() = runBlocking {
         FscpV2OwnPlaintext.clear()
         val gateway = FakeGateway()
@@ -2822,6 +3032,378 @@ class FscpControllerTest {
         val savedBlock = (saved["blocks"] as JsonArray).single() as JsonObject
         assertEquals("image", (savedBlock["kind"] as JsonPrimitive).content)
         FscpV2OwnPlaintext.clear()
+    }
+
+    @Test
+    fun `second controller reuses settled bootstrap verdict within ttl`() = runBlocking {
+        val cache = FscpBootstrapCache(clock = { 1_000L })
+        val gateway = FakeGateway().apply {
+            resolveResult = FscpOutcome.Completed(bootstrapEvent(BridgeFscpBootstrapStatus.Ready))
+            bundlesResult = FscpOutcome.Completed(activeBundles())
+        }
+        val api = activeDeviceApi()
+        val provisioner = explicitProvisioner(gateway, api)
+        val first = FscpController.forTest(
+            gateway = gateway,
+            ownerProvider = { owner },
+            provisioner = provisioner,
+            bootstrapCache = cache,
+        )
+        assertEquals(FscpBootstrapStatus.READY, first.refreshBootstrapState())
+        val settled = first.state.value
+        assertEquals(FscpInitialCheck.SETTLED, settled.initialCheck)
+        assertEquals(FscpProvisioningState.AlreadyActive, settled.provisioning)
+        assertEquals(1, gateway.resolveRequests.size)
+        assertEquals(1, gateway.bundlesRequests.size)
+        val apiCalls = api.calls.toList()
+        assertNotNull(cache.get(owner))
+
+        val second = FscpController.forTest(
+            gateway = gateway,
+            ownerProvider = { owner },
+            provisioner = provisioner,
+            bootstrapCache = cache,
+        )
+        assertEquals(FscpBootstrapStatus.READY, second.refreshBootstrapState())
+        val cached = second.state.value
+        assertEquals(FscpInitialCheck.SETTLED, cached.initialCheck)
+        assertEquals(settled.status, cached.status)
+        assertEquals(settled.provisioning, cached.provisioning)
+        assertEquals(settled.backup, cached.backup)
+        assertEquals(1, gateway.resolveRequests.size)
+        assertEquals(1, gateway.bundlesRequests.size)
+        assertEquals(apiCalls, api.calls)
+    }
+
+    @Test
+    fun `expired bootstrap verdict forces a full pass`() = runBlocking {
+        var clock = 1_000L
+        val cache = FscpBootstrapCache(clock = { clock })
+        val gateway = FakeGateway().apply {
+            resolveResult = FscpOutcome.Completed(bootstrapEvent(BridgeFscpBootstrapStatus.Ready))
+            bundlesResult = FscpOutcome.Completed(activeBundles())
+        }
+        val api = activeDeviceApi()
+        val provisioner = explicitProvisioner(gateway, api)
+        val first = FscpController.forTest(
+            gateway = gateway,
+            ownerProvider = { owner },
+            provisioner = provisioner,
+            bootstrapCache = cache,
+        )
+        first.refreshBootstrapState()
+        assertEquals(1, gateway.resolveRequests.size)
+        assertEquals(1, gateway.bundlesRequests.size)
+
+        clock += FSCP_BOOTSTRAP_CACHE_TTL_MS
+        val second = FscpController.forTest(
+            gateway = gateway,
+            ownerProvider = { owner },
+            provisioner = provisioner,
+            bootstrapCache = cache,
+        )
+        assertEquals(FscpBootstrapStatus.READY, second.refreshBootstrapState())
+        assertEquals(FscpProvisioningState.AlreadyActive, second.state.value.provisioning)
+        assertEquals(2, gateway.resolveRequests.size)
+        assertEquals(2, gateway.bundlesRequests.size)
+        assertEquals(4, api.calls.size)
+        assertNotNull(cache.get(owner))
+    }
+
+    @Test
+    fun `cleared bootstrap cache is a miss`() = runBlocking {
+        val cache = FscpBootstrapCache(clock = { 1_000L })
+        val gateway = FakeGateway().apply {
+            resolveResult = FscpOutcome.Completed(bootstrapEvent(BridgeFscpBootstrapStatus.Ready))
+            bundlesResult = FscpOutcome.Completed(activeBundles())
+        }
+        val provisioner = explicitProvisioner(gateway, activeDeviceApi())
+        val first = FscpController.forTest(
+            gateway = gateway,
+            ownerProvider = { owner },
+            provisioner = provisioner,
+            bootstrapCache = cache,
+        )
+        first.refreshBootstrapState()
+        assertEquals(1, gateway.resolveRequests.size)
+
+        cache.clear()
+        assertNull(cache.get(owner))
+
+        val second = FscpController.forTest(
+            gateway = gateway,
+            ownerProvider = { owner },
+            provisioner = provisioner,
+            bootstrapCache = cache,
+        )
+        second.refreshBootstrapState()
+        assertEquals(2, gateway.resolveRequests.size)
+        assertEquals(2, gateway.bundlesRequests.size)
+    }
+
+    @Test
+    fun `transient and failed bootstrap verdicts are not cached`() = runBlocking {
+        val cache = FscpBootstrapCache(clock = { 1_000L })
+        val failing = FakeGateway().apply {
+            resolveResult = FscpOutcome.Rejected(FfiAbi.HOST_ERROR, "host")
+        }
+        val first = FscpController.forTest(
+            gateway = failing,
+            ownerProvider = { owner },
+            bootstrapCache = cache,
+        )
+        assertEquals(FscpBootstrapStatus.TRANSIENT_ERROR, first.refreshBootstrapState())
+        assertEquals(FscpInitialCheck.FAILED, first.state.value.initialCheck)
+        assertNull(cache.get(owner))
+        val second = FscpController.forTest(
+            gateway = failing,
+            ownerProvider = { owner },
+            bootstrapCache = cache,
+        )
+        second.refreshBootstrapState()
+        assertEquals(2, failing.resolveRequests.size)
+
+        // A raw provisioning failure is not cached even when v1 says READY.
+        val gateway = FakeGateway().apply {
+            resolveResult = FscpOutcome.Completed(bootstrapEvent(BridgeFscpBootstrapStatus.Ready))
+            bundlesResult = FscpOutcome.Completed(activeBundles())
+        }
+        val api = FakeFscpV2Api().apply {
+            deviceListResult = FscpV2DeviceListRead.Failed(503, "transport")
+        }
+        val provisioner = explicitProvisioner(gateway, api)
+        val failed = FscpController.forTest(
+            gateway = gateway,
+            ownerProvider = { owner },
+            provisioner = provisioner,
+            bootstrapCache = cache,
+        )
+        failed.refreshBootstrapState()
+        assertEquals(FscpProvisioningState.Unavailable, failed.state.value.provisioning)
+        assertNull(cache.get(owner))
+        val retry = FscpController.forTest(
+            gateway = gateway,
+            ownerProvider = { owner },
+            provisioner = provisioner,
+            bootstrapCache = cache,
+        )
+        retry.refreshBootstrapState()
+        assertEquals(2, gateway.resolveRequests.size)
+    }
+
+    @Test
+    fun `missing owner verdict is not cached`() = runBlocking {
+        val cache = FscpBootstrapCache(clock = { 1_000L })
+        val gateway = FakeGateway()
+        var ownerCalls = 0
+        val first = FscpController.forTest(
+            gateway = gateway,
+            ownerProvider = {
+                ownerCalls += 1
+                null
+            },
+            bootstrapCache = cache,
+        )
+        first.refreshBootstrapState()
+        assertEquals(FscpInitialCheck.NO_USER, first.state.value.initialCheck)
+        assertEquals(3, ownerCalls)
+        assertNull(cache.get(owner))
+        assertTrue(gateway.resolveRequests.isEmpty())
+
+        val second = FscpController.forTest(
+            gateway = gateway,
+            ownerProvider = {
+                ownerCalls += 1
+                null
+            },
+            bootstrapCache = cache,
+        )
+        second.refreshBootstrapState()
+        assertEquals(6, ownerCalls)
+        assertTrue(gateway.resolveRequests.isEmpty())
+    }
+
+    @Test
+    fun `retryProvisioning bypasses fresh cache and replaces its verdict`() = runBlocking {
+        val cache = FscpBootstrapCache(clock = { 1_000L })
+        val gateway = FakeGateway().apply {
+            resolveResult = FscpOutcome.Completed(bootstrapEvent(BridgeFscpBootstrapStatus.Ready))
+            bundlesResult = FscpOutcome.Completed(
+                bundlesDto(active = fscpV2ActiveBundleJson(owner, device, epoch)),
+            )
+        }
+        val first = FscpController.forTest(
+            gateway = gateway,
+            ownerProvider = { owner },
+            bootstrapCache = cache,
+        )
+        first.refreshBootstrapState()
+        assertEquals(FscpProvisioningState.Active, first.state.value.provisioning)
+        assertEquals(1, gateway.resolveRequests.size)
+
+        gateway.resolveResult = FscpOutcome.Completed(bootstrapEvent(BridgeFscpBootstrapStatus.NeedsRestore))
+        gateway.bundlesResult = FscpOutcome.Completed(
+            bundlesDto(pending = buildJsonObject { put("deviceUuid", device) }),
+        )
+        val second = FscpController.forTest(
+            gateway = gateway,
+            ownerProvider = { owner },
+            bootstrapCache = cache,
+        )
+        assertEquals(FscpProvisioningState.Pending, second.retryProvisioning())
+        assertEquals(FscpBootstrapStatus.NEEDS_RESTORE, second.state.value.status)
+        assertEquals(2, gateway.resolveRequests.size)
+        assertEquals(2, gateway.bundlesRequests.size)
+
+        val cached = cache.get(owner)
+        assertNotNull(cached)
+        assertEquals(FscpBootstrapStatus.NEEDS_RESTORE, cached!!.status)
+        assertEquals(FscpProvisioningState.Pending, cached.provisioning)
+        val third = FscpController.forTest(
+            gateway = gateway,
+            ownerProvider = { owner },
+            bootstrapCache = cache,
+        )
+        assertEquals(FscpBootstrapStatus.NEEDS_RESTORE, third.refreshBootstrapState())
+        assertEquals(FscpProvisioningState.Pending, third.state.value.provisioning)
+        assertEquals(2, gateway.resolveRequests.size)
+        assertEquals(2, gateway.bundlesRequests.size)
+    }
+
+    @Test
+    fun `restore and rotate backup actions reset or refresh the cached verdict`() = runBlocking {
+        val cache = FscpBootstrapCache(clock = { 1_000L })
+        val gateway = FakeGateway().apply {
+            resolveResult = FscpOutcome.Completed(bootstrapEvent(BridgeFscpBootstrapStatus.Ready))
+            bundlesResult = FscpOutcome.Completed(
+                bundlesDto(active = fscpV2ActiveBundleJson(owner, device, epoch)),
+            )
+            restoreResult = FscpOutcome.Completed(
+                backupDto(FscpV2BackupOutcomeStatus.Restored, epochsApplied = 2L),
+            )
+            rotateResult = FscpOutcome.Completed(
+                backupDto(FscpV2BackupOutcomeStatus.Rotated, backupRevision = 3L),
+            )
+        }
+        val populate = FscpController.forTest(
+            gateway = gateway,
+            ownerProvider = { owner },
+            bootstrapCache = cache,
+        )
+        populate.refreshBootstrapState()
+        assertNotNull(cache.get(owner))
+        val resolveCalls = gateway.resolveRequests.size
+
+        val restoreController = FscpController.forTest(
+            gateway = gateway,
+            ownerProvider = { owner },
+            bootstrapCache = cache,
+        )
+        assertEquals(
+            FscpBackupUiState.Restored(2L),
+            restoreController.restoreKeyBackup(owner, epoch, "backup-pass"),
+        )
+        assertEquals(1, gateway.restoreRequests.size)
+        val refreshed = cache.get(owner)
+        assertNotNull(refreshed)
+        assertEquals(FscpBootstrapStatus.READY, refreshed!!.status)
+        assertEquals(FscpBackupUiState.Restored(2L), refreshed.backup)
+        val afterRestore = FscpController.forTest(
+            gateway = gateway,
+            ownerProvider = { owner },
+            bootstrapCache = cache,
+        )
+        assertEquals(FscpBootstrapStatus.READY, afterRestore.refreshBootstrapState())
+        assertEquals(FscpBootstrapStatus.READY, afterRestore.state.value.status)
+        assertEquals(FscpBackupUiState.Restored(2L), afterRestore.state.value.backup)
+        assertEquals(resolveCalls, gateway.resolveRequests.size)
+
+        val rotateController = FscpController.forTest(
+            gateway = gateway,
+            ownerProvider = { owner },
+            bootstrapCache = cache,
+        )
+        assertEquals(
+            FscpBackupUiState.Rotated(3L),
+            rotateController.rotateKeyBackupPassphrase(
+                ownerUserUuid = owner,
+                oldPassword = "old-pass",
+                newPassword = "new-pass",
+                updatedAt = "2026-12-26T12:00:00.000Z",
+            ),
+        )
+        assertEquals(1, gateway.rotateRequests.size)
+        assertNull(cache.get(owner))
+        val afterRotate = FscpController.forTest(
+            gateway = gateway,
+            ownerProvider = { owner },
+            bootstrapCache = cache,
+        )
+        afterRotate.refreshBootstrapState()
+        assertEquals(resolveCalls + 1, gateway.resolveRequests.size)
+    }
+
+    @Test
+    fun `process provisioner marker prevents restore across expired cache verdict`() = runBlocking {
+        var clock = 1_000L
+        val cache = FscpBootstrapCache(clock = { clock })
+        val gateway = FakeGateway().apply {
+            resolveResult = FscpOutcome.Completed(bootstrapEvent(BridgeFscpBootstrapStatus.Ready))
+            bundlesResult = FscpOutcome.Completed(activeBundles())
+            restoreResult = FscpOutcome.Completed(
+                backupDto(FscpV2BackupOutcomeStatus.Restored, epochsApplied = 2L),
+            )
+        }
+        val api = activeDeviceApi()
+        val provisioner = explicitProvisioner(gateway, api, password = "pw")
+        val first = FscpController.forTest(
+            gateway = gateway,
+            ownerProvider = { owner },
+            provisioner = provisioner,
+            bootstrapCache = cache,
+        )
+        assertEquals(FscpBootstrapStatus.READY, first.refreshBootstrapState())
+        assertEquals(FscpProvisioningState.AlreadyActive, first.state.value.provisioning)
+        assertEquals(1, gateway.resolveRequests.size)
+        assertEquals(1, gateway.bundlesRequests.size)
+        assertEquals(1, gateway.restoreRequests.size)
+
+        val second = FscpController.forTest(
+            gateway = gateway,
+            ownerProvider = { owner },
+            provisioner = provisioner,
+            bootstrapCache = cache,
+        )
+        second.refreshBootstrapState()
+        assertEquals(1, gateway.resolveRequests.size)
+        assertEquals(1, gateway.bundlesRequests.size)
+        assertEquals(1, gateway.restoreRequests.size)
+
+        // TTL expiry re-runs provisioning on the same process instance; the marker skips restore.
+        clock += FSCP_BOOTSTRAP_CACHE_TTL_MS
+        val third = FscpController.forTest(
+            gateway = gateway,
+            ownerProvider = { owner },
+            provisioner = provisioner,
+            bootstrapCache = cache,
+        )
+        assertEquals(FscpBootstrapStatus.READY, third.refreshBootstrapState())
+        assertEquals(2, gateway.resolveRequests.size)
+        assertEquals(2, gateway.bundlesRequests.size)
+        assertEquals(1, gateway.restoreRequests.size)
+
+        // Wipe drops the marker: the next full pass restores again.
+        provisioner.resetRestoredKeyBackupOwners()
+        clock += FSCP_BOOTSTRAP_CACHE_TTL_MS
+        val fourth = FscpController.forTest(
+            gateway = gateway,
+            ownerProvider = { owner },
+            provisioner = provisioner,
+            bootstrapCache = cache,
+        )
+        fourth.refreshBootstrapState()
+        assertEquals(3, gateway.resolveRequests.size)
+        assertEquals(2, gateway.restoreRequests.size)
     }
 
     private companion object {

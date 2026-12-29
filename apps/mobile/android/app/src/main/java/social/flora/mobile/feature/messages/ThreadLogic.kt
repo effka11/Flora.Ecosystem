@@ -10,6 +10,12 @@ import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 const val THREAD_GRID_DP: Float = 15f
 const val THREAD_GRID_FINE_DP: Float = 5f
@@ -104,8 +110,13 @@ private const val MINUTE_MS: Long = 60_000L
 fun threadBubbleBody(message: ThreadMessage, copy: ThreadCopy): String = when (message.decryptState) {
     ThreadDecryptState.DECRYPTING -> copy.decrypting
     ThreadDecryptState.FAILED -> copy.decryptFailed
+    ThreadDecryptState.UNAVAILABLE -> copy.decryptUnavailable
     ThreadDecryptState.OK -> message.text
 }
+
+/** Bubble states that are final for one row: decrypted content or a closed legacy-unreadable verdict. */
+internal fun threadDecryptStateTerminal(state: ThreadDecryptState): Boolean =
+    state == ThreadDecryptState.OK || state == ThreadDecryptState.UNAVAILABLE
 
 fun threadBubbleHasCaption(message: ThreadMessage, copy: ThreadCopy): Boolean =
     threadBubbleBody(message, copy).trim().isNotEmpty()
@@ -189,6 +200,290 @@ fun threadPeerFromConversation(conversation: MessagesConversation): ThreadPeer =
     lastSeenAt = conversation.otherUserLastSeenAt,
     accountBlocked = conversation.otherAccountBlocked,
 )
+
+// ---------------------------------------------------------------------------
+// Thread page merge, decryption targets and progressive apply
+// ---------------------------------------------------------------------------
+
+/**
+ * Merges the cached and fresh oldest-first thread pages by `messageUuid`: the fresh DTO wins for
+ * duplicates, cached-only rows stay in their original order and fresh-only rows keep the fresh
+ * order. The fresh cursor is authoritative.
+ */
+fun mergeThreadPages(
+    cached: ThreadMessagesPage?,
+    fresh: ThreadMessagesPage?,
+): ThreadMessagesPage? {
+    if (cached == null) return fresh
+    if (fresh == null) return cached
+    if (cached === fresh) return fresh
+    val freshById = HashMap<String, ThreadMessageDto>(fresh.items.size)
+    for (dto in fresh.items) freshById[dto.messageUuid] = dto
+    val seen = HashSet<String>(cached.items.size + fresh.items.size)
+    val merged = ArrayList<ThreadMessageDto>(cached.items.size + fresh.items.size)
+    for (dto in cached.items) {
+        if (!seen.add(dto.messageUuid)) continue
+        merged += freshById[dto.messageUuid] ?: dto
+    }
+    for (dto in fresh.items) {
+        if (seen.add(dto.messageUuid)) merged += dto
+    }
+    return ThreadMessagesPage(items = merged, nextCursor = fresh.nextCursor)
+}
+
+/**
+ * FSCP wire rows of [page] that still need a real receive call, in page order.
+ *
+ * Message ids already resolved by the screen (decrypted or permanently unreadable) and wires already
+ * opened by the process received cache or an earlier pass stay out, so cached + fresh pages never
+ * decrypt the same row twice; plaintext (non-FSCP) rows never enter the receive path.
+ */
+fun threadDecryptTargets(
+    page: ThreadMessagesPage,
+    decryptedMessageUuids: Set<String>,
+    decryptedWires: Set<String>,
+): List<ThreadMessageDto> {
+    val targets = ArrayList<ThreadMessageDto>(page.items.size)
+    for (dto in page.items) {
+        val wire = dto.encryptedPayload.trim()
+        if (!fscpIsWire(wire)) continue
+        if (dto.messageUuid in decryptedMessageUuids) continue
+        if (wire in decryptedWires) continue
+        targets += dto
+    }
+    return targets
+}
+
+/** First peer sender UUID of [page], used when the route/cached peer was unknown. */
+fun threadPagePeerUuid(page: ThreadMessagesPage): String =
+    page.items.firstOrNull { !it.isFromMe && it.senderUserUuid.isNotBlank() }
+        ?.senderUserUuid
+        .orEmpty()
+
+/** Maps one FSCP receive outcome to the rendered thread row, keeping the existing placeholders. */
+fun threadMessageFromOutcome(
+    dto: ThreadMessageDto,
+    outcome: FscpReceiveUiOutcome,
+): ThreadMessage {
+    val base = ThreadFixture.messageFromDto(dto)
+    if (outcome is FscpReceiveUiOutcome.Unreadable) {
+        return base.copy(decryptState = ThreadDecryptState.UNAVAILABLE)
+    }
+    if (outcome !is FscpReceiveUiOutcome.Opened) {
+        return base.copy(decryptState = ThreadDecryptState.FAILED)
+    }
+    val images = outcome.images.map { image ->
+        ThreadImageBlock(
+            ratio = THREAD_DEFAULT_IMAGE_RATIO,
+            assetUuid = image.assetUuid,
+            contentType = image.contentType,
+            encryption = image.encryption,
+        )
+    }
+    val voice = outcome.voices.firstOrNull()
+    return if (outcome.text != null || images.isNotEmpty() || voice != null) {
+        base.copy(
+            text = outcome.text.orEmpty(),
+            kind = when {
+                images.isNotEmpty() -> ThreadMessageKind.PHOTO
+                voice != null -> ThreadMessageKind.VOICE
+                else -> ThreadMessageKind.TEXT
+            },
+            images = images,
+            voiceDurationMs = voice?.durationMs,
+            voiceWaveform = voice?.waveform.orEmpty(),
+            voice = voice,
+            decryptState = ThreadDecryptState.OK,
+        )
+    } else {
+        base.copy(decryptState = ThreadDecryptState.FAILED)
+    }
+}
+
+/** Replaces one row by `id` in place so the oldest-first order and newest-first rows stay stable. */
+fun applyThreadMessage(
+    messages: List<ThreadMessage>,
+    updated: ThreadMessage,
+): List<ThreadMessage> {
+    val index = messages.indexOfFirst { it.id == updated.id }
+    if (index < 0) return messages
+    if (messages[index] == updated) return messages
+    val next = ArrayList<ThreadMessage>(messages.size)
+    next.addAll(messages)
+    next[index] = updated
+    return next
+}
+
+/**
+ * Publishes [pageMessages] placeholders over [current]: rows already decrypted or optimistically
+ * sent keep their content/local state while fresh metadata is applied, and rows missing from the
+ * page (local sends) stay at the end. Page order is preserved.
+ */
+fun mergeThreadMessages(
+    current: List<ThreadMessage>,
+    pageMessages: List<ThreadMessage>,
+): List<ThreadMessage> {
+    if (pageMessages.isEmpty()) return current
+    val existingById = HashMap<String, ThreadMessage>(current.size)
+    for (message in current) existingById[message.id] = message
+    val pageIds = HashSet<String>(pageMessages.size)
+    val merged = ArrayList<ThreadMessage>(pageMessages.size + current.size)
+    for (placeholder in pageMessages) {
+        if (!pageIds.add(placeholder.id)) continue
+        val existing = existingById[placeholder.id]
+        merged += when {
+            existing == null -> placeholder
+            threadDecryptStateTerminal(existing.decryptState) || existing.sendStatus != null ->
+                existing.copy(
+                    isFromMe = placeholder.isFromMe,
+                    createdAt = placeholder.createdAt,
+                    senderUserUuid = placeholder.senderUserUuid,
+                    isRead = placeholder.isRead,
+                )
+            else -> placeholder
+        }
+    }
+    for (message in current) {
+        if (message.id !in pageIds) merged += message
+    }
+    return merged
+}
+
+/**
+ * Decrypts [targets] strictly in order off the caller's thread, reporting every ready row through
+ * [onDecrypted] on the caller's context as soon as it is mapped. The sequential loop preserves the
+ * FSCP receive (ratchet/replay) order; JSON/crypto/Keystore work stays off the caller's thread.
+ */
+internal suspend fun decryptThreadTargetsProgressively(
+    targets: List<ThreadMessageDto>,
+    receiveWire: suspend (ThreadMessageDto) -> FscpReceiveUiOutcome,
+    onDecrypted: (ThreadMessageDto, ThreadMessage) -> Unit,
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
+): List<ThreadMessage> {
+    if (targets.isEmpty()) return emptyList()
+    val decrypted = ArrayList<ThreadMessage>(targets.size)
+    for (dto in targets) {
+        val message = withContext(dispatcher) {
+            threadMessageFromOutcome(dto, receiveWire(dto))
+        }
+        decrypted += message
+        onDecrypted(dto, message)
+    }
+    return decrypted
+}
+
+/**
+ * One decrypt pass of the thread page: gated on the settled FSCP check, skips rows/wires already
+ * resolved by earlier passes and publishes every row progressively. Decrypted and permanently
+ * unreadable rows are recorded as resolved; transient failures stay retryable (their ids/wires
+ * are not marked) and keep the failed placeholder.
+ */
+internal suspend fun decryptThreadPage(
+    page: ThreadMessagesPage,
+    fscpChecking: Boolean,
+    decryptedMessageUuids: MutableSet<String>,
+    decryptedWires: MutableSet<String>,
+    receiveWire: suspend (ThreadMessageDto) -> FscpReceiveUiOutcome,
+    onMessage: (ThreadMessage) -> Unit,
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
+): List<ThreadMessage> {
+    if (fscpChecking) return emptyList()
+    val targets = threadDecryptTargets(page, decryptedMessageUuids, decryptedWires)
+    if (targets.isEmpty()) return emptyList()
+    return decryptThreadTargetsProgressively(
+        targets = targets,
+        receiveWire = receiveWire,
+        onDecrypted = { dto, message ->
+            if (threadDecryptStateTerminal(message.decryptState)) {
+                decryptedMessageUuids += message.id
+                val wire = dto.encryptedPayload.trim()
+                if (wire.isNotEmpty()) decryptedWires += wire
+            }
+            onMessage(message)
+        },
+        dispatcher = dispatcher,
+    )
+}
+
+/**
+ * Loads the thread page for the screen without gating on FSCP checks or the network conversations
+ * refresh: the cached page (if any) is published first and clears `loading` immediately, the fresh
+ * page is requested with the known peer and merged by [mergeThreadPages], while the conversations
+ * refresh and `markConversationRead` run in [scope] after the first published page.
+ */
+internal suspend fun loadThreadPage(
+    conversationUuid: String,
+    knownPeer: ThreadPeer,
+    cachedPage: ThreadMessagesPage?,
+    fetchConversations: suspend () -> MessagesConversationsPage?,
+    fetchMessages: suspend (otherUserUuid: String?) -> ThreadMessagesPage?,
+    markRead: suspend () -> Boolean,
+    scope: CoroutineScope,
+    onPeer: (ThreadPeer) -> Unit,
+    onPage: suspend (ThreadMessagesPage) -> Unit,
+    onLoading: (Boolean) -> Unit,
+    onError: (Boolean) -> Unit,
+    onReadMarked: () -> Unit,
+): ThreadMessagesPage? {
+    onError(false)
+    onLoading(true)
+    scope.launch {
+        val conversations = try {
+            fetchConversations()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        if (conversations == null) return@launch
+        val conversation = conversations.items.firstOrNull {
+            it.conversationUuid == conversationUuid
+        } ?: return@launch
+        val merged = threadPeerMergeSeeded(knownPeer, threadPeerFromConversation(conversation))
+        if (merged != knownPeer) onPeer(merged)
+    }
+    var merged: ThreadMessagesPage? = null
+    var readStarted = false
+    suspend fun publish(page: ThreadMessagesPage) {
+        onPage(page)
+        if (!readStarted && page.items.isNotEmpty()) {
+            readStarted = true
+            scope.launch {
+                val marked = try {
+                    markRead()
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    false
+                }
+                if (marked) onReadMarked()
+            }
+        }
+    }
+    if (cachedPage != null) {
+        merged = cachedPage
+        publish(cachedPage)
+        onLoading(false)
+    }
+    val fresh = try {
+        fetchMessages(knownPeer.userUuid.trim().takeIf { it.isNotEmpty() })
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
+    }
+    if (fresh != null) {
+        val next = mergeThreadPages(merged, fresh) ?: fresh
+        if (next != merged) {
+            merged = next
+            publish(next)
+        }
+    } else if (merged == null) {
+        onError(true)
+    }
+    if (cachedPage == null) onLoading(false)
+    return merged
+}
 
 // ---------------------------------------------------------------------------
 // Time and presence formatting

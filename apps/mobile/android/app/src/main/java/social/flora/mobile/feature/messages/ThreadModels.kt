@@ -7,8 +7,8 @@ import social.flora.mobile.media.FscpMediaEncryption
 /** Bubble content kind of a thread message (RN `ThreadBubbleItem` blocks). */
 enum class ThreadMessageKind { TEXT, PHOTO, VOICE }
 
-/** RN `ThreadBubbleItem.decryptState`. */
-enum class ThreadDecryptState { OK, DECRYPTING, FAILED }
+/** RN `ThreadBubbleItem.decryptState` plus the closed legacy-unreadable verdict. */
+enum class ThreadDecryptState { OK, DECRYPTING, FAILED, UNAVAILABLE }
 
 /** Own message delivery status (RN `ThreadBubbleItem.sendStatus` + local failed echo). */
 enum class ThreadSendStatus { SENDING, FAILED }

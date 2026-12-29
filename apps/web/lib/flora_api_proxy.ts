@@ -551,7 +551,14 @@ export async function proxyFloraApiRequest(request: NextRequest): Promise<Respon
     }
   }
 
-  if (isStateChangingMethod(method) && !CSRF_EXEMPT_PATHS.has(pathname)) {
+  // CSRF guards cookie-riding browser sessions only. Native clients authenticate with an
+  // explicit Bearer header and carry no cookies, so a double-submit token is impossible for
+  // them; `usesBrowserCookieSession` already tells the two apart for token responses.
+  if (
+    browserCookieSession &&
+    isStateChangingMethod(method) &&
+    !CSRF_EXEMPT_PATHS.has(pathname)
+  ) {
     if (!verifyCsrf(request)) {
       const denied = new Headers({
         "Cache-Control": "no-store",
@@ -833,7 +840,7 @@ export async function proxyFscpEpochCheck(request: NextRequest): Promise<Respons
       headers: { "Cache-Control": "no-store" },
     });
   }
-  if (!verifyCsrf(request)) {
+  if (usesBrowserCookieSession(request) && !verifyCsrf(request)) {
     return Response.json({ error: "CSRF token missing or invalid." }, {
       status: 403,
       headers: { "Cache-Control": "no-store" },

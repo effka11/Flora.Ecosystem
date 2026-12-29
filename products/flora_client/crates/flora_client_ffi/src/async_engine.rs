@@ -1,15 +1,21 @@
-//! Asynchronous FSCP command execution behind the FFI boundary.
+//! Asynchronous command execution behind the FFI boundary.
 //!
-//! [`crate::runtime`] routes the async command kinds here; this module owns the one worker thread,
-//! the outbound host transport seam and the completion path back into the event queue
-//! (`ffi_abi.md` §2.1–§3).
+//! [`crate::runtime`] routes the async command kinds here; this module owns the single worker
+//! thread for `session.*`/`fscp.*`/`fscp.v2.*`, the dedicated API pool for
+//! `api.request`/`api.upload`/`api.download`, the outbound host transport seam and the completion
+//! path back into the event queue (`ffi_abi.md` §2.1–§3).
 //!
-//! ## Why a worker thread
+//! ## Workers
 //!
 //! A resolve or a login sync performs server calls, so executing it inline in `ffi_command` would
 //! block the caller — and `ffi_abi.md` §2 forbids running commands on the UI thread and forbids
 //! blocking it. `ffi_command` therefore validates the payload, records the request as in flight and
-//! returns; the worker executes the future and reports the outcome as events.
+//! returns; a worker executes the job and reports the outcome as events. `session.*`, `fscp.*` and
+//! `fscp.v2.*` stay on one FIFO `flora-ffi-worker` thread and keep their order. `api.*` jobs run on
+//! a pool of [`FFI_API_WORKER_THREADS`] threads (`flora-ffi-api-0..3`) over one shared FIFO queue,
+//! so screen reads are not queued behind each other or behind FSCP work. Pool threads never touch
+//! [`CURRENT_REQUEST`] or the FSCP facade, and host callbacks/network I/O run with no
+//! runtime/session/facade lock held.
 //!
 //! ## Transport seam
 //!
@@ -30,7 +36,7 @@
 //! lost silently.
 
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::pin;
@@ -74,6 +80,9 @@ use crate::abi::{
 };
 use crate::api_proxy::{self, HostCallError};
 use crate::host_services;
+
+/// Dedicated API-proxy worker threads (`api.request`/`api.upload`/`api.download`).
+pub(crate) const FFI_API_WORKER_THREADS: usize = 4;
 
 /// One accepted asynchronous command.
 pub(crate) enum AsyncJob {
@@ -160,19 +169,56 @@ struct Job {
 
 type Facade = NativeFscpFacade<NativeE2eApi<FfiTransport>>;
 
-/// Process-wide worker and its state.
+/// Shared FIFO of API proxy jobs drained by the `flora-ffi-api-*` pool.
+struct ApiPool {
+    queue: Mutex<VecDeque<Job>>,
+    ready: Condvar,
+}
+
+impl ApiPool {
+    fn new() -> Self {
+        Self {
+            queue: Mutex::new(VecDeque::new()),
+            ready: Condvar::new(),
+        }
+    }
+
+    fn push(&self, job: Job) {
+        let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        queue.push_back(job);
+        drop(queue);
+        self.ready.notify_one();
+    }
+
+    fn pop(&self) -> Job {
+        let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if let Some(job) = queue.pop_front() {
+                return job;
+            }
+            queue = self
+                .ready
+                .wait(queue)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+}
+
+/// Process-wide workers and their state.
 struct Engine {
     pending: Arc<PendingTransports>,
-    /// The facade slot is owned by the worker; tests reach it to reset the in-process store.
+    /// The facade slot is owned by the single worker; tests reach it to reset the in-process store.
     #[cfg(test)]
     facade: Arc<Mutex<Option<Facade>>>,
     jobs: SyncSender<Job>,
+    api_pool: Arc<ApiPool>,
 }
 
 static ENGINE: OnceLock<Engine> = OnceLock::new();
 
 thread_local! {
-    /// The command the worker is executing; the transport adapter reports cancellations through it.
+    /// The command the single worker is executing; the transport adapter reports cancellations
+    /// through it. Only `flora-ffi-worker` ever sets it; API pool threads never touch it.
     #[allow(clippy::missing_const_for_thread_local)]
     static CURRENT_REQUEST: Cell<Option<u64>> = const { Cell::new(None) };
 }
@@ -195,11 +241,20 @@ impl Engine {
         let _ = thread::Builder::new()
             .name("flora-ffi-worker".to_owned())
             .spawn(move || worker(receiver, worker_pending, worker_facade));
+        let api_pool = Arc::new(ApiPool::new());
+        for index in 0..FFI_API_WORKER_THREADS {
+            let pool = Arc::clone(&api_pool);
+            let pending = Arc::clone(&pending);
+            let _ = thread::Builder::new()
+                .name(format!("flora-ffi-api-{index}"))
+                .spawn(move || api_worker(pool, pending));
+        }
         Self {
             pending,
             #[cfg(test)]
             facade,
             jobs,
+            api_pool,
         }
     }
 
@@ -217,9 +272,15 @@ impl Engine {
     }
 }
 
-/// Queue one async command; `Err(())` when the worker channel is full.
+/// Queue one async command; API jobs go to the API pool, the rest to the single worker queue.
+/// `Err(())` when the worker channel is full.
 pub(crate) fn submit(request_id: u64, job: AsyncJob) -> Result<(), ()> {
-    match engine().jobs.try_send(Job { request_id, job }) {
+    let job = Job { request_id, job };
+    if matches!(&job.job, AsyncJob::Api(_)) {
+        engine().api_pool.push(job);
+        return Ok(());
+    }
+    match engine().jobs.try_send(job) {
         Ok(()) => Ok(()),
         Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => Err(()),
     }
@@ -238,6 +299,12 @@ pub(crate) fn cancel(request_id: u64) {
 /// Whether `ffi_cancel` already marked this in-flight request cancelled.
 pub(crate) fn is_cancelled(request_id: u64) -> bool {
     engine().pending.is_cancelled(request_id)
+}
+
+/// The request id the current thread's single-worker slot holds, for tests.
+#[cfg(test)]
+pub(crate) fn current_request_for_test() -> Option<u64> {
+    CURRENT_REQUEST.with(Cell::get)
 }
 
 /// Clear the test-only state: pending waits, cancellation marks and the in-process profile store.
@@ -278,6 +345,34 @@ fn worker(
         finish(request_id, completion);
         pending.forget(request_id);
     }
+}
+
+fn api_worker(pool: Arc<ApiPool>, pending: Arc<PendingTransports>) {
+    loop {
+        run_api_worker_job(pool.pop(), &pending);
+    }
+}
+
+/// Execute one queued API job without touching [`CURRENT_REQUEST`] or the FSCP facade.
+fn run_api_worker_job(job: Job, pending: &PendingTransports) {
+    let request_id = job.request_id;
+    if pending.is_cancelled(request_id) {
+        finish(request_id, Completion::Cancelled);
+        pending.forget(request_id);
+        return;
+    }
+    let outcome = catch_unwind(AssertUnwindSafe(|| match job.job {
+        AsyncJob::Api(api_job) => crate::api_proxy::run_api_job(request_id, api_job),
+        _ => JobOutcome::Failed("a non-API job reached the API worker".to_owned()),
+    }))
+    .unwrap_or_else(|_| JobOutcome::Failed("panic in an async command handler".to_owned()));
+    let completion = if pending.is_cancelled(request_id) {
+        Completion::Cancelled
+    } else {
+        build_completion(request_id, outcome)
+    };
+    finish(request_id, completion);
+    pending.forget(request_id);
 }
 
 /// What the worker reports back to the event queue.
@@ -409,7 +504,7 @@ fn run_job(request_id: u64, slot: &Mutex<Option<Facade>>, job: AsyncJob) -> JobO
         }
         AsyncJob::V2ReceiveDm(request) => {
             let owner = request.owner_user_uuid.clone();
-            return crate::fscp_v2_jobs::persist_after(&owner, || {
+            return crate::fscp_v2_jobs::persist_after_receive_dm(&owner, || {
                 crate::fscp_v2_jobs::receive_dm(request_id, request)
             });
         }
@@ -1256,9 +1351,9 @@ fn bridge_operation(operation: FscpTransportOperation) -> BridgeTransportOperati
 
 /// A [`HostTransport`] over this process's pending-transport table.
 ///
-/// FCS-2 jobs that run on the worker call it directly: the worker thread's `CURRENT_REQUEST`
-/// names the in-flight command, so cancellation and the 30 s deadline apply exactly as they do
-/// for the v1 facade.
+/// FCS-2 jobs that run on the single worker call it directly: the worker thread's
+/// `CURRENT_REQUEST` names the in-flight command, so cancellation and the 30 s deadline apply
+/// exactly as they do for the v1 facade. API pool threads never use this seam.
 #[cfg(feature = "fcs2")]
 pub(crate) fn ffi_transport() -> impl HostTransport {
     FfiTransport {
@@ -1324,7 +1419,35 @@ pub(crate) fn block_on<F: Future>(future: F) -> F::Output {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::abi::{FFI_FSCP_ERROR, FFI_FSCP_IDENTITY_REBIND};
+    use crate::abi::{FFI_FSCP_ERROR, FFI_FSCP_IDENTITY_REBIND, FFI_HOST_ERROR};
+
+    #[test]
+    fn an_api_job_never_touches_the_worker_request_slot() {
+        crate::tests::scoped(|| {
+            CURRENT_REQUEST.with(|current| current.set(Some(4242)));
+            let request: flora_client_bridge_contracts::BridgeApiRequestDto =
+                serde_json::from_value(serde_json::json!({
+                    "requestId": 7,
+                    "method": "GET",
+                    "pathAndQuery": "/api/auth/me",
+                    "body": null
+                }))
+                .expect("api request DTO");
+            let outcome =
+                crate::api_proxy::run_api_job(7, crate::api_proxy::ApiJob::Request(request));
+            let observed = CURRENT_REQUEST.with(Cell::get);
+            CURRENT_REQUEST.with(|current| current.set(None));
+            assert_eq!(
+                observed,
+                Some(4242),
+                "run_api_job must not read or write CURRENT_REQUEST"
+            );
+            assert!(matches!(
+                outcome,
+                JobOutcome::FailedCode { code, .. } if code == FFI_HOST_ERROR
+            ));
+        });
+    }
 
     #[test]
     fn a_failed_code_outcome_is_rejected_with_its_code_and_no_result_event() {

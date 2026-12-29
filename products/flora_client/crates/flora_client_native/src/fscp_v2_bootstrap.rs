@@ -305,12 +305,14 @@ where
     let user_uuid =
         Uuid::parse_str(&owner).map_err(|_| NativeV2BootstrapError::Malformed("owner"))?;
 
-    if store.get_pending_bootstrap(&owner).await?.is_some() {
+    if let Some(pending) = store.get_pending_bootstrap(&owner).await? {
+        let pending_epoch = pending.new_key_epoch_id;
         let material = store.device_material()?;
         let api = NativeV2EpochApi::new(transport, material.as_deref());
         let outcome = retry_pending_epoch_bootstrap_v2(&api, store, &owner)
             .await
             .map_err(NativeV2BootstrapError::Bootstrap)?;
+        drop_unaccepted_genesis_material(store, &outcome, pending_epoch)?;
         return Ok(outcome_from_kernel(outcome));
     }
 
@@ -430,7 +432,36 @@ where
     let outcome = bootstrap_epoch_v2(&api, store, &params)
         .await
         .map_err(NativeV2BootstrapError::Bootstrap)?;
+    drop_unaccepted_genesis_material(store, &outcome, request.new_key_epoch_id)?;
     Ok(outcome_from_kernel(outcome))
+}
+
+/// Drop the genesis device material of a bootstrap the server terminally refused.
+///
+/// A terminal refusal (`not_allowed`) means this exact body can never be accepted; the kernel
+/// already dropped its pending record, and the genesis material of that rejected epoch must not
+/// survive as an orphan that would block later enrollment. When the server accepted the
+/// bootstrap (or refused it retryably) the material stays for the replay.
+fn drop_unaccepted_genesis_material(
+    store: &mut NativeV2Stores,
+    outcome: &FscpV2EpochBootstrapOutcomeV2,
+    bootstrap_epoch: Uuid,
+) -> Result<(), NativeV2BootstrapError> {
+    let terminal = matches!(
+        outcome,
+        FscpV2EpochBootstrapOutcomeV2::Rejected(reject) if reject.is_terminal()
+    );
+    if !terminal {
+        return Ok(());
+    }
+    if store
+        .device_material()?
+        .as_ref()
+        .is_some_and(|material| material.key_epoch_id() == bootstrap_epoch)
+    {
+        store.clear_device_material()?;
+    }
+    Ok(())
 }
 
 fn outcome_from_kernel(outcome: FscpV2EpochBootstrapOutcomeV2) -> NativeV2BootstrapOutcome {
@@ -473,6 +504,7 @@ mod tests {
     const SECOND_DEVICE: &str = "abababab-abab-4bab-8bab-abababababb4";
     const SECOND_SIGNED_PRE_KEY: &str = "abababab-abab-4bab-8bab-abababababb5";
     const SECOND_ONE_TIME_PRE_KEY: &str = "abababab-abab-4bab-8bab-abababababb6";
+    const OTHER_EPOCH: &str = "abababab-abab-4bab-8bab-abababababb7";
 
     type Call = (FscpTransportOperation, Option<String>, Option<Value>);
 
@@ -764,7 +796,111 @@ mod tests {
                 terminal,
                 "status {status}: terminal={terminal}"
             );
+            assert_eq!(
+                store.has_device_material().expect("the store is readable"),
+                !terminal,
+                "status {status}: a terminal refusal drops the genesis material"
+            );
+            assert_eq!(
+                store
+                    .has_unaccepted_bootstrap_material()
+                    .expect("the store is readable"),
+                !terminal,
+                "status {status}: only a retryable refusal keeps the pending pair"
+            );
         }
+    }
+
+    #[test]
+    fn a_terminal_refusal_of_a_retried_bootstrap_drops_the_pending_body_and_its_material() {
+        let mut store = NativeV2Stores::new(OWNER).expect("store");
+        let request = bootstrap_request();
+        let failing = ScriptedTransport::new(vec![Err(FscpTransportFailure::Timeout)]);
+        block_on(bootstrap_epoch_v2_native(&mut store, &failing, &request))
+            .expect_err("a timeout keeps the pending bootstrap");
+        assert!(
+            store
+                .has_unaccepted_bootstrap_material()
+                .expect("the store is readable")
+        );
+
+        let refusing = ScriptedTransport::new(vec![Ok(FscpTransportResponse {
+            status: 409,
+            body: Some(
+                r#"{"code":"messaging.e2e.epochs.not_allowed_in_current_account_state"}"#
+                    .to_owned(),
+            ),
+        })]);
+        let outcome = block_on(bootstrap_epoch_v2_native(&mut store, &refusing, &request))
+            .expect("a terminal refusal is an outcome");
+        assert_eq!(
+            outcome,
+            NativeV2BootstrapOutcome::Rejected(EpochRotationRejectV2::NotAllowed)
+        );
+        assert!(
+            block_on(store.get_pending_bootstrap(store.owner_norm()))
+                .expect("the store is readable")
+                .is_none()
+        );
+        assert!(
+            !store.has_device_material().expect("the store is readable"),
+            "the genesis material of a refused bootstrap must not stay behind"
+        );
+        assert!(
+            !store
+                .has_unaccepted_bootstrap_material()
+                .expect("the store is readable")
+        );
+    }
+
+    #[test]
+    fn an_unaccepted_bootstrap_material_is_replaced_only_for_another_epoch() {
+        let mut store = NativeV2Stores::new(OWNER).expect("store");
+        let request = bootstrap_request();
+        let failing = ScriptedTransport::new(vec![Err(FscpTransportFailure::Timeout)]);
+        block_on(bootstrap_epoch_v2_native(&mut store, &failing, &request))
+            .expect_err("a timeout keeps the pending bootstrap");
+
+        assert!(
+            !store
+                .discard_unaccepted_bootstrap_material_for_epoch(uuid(EPOCH))
+                .expect("the store is readable"),
+            "material of the pending epoch itself stays for the replay"
+        );
+        assert!(
+            store
+                .has_unaccepted_bootstrap_material()
+                .expect("the store is readable")
+        );
+
+        assert!(
+            store
+                .discard_unaccepted_bootstrap_material_for_epoch(uuid(OTHER_EPOCH))
+                .expect("the store is readable"),
+            "enrollment for the server epoch drops the orphaned bootstrap material"
+        );
+        assert!(!store.has_device_material().expect("the store is readable"));
+        assert!(
+            block_on(store.get_pending_bootstrap(store.owner_norm()))
+                .expect("the store is readable")
+                .is_none()
+        );
+
+        let material = store
+            .ensure_device_material(&FscpV2DeviceMaterialSpecV2 {
+                user_uuid: uuid(OWNER),
+                device_uuid: uuid(DEVICE),
+                key_epoch_id: uuid(OTHER_EPOCH),
+                signed_pre_key_id: uuid(SIGNED_PRE_KEY),
+                one_time_pre_key_ids: vec![uuid(ONE_TIME_PRE_KEY_1)],
+            })
+            .expect("fresh material for the server epoch");
+        assert_eq!(material.key_epoch_id(), uuid(OTHER_EPOCH));
+        assert!(
+            !store
+                .has_unaccepted_bootstrap_material()
+                .expect("the store is readable")
+        );
     }
 
     #[test]

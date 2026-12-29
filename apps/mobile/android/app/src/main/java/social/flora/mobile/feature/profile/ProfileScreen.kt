@@ -35,6 +35,7 @@ import social.flora.i18n.LocalFloraStrings
 import social.flora.mobile.app.FloraRuntime
 import social.flora.mobile.app.FloraScreenProvider
 import social.flora.mobile.app.FloraScreenRegistry
+import social.flora.mobile.feature.common.loadConcurrently
 import social.flora.mobile.feature.feed.FeedAlertDialog
 import social.flora.mobile.feature.feed.FeedApi
 import social.flora.mobile.feature.feed.FeedCommentsPanel
@@ -291,16 +292,22 @@ fun ProfileScreen(runtime: FloraRuntime, route: FloraRoute) {
             }
             val username = meData.username
             postsCacheUsername = username.takeIf { it.isNotEmpty() }
-            val publicProfile = if (username.isNotEmpty()) {
-                loadPublicProfile(api, cache, username, force)
-            } else {
-                null
-            }
-            val list = if (username.isNotEmpty()) {
-                loadProfilePosts(api, cache, username, force)
-            } else {
-                null
-            }
+            val (publicProfile, list) = loadConcurrently(
+                {
+                    if (username.isNotEmpty()) {
+                        loadPublicProfile(api, cache, username, force)
+                    } else {
+                        null
+                    }
+                },
+                {
+                    if (username.isNotEmpty()) {
+                        loadProfilePosts(api, cache, username, force)
+                    } else {
+                        null
+                    }
+                },
+            )
             val header = profileOwnHeader(meData, publicProfile)
             profile = header
             posts = if (list != null && header != null) {
@@ -313,8 +320,10 @@ fun ProfileScreen(runtime: FloraRuntime, route: FloraRoute) {
             profileFailed = header == null
             postsFailed = list == null
         } else {
-            val publicProfile = loadPublicProfile(api, cache, usernameParam, force)
-            val meData = loadFloraAuthMe(cache, api, force)
+            val (publicProfile, meData) = loadConcurrently(
+                { loadPublicProfile(api, cache, usernameParam, force) },
+                { loadFloraAuthMe(cache, api, force) },
+            )
             val list = if (publicProfile != null) {
                 loadProfilePosts(api, cache, usernameParam, force)
             } else {

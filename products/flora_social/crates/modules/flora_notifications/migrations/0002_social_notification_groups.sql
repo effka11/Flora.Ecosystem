@@ -1,7 +1,7 @@
 -- Social inbox aggregation + FCM push cooldown state (notifications module owns schema).
 --
 -- Column naming: snake_case unquoted — matches flora_core.user_notifications as used by
--- flora_notifications/src/infrastructure/repo.rs (notification_uuid, recipient_user_uuid, …).
+-- flora-notifications/src/infrastructure/repo.rs (notification_uuid, recipient_user_uuid, …).
 -- Do NOT use quoted PascalCase here; that style is only for legacy flora_core.user_push_tokens
 -- columns added in 0001_secure_push_previews.sql.
 --
@@ -51,10 +51,10 @@
 --   -- Assert: 0 rows
 --
 -- Runnable helper (ops) — apply + assert in one shot:
---   pwsh ./tools/verify_social_notification_groups.ps1 -Migrate -Connection "Host=...;Database=...;Username=...;Password=..."
+--   pwsh ./tools/verify-social-notification-groups.ps1 -Migrate -Connection "Host=...;Database=...;Username=...;Password=..."
 -- Assert only:
---   pwsh ./tools/verify_social_notification_groups.ps1 -Connection "..."
--- Pre-count snapshot (optional): tools/sql/snapshot_social_notification_groups_before.sql
+--   pwsh ./tools/verify-social-notification-groups.ps1 -Connection "..."
+-- Pre-count snapshot (optional): tools/sql/snapshot-social-notification-groups-before.sql
 --
 -- ---------------------------------------------------------------------------
 -- ROLLBACK

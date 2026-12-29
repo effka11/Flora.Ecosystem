@@ -1,5 +1,8 @@
 package social.flora.mobile.feature.messages
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -7,6 +10,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import social.flora.ffi.ApiResult
@@ -1190,6 +1194,243 @@ class MessagesLogicTest {
         assertEquals(1, candidates.size)
         assertEquals("Дина Озерских", candidates.single().displayName)
         assertTrue(messagesPersonCandidates(items, "@").isEmpty())
+    }
+
+    @Test
+    fun `progressive previews apply the first result before the second finishes`() = runBlocking {
+        val secondGate = CompletableDeferred<Unit>()
+        val applied = mutableListOf<Map<String, FscpPreviewUiState>>()
+        val targets = messagesPreviewTargets(
+            listOf(
+                conversation("first", "peer-a").copy(lastMessageWire = "fscp2:first-wire"),
+                conversation("second", "peer-b").copy(lastMessageWire = "fscp2:second-wire"),
+                conversation("plain", "peer-c", content = "hello"),
+            ),
+        )
+        assertEquals(listOf("first", "second"), targets.map { it.conversationUuid })
+        val initial = mapOf("shown" to FscpPreviewUiState.Ready("prev"))
+        val job = launch(start = CoroutineStart.UNDISPATCHED) {
+            resolveMessagesPreviews(
+                targets = targets,
+                initial = initial,
+                onPreview = { applied += it },
+                loadPreview = { wire ->
+                    if (wire == "fscp2:first-wire") {
+                        FscpPreviewUiState.Ready("first")
+                    } else {
+                        secondGate.await()
+                        FscpPreviewUiState.Ready("second")
+                    }
+                },
+            )
+        }
+        assertEquals(1, applied.size)
+        assertEquals(FscpPreviewUiState.Ready("first"), applied.single()["first"])
+        assertEquals(FscpPreviewUiState.Ready("prev"), applied.single()["shown"])
+        assertNull(applied.single()["second"])
+        secondGate.complete(Unit)
+        job.join()
+        assertEquals(2, applied.size)
+        assertEquals(FscpPreviewUiState.Ready("first"), applied.last()["first"])
+        assertEquals(FscpPreviewUiState.Ready("second"), applied.last()["second"])
+        assertEquals(FscpPreviewUiState.Ready("prev"), applied.last()["shown"])
+    }
+
+    @Test
+    fun `resolveMessagesPreviews skips terminal targets and retries only missing and retryable`() = runBlocking {
+        val loaded = mutableListOf<String>()
+        val applied = mutableListOf<Map<String, FscpPreviewUiState>>()
+        val targets = listOf(
+            MessagesPreviewTarget("ready", "fscp2:ready-wire"),
+            MessagesPreviewTarget("media", "fscp2:media-wire"),
+            MessagesPreviewTarget("voice", "fscp2:voice-wire"),
+            MessagesPreviewTarget("passthrough", "plain"),
+            MessagesPreviewTarget("unavailable", "fscp2:unavailable-wire"),
+            MessagesPreviewTarget("other-device", "fscp2:other-device-wire"),
+            MessagesPreviewTarget("decrypting", "fscp2:decrypting-wire"),
+            MessagesPreviewTarget("failed", "fscp2:failed-wire"),
+            MessagesPreviewTarget("missing", "fscp2:missing-wire"),
+        )
+        val initial = mapOf(
+            "ready" to FscpPreviewUiState.Ready("shown"),
+            "media" to FscpPreviewUiState.Media,
+            "voice" to FscpPreviewUiState.Voice,
+            "passthrough" to FscpPreviewUiState.Passthrough,
+            "unavailable" to FscpPreviewUiState.Unavailable,
+            "other-device" to FscpPreviewUiState.OwnOtherDevice,
+            "decrypting" to FscpPreviewUiState.Decrypting,
+            "failed" to FscpPreviewUiState.Failed,
+        )
+
+        val result = resolveMessagesPreviews(
+            targets = targets,
+            initial = initial,
+            onPreview = { applied += it },
+            loadPreview = { wire ->
+                loaded += wire
+                FscpPreviewUiState.Ready("loaded:$wire")
+            },
+        )
+
+        assertEquals(
+            listOf("fscp2:decrypting-wire", "fscp2:failed-wire", "fscp2:missing-wire"),
+            loaded,
+        )
+        assertEquals(3, applied.size)
+        assertEquals(
+            FscpPreviewUiState.Ready("loaded:fscp2:decrypting-wire"),
+            applied[0]["decrypting"],
+        )
+        assertNull(applied[0]["missing"])
+        assertEquals(FscpPreviewUiState.Ready("loaded:fscp2:failed-wire"), applied[1]["failed"])
+        assertEquals(FscpPreviewUiState.Ready("loaded:fscp2:missing-wire"), applied[2]["missing"])
+        assertEquals(FscpPreviewUiState.Ready("shown"), result["ready"])
+        assertEquals(FscpPreviewUiState.Ready("loaded:fscp2:decrypting-wire"), result["decrypting"])
+        assertEquals(FscpPreviewUiState.Ready("loaded:fscp2:failed-wire"), result["failed"])
+        assertEquals(FscpPreviewUiState.Ready("loaded:fscp2:missing-wire"), result["missing"])
+    }
+
+    @Test
+    fun `messagesPreviewsWithCache fills missing and retryable entries from cache`() {
+        val targets = listOf(
+            MessagesPreviewTarget("shown", "fscp2:shown-wire"),
+            MessagesPreviewTarget("missing", "fscp2:missing-wire"),
+            MessagesPreviewTarget("retry", "fscp2:retry-wire"),
+            MessagesPreviewTarget("uncached", "fscp2:uncached-wire"),
+            MessagesPreviewTarget("non-terminal-cache", "fscp2:failed-cache-wire"),
+        )
+        val current = mapOf(
+            "shown" to FscpPreviewUiState.Ready("current"),
+            "retry" to FscpPreviewUiState.Failed,
+        )
+        val cached = mapOf(
+            "fscp2:shown-wire" to FscpPreviewUiState.Ready("cached-stale"),
+            "fscp2:missing-wire" to FscpPreviewUiState.Media,
+            "fscp2:retry-wire" to FscpPreviewUiState.Ready("retried"),
+            "fscp2:failed-cache-wire" to FscpPreviewUiState.Failed,
+        )
+
+        val result = messagesPreviewsWithCache(
+            targets = targets,
+            current = current,
+            cachedPreview = { wire -> cached[wire] },
+        )
+
+        assertEquals(listOf("shown", "retry", "missing"), result.keys.toList())
+        assertEquals(FscpPreviewUiState.Ready("current"), result["shown"])
+        assertEquals(FscpPreviewUiState.Media, result["missing"])
+        assertEquals(FscpPreviewUiState.Ready("retried"), result["retry"])
+        assertNull(result["uncached"])
+        assertNull(result["non-terminal-cache"])
+
+        val unchanged = messagesPreviewsWithCache(
+            targets = targets,
+            current = result,
+            cachedPreview = { wire -> cached[wire] },
+        )
+        assertSame(result, unchanged)
+    }
+
+    @Test
+    fun `messagesPreviewsMatchingWires keeps matching previews and drops stale wires`() {
+        val targets = listOf(
+            MessagesPreviewTarget("same", "fscp2:same-wire"),
+            MessagesPreviewTarget("changed", "fscp2:new-wire"),
+            MessagesPreviewTarget("untracked", "fscp2:untracked-wire"),
+            MessagesPreviewTarget("missing", "fscp2:missing-wire"),
+        )
+        val previews = mapOf(
+            "same" to FscpPreviewUiState.Ready("same"),
+            "changed" to FscpPreviewUiState.Ready("old"),
+            "untracked" to FscpPreviewUiState.Ready("legacy"),
+            "other" to FscpPreviewUiState.Ready("kept"),
+        )
+        val resolved = mapOf(
+            "same" to "fscp2:same-wire",
+            "changed" to "fscp2:old-wire",
+            "other" to "fscp2:other-wire",
+        )
+
+        val matching = messagesPreviewsMatchingWires(targets, previews, resolved)
+
+        assertEquals(
+            mapOf(
+                "same" to FscpPreviewUiState.Ready("same"),
+                "other" to FscpPreviewUiState.Ready("kept"),
+            ),
+            matching,
+        )
+
+        val aligned = mapOf("same" to FscpPreviewUiState.Ready("same"))
+        val unchanged = messagesPreviewsMatchingWires(
+            listOf(MessagesPreviewTarget("same", "fscp2:same-wire")),
+            aligned,
+            mapOf("same" to "fscp2:same-wire"),
+        )
+        assertSame(aligned, unchanged)
+    }
+
+    @Test
+    fun `messagesPreviewWires binds target wires for terminal and retryable previews`() {
+        val targets = listOf(
+            MessagesPreviewTarget("ready", "fscp2:ready-wire"),
+            MessagesPreviewTarget("failed", "fscp2:failed-wire"),
+            MessagesPreviewTarget("decrypting", "fscp2:decrypting-wire"),
+            MessagesPreviewTarget("duplicate", "fscp2:duplicate-wire"),
+            MessagesPreviewTarget("missing", "fscp2:missing-wire"),
+        )
+        val previews = mapOf(
+            "ready" to FscpPreviewUiState.Ready("shown"),
+            "failed" to FscpPreviewUiState.Failed,
+            "decrypting" to FscpPreviewUiState.Decrypting,
+            "duplicate" to FscpPreviewUiState.Media,
+            "other" to FscpPreviewUiState.Ready("not-a-target"),
+        )
+
+        val wires = messagesPreviewWires(targets, previews)
+
+        assertEquals(
+            mapOf(
+                "ready" to "fscp2:ready-wire",
+                "failed" to "fscp2:failed-wire",
+                "decrypting" to "fscp2:decrypting-wire",
+                "duplicate" to "fscp2:duplicate-wire",
+            ),
+            wires,
+        )
+        assertTrue(messagesPreviewWires(emptyList(), previews).isEmpty())
+        assertTrue(messagesPreviewWires(targets, emptyMap()).isEmpty())
+    }
+
+    @Test
+    fun `wire change drops the stale preview and resolves the new wire`() = runBlocking {
+        val targets = listOf(MessagesPreviewTarget("conv", "fscp2:new-wire"))
+        val previews = mapOf("conv" to FscpPreviewUiState.Ready("old"))
+        val resolved = mapOf("conv" to "fscp2:old-wire")
+
+        val matching = messagesPreviewsMatchingWires(targets, previews, resolved)
+        assertTrue(matching.isEmpty())
+
+        val loaded = mutableListOf<String>()
+        val applied = mutableListOf<Map<String, FscpPreviewUiState>>()
+        val result = resolveMessagesPreviews(
+            targets = targets,
+            initial = matching,
+            onPreview = { applied += it },
+            loadPreview = { wire ->
+                loaded += wire
+                FscpPreviewUiState.Ready("new")
+            },
+        )
+
+        assertEquals(listOf("fscp2:new-wire"), loaded)
+        assertEquals(1, applied.size)
+        assertEquals(FscpPreviewUiState.Ready("new"), applied.single()["conv"])
+        assertEquals(FscpPreviewUiState.Ready("new"), result["conv"])
+        assertEquals(
+            mapOf("conv" to "fscp2:new-wire"),
+            messagesPreviewWires(targets, result),
+        )
     }
 
     private fun messagesJsonResponse(body: String): ApiResult = ApiResult.Response(

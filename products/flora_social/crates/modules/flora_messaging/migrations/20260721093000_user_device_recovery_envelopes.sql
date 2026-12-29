@@ -1,4 +1,4 @@
--- D2D recovery transport (e2e_security.md §Devices recover-key):
+-- D2D recovery transport (e2e-security.md §Devices recover-key):
 -- сервер хранит opaque DeviceToDeviceRecoveryEnvelope для target-устройства
 -- до истечения TTL. Ciphertext расшифровывается только target-устройством;
 -- сервер сохраняет canonical JSON после структурной проверки и проверки подписи.

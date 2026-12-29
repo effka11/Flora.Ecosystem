@@ -140,6 +140,26 @@ fun fscpInitialCheckGuidance(state: FscpUiState): FscpBannerUi? = when (state.in
 fun fscpInterimEventDropped(state: FscpUiState): Boolean =
     state.initialCheck != FscpInitialCheck.SETTLED
 
+/** Base delay of the automatic retry of an unresolved FSCP bootstrap check. */
+internal const val FSCP_BOOTSTRAP_RETRY_BASE_MS: Long = 1_500L
+
+/** Upper bound of the automatic retry backoff of an unresolved FSCP bootstrap check. */
+internal const val FSCP_BOOTSTRAP_RETRY_MAX_MS: Long = 10_000L
+
+/** Backoff before the automatic retry of an unresolved check, by consecutive attempt index. */
+fun fscpBootstrapRetryDelayMs(attempt: Int): Long {
+    val shift = attempt.coerceIn(0, 3)
+    return (FSCP_BOOTSTRAP_RETRY_BASE_MS shl shift).coerceAtMost(FSCP_BOOTSTRAP_RETRY_MAX_MS)
+}
+
+/**
+ * True for an unresolved initial check an automatic retry can settle: a transient failure
+ * (network/FFI) or an owner still resolving on cold start. CHECKING is already in flight and
+ * SETTLED needs no retry.
+ */
+fun fscpInitialCheckRetryable(check: FscpInitialCheck): Boolean =
+    check == FscpInitialCheck.FAILED || check == FscpInitialCheck.NO_USER
+
 /**
  * Verdict of the initial check after one refresh pass.
  *
@@ -663,6 +683,10 @@ internal fun fscpDecodeBase64Url(body: String): ByteArray? {
 
 fun fscpIsV2Wire(wire: String?): Boolean =
     wire?.trim()?.startsWith(FSCP_WIRE_PREFIX_V2) == true
+
+/** Legacy `fscp1:` DM wire; after the v2 cutover it only opens from restored history. */
+fun fscpIsV1Wire(wire: String?): Boolean =
+    wire?.trim()?.startsWith(FSCP_WIRE_PREFIX) == true
 
 fun fscpIsWire(wire: String?): Boolean {
     val trimmed = wire?.trim() ?: return false

@@ -292,6 +292,12 @@ sealed interface FscpReceiveUiOutcome {
     data object Failed : FscpReceiveUiOutcome
 
     data object Unavailable : FscpReceiveUiOutcome
+
+    /**
+     * A legacy `fscp1:` wire that a v2 device cannot open and the account history does not hold:
+     * permanently unreadable, rendered without an error placeholder and never retried.
+     */
+    data object Unreadable : FscpReceiveUiOutcome
 }
 
 /**

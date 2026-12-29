@@ -36,7 +36,10 @@ import social.flora.mobile.feature.communities.registerCommunitiesScreens
 import social.flora.mobile.feature.contribute.registerContributeScreens
 import social.flora.mobile.feature.feed.registerFeedScreens
 import social.flora.mobile.feature.messages.FfiFscpCommandGateway
+import social.flora.mobile.feature.messages.FscpBootstrapCache
 import social.flora.mobile.feature.messages.FscpController
+import social.flora.mobile.feature.messages.FscpAndroidLegacyUnreadableStore
+import social.flora.mobile.feature.messages.FscpMessageCache
 import social.flora.mobile.feature.messages.FscpV2AccountPasswordStore
 import social.flora.mobile.feature.messages.FscpV2AndroidHistoryBackupKeyStore
 import social.flora.mobile.feature.messages.FscpV2ApiTransport
@@ -146,6 +149,14 @@ class FloraRuntime(
         FscpV2OwnerDeviceIds { v2DeviceUuid() }
     }
 
+    /** Process-wide settled FSCP bootstrap verdicts shared by the list and thread controllers. */
+    internal val fscpBootstrapCache: FscpBootstrapCache = FscpBootstrapCache()
+
+    /** Process-wide decrypt previews and opened wires shared by the list and thread controllers. */
+    internal val fscpMessageCache: FscpMessageCache = FscpMessageCache(
+        unreadableStore = FscpAndroidLegacyUnreadableStore(applicationContext),
+    )
+
     /** Process-wide encrypted-history session shared by provisioning, list previews and threads. */
     internal val v2HistoryBackup: FscpV2HistoryBackupSession by lazy {
         FscpV2HistoryBackupSession(
@@ -246,6 +257,7 @@ class FloraRuntime(
         var previousSignedIn = false
         sessionStore.state.collect { state ->
             val signedIn = state is FloraSessionState.Authenticated
+            FloraSessionAuthMeCache.onSessionTransition(apiClient, previousSignedIn, state)
             if (signedIn) {
                 requestPushTokenSync()
                 if (!previousSignedIn) {
@@ -273,7 +285,10 @@ class FloraRuntime(
      * and the per-owner secure-push preview key on sign-out and account switch.
      */
     private fun wipeSessionStateAsync() {
+        FloraSessionAuthMeCache.onSessionWipe(apiClient)
         FscpController.clearSharedSessionState()
+        fscpBootstrapCache.clear()
+        fscpMessageCache.clear()
         // Drop verified device ids so a restored binding never leaks into the next account.
         ownerDeviceIds.clear()
         // clearAll also drops the pending login handoff, atomically against a late bindPending.
@@ -282,6 +297,7 @@ class FloraRuntime(
         runCatching { imageStore.clear() }
         runCatching { voiceStore.clear() }
         v2HistoryBackup.reset()
+        v2Provisioner.resetRestoredKeyBackupOwners()
         // Wipe cached history keys synchronously before any new session can persist one.
         runCatching { v2HistoryBackupKeyStore.clearAll() }
         scope.launch(Dispatchers.IO) {
@@ -366,32 +382,35 @@ class FloraRuntime(
         }
     }
 
-    private suspend fun currentOwnerUserUuid(): String? = try {
-        val result = apiClient.get("/api/auth/me")
-        if (!result.isSuccess) {
+    private suspend fun currentOwnerUserUuid(): String? =
+        storedSessionOwner()?.trim()?.takeIf { it.isNotEmpty() } ?: try {
+            val result = apiClient.getAuthMe()
+            if (!result.isSuccess) {
+                null
+            } else {
+                val obj = result.body as? JsonObject
+                val field = obj?.let { it["userUuid"] ?: it["user_uuid"] }
+                (field as? JsonPrimitive)
+                    ?.takeIf { it.isString }
+                    ?.content
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
             null
-        } else {
-            val obj = result.body as? JsonObject
-            val field = obj?.let { it["userUuid"] ?: it["user_uuid"] }
-            (field as? JsonPrimitive)
-                ?.takeIf { it.isString }
-                ?.content
-                ?.trim()
-                ?.takeIf { it.isNotEmpty() }
         }
-    } catch (cancelled: CancellationException) {
-        throw cancelled
-    } catch (_: Exception) {
-        null
-    }
 
     /** Safe foreground / onNewToken refresh of the push-token registration. */
     fun requestPushTokenSync() {
         scope.launch {
             if (sessionStore.state.value !is FloraSessionState.Authenticated) return@launch
-            val owner = pushOwnerUserUuid ?: runCatching {
-                SettingsApi(apiClient).getMe()?.userUuid?.takeIf { it.isNotBlank() }
-            }.getOrNull()?.also { pushOwnerUserUuid = it }
+            val owner = pushOwnerUserUuid
+                ?: storedSessionOwner()?.trim()?.takeIf { it.isNotEmpty() }
+                ?: runCatching {
+                    SettingsApi(apiClient).getMe()?.userUuid?.takeIf { it.isNotBlank() }
+                }.getOrNull()?.also { pushOwnerUserUuid = it }
             if (owner.isNullOrBlank()) return@launch
             runCatching {
                 FloraPushTokenSync.register(applicationContext, apiClient, owner)
@@ -474,3 +493,24 @@ class FloraRuntime(
 
 /** Composition-local runtime for screens added in P2–P5. */
 val LocalFloraRuntime = staticCompositionLocalOf<FloraRuntime?> { null }
+
+/**
+ * Auth-me cache invalidation points used by [FloraRuntime]. The Android runtime cannot be
+ * instantiated in plain JVM tests, so session transitions and the sign-out/account-switch wipe
+ * route through this helper and are covered by JVM tests.
+ */
+internal object FloraSessionAuthMeCache {
+    fun onSessionTransition(
+        apiClient: FloraApiClient,
+        previousSignedIn: Boolean,
+        state: FloraSessionState,
+    ) {
+        if (previousSignedIn != (state is FloraSessionState.Authenticated)) {
+            apiClient.invalidateAuthMe()
+        }
+    }
+
+    fun onSessionWipe(apiClient: FloraApiClient) {
+        apiClient.invalidateAuthMe()
+    }
+}

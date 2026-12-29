@@ -37,6 +37,7 @@ import type {
   SafetyNumberV2Params,
 } from "@flora/client-core/fscp/wasm";
 import type { FscpWasmGlue, FscpWasmV2Handle } from "@flora/client-core/fscp/wasm";
+import type { V2HistoryBackupSession } from "@flora/client-core/fscp";
 import { FSCP_BOOTSTRAP_DEVICE_UUID, FSCP_BOOTSTRAP_KEY_EPOCH_ID } from "./constants";
 import {
   FSCP_PROFILE_ID,
@@ -62,6 +63,7 @@ import {
 } from "./facade.js";
 import { FSCP_V2_PROFILE_ID, setFscpV2FacadeHarnessForTests } from "./v2_facade.js";
 import { setV2SenderFactsForTests } from "./v2_sender_facts.js";
+import { setV2HistoryBackupSessionForTests } from "./v2_history_backup.js";
 import {
   v2OwnIdentityFromDeviceBundle,
   v2PeerIdentityFromWire,
@@ -386,6 +388,23 @@ function installHarness(fake: FakeFacade, recordJson: string | null): void {
     loadFacade: async () => fake.facade,
     readRecordJson: async () => recordJson,
   });
+}
+
+function installHistoryCapture(
+  captured: Array<{ owner: string; wire: string; plaintext: unknown }>,
+): void {
+  const session: V2HistoryBackupSession = {
+    rememberContext: () => undefined,
+    rememberKey: async () => undefined,
+    sync: async () => undefined,
+    capture: (owner, wire, plaintext) => {
+      captured.push({ owner, wire, plaintext });
+    },
+    lookup: () => null,
+    lookupOrSync: async () => null,
+    flush: async () => undefined,
+  };
+  setV2HistoryBackupSessionForTests(session);
 }
 
 /** Calls the fake v2 store records, asserted per test. */
@@ -719,6 +738,8 @@ test("a store-only thread read rejects a mismatching sender before surfacing pla
   const expectedUser = OWNER;
   const fake = createFakeFacade([SUMMARY]);
   installHarness(fake, null);
+  const captured: Array<{ owner: string; wire: string; plaintext: unknown }> = [];
+  installHistoryCapture(captured);
   try {
     await assert.rejects(
       () =>
@@ -732,7 +753,9 @@ test("a store-only thread read rejects a mismatching sender before surfacing pla
         error instanceof FscpFacadeError &&
         error.code === FSCP_FACADE_ERROR_CODES.senderMismatch,
     );
+    assert.equal(captured.length, 0);
   } finally {
+    setV2HistoryBackupSessionForTests(null);
     setFscpFacadeHarnessForTests(null);
   }
 });
@@ -977,6 +1000,46 @@ test("openThreadEnvelope uses the pinned handle with the stored record", async (
     assert.equal(fake.pinned[0]?.expectedSenderDeviceUuid, FSCP_BOOTSTRAP_DEVICE_UUID);
     assert.equal(fake.unpinned.length, 0);
   } finally {
+    setFscpFacadeHarnessForTests(null);
+  }
+});
+
+test("openThreadEnvelope captures an opened legacy plaintext into the v2 history backup", async () => {
+  const fake = createFakeFacade([null, SUMMARY]);
+  installHarness(fake, RECORD_JSON);
+  const captured: Array<{ owner: string; wire: string; plaintext: unknown }> = [];
+  installHistoryCapture(captured);
+  try {
+    const plaintext = await openThreadEnvelope({
+      ownerUserUuid: OWNER,
+      wire: "fscp1:inbound",
+      expectedSenderUserUuid: PEER,
+      expectedSenderDeviceUuid: FSCP_BOOTSTRAP_DEVICE_UUID,
+    });
+
+    assert.deepEqual(captured, [{ owner: OWNER, wire: "fscp1:inbound", plaintext }]);
+  } finally {
+    setV2HistoryBackupSessionForTests(null);
+    setFscpFacadeHarnessForTests(null);
+  }
+});
+
+test("a store-only profile captures the legacy plaintext it opens into the v2 history backup", async () => {
+  const fake = createFakeFacade([SUMMARY]);
+  installHarness(fake, null);
+  const captured: Array<{ owner: string; wire: string; plaintext: unknown }> = [];
+  installHistoryCapture(captured);
+  try {
+    const plaintext = await openThreadEnvelope({
+      ownerUserUuid: OWNER,
+      wire: "fscp1:restored",
+      expectedSenderUserUuid: PEER,
+      expectedSenderDeviceUuid: FSCP_BOOTSTRAP_DEVICE_UUID,
+    });
+
+    assert.deepEqual(captured, [{ owner: OWNER, wire: "fscp1:restored", plaintext }]);
+  } finally {
+    setV2HistoryBackupSessionForTests(null);
     setFscpFacadeHarnessForTests(null);
   }
 });

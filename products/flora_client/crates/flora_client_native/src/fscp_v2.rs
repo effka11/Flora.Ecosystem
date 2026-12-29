@@ -619,6 +619,65 @@ impl NativeV2Stores {
         })
     }
 
+    /// Whether the stored device material belongs to a bootstrap the server has not accepted yet.
+    ///
+    /// A bootstrap persists its pending record and genesis material before `POST .../epochs`;
+    /// after a transport or protocol failure the pair stays so the exact body can be retried.
+    /// Until one of those outcomes lands, that material names an epoch no other party has seen
+    /// and must not be presented as a published device bundle.
+    ///
+    /// # Errors
+    ///
+    /// [`NativeV2StoreError::Poisoned`] when another thread panicked while holding the lock.
+    pub fn has_unaccepted_bootstrap_material(&self) -> Result<bool, NativeV2StoreError> {
+        self.with_state(|state| Self::unaccepted_bootstrap_epoch(state).is_some())
+    }
+
+    /// Discard an unaccepted bootstrap whose genesis material cannot serve
+    /// `target_key_epoch_id`.
+    ///
+    /// The enrollment path calls this when the server already has a primary epoch: the pending
+    /// bootstrap can never be accepted (a second bootstrap is refused), so its genesis material
+    /// and pending body are dropped together and the caller generates material for the server
+    /// epoch. A matching target epoch or any other stored state is left untouched.
+    ///
+    /// # Errors
+    ///
+    /// [`NativeV2StoreError::Poisoned`] when another thread panicked while holding the lock.
+    pub fn discard_unaccepted_bootstrap_material_for_epoch(
+        &self,
+        target_key_epoch_id: Uuid,
+    ) -> Result<bool, NativeV2StoreError> {
+        self.with_state(|state| {
+            let Some(epoch) = Self::unaccepted_bootstrap_epoch(state) else {
+                return false;
+            };
+            if epoch == target_key_epoch_id {
+                return false;
+            }
+            state.pending_bootstrap = None;
+            state.device_material = None;
+            true
+        })
+    }
+
+    /// `(pending bootstrap epoch)` when the pending record and the stored genesis material agree
+    /// on one epoch that has no applied device/epoch record yet.
+    fn unaccepted_bootstrap_epoch(state: &NativeV2State) -> Option<Uuid> {
+        let pending = state.pending_bootstrap.as_ref()?;
+        let epoch = pending.new_key_epoch_id;
+        if state.applied_epochs.contains_key(&epoch)
+            || state
+                .devices
+                .values()
+                .any(|device| device.key_epoch_id == epoch)
+        {
+            return None;
+        }
+        let material = state.device_material.as_ref()?;
+        (material.key_epoch_id() == epoch).then_some(epoch)
+    }
+
     /// Cached account identity of `(sender_user_uuid, key_epoch_id)`, if one was recorded.
     ///
     /// A poisoned lock is a cache miss instead of a panic: the anchor only feeds the D54

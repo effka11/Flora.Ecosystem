@@ -1,5 +1,5 @@
 -- FSCP-G group opaque media (voice/image). Membership ACL; file keys stay in E2E wire.
--- Spec: documents/fscp/groups_and_organizer.md (media extension).
+-- Spec: documents/fscp/groups-and-organizer.md (media extension).
 
 CREATE TABLE flora_core.group_message_voice_assets (
     voice_asset_uuid UUID NOT NULL,

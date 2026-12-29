@@ -1015,6 +1015,77 @@ test("proxy bounds request bodies, rejects path escapes, enforces IP allowlist a
   }
 });
 
+test("native Bearer clients skip browser CSRF double-submit on state-changing routes", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalUpstream = process.env.FLORA_API_UPSTREAM;
+  process.env.FLORA_API_UPSTREAM = "https://flora-api.internal";
+
+  try {
+    const seen: Array<{ method: string; authorization: string | null }> = [];
+    globalThis.fetch = (async (_input, init) => {
+      seen.push({
+        method: init?.method ?? "GET",
+        authorization: new Headers(init?.headers).get("authorization"),
+      });
+      return new Response(null, { status: 204 });
+    }) as typeof fetch;
+
+    const put = await proxyFloraApiRequest(
+      new NextRequest(
+        "https://social.flora.example/api/messaging/e2e/epochs/epoch-1/devices/device-1/bundle",
+        {
+          method: "PUT",
+          body: "{}",
+          headers: {
+            "content-type": "application/json",
+            authorization: "Bearer native-access",
+            "x-flora-client": "android/0.16.0",
+          },
+        },
+      ),
+    );
+    assert.equal(put.status, 204);
+
+    const post = await proxyFloraApiRequest(
+      new NextRequest("https://social.flora.example/api/messaging/conversations/c-1/messages", {
+        method: "POST",
+        body: "{}",
+        headers: {
+          "content-type": "application/json",
+          authorization: "Bearer native-access",
+          "x-flora-client": "android/0.16.0",
+        },
+      }),
+    );
+    assert.equal(post.status, 204);
+    assert.deepEqual(seen, [
+      { method: "PUT", authorization: "Bearer native-access" },
+      { method: "POST", authorization: "Bearer native-access" },
+    ]);
+
+    const browser = await proxyFloraApiRequest(
+      new NextRequest(
+        "https://social.flora.example/api/messaging/e2e/epochs/epoch-1/devices/device-1/bundle",
+        {
+          method: "PUT",
+          body: "{}",
+          headers: {
+            "content-type": "application/json",
+            origin: "https://social.flora.example",
+            authorization: "Bearer browser-access",
+          },
+        },
+      ),
+    );
+    assert.equal(browser.status, 403);
+    assert.equal(seen.length, 2);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalUpstream === undefined) delete process.env.FLORA_API_UPSTREAM;
+    else process.env.FLORA_API_UPSTREAM = originalUpstream;
+  }
+});
+
 test("proxy owns CORS headers and never advertises credentialed cross-origin access", async () => {
   const originalFetch = globalThis.fetch;
   const originalUpstream = process.env.FLORA_API_UPSTREAM;

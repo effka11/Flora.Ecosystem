@@ -4,6 +4,8 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.decodeFromJsonElement
@@ -173,9 +175,13 @@ class FloraApiClient(
     private val maxDownloadedBodyBytes: Long = MAX_DOWNLOADED_BODY_BYTES,
     private val uploadSandbox: ApiUploadSandbox? = null,
     private val uploadTimeoutMs: Long = UPLOAD_TIMEOUT_MS,
+    private val clock: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
     @PublishedApi
     internal val json: Json = json
+    private val authMeLock = Any()
+    private var authMeCache: AuthMeCacheEntry? = null
+    private var authMeInFlight: CompletableDeferred<ApiResult>? = null
 
     suspend fun get(pathAndQuery: String): ApiResult =
         request(BridgeHttpMethod.GET, pathAndQuery, body = null)
@@ -191,6 +197,76 @@ class FloraApiClient(
 
     suspend fun delete(pathAndQuery: String, body: JsonElement? = null): ApiResult =
         request(BridgeHttpMethod.DELETE, pathAndQuery, body)
+
+    /**
+     * Shared auth-me read: one in-flight request is shared by concurrent callers and a successful
+     * 2xx response is reused for [AUTH_ME_TTL_MS]. The 15 s window covers one preload
+     * PROFILE/SETTINGS pass plus menu/screen opens while bounding profile staleness; session
+     * changes and profile mutations clear it through [invalidateAuthMe]. Failures are not cached;
+     * [force] skips a cached response and joins an in-flight read when one exists.
+     */
+    suspend fun getAuthMe(force: Boolean = false): ApiResult {
+        var owner = false
+        val deferred: CompletableDeferred<ApiResult>
+        synchronized(authMeLock) {
+            val cached = authMeCache
+            if (!force && cached != null && clock() < cached.expiresAtMs) {
+                return cached.result
+            }
+            val existing = authMeInFlight
+            if (existing != null) {
+                deferred = existing
+            } else {
+                val created = CompletableDeferred<ApiResult>()
+                authMeInFlight = created
+                authMeCache = null
+                deferred = created
+                owner = true
+            }
+        }
+        if (!owner) return deferred.await()
+        return try {
+            val result = get(AUTH_ME_PATH)
+            synchronized(authMeLock) {
+                if (authMeInFlight === deferred) {
+                    if (result.isSuccess) {
+                        authMeCache = AuthMeCacheEntry(result, clock() + AUTH_ME_TTL_MS)
+                    }
+                    authMeInFlight = null
+                }
+            }
+            deferred.complete(result)
+            result
+        } catch (cancelled: CancellationException) {
+            synchronized(authMeLock) {
+                if (authMeInFlight === deferred) authMeInFlight = null
+            }
+            deferred.complete(ApiResult.Failure(ApiError(ApiErrorKind.CANCELLED)))
+            throw cancelled
+        } catch (failure: Throwable) {
+            synchronized(authMeLock) {
+                if (authMeInFlight === deferred) authMeInFlight = null
+            }
+            deferred.completeExceptionally(failure)
+            throw failure
+        }
+    }
+
+    /**
+     * Clears the cached auth-me response and detaches any in-flight read so a late response
+     * still completes waiting callers without writing into the cache.
+     */
+    fun invalidateAuthMe() {
+        synchronized(authMeLock) {
+            authMeCache = null
+            authMeInFlight = null
+        }
+    }
+
+    private data class AuthMeCacheEntry(
+        val result: ApiResult,
+        val expiresAtMs: Long,
+    )
 
     /**
      * One authenticated request through `api.request`, with streaming fallbacks applied whenever
@@ -572,6 +648,8 @@ class FloraApiClient(
         const val MAX_DOWNLOADED_BODY_BYTES = 8L * 1024L * 1024L
         const val DOWNLOAD_TIMEOUT_MS = 60_000L
         const val UPLOAD_TIMEOUT_MS = 60_000L
+        const val AUTH_ME_TTL_MS = 15_000L
+        private const val AUTH_ME_PATH = "/api/auth/me"
         private const val READ_BUFFER_BYTES = 8 * 1024
 
         val DEFAULT_JSON: Json = Json {

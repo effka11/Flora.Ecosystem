@@ -26,7 +26,7 @@ import social.flora.mobile.feature.common.stripLeadingAt
  */
 class SettingsApi(private val api: FloraApiClient) {
     suspend fun getMe(): SettingsMe? {
-        val result = api.get("/api/auth/me")
+        val result = api.getAuthMe()
         if (!result.isSuccess) return null
         return parseSettingsMe(result.body)
     }
@@ -45,11 +45,15 @@ class SettingsApi(private val api: FloraApiClient) {
         }
         val result = api.patch("/api/auth/profile", body)
         if (!result.isSuccess) return null
+        api.invalidateAuthMe()
         return getMe()
     }
 
-    suspend fun deleteAvatar(): Boolean =
-        api.delete("/api/auth/profile/avatar").isSuccess
+    suspend fun deleteAvatar(): Boolean {
+        val result = api.delete("/api/auth/profile/avatar")
+        if (result.isSuccess) api.invalidateAuthMe()
+        return result.isSuccess
+    }
 
     suspend fun getPrivacySettings(): SettingsPrivacyDraft? {
         val result = api.get("/api/auth/me/privacy")

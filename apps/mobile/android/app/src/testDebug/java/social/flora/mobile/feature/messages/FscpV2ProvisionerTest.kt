@@ -1,6 +1,11 @@
 package social.flora.mobile.feature.messages
 
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -16,6 +21,7 @@ import social.flora.ffi.contracts.FscpV2BackupOutcomeStatus
 import social.flora.ffi.contracts.FscpV2BootstrapFlowState
 import social.flora.ffi.contracts.FscpV2BootstrapOutcomeCode
 import social.flora.ffi.contracts.FscpV2BootstrapOutcomeDto
+import social.flora.ffi.contracts.BridgeHttpMethod
 import social.flora.ffi.contracts.FscpV2BootstrapStatus
 import social.flora.ffi.contracts.FscpV2D2dAppliedDto
 
@@ -44,6 +50,7 @@ class FscpV2ProvisionerTest {
         password: String? = null,
         deviceProvider: () -> String = { device },
         onVerifiedDevice: ((String, String) -> Unit)? = null,
+        historyBackup: FscpV2HistoryBackupSession? = null,
     ): FscpV2Provisioner = FscpV2Provisioner(
         commands = commands,
         api = api,
@@ -51,8 +58,61 @@ class FscpV2ProvisionerTest {
         passwordProvider = { password },
         newUuid = fscpV2TestUuidSequence(),
         nowIso = { "2026-12-26T12:00:00.000Z" },
+        historyBackup = historyBackup,
         onVerifiedDevice = onVerifiedDevice,
     )
+
+    private val historyKdf = FscpHistoryBackupKdf(
+        name = "argon2id",
+        memoryKiB = 65_536,
+        iterations = 3,
+        parallelism = 1,
+        saltBase64Url = fscpHistoryBase64Url(ByteArray(16) { 7 }),
+    )
+    private val historyMaterial = FscpHistoryBackupKeyMaterial(
+        keyBase64Url = fscpHistoryBase64Url(ByteArray(32) { 9 }),
+        kdf = historyKdf,
+    )
+
+    private class BlockingHistoryTransport : FscpV2Transport {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        @Volatile var requests = 0
+
+        override suspend fun request(
+            method: BridgeHttpMethod,
+            pathAndQuery: String,
+            body: JsonElement?,
+        ): FscpV2HttpResponse {
+            requests += 1
+            started.complete(Unit)
+            release.await()
+            return FscpV2HttpResponse(404, null)
+        }
+    }
+
+    private fun historySession(transport: FscpV2Transport): FscpV2HistoryBackupSession =
+        FscpV2HistoryBackupSession(
+            transport = transport,
+            getPassword = { null },
+            getDeviceUuid = { device },
+            keyStore = object : FscpV2HistoryBackupKeyStore {
+                override fun load(ownerUserUuid: String): FscpHistoryBackupKeyMaterial = historyMaterial
+                override fun save(ownerUserUuid: String, material: FscpHistoryBackupKeyMaterial) {}
+                override fun clear(ownerUserUuid: String) {}
+                override fun clearAll() {}
+            },
+            getPrimaryKeyEpochId = { epoch },
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            now = { "2026-12-26T12:00:00.000Z" },
+            nowMs = { 1L },
+            flushDelayMs = 0L,
+        )
+
+    private fun activeDeviceApi(): FakeFscpV2Api = FakeFscpV2Api().apply {
+        deviceListResult = FscpV2DeviceListRead.Ok(epoch, listOf(FscpV2DeviceRef(device, "device-key-id")))
+        deviceBundleResult = FscpV2DeviceBundleRead.Found("active", activeBundle)
+    }
 
     @Test
     fun `enrolls pending bundle restores backup and activates when approval is off`() = runBlocking {
@@ -759,6 +819,145 @@ class FscpV2ProvisionerTest {
             assertTrue(case.name, commands.materialEnsureRequests.isEmpty())
             assertTrue(case.name, commands.applyD2dRequests.isEmpty())
         }
+    }
+
+    @Test
+    fun `provision requests history sync without awaiting its completion`() = runBlocking {
+        val commands = FakeFscpV2Commands().apply {
+            bundlesResult = FscpOutcome.Completed(
+                fscpV2BundlesDto(pending = pendingBundle, active = activeBundle),
+            )
+            restoreResult = FscpOutcome.Completed(restoredDto())
+        }
+        val transport = BlockingHistoryTransport()
+        val session = historySession(transport)
+        val provisioner = provisioner(
+            commands,
+            activeDeviceApi(),
+            password = "pw",
+            historyBackup = session,
+        )
+
+        val result = provisioner.provision(owner)
+
+        assertEquals(FscpProvisioningState.AlreadyActive, result)
+        withTimeout(5_000L) { transport.started.await() }
+        assertFalse(transport.release.isCompleted)
+        assertEquals(1, transport.requests)
+        transport.release.complete(Unit)
+        session.flush(owner)
+    }
+
+    @Test
+    fun `active device skips repeat restore while owner is marked and reset allows retry`() = runBlocking {
+        val commands = FakeFscpV2Commands().apply {
+            bundlesResult = FscpOutcome.Completed(
+                fscpV2BundlesDto(pending = pendingBundle, active = activeBundle),
+            )
+            restoreResult = FscpOutcome.Completed(restoredDto())
+        }
+        val provisioner = provisioner(commands, activeDeviceApi(), password = "pw")
+
+        assertEquals(FscpProvisioningState.AlreadyActive, provisioner.provision(owner))
+        assertEquals(1, commands.restoreRequests.size)
+        assertEquals("pw", commands.restoreRequests.single().password)
+
+        // A fresh pass on the same process instance reuses the restored marker.
+        commands.restoreResult = FscpOutcome.Unavailable
+        assertEquals(FscpProvisioningState.AlreadyActive, provisioner.provision(owner))
+        assertEquals(1, commands.restoreRequests.size)
+
+        // Wipe clears the marker, so the next pass restores again.
+        provisioner.resetRestoredKeyBackupOwners()
+        commands.restoreResult = FscpOutcome.Completed(restoredDto())
+        assertEquals(FscpProvisioningState.AlreadyActive, provisioner.provision(owner))
+        assertEquals(2, commands.restoreRequests.size)
+    }
+
+    @Test
+    fun `failed active backup restore does not mark owner and retries on next pass`() = runBlocking {
+        val commands = FakeFscpV2Commands().apply {
+            bundlesResult = FscpOutcome.Completed(
+                fscpV2BundlesDto(pending = pendingBundle, active = activeBundle),
+            )
+            restoreResult = FscpOutcome.Unavailable
+        }
+        val provisioner = provisioner(commands, activeDeviceApi(), password = "pw")
+
+        assertEquals(FscpProvisioningState.AlreadyActive, provisioner.provision(owner))
+        assertEquals(1, commands.restoreRequests.size)
+
+        commands.restoreResult = FscpOutcome.Completed(
+            FscpV2BackupOutcomeDto(
+                backupRevision = null,
+                code = FscpV2BackupOutcomeCode.Unreadable,
+                epochsApplied = null,
+                ownerUserUuid = owner,
+                requestId = 7L,
+                status = FscpV2BackupOutcomeStatus.Rejected,
+            ),
+        )
+        assertEquals(FscpProvisioningState.AlreadyActive, provisioner.provision(owner))
+        assertEquals(2, commands.restoreRequests.size)
+        assertEquals(FscpProvisioningState.AlreadyActive, provisioner.provision(owner))
+        assertEquals(3, commands.restoreRequests.size)
+
+        commands.restoreResult = FscpOutcome.Completed(restoredDto())
+        assertEquals(FscpProvisioningState.AlreadyActive, provisioner.provision(owner))
+        assertEquals(4, commands.restoreRequests.size)
+        // The successful restore marked the owner: the next pass does not restore again.
+        provisioner.provision(owner)
+        assertEquals(4, commands.restoreRequests.size)
+    }
+
+    @Test
+    fun `active device never consumes the unlock sheet restore password`() = runBlocking {
+        val commands = FakeFscpV2Commands().apply {
+            bundlesResult = FscpOutcome.Completed(
+                fscpV2BundlesDto(pending = pendingBundle, active = activeBundle),
+            )
+            restoreResult = FscpOutcome.Completed(restoredDto())
+        }
+        val provisioner = provisioner(commands, activeDeviceApi(), password = null)
+
+        val result = provisioner.provision(owner, restorePassword = "sheet-pass")
+
+        assertEquals(FscpProvisioningState.AlreadyActive, result)
+        assertTrue(commands.restoreRequests.isEmpty())
+    }
+
+    @Test
+    fun `successful activation marks owner so the active pass skips restore`() = runBlocking {
+        val commands = FakeFscpV2Commands()
+        commands.bundlesQueue += FscpOutcome.Rejected(social.flora.ffi.FfiAbi.FSCP_ERROR, "no material")
+        commands.bundlesQueue += FscpOutcome.Completed(fscpV2BundlesDto(pending = pendingBundle))
+        commands.bundlesQueue += FscpOutcome.Completed(fscpV2BundlesDto(pending = pendingBundle))
+        commands.bundlesQueue += FscpOutcome.Completed(
+            fscpV2BundlesDto(pending = pendingBundle, active = activeBundle),
+        )
+        commands.materialEnsureResult = FscpOutcome.Completed(
+            fscpV2MaterialState(owner, device, epoch),
+        )
+        commands.restoreResult = FscpOutcome.Completed(restoredDto())
+        val api = FakeFscpV2Api().apply {
+            deviceListResult = FscpV2DeviceListRead.Ok(
+                epoch,
+                listOf(FscpV2DeviceRef(device, "device-key-id")),
+            )
+            deviceBundleResult = FscpV2DeviceBundleRead.Found("pending", pendingBundle)
+            requireApproval = false
+        }
+        val provisioner = provisioner(commands, api, password = "pw")
+
+        assertEquals(FscpProvisioningState.Active, provisioner.provision(owner))
+        assertEquals(1, commands.restoreRequests.size)
+
+        commands.bundlesResult = FscpOutcome.Completed(
+            fscpV2BundlesDto(pending = pendingBundle, active = activeBundle),
+        )
+        api.deviceBundleResult = FscpV2DeviceBundleRead.Found("active", activeBundle)
+        assertEquals(FscpProvisioningState.AlreadyActive, provisioner.provision(owner))
+        assertEquals(1, commands.restoreRequests.size)
     }
 
     @Test

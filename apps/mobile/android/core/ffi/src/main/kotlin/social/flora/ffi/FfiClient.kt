@@ -2,14 +2,19 @@
 
 package social.flora.ffi
 
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -182,6 +187,12 @@ class FfiClient(
     private val poller = FfiPoller(transport) { frames ->
         frames.forEach { frame -> _events.tryEmit(frame) }
     }
+    private val dispatcherScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val waiterLock = Any()
+    private val waitersByRequest = HashMap<Long, MutableList<CommandWaiter>>()
+    private val handshakeWaiters = ArrayList<CommandWaiter>()
+    private var dispatcherJob: Job? = null
+    private var dispatcherToken: AtomicBoolean? = null
 
     fun available(): Boolean = transport.available()
 
@@ -227,6 +238,148 @@ class FfiClient(
             ?: FfiEvent.Unknown(frame.kind, frame.payload)
     }
 
+    private fun registerWaiter(waiter: CommandWaiter) {
+        synchronized(waiterLock) {
+            waitersByRequest.getOrPut(waiter.requestId) { ArrayList(1) }.add(waiter)
+            if (waiter.handshake) {
+                handshakeWaiters.add(waiter)
+            }
+            startDispatcherLocked()
+        }
+    }
+
+    private fun unregisterWaiter(waiter: CommandWaiter) {
+        var jobToCancel: Job? = null
+        synchronized(waiterLock) {
+            val list = waitersByRequest[waiter.requestId]
+            if (list != null) {
+                list.remove(waiter)
+                if (list.isEmpty()) {
+                    waitersByRequest.remove(waiter.requestId)
+                }
+            }
+            if (waiter.handshake) {
+                handshakeWaiters.remove(waiter)
+            }
+            if (waitersByRequest.isEmpty()) {
+                jobToCancel = dispatcherJob
+                dispatcherJob = null
+                dispatcherToken?.set(false)
+                dispatcherToken = null
+            }
+        }
+        jobToCancel?.cancel()
+    }
+
+    private fun startDispatcherLocked() {
+        val current = dispatcherJob
+        if (current != null && current.isActive) {
+            return
+        }
+        val token = AtomicBoolean(true)
+        dispatcherToken = token
+        // UNDISPATCHED keeps the collector subscribed before the waiter submits its command.
+        val job = dispatcherScope.launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
+            try {
+                events().collect { frame ->
+                    if (token.get()) {
+                        dispatchFrame(frame)
+                    }
+                }
+            } finally {
+                token.set(false)
+            }
+        }
+        dispatcherJob = job
+    }
+
+    /** Decodes one frame once and hands it to waiters by `requestId`; foreign ids are ignored. */
+    private fun dispatchFrame(frame: FfiFrame) {
+        val event = try {
+            decodeEvent(frame)
+        } catch (_: IllegalArgumentException) {
+            return
+        }
+        when (event) {
+            is FfiEvent.BridgeReady ->
+                handshakeWaitersSnapshot().forEach { it.ready.set(event.handshake) }
+            is FfiEvent.SessionState ->
+                handshakeWaitersSnapshot().forEach { it.session.set(event.state) }
+            is FfiEvent.CommandCompleted -> {
+                val result = event.result
+                waitersFor(result.requestId).forEach { it.completed.complete(result) }
+            }
+            is FfiEvent.SessionAuth -> routeTyped(frame.kind, event.result.requestId, event)
+            is FfiEvent.ApiResponse -> routeTyped(frame.kind, event.response.requestId, event)
+            is FfiEvent.Fscp -> routeTyped(frame.kind, fscpRequestId(event.event), event)
+            is FfiEvent.Unknown -> Unit
+        }
+    }
+
+    private fun routeTyped(eventKind: Int, requestId: Long, event: FfiEvent) {
+        waitersFor(requestId).forEach { waiter ->
+            if (waiter.typedEventKind == eventKind) {
+                waiter.typed.complete(event)
+            }
+        }
+    }
+
+    private fun waitersFor(requestId: Long): List<CommandWaiter> =
+        synchronized(waiterLock) {
+            waitersByRequest[requestId]?.toList() ?: emptyList<CommandWaiter>()
+        }
+
+    private fun handshakeWaitersSnapshot(): List<CommandWaiter> =
+        synchronized(waiterLock) {
+            if (handshakeWaiters.isEmpty()) {
+                emptyList<CommandWaiter>()
+            } else {
+                ArrayList(handshakeWaiters)
+            }
+        }
+
+    private fun fscpRequestId(event: FscpEvent): Long = when (event) {
+        is FscpEvent.Bootstrap -> event.event.requestId
+        is FscpEvent.Epoch -> event.event.requestId
+        is FscpEvent.Material -> event.event.requestId
+        is FscpEvent.V2MaterialState -> event.event.requestId
+        is FscpEvent.V2Session -> event.event.requestId
+        is FscpEvent.V2Sent -> event.event.requestId
+        is FscpEvent.V2Received -> event.event.requestId
+        is FscpEvent.V2DeviceBundles -> event.event.requestId
+        is FscpEvent.V2SafetyNumber -> event.event.requestId
+        is FscpEvent.V2SendRetry -> event.event.requestId
+        is FscpEvent.V2DeviceApproval -> event.event.requestId
+        is FscpEvent.V2ReceivedPreview -> event.event.requestId
+        is FscpEvent.V2D2dApplied -> event.event.requestId
+        is FscpEvent.V2BootstrapOutcome -> event.event.requestId
+        is FscpEvent.V2D2dTargetPrepared -> event.event.requestId
+        is FscpEvent.V2D2dEnvelopeBuilt -> event.event.requestId
+        is FscpEvent.V2BackupOutcome -> event.event.requestId
+        is FscpEvent.V2DeviceProof -> event.event.requestId
+    }
+
+    private fun fscpTypedValue(event: FscpEvent): Any = when (event) {
+        is FscpEvent.Bootstrap -> event.event
+        is FscpEvent.Epoch -> event.event
+        is FscpEvent.Material -> event.event
+        is FscpEvent.V2MaterialState -> event.event
+        is FscpEvent.V2Session -> event.event
+        is FscpEvent.V2Sent -> event.event
+        is FscpEvent.V2Received -> event.event
+        is FscpEvent.V2DeviceBundles -> event.event
+        is FscpEvent.V2SafetyNumber -> event.event
+        is FscpEvent.V2SendRetry -> event.event
+        is FscpEvent.V2DeviceApproval -> event.event
+        is FscpEvent.V2ReceivedPreview -> event.event
+        is FscpEvent.V2D2dApplied -> event.event
+        is FscpEvent.V2BootstrapOutcome -> event.event
+        is FscpEvent.V2D2dTargetPrepared -> event.event
+        is FscpEvent.V2D2dEnvelopeBuilt -> event.event
+        is FscpEvent.V2BackupOutcome -> event.event
+        is FscpEvent.V2DeviceProof -> event.event
+    }
+
     fun command(kind: Int, requestId: Long, payload: ByteArray? = null): Int =
         transport.command(kind, requestId, payload)
 
@@ -268,49 +421,29 @@ class FfiClient(
     private suspend fun awaitHandshake(
         requestId: Long,
         payload: ByteArray,
-    ): HandshakeOutcome = coroutineScope {
-        var ready: BridgeHandshake? = null
-        var session: SessionStateDto? = null
-        val completed = CompletableDeferred<CommandResultDto>()
-        // UNDISPATCHED keeps the collector subscribed before the command can produce events.
-        val collector = launch(start = CoroutineStart.UNDISPATCHED) {
-            events().collect { frame ->
-                val event = try {
-                    decodeEvent(frame)
-                } catch (_: IllegalArgumentException) {
-                    return@collect
-                }
-                when (event) {
-                    is FfiEvent.BridgeReady -> ready = event.handshake
-                    is FfiEvent.SessionState -> session = event.state
-                    is FfiEvent.CommandCompleted ->
-                        if (event.result.requestId == requestId) completed.complete(event.result)
-                    is FfiEvent.SessionAuth, is FfiEvent.ApiResponse, is FfiEvent.Fscp,
-                    is FfiEvent.Unknown,
-                    -> Unit
-                }
-            }
-        }
+    ): HandshakeOutcome {
+        val waiter = CommandWaiter(requestId = requestId, handshake = true)
+        registerWaiter(waiter)
         try {
             val status = try {
                 transport.command(FfiAbi.COMMAND_BRIDGE_HANDSHAKE, requestId, payload)
             } catch (_: UnsatisfiedLinkError) {
-                return@coroutineScope HandshakeOutcome.Unavailable
+                return HandshakeOutcome.Unavailable
             }
             if (status != FfiAbi.OK) {
-                return@coroutineScope HandshakeOutcome.Rejected(errorCode = status, error = null)
+                return HandshakeOutcome.Rejected(errorCode = status, error = null)
             }
-            val result = completed.await()
-            when (result.status) {
+            val result = waiter.completed.await()
+            return when (result.status) {
                 BridgeCommandStatus.Ok -> {
-                    val handshake = ready
+                    val handshake = waiter.ready.get()
                     if (handshake == null) {
                         HandshakeOutcome.Rejected(
                             errorCode = null,
                             error = "bridge.ready missing before command.completed",
                         )
                     } else {
-                        HandshakeOutcome.Ready(handshake = handshake, state = session)
+                        HandshakeOutcome.Ready(handshake = handshake, state = waiter.session.get())
                     }
                 }
                 else -> HandshakeOutcome.Rejected(
@@ -319,7 +452,7 @@ class FfiClient(
                 )
             }
         } finally {
-            collector.cancel()
+            unregisterWaiter(waiter)
         }
     }
 
@@ -512,7 +645,6 @@ class FfiClient(
         request,
         FfiAbi.EVENT_FSCP_BOOTSTRAP,
         timeoutMs,
-        { it.requestId },
     )
 
     suspend fun fscpSyncOnLogin(
@@ -525,7 +657,6 @@ class FfiClient(
         request,
         FfiAbi.EVENT_FSCP_BOOTSTRAP,
         timeoutMs,
-        { it.requestId },
     )
 
     suspend fun fscpCheckEpoch(
@@ -538,7 +669,6 @@ class FfiClient(
         request,
         FfiAbi.EVENT_FSCP_EPOCH,
         timeoutMs,
-        { it.requestId },
     )
 
     suspend fun fscpMaterialStatus(
@@ -551,7 +681,6 @@ class FfiClient(
         request,
         FfiAbi.EVENT_FSCP_MATERIAL,
         timeoutMs,
-        { it.requestId },
     )
 
     /** Erases one owner profile; completes with a plain `command.completed` envelope. */
@@ -587,7 +716,6 @@ class FfiClient(
         request,
         FfiAbi.EVENT_FSCP_V2_MATERIAL_STATE,
         timeoutMs,
-        { it.requestId },
     )
 
     suspend fun fscpV2EstablishOutbound(
@@ -600,7 +728,6 @@ class FfiClient(
         request,
         FfiAbi.EVENT_FSCP_V2_SESSION,
         timeoutMs,
-        { it.requestId },
     )
 
     suspend fun fscpV2EstablishInbound(
@@ -613,7 +740,6 @@ class FfiClient(
         request,
         FfiAbi.EVENT_FSCP_V2_SESSION,
         timeoutMs,
-        { it.requestId },
     )
 
     suspend fun fscpV2SendDm(
@@ -626,7 +752,6 @@ class FfiClient(
         request,
         FfiAbi.EVENT_FSCP_V2_SENT,
         timeoutMs,
-        { it.requestId },
     )
 
     suspend fun fscpV2ReceiveDm(
@@ -639,7 +764,6 @@ class FfiClient(
         request,
         FfiAbi.EVENT_FSCP_V2_RECEIVED,
         timeoutMs,
-        { it.requestId },
     )
 
     suspend fun fscpV2DeviceBundles(
@@ -652,7 +776,6 @@ class FfiClient(
         request,
         FfiAbi.EVENT_FSCP_V2_BUNDLES,
         timeoutMs,
-        { it.requestId },
     )
 
     suspend fun fscpV2SafetyNumber(
@@ -665,7 +788,6 @@ class FfiClient(
         request,
         FfiAbi.EVENT_FSCP_V2_SAFETY_NUMBER,
         timeoutMs,
-        { it.requestId },
     )
 
     suspend fun fscpV2SendRetry(
@@ -678,7 +800,6 @@ class FfiClient(
         request,
         FfiAbi.EVENT_FSCP_V2_SEND_RETRY,
         timeoutMs,
-        { it.requestId },
     )
 
     suspend fun fscpV2SignDeviceApproval(
@@ -691,7 +812,6 @@ class FfiClient(
         request,
         FfiAbi.EVENT_FSCP_V2_DEVICE_APPROVAL,
         timeoutMs,
-        { it.requestId },
     )
 
     /** Non-persisting preview receive: same request, answers `fscp.v2.receivedPreview`. */
@@ -705,7 +825,6 @@ class FfiClient(
         request,
         FfiAbi.EVENT_FSCP_V2_RECEIVED_PREVIEW,
         timeoutMs,
-        { it.requestId },
     )
 
     suspend fun fscpV2ApplyD2dEnvelope(
@@ -718,7 +837,6 @@ class FfiClient(
         request,
         FfiAbi.EVENT_FSCP_V2_D2D_APPLIED,
         timeoutMs,
-        { it.requestId },
     )
 
     suspend fun fscpV2BootstrapEpoch(
@@ -731,7 +849,6 @@ class FfiClient(
         request,
         FfiAbi.EVENT_FSCP_V2_BOOTSTRAP_OUTCOME,
         timeoutMs,
-        { it.requestId },
     )
 
     suspend fun fscpV2PrepareD2dTarget(
@@ -744,7 +861,6 @@ class FfiClient(
         request,
         FfiAbi.EVENT_FSCP_V2_D2D_TARGET_PREPARED,
         timeoutMs,
-        { it.requestId },
     )
 
     suspend fun fscpV2SendD2dRecovery(
@@ -757,7 +873,6 @@ class FfiClient(
         request,
         FfiAbi.EVENT_FSCP_V2_D2D_ENVELOPE_BUILT,
         timeoutMs,
-        { it.requestId },
     )
 
     suspend fun fscpV2BootstrapEpochWithPassword(
@@ -770,7 +885,6 @@ class FfiClient(
         request,
         FfiAbi.EVENT_FSCP_V2_BOOTSTRAP_OUTCOME,
         timeoutMs,
-        { it.requestId },
     )
 
     suspend fun fscpV2RestoreKeyBackup(
@@ -783,7 +897,6 @@ class FfiClient(
         request,
         FfiAbi.EVENT_FSCP_V2_BACKUP_OUTCOME,
         timeoutMs,
-        { it.requestId },
     )
 
     suspend fun fscpV2RotateKeyBackupPassphrase(
@@ -796,7 +909,6 @@ class FfiClient(
         request,
         FfiAbi.EVENT_FSCP_V2_BACKUP_OUTCOME,
         timeoutMs,
-        { it.requestId },
     )
 
     suspend fun fscpV2SignDeviceProof(
@@ -809,7 +921,6 @@ class FfiClient(
         request,
         FfiAbi.EVENT_FSCP_V2_DEVICE_PROOF,
         timeoutMs,
-        { it.requestId },
     )
 
     private fun <T> encodePayload(serializer: KSerializer<T>, value: T): ByteArray =
@@ -819,39 +930,27 @@ class FfiClient(
         requestId: Long,
         payload: ByteArray?,
         onSubmitted: () -> Unit,
-    ): SignOutOutcome = coroutineScope {
-        val completed = CompletableDeferred<CommandResultDto>()
-        val collector = launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
-            events().collect { frame ->
-                if (frame.kind != FfiAbi.EVENT_COMMAND_COMPLETED) return@collect
-                val result = try {
-                    json.decodeFromString(CommandResultDto.serializer(), frame.payload)
-                } catch (_: IllegalArgumentException) {
-                    return@collect
-                }
-                if (result.requestId == requestId) {
-                    completed.complete(result)
-                }
-            }
-        }
+    ): SignOutOutcome {
+        val waiter = CommandWaiter(requestId = requestId)
+        registerWaiter(waiter)
         try {
             val status = try {
                 transport.command(FfiAbi.COMMAND_SESSION_SIGN_OUT, requestId, payload)
             } catch (_: UnsatisfiedLinkError) {
-                return@coroutineScope SignOutOutcome.Unavailable
+                return SignOutOutcome.Unavailable
             }
             if (status != FfiAbi.OK) {
-                return@coroutineScope SignOutOutcome.Rejected(status, null)
+                return SignOutOutcome.Rejected(status, null)
             }
             onSubmitted()
-            val result = completed.await()
-            when (result.status) {
+            val result = waiter.completed.await()
+            return when (result.status) {
                 BridgeCommandStatus.Ok -> SignOutOutcome.Completed(result)
                 BridgeCommandStatus.Cancelled -> SignOutOutcome.Cancelled
                 else -> SignOutOutcome.Rejected(result.errorCode, result.error)
             }
         } finally {
-            collector.cancel()
+            unregisterWaiter(waiter)
         }
     }
 
@@ -867,38 +966,66 @@ class FfiClient(
             payload = payload,
             typedEventKind = FfiAbi.EVENT_SESSION_AUTH,
             timeoutMs = timeoutMs,
-            decodeTyped = { json.decodeFromString(SessionAuthResultDto.serializer(), it) },
-            typedRequestId = { it.requestId },
         )
     ) {
-        is TypedOutcome.Completed -> SessionAuthOutcome.Completed(outcome.value)
+        is TypedOutcome.Completed -> {
+            val result = (outcome.event as? FfiEvent.SessionAuth)?.result
+            if (result == null) {
+                SessionAuthOutcome.Rejected(errorCode = null, error = TYPED_MISSING_ERROR)
+            } else {
+                SessionAuthOutcome.Completed(result)
+            }
+        }
         is TypedOutcome.Rejected -> SessionAuthOutcome.Rejected(outcome.errorCode, outcome.error)
         TypedOutcome.Cancelled -> SessionAuthOutcome.Cancelled
         TypedOutcome.Unavailable -> SessionAuthOutcome.Unavailable
         TypedOutcome.TimedOut -> SessionAuthOutcome.TimedOut
     }
 
+    /**
+     * Runs one API proxy command; when the bounded in-flight queue is full
+     * (`FFI_BACKPRESSURE`) the core did not accept it, so the same request id is offered again
+     * until a slot opens or the deadline passes. Media downloads and screen data share the one
+     * worker, so an immediate refusal here used to drop data and leave images missing.
+     */
     private suspend fun runApiCommand(
         kind: Int,
         requestId: Long,
         payload: ByteArray,
         timeoutMs: Long,
-    ): ApiOutcome = when (
-        val outcome = runTypedCommand(
-            kind = kind,
-            requestId = requestId,
-            payload = payload,
-            typedEventKind = FfiAbi.EVENT_API_RESPONSE,
-            timeoutMs = timeoutMs,
-            decodeTyped = { json.decodeFromString(BridgeApiResponseDto.serializer(), it) },
-            typedRequestId = { it.requestId },
-        )
-    ) {
-        is TypedOutcome.Completed -> ApiOutcome.Completed(outcome.value)
-        is TypedOutcome.Rejected -> ApiOutcome.Rejected(outcome.errorCode, outcome.error)
-        TypedOutcome.Cancelled -> ApiOutcome.Cancelled
-        TypedOutcome.Unavailable -> ApiOutcome.Unavailable
-        TypedOutcome.TimedOut -> ApiOutcome.TimedOut
+    ): ApiOutcome {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+        while (true) {
+            val outcome = runTypedCommand(
+                kind = kind,
+                requestId = requestId,
+                payload = payload,
+                typedEventKind = FfiAbi.EVENT_API_RESPONSE,
+                timeoutMs = timeoutMs,
+            )
+            val backpressure = outcome is TypedOutcome.Rejected &&
+                outcome.errorCode == FfiAbi.BACKPRESSURE
+            if (!backpressure) {
+                return when (outcome) {
+                    is TypedOutcome.Completed -> {
+                        val response = (outcome.event as? FfiEvent.ApiResponse)?.response
+                        if (response == null) {
+                            ApiOutcome.Rejected(errorCode = null, error = TYPED_MISSING_ERROR)
+                        } else {
+                            ApiOutcome.Completed(response)
+                        }
+                    }
+                    is TypedOutcome.Rejected -> ApiOutcome.Rejected(outcome.errorCode, outcome.error)
+                    TypedOutcome.Cancelled -> ApiOutcome.Cancelled
+                    TypedOutcome.Unavailable -> ApiOutcome.Unavailable
+                    TypedOutcome.TimedOut -> ApiOutcome.TimedOut
+                }
+            }
+            if (System.nanoTime() >= deadline) {
+                return ApiOutcome.Rejected(FfiAbi.BACKPRESSURE, null)
+            }
+            delay(BACKPRESSURE_RETRY_MS)
+        }
     }
 
     private suspend inline fun <reified Req, reified Res> fscpCommand(
@@ -907,25 +1034,20 @@ class FfiClient(
         request: Req,
         typedEventKind: Int,
         timeoutMs: Long,
-        noinline typedRequestId: (Res) -> Long,
     ): FscpOutcome<Res> = runFscpTyped(
         kind = kind,
         requestId = requestId,
         payload = encodePayload(serializer<Req>(), request),
         typedEventKind = typedEventKind,
         timeoutMs = timeoutMs,
-        decodeTyped = { json.decodeFromString(serializer<Res>(), it) },
-        typedRequestId = typedRequestId,
     )
 
-    private suspend fun <T> runFscpTyped(
+    private suspend inline fun <reified T> runFscpTyped(
         kind: Int,
         requestId: Long,
         payload: ByteArray,
         typedEventKind: Int,
         timeoutMs: Long,
-        decodeTyped: (String) -> T,
-        typedRequestId: (T) -> Long,
     ): FscpOutcome<T> = when (
         val outcome = runTypedCommand(
             kind = kind,
@@ -933,11 +1055,16 @@ class FfiClient(
             payload = payload,
             typedEventKind = typedEventKind,
             timeoutMs = timeoutMs,
-            decodeTyped = decodeTyped,
-            typedRequestId = typedRequestId,
         )
     ) {
-        is TypedOutcome.Completed -> FscpOutcome.Completed(outcome.value)
+        is TypedOutcome.Completed -> {
+            val value = (outcome.event as? FfiEvent.Fscp)?.let { fscpTypedValue(it.event) }
+            if (value is T) {
+                FscpOutcome.Completed(value)
+            } else {
+                FscpOutcome.Rejected(errorCode = null, error = TYPED_MISSING_ERROR)
+            }
+        }
         is TypedOutcome.Rejected -> FscpOutcome.Rejected(outcome.errorCode, outcome.error)
         TypedOutcome.Cancelled -> FscpOutcome.Cancelled
         TypedOutcome.Unavailable -> FscpOutcome.Unavailable
@@ -973,70 +1100,67 @@ class FfiClient(
         requestId: Long,
         payload: ByteArray?,
         onSubmitted: () -> Unit,
-    ): FscpOutcome<Unit> = coroutineScope {
-        val completed = CompletableDeferred<CommandResultDto>()
-        val collector = launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
-            events().collect { frame ->
-                if (frame.kind != FfiAbi.EVENT_COMMAND_COMPLETED) return@collect
-                val result = try {
-                    json.decodeFromString(CommandResultDto.serializer(), frame.payload)
-                } catch (_: IllegalArgumentException) {
-                    return@collect
-                }
-                if (result.requestId == requestId) {
-                    completed.complete(result)
-                }
-            }
-        }
+    ): FscpOutcome<Unit> {
+        val waiter = CommandWaiter(requestId = requestId)
+        registerWaiter(waiter)
         try {
             val status = try {
                 transport.command(kind, requestId, payload)
             } catch (_: UnsatisfiedLinkError) {
-                return@coroutineScope FscpOutcome.Unavailable
+                return FscpOutcome.Unavailable
             }
             if (status != FfiAbi.OK) {
-                return@coroutineScope FscpOutcome.Rejected(status, null)
+                return FscpOutcome.Rejected(status, null)
             }
             onSubmitted()
-            val result = completed.await()
-            when (result.status) {
+            val result = waiter.completed.await()
+            return when (result.status) {
                 BridgeCommandStatus.Ok -> FscpOutcome.Completed(Unit)
                 BridgeCommandStatus.Cancelled -> FscpOutcome.Cancelled
                 else -> FscpOutcome.Rejected(result.errorCode, result.error)
             }
         } finally {
-            collector.cancel()
+            unregisterWaiter(waiter)
         }
     }
 
-    private sealed interface TypedOutcome<out T> {
-        data class Completed<T>(val value: T) : TypedOutcome<T>
-
-        data class Rejected(val errorCode: Int?, val error: String?) : TypedOutcome<Nothing>
-
-        data object Cancelled : TypedOutcome<Nothing>
-
-        data object Unavailable : TypedOutcome<Nothing>
-
-        data object TimedOut : TypedOutcome<Nothing>
+    private class CommandWaiter(
+        val requestId: Long,
+        val typedEventKind: Int? = null,
+        val handshake: Boolean = false,
+    ) {
+        val typed = CompletableDeferred<FfiEvent>()
+        val completed = CompletableDeferred<CommandResultDto>()
+        val ready = AtomicReference<BridgeHandshake?>(null)
+        val session = AtomicReference<SessionStateDto?>(null)
     }
 
-    private suspend fun <T> runTypedCommand(
+    private sealed interface TypedOutcome {
+        data class Completed(val event: FfiEvent) : TypedOutcome
+
+        data class Rejected(val errorCode: Int?, val error: String?) : TypedOutcome
+
+        data object Cancelled : TypedOutcome
+
+        data object Unavailable : TypedOutcome
+
+        data object TimedOut : TypedOutcome
+    }
+
+    private suspend fun runTypedCommand(
         kind: Int,
         requestId: Long,
         payload: ByteArray?,
         typedEventKind: Int,
         timeoutMs: Long,
-        decodeTyped: (String) -> T,
-        typedRequestId: (T) -> Long,
-    ): TypedOutcome<T> {
+    ): TypedOutcome {
         if (!transport.available()) {
             return TypedOutcome.Unavailable
         }
         var submitted = false
         return try {
             withTimeout(timeoutMs) {
-                awaitTyped(kind, requestId, payload, typedEventKind, decodeTyped, typedRequestId) {
+                awaitTyped(kind, requestId, payload, typedEventKind) {
                     submitted = true
                 }
             }
@@ -1053,79 +1177,47 @@ class FfiClient(
         }
     }
 
-    private suspend fun <T> awaitTyped(
+    private suspend fun awaitTyped(
         kind: Int,
         requestId: Long,
         payload: ByteArray?,
         typedEventKind: Int,
-        decodeTyped: (String) -> T,
-        typedRequestId: (T) -> Long,
         onSubmitted: () -> Unit,
-    ): TypedOutcome<T> = coroutineScope {
-        val typed = AtomicReference<T?>(null)
-        val completed = CompletableDeferred<CommandResultDto>()
-        // UNDISPATCHED subscribes before the command can emit; Default keeps decode off Main.
-        val collector = launch(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
-            events().collect { frame ->
-                when (frame.kind) {
-                    FfiAbi.EVENT_COMMAND_COMPLETED -> {
-                        val result = try {
-                            json.decodeFromString(CommandResultDto.serializer(), frame.payload)
-                        } catch (_: IllegalArgumentException) {
-                            return@collect
-                        }
-                        if (result.requestId == requestId) {
-                            completed.complete(result)
-                        }
-                    }
-                    typedEventKind -> {
-                        val value = try {
-                            decodeTyped(frame.payload)
-                        } catch (_: IllegalArgumentException) {
-                            return@collect
-                        }
-                        if (typedRequestId(value) == requestId) {
-                            typed.set(value)
-                        }
-                    }
-                    else -> Unit
-                }
-            }
-        }
+    ): TypedOutcome {
+        val waiter = CommandWaiter(requestId = requestId, typedEventKind = typedEventKind)
+        registerWaiter(waiter)
         try {
             val status = try {
                 transport.command(kind, requestId, payload)
             } catch (_: UnsatisfiedLinkError) {
-                return@coroutineScope TypedOutcome.Unavailable
+                return TypedOutcome.Unavailable
             }
             if (status != FfiAbi.OK) {
-                return@coroutineScope TypedOutcome.Rejected(status, null)
+                return TypedOutcome.Rejected(status, null)
             }
             onSubmitted()
-            val result = completed.await()
-            when (result.status) {
+            val result = waiter.completed.await()
+            return when (result.status) {
                 BridgeCommandStatus.Ok -> {
-                    val value = typed.get()
-                    if (value == null) {
-                        TypedOutcome.Rejected(
-                            errorCode = null,
-                            error = "typed result missing before command.completed",
-                        )
+                    if (waiter.typed.isCompleted) {
+                        TypedOutcome.Completed(waiter.typed.await())
                     } else {
-                        TypedOutcome.Completed(value)
+                        TypedOutcome.Rejected(errorCode = null, error = TYPED_MISSING_ERROR)
                     }
                 }
                 BridgeCommandStatus.Cancelled -> TypedOutcome.Cancelled
                 else -> TypedOutcome.Rejected(result.errorCode, result.error)
             }
         } finally {
-            collector.cancel()
+            unregisterWaiter(waiter)
         }
     }
 
     companion object {
         const val EVENT_BUFFER_CAPACITY = 64
         const val DEFAULT_COMMAND_TIMEOUT_MS = 60_000L
+        private const val BACKPRESSURE_RETRY_MS = 25L
+        private const val TYPED_MISSING_ERROR = "typed result missing before command.completed"
 
         private val REQUEST_IDS = AtomicLong(1L)
 

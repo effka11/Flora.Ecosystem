@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use flora_client_native::SessionTokens;
@@ -23,6 +23,111 @@ use crate::{
 };
 
 type Frame = (u32, u64, Value);
+
+/// Two-party callback barrier with a bounded wait: a serialized regression fails the test instead
+/// of hanging the whole suite.
+struct Rendezvous {
+    arrived: Mutex<usize>,
+    signal: Condvar,
+    timed_out: AtomicBool,
+}
+
+impl Rendezvous {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            arrived: Mutex::new(0),
+            signal: Condvar::new(),
+            timed_out: AtomicBool::new(false),
+        })
+    }
+
+    fn wait(&self) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut arrived = self.arrived.lock().unwrap_or_else(PoisonError::into_inner);
+        *arrived += 1;
+        if *arrived >= 2 {
+            self.signal.notify_all();
+            return;
+        }
+        while *arrived < 2 {
+            let now = Instant::now();
+            if now >= deadline {
+                self.timed_out.store(true, Ordering::SeqCst);
+                return;
+            }
+            let (guard, _) = self
+                .signal
+                .wait_timeout(arrived, deadline.saturating_duration_since(now))
+                .unwrap_or_else(PoisonError::into_inner);
+            arrived = guard;
+        }
+    }
+
+    fn timed_out(&self) -> bool {
+        self.timed_out.load(Ordering::SeqCst)
+    }
+}
+
+/// Holds every matching host callback until the test releases it.
+struct HoldGate {
+    state: Mutex<HoldGateState>,
+    signal: Condvar,
+}
+
+struct HoldGateState {
+    arrived: usize,
+    released: bool,
+}
+
+impl HoldGate {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(HoldGateState {
+                arrived: 0,
+                released: false,
+            }),
+            signal: Condvar::new(),
+        })
+    }
+
+    fn arrive_and_wait(&self) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.arrived += 1;
+        self.signal.notify_all();
+        while !state.released {
+            let now = Instant::now();
+            if now >= deadline {
+                return;
+            }
+            let (guard, _) = self
+                .signal
+                .wait_timeout(state, deadline.saturating_duration_since(now))
+                .unwrap_or_else(PoisonError::into_inner);
+            state = guard;
+        }
+    }
+
+    fn arrived(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .arrived
+    }
+
+    fn release(&self) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.released = true;
+        drop(state);
+        self.signal.notify_all();
+    }
+}
+
+#[derive(Clone, Debug)]
+struct HostCallObservation {
+    thread: String,
+    current_request: Option<u64>,
+}
 
 const EXPIRES_2000: &str = "2000-01-01T00:00:00.000Z";
 const EXPIRES_2030: &str = "2030-01-01T00:00:00.000Z";
@@ -49,6 +154,11 @@ struct FakeHost {
     fail_clear: AtomicBool,
     clears: AtomicUsize,
     http_gate: Mutex<Option<mpsc::Receiver<()>>>,
+    execute_observations: Mutex<Vec<HostCallObservation>>,
+    transfer_observations: Mutex<Vec<HostCallObservation>>,
+    execute_barrier: Mutex<Option<Arc<Rendezvous>>>,
+    transfer_barrier: Mutex<Option<Arc<Rendezvous>>>,
+    execute_hold: Mutex<Option<(String, Arc<HoldGate>)>>,
 }
 
 fn clone_tokens(tokens: &SessionTokens) -> SessionTokens {
@@ -83,6 +193,11 @@ impl FakeHost {
             fail_clear: AtomicBool::new(false),
             clears: AtomicUsize::new(0),
             http_gate: Mutex::new(None),
+            execute_observations: Mutex::new(Vec::new()),
+            transfer_observations: Mutex::new(Vec::new()),
+            execute_barrier: Mutex::new(None),
+            transfer_barrier: Mutex::new(None),
+            execute_hold: Mutex::new(None),
         })
     }
 
@@ -153,6 +268,15 @@ impl FakeHost {
         let mut state = self.lock();
         state.requests.clear();
         state.dpop_requests.clear();
+        drop(state);
+        self.execute_observations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
+        self.transfer_observations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clear();
     }
 
     fn transfers(&self) -> Vec<HostTransferRequest> {
@@ -192,10 +316,52 @@ impl FakeHost {
             .unwrap_or_else(PoisonError::into_inner) = Some(receiver);
         sender
     }
+
+    fn set_execute_barrier(&self, barrier: Arc<Rendezvous>) {
+        *self
+            .execute_barrier
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(barrier);
+    }
+
+    fn set_transfer_barrier(&self, barrier: Arc<Rendezvous>) {
+        *self
+            .transfer_barrier
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(barrier);
+    }
+
+    fn hold_execute_path(&self, path: &str, gate: Arc<HoldGate>) {
+        *self
+            .execute_hold
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some((path.to_owned(), gate));
+    }
+
+    fn execute_observations(&self) -> Vec<HostCallObservation> {
+        self.execute_observations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn transfer_observations(&self) -> Vec<HostCallObservation> {
+        self.transfer_observations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
 }
 
 impl HostServices for FakeHost {
     fn http_execute(&self, request: &HostHttpRequest) -> Result<HostHttpResponse, HostError> {
+        self.execute_observations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(HostCallObservation {
+                thread: std::thread::current().name().unwrap_or_default().to_owned(),
+                current_request: crate::async_engine::current_request_for_test(),
+            });
         let response = {
             let mut state = self.lock();
             state.requests.push(request.clone());
@@ -204,6 +370,24 @@ impl HostServices for FakeHost {
                 .pop_front()
                 .unwrap_or(Err(HostError::Network))
         };
+        let hold = self
+            .execute_hold
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .filter(|(path, _)| *path == request.path_and_query)
+            .map(|(_, gate)| Arc::clone(gate));
+        if let Some(gate) = hold {
+            gate.arrive_and_wait();
+        }
+        let barrier = self
+            .execute_barrier
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(barrier) = barrier {
+            barrier.wait();
+        }
         let gate = self
             .http_gate
             .lock()
@@ -216,12 +400,30 @@ impl HostServices for FakeHost {
     }
 
     fn http_transfer(&self, request: &HostTransferRequest) -> Result<HostHttpResponse, HostError> {
-        let mut state = self.lock();
-        state.transfer_requests.push(request.clone());
-        state
-            .transfers
-            .pop_front()
-            .unwrap_or(Err(HostError::Network))
+        self.transfer_observations
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(HostCallObservation {
+                thread: std::thread::current().name().unwrap_or_default().to_owned(),
+                current_request: crate::async_engine::current_request_for_test(),
+            });
+        let response = {
+            let mut state = self.lock();
+            state.transfer_requests.push(request.clone());
+            state
+                .transfers
+                .pop_front()
+                .unwrap_or(Err(HostError::Network))
+        };
+        let barrier = self
+            .transfer_barrier
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(barrier) = barrier {
+            barrier.wait();
+        }
+        response
     }
 
     fn dpop_sign(&self, request: &HostDpopRequest) -> Result<Option<String>, HostError> {
@@ -334,6 +536,79 @@ fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
     while !condition() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn submit_payload(kind: u32, request_id: u64, payload: &Value) -> i32 {
+    let bytes = serde_json::to_vec(payload).expect("payload JSON");
+    command(kind, request_id, &bytes)
+}
+
+fn api_request_payload(request_id: u64, path_and_query: &str) -> Value {
+    json!({
+        "requestId": request_id,
+        "method": "GET",
+        "pathAndQuery": path_and_query,
+        "body": null,
+    })
+}
+
+fn api_response_for(frames: &[Frame], request_id: u64) -> Option<&Value> {
+    frames_of(frames, event_kind::API_RESPONSE)
+        .into_iter()
+        .find(|payload| payload["requestId"].as_u64() == Some(request_id))
+}
+
+fn wait_for_completions(request_ids: &[u64]) -> Vec<Frame> {
+    let mut frames = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        frames.extend(poll_frames());
+        if request_ids
+            .iter()
+            .all(|request_id| completion_for(&frames, *request_id).is_some())
+        {
+            return frames;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "commands {request_ids:?} did not complete: {frames:?}"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn sign_in_with(host: &FakeHost, request_id: u64, access: &str, refresh: &str, expires_at: &str) {
+    host.push(200, Some(&login_body(access, refresh, expires_at, false)));
+    let frames = send(
+        command_kind::SESSION_SIGN_IN,
+        request_id,
+        &json!({"identifier": "user@example.com", "password": "pw"}),
+    );
+    assert_eq!(auth_result(&frames)["status"], "authenticated");
+    host.clear_requests();
+}
+
+fn assert_api_pool_observations(observations: &[HostCallObservation], expected: usize) {
+    assert_eq!(observations.len(), expected);
+    for observation in observations {
+        assert!(
+            observation.thread.starts_with("flora-ffi-api-"),
+            "API host callback ran on {}",
+            observation.thread
+        );
+        assert_eq!(
+            observation.current_request, None,
+            "API pool threads must not read or write CURRENT_REQUEST"
+        );
+    }
+    for (index, observation) in observations.iter().enumerate() {
+        for other in observations.iter().skip(index + 1) {
+            assert_ne!(
+                observation.thread, other.thread,
+                "parallel API callbacks must run on distinct pool threads"
+            );
+        }
     }
 }
 
@@ -2818,5 +3093,1112 @@ fn a_wipe_sign_out_under_inflight_backpressure_changes_nothing() {
             host.tokens().map(|tokens| tokens.0),
             Some("access-1".to_owned())
         );
+    });
+}
+
+#[test]
+fn parallel_api_requests_run_on_the_api_pool() {
+    scoped(|| {
+        let host = FakeHost::new();
+        host.install();
+        ready();
+        sign_in_with(&host, 500, "access-1", "refresh-1", EXPIRES_2100);
+        host.push(200, Some(r#"{"first":true}"#));
+        host.push(200, Some(r#"{"second":true}"#));
+        let barrier = Rendezvous::new();
+        host.set_execute_barrier(Arc::clone(&barrier));
+        assert_eq!(
+            submit_payload(
+                command_kind::API_REQUEST,
+                501,
+                &api_request_payload(501, "/api/first")
+            ),
+            FFI_OK
+        );
+        assert_eq!(
+            submit_payload(
+                command_kind::API_REQUEST,
+                502,
+                &api_request_payload(502, "/api/second")
+            ),
+            FFI_OK
+        );
+        let frames = wait_for_completions(&[501, 502]);
+        assert!(
+            !barrier.timed_out(),
+            "API requests must overlap in the host callbacks"
+        );
+        for request_id in [501_u64, 502] {
+            let response = api_response_for(&frames, request_id).expect("api.response");
+            assert_eq!(response["status"], 200);
+            assert_eq!(response["requestId"].as_u64(), Some(request_id));
+            assert_eq!(
+                completion_for(&frames, request_id).expect("completion")["status"],
+                "ok"
+            );
+        }
+        assert_api_pool_observations(&host.execute_observations(), 2);
+        assert!(host.transfers().is_empty());
+    });
+}
+
+#[test]
+fn parallel_api_uploads_run_on_the_api_pool() {
+    scoped(|| {
+        let host = FakeHost::new();
+        host.install();
+        ready();
+        sign_in_with(&host, 510, "access-1", "refresh-1", EXPIRES_2100);
+        host.push_transfer(201, &[], Some(r#"{"id":"a"}"#));
+        host.push_transfer(201, &[], Some(r#"{"id":"b"}"#));
+        let barrier = Rendezvous::new();
+        host.set_transfer_barrier(Arc::clone(&barrier));
+        let upload = |request_id: u64| {
+            json!({
+                "requestId": request_id,
+                "method": "POST",
+                "pathAndQuery": "/api/upload",
+                "fileHandle": format!("sandbox://tmp/upload-{request_id}"),
+                "metadata": {
+                    "contentType": "image/png",
+                    "contentLength": 10,
+                    "fileName": "upload.png",
+                },
+            })
+        };
+        assert_eq!(
+            submit_payload(command_kind::API_UPLOAD, 511, &upload(511)),
+            FFI_OK
+        );
+        assert_eq!(
+            submit_payload(command_kind::API_UPLOAD, 512, &upload(512)),
+            FFI_OK
+        );
+        let frames = wait_for_completions(&[511, 512]);
+        assert!(
+            !barrier.timed_out(),
+            "API uploads must overlap in the host callbacks"
+        );
+        for request_id in [511_u64, 512] {
+            let response = api_response_for(&frames, request_id).expect("api.response");
+            assert_eq!(response["status"], 201);
+            assert_eq!(response["requestId"].as_u64(), Some(request_id));
+            assert_eq!(
+                completion_for(&frames, request_id).expect("completion")["status"],
+                "ok"
+            );
+        }
+        assert_api_pool_observations(&host.transfer_observations(), 2);
+        assert!(host.requests().is_empty());
+    });
+}
+
+#[test]
+fn parallel_api_downloads_run_on_the_api_pool() {
+    scoped(|| {
+        let host = FakeHost::new();
+        host.install();
+        ready();
+        sign_in_with(&host, 520, "access-1", "refresh-1", EXPIRES_2100);
+        host.push_transfer(200, &[], Some("downloaded-a"));
+        host.push_transfer(200, &[], Some("downloaded-b"));
+        let barrier = Rendezvous::new();
+        host.set_transfer_barrier(Arc::clone(&barrier));
+        let download = |request_id: u64| {
+            json!({
+                "requestId": request_id,
+                "method": "GET",
+                "pathAndQuery": "/api/file",
+                "fileHandle": format!("sandbox://tmp/download-{request_id}"),
+                "metadata": {
+                    "contentType": null,
+                    "contentLength": null,
+                    "fileName": null,
+                },
+            })
+        };
+        assert_eq!(
+            submit_payload(command_kind::API_DOWNLOAD, 521, &download(521)),
+            FFI_OK
+        );
+        assert_eq!(
+            submit_payload(command_kind::API_DOWNLOAD, 522, &download(522)),
+            FFI_OK
+        );
+        let frames = wait_for_completions(&[521, 522]);
+        assert!(
+            !barrier.timed_out(),
+            "API downloads must overlap in the host callbacks"
+        );
+        for request_id in [521_u64, 522] {
+            let response = api_response_for(&frames, request_id).expect("api.response");
+            assert_eq!(response["status"], 200);
+            assert!(response["body"].is_null());
+            assert_eq!(response["requestId"].as_u64(), Some(request_id));
+            assert_eq!(
+                completion_for(&frames, request_id).expect("completion")["status"],
+                "ok"
+            );
+        }
+        assert_api_pool_observations(&host.transfer_observations(), 2);
+        assert!(host.requests().is_empty());
+    });
+}
+
+#[test]
+fn parallel_api_calls_at_expiry_boundary_share_one_refresh() {
+    scoped(|| {
+        let host = FakeHost::new();
+        host.install();
+        ready();
+        sign_in_with(&host, 530, "access-old", "refresh-old", EXPIRES_2000);
+        host.push(
+            200,
+            Some(&login_body(
+                "access-new",
+                "refresh-new",
+                EXPIRES_2031,
+                false,
+            )),
+        );
+        host.push(200, Some(r#"{"ok":1}"#));
+        host.push(200, Some(r#"{"ok":2}"#));
+        let refresh_hold = HoldGate::new();
+        host.hold_execute_path("/api/auth/refresh", Arc::clone(&refresh_hold));
+        assert_eq!(
+            submit_payload(
+                command_kind::API_REQUEST,
+                531,
+                &api_request_payload(531, "/api/first")
+            ),
+            FFI_OK
+        );
+        wait_until("the refresh request reaches the host", || {
+            refresh_hold.arrived() == 1
+        });
+        assert_eq!(
+            submit_payload(
+                command_kind::API_REQUEST,
+                532,
+                &api_request_payload(532, "/api/second")
+            ),
+            FFI_OK
+        );
+        wait_until("the second API call waits on the refresh", || {
+            crate::session::refresh_waiters_for_tests() == 1
+        });
+        refresh_hold.release();
+        let frames = wait_for_completions(&[531, 532]);
+        for request_id in [531_u64, 532] {
+            let response = api_response_for(&frames, request_id).expect("api.response");
+            assert_eq!(response["status"], 200);
+            assert_eq!(
+                completion_for(&frames, request_id).expect("completion")["status"],
+                "ok"
+            );
+        }
+        let requests = host.requests();
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|request| request.path_and_query == "/api/auth/refresh")
+                .count(),
+            1,
+            "parallel calls share one refresh"
+        );
+        let api_requests: Vec<_> = requests
+            .iter()
+            .filter(|request| request.path_and_query != "/api/auth/refresh")
+            .collect();
+        assert_eq!(api_requests.len(), 2);
+        for request in api_requests {
+            assert_eq!(
+                request.headers.get("authorization").map(String::as_str),
+                Some("Bearer access-new")
+            );
+        }
+        assert_eq!(
+            host.tokens(),
+            Some((
+                "access-new".to_owned(),
+                "refresh-new".to_owned(),
+                EXPIRES_2031_MS
+            ))
+        );
+    });
+}
+
+#[test]
+fn parallel_api_calls_after_401_share_one_refresh() {
+    scoped(|| {
+        let host = FakeHost::new();
+        host.install();
+        ready();
+        sign_in_with(&host, 540, "access-old", "refresh-old", EXPIRES_2100);
+        host.push(401, Some(r#"{"error":"expired"}"#));
+        host.push(401, Some(r#"{"error":"expired"}"#));
+        host.push(
+            200,
+            Some(&login_body(
+                "access-new",
+                "refresh-new",
+                EXPIRES_2031,
+                false,
+            )),
+        );
+        host.push(200, Some(r#"{"ok":1}"#));
+        host.push(200, Some(r#"{"ok":2}"#));
+        let initial_hold = HoldGate::new();
+        let refresh_hold = HoldGate::new();
+        host.hold_execute_path("/api/work", Arc::clone(&initial_hold));
+        assert_eq!(
+            submit_payload(
+                command_kind::API_REQUEST,
+                541,
+                &api_request_payload(541, "/api/work")
+            ),
+            FFI_OK
+        );
+        assert_eq!(
+            submit_payload(
+                command_kind::API_REQUEST,
+                542,
+                &api_request_payload(542, "/api/work")
+            ),
+            FFI_OK
+        );
+        wait_until("both initial API calls reach the host", || {
+            initial_hold.arrived() == 2
+        });
+        host.hold_execute_path("/api/auth/refresh", Arc::clone(&refresh_hold));
+        initial_hold.release();
+        wait_until("the refresh reaches the host", || {
+            refresh_hold.arrived() == 1
+        });
+        wait_until("the other API call waits on the refresh", || {
+            crate::session::refresh_waiters_for_tests() == 1
+        });
+        refresh_hold.release();
+        let frames = wait_for_completions(&[541, 542]);
+        for request_id in [541_u64, 542] {
+            let response = api_response_for(&frames, request_id).expect("api.response");
+            assert_eq!(response["status"], 200);
+            assert_eq!(
+                completion_for(&frames, request_id).expect("completion")["status"],
+                "ok"
+            );
+        }
+        let requests = host.requests();
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|request| request.path_and_query == "/api/auth/refresh")
+                .count(),
+            1
+        );
+        let retries: Vec<_> = requests
+            .iter()
+            .filter(|request| {
+                request.path_and_query == "/api/work"
+                    && request.headers.get("authorization").map(String::as_str)
+                        == Some("Bearer access-new")
+            })
+            .collect();
+        assert_eq!(retries.len(), 2, "both callers retry with the new token");
+        assert_eq!(
+            host.tokens(),
+            Some((
+                "access-new".to_owned(),
+                "refresh-new".to_owned(),
+                EXPIRES_2031_MS
+            ))
+        );
+    });
+}
+
+#[test]
+fn refresh_leader_401_failure_is_shared_by_waiters() {
+    scoped(|| {
+        let host = FakeHost::new();
+        host.install();
+        ready();
+        sign_in_with(&host, 550, "access-old", "refresh-old", EXPIRES_2100);
+        host.push(401, Some(r#"{"error":"expired"}"#));
+        host.push(401, Some(r#"{"error":"expired"}"#));
+        host.push(401, Some(r#"{"error":"refresh revoked"}"#));
+        let initial_hold = HoldGate::new();
+        let refresh_hold = HoldGate::new();
+        host.hold_execute_path("/api/work", Arc::clone(&initial_hold));
+        assert_eq!(
+            submit_payload(
+                command_kind::API_REQUEST,
+                551,
+                &api_request_payload(551, "/api/work")
+            ),
+            FFI_OK
+        );
+        assert_eq!(
+            submit_payload(
+                command_kind::API_REQUEST,
+                552,
+                &api_request_payload(552, "/api/work")
+            ),
+            FFI_OK
+        );
+        wait_until("both initial API calls reach the host", || {
+            initial_hold.arrived() == 2
+        });
+        host.hold_execute_path("/api/auth/refresh", Arc::clone(&refresh_hold));
+        initial_hold.release();
+        wait_until("the refresh reaches the host", || {
+            refresh_hold.arrived() == 1
+        });
+        wait_until("the other API call waits on the refresh", || {
+            crate::session::refresh_waiters_for_tests() == 1
+        });
+        refresh_hold.release();
+        let frames = wait_for_completions(&[551, 552]);
+        for request_id in [551_u64, 552] {
+            let response = api_response_for(&frames, request_id).expect("api.response");
+            assert_eq!(response["status"], 401);
+            assert_eq!(
+                completion_for(&frames, request_id).expect("completion")["status"],
+                "ok"
+            );
+        }
+        let requests = host.requests();
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|request| request.path_and_query == "/api/auth/refresh")
+                .count(),
+            1
+        );
+        assert_eq!(
+            requests.len(),
+            3,
+            "no second refresh and no retry after a 401 refresh"
+        );
+        assert_eq!(host.tokens(), None);
+        assert_eq!(session_state_json()["status"], "anonymous");
+        assert!(!frames_of(&frames, event_kind::SESSION_STATE).is_empty());
+    });
+}
+
+#[test]
+fn refresh_leader_network_failure_is_shared_by_waiters() {
+    scoped(|| {
+        let host = FakeHost::new();
+        host.install();
+        ready();
+        sign_in_with(&host, 560, "access-old", "refresh-old", EXPIRES_2100);
+        host.push(401, Some(r#"{"error":"expired"}"#));
+        host.push(401, Some(r#"{"error":"expired"}"#));
+        host.push_error(HostError::Network);
+        let initial_hold = HoldGate::new();
+        let refresh_hold = HoldGate::new();
+        host.hold_execute_path("/api/work", Arc::clone(&initial_hold));
+        assert_eq!(
+            submit_payload(
+                command_kind::API_REQUEST,
+                561,
+                &api_request_payload(561, "/api/work")
+            ),
+            FFI_OK
+        );
+        assert_eq!(
+            submit_payload(
+                command_kind::API_REQUEST,
+                562,
+                &api_request_payload(562, "/api/work")
+            ),
+            FFI_OK
+        );
+        wait_until("both initial API calls reach the host", || {
+            initial_hold.arrived() == 2
+        });
+        host.hold_execute_path("/api/auth/refresh", Arc::clone(&refresh_hold));
+        initial_hold.release();
+        wait_until("the refresh reaches the host", || {
+            refresh_hold.arrived() == 1
+        });
+        wait_until("the other API call waits on the refresh", || {
+            crate::session::refresh_waiters_for_tests() == 1
+        });
+        refresh_hold.release();
+        let frames = wait_for_completions(&[561, 562]);
+        for request_id in [561_u64, 562] {
+            let response = api_response_for(&frames, request_id).expect("api.response");
+            assert_eq!(response["status"], 401);
+            assert_eq!(
+                completion_for(&frames, request_id).expect("completion")["status"],
+                "ok"
+            );
+        }
+        let requests = host.requests();
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|request| request.path_and_query == "/api/auth/refresh")
+                .count(),
+            1,
+            "a failed leader does not fan out a refresh per waiter"
+        );
+        assert_eq!(requests.len(), 3, "no retry after a failed refresh");
+        assert_eq!(
+            host.tokens(),
+            Some((
+                "access-old".to_owned(),
+                "refresh-old".to_owned(),
+                EXPIRES_2100_MS
+            ))
+        );
+        assert_eq!(session_state_json()["status"], "authenticated");
+    });
+}
+
+#[test]
+fn a_refresh_waiter_times_out_without_starting_a_second_refresh() {
+    scoped(|| {
+        crate::session::set_refresh_wait_bound_for_tests(50);
+        let host = FakeHost::new();
+        host.install();
+        ready();
+        sign_in_with(&host, 570, "access-old", "refresh-old", EXPIRES_2000);
+        host.push(
+            200,
+            Some(&login_body(
+                "access-new",
+                "refresh-new",
+                EXPIRES_2031,
+                false,
+            )),
+        );
+        host.push(200, Some(r#"{"ok":true}"#));
+        let refresh_hold = HoldGate::new();
+        host.hold_execute_path("/api/auth/refresh", Arc::clone(&refresh_hold));
+        assert_eq!(
+            submit_payload(
+                command_kind::API_REQUEST,
+                571,
+                &api_request_payload(571, "/api/leader")
+            ),
+            FFI_OK
+        );
+        wait_until("the leader refresh reaches the host", || {
+            refresh_hold.arrived() == 1
+        });
+        assert_eq!(
+            submit_payload(
+                command_kind::API_REQUEST,
+                572,
+                &api_request_payload(572, "/api/waiter")
+            ),
+            FFI_OK
+        );
+        let waiter_frames = wait_for_completion(572);
+        assert!(
+            api_response_for(&waiter_frames, 572).is_none(),
+            "a timed-out waiter must not send an API request"
+        );
+        let completion = completion_for(&waiter_frames, 572).expect("completion");
+        assert_eq!(completion["status"], "rejected");
+        assert_eq!(completion["errorCode"], FFI_HOST_ERROR);
+        assert_eq!(completion["error"], "host timeout");
+        assert!(
+            crate::session::refresh_busy_for_tests(),
+            "the leader keeps the refresh slot"
+        );
+        assert_eq!(
+            host.requests()
+                .iter()
+                .filter(|request| request.path_and_query == "/api/auth/refresh")
+                .count(),
+            1,
+            "the timed-out waiter does not start a second refresh"
+        );
+        refresh_hold.release();
+        let leader_frames = wait_for_completion(571);
+        let response = api_response_for(&leader_frames, 571).expect("leader api.response");
+        assert_eq!(response["status"], 200);
+        assert_eq!(
+            host.requests()
+                .iter()
+                .filter(|request| request.path_and_query == "/api/auth/refresh")
+                .count(),
+            1
+        );
+        assert_eq!(
+            host.tokens(),
+            Some((
+                "access-new".to_owned(),
+                "refresh-new".to_owned(),
+                EXPIRES_2031_MS
+            ))
+        );
+    });
+}
+
+#[test]
+fn concurrent_api_completions_keep_per_request_event_order() {
+    scoped(|| {
+        let host = FakeHost::new();
+        host.install();
+        ready();
+        sign_in_with(&host, 580, "access-1", "refresh-1", EXPIRES_2030);
+        host.push(200, Some(r#"{"held":true}"#));
+        host.push(200, Some(r#"{"held":true}"#));
+        host.push(
+            200,
+            Some(&login_body("access-2", "refresh-2", EXPIRES_2031, false)),
+        );
+        let api_hold = HoldGate::new();
+        host.hold_execute_path("/api/order", Arc::clone(&api_hold));
+        assert_eq!(
+            submit_payload(
+                command_kind::API_REQUEST,
+                581,
+                &api_request_payload(581, "/api/order")
+            ),
+            FFI_OK
+        );
+        assert_eq!(
+            submit_payload(
+                command_kind::API_REQUEST,
+                582,
+                &api_request_payload(582, "/api/order")
+            ),
+            FFI_OK
+        );
+        wait_until("both API callbacks are held", || api_hold.arrived() == 2);
+        let refresh_frames = send_raw(command_kind::SESSION_REFRESH, 583, b"");
+        assert_eq!(
+            completion_for(&refresh_frames, 583).expect("refresh completion")["status"],
+            "ok"
+        );
+        api_hold.release();
+        let frames = wait_for_completions(&[581, 582]);
+        let state_positions: Vec<usize> = frames
+            .iter()
+            .enumerate()
+            .filter(|(_, (kind, _, _))| *kind == event_kind::SESSION_STATE)
+            .map(|(index, _)| index)
+            .collect();
+        assert!(
+            !state_positions.is_empty(),
+            "both completions publish session.state: {frames:?}"
+        );
+        for request_id in [581_u64, 582] {
+            let response_index = frames
+                .iter()
+                .position(|(kind, _, payload)| {
+                    *kind == event_kind::API_RESPONSE
+                        && payload["requestId"].as_u64() == Some(request_id)
+                })
+                .expect("api.response");
+            let completion_index = frames
+                .iter()
+                .position(|(kind, _, payload)| {
+                    *kind == event_kind::COMMAND_COMPLETED
+                        && payload["requestId"].as_u64() == Some(request_id)
+                })
+                .expect("completion");
+            assert_eq!(
+                frames[response_index].2["requestId"].as_u64(),
+                Some(request_id)
+            );
+            assert_eq!(
+                frames[completion_index].2["requestId"].as_u64(),
+                Some(request_id)
+            );
+            assert_eq!(frames[completion_index].2["status"], "ok");
+            assert!(
+                response_index < completion_index,
+                "api.response before command.completed for {request_id}: {frames:?}"
+            );
+            assert!(
+                state_positions
+                    .iter()
+                    .any(|position| *position < response_index),
+                "session.state before api.response for {request_id}: {frames:?}"
+            );
+        }
+        assert_eq!(frames_of(&frames, event_kind::API_RESPONSE).len(), 2);
+        assert_eq!(frames_of(&frames, event_kind::COMMAND_COMPLETED).len(), 2);
+    });
+}
+
+#[test]
+fn a_queued_api_job_cancelled_before_start_completes_without_a_host_call() {
+    scoped(|| {
+        let host = FakeHost::new();
+        host.install();
+        ready();
+        sign_in_with(&host, 590, "access-1", "refresh-1", EXPIRES_2100);
+        for _ in 0..4 {
+            host.push(200, Some(r#"{"held":true}"#));
+        }
+        let hold = HoldGate::new();
+        host.hold_execute_path("/api/held", Arc::clone(&hold));
+        for request_id in 591..=594 {
+            assert_eq!(
+                submit_payload(
+                    command_kind::API_REQUEST,
+                    request_id,
+                    &api_request_payload(request_id, "/api/held")
+                ),
+                FFI_OK
+            );
+        }
+        wait_until("all four API pool workers are held", || hold.arrived() == 4);
+        assert_eq!(
+            submit_payload(
+                command_kind::API_REQUEST,
+                595,
+                &api_request_payload(595, "/api/queued")
+            ),
+            FFI_OK
+        );
+        assert_eq!(flora_ffi_cancel(595), FFI_OK);
+        hold.release();
+        let frames = wait_for_completions(&[591, 592, 593, 594, 595]);
+        for request_id in 591..=594 {
+            assert_eq!(
+                completion_for(&frames, request_id).expect("completion")["status"],
+                "ok"
+            );
+        }
+        let cancelled = completion_for(&frames, 595).expect("completion");
+        assert_eq!(cancelled["status"], "cancelled");
+        assert!(cancelled["errorCode"].is_null());
+        assert!(api_response_for(&frames, 595).is_none());
+        assert!(
+            host.requests()
+                .iter()
+                .all(|request| request.path_and_query != "/api/queued"),
+            "a job cancelled before start must not call the host"
+        );
+        assert_eq!(host.requests().len(), 4);
+    });
+}
+
+#[test]
+fn a_cancelled_api_command_completes_cancelled_without_a_typed_result() {
+    scoped(|| {
+        let host = FakeHost::new();
+        host.install();
+        ready();
+        sign_in_with(&host, 600, "access-1", "refresh-1", EXPIRES_2100);
+        host.push(200, Some(r#"{"ok":true}"#));
+        let release = host.gate();
+        assert_eq!(
+            submit_payload(
+                command_kind::API_REQUEST,
+                601,
+                &api_request_payload(601, "/api/slow")
+            ),
+            FFI_OK
+        );
+        wait_until("the API request reaches the host", || {
+            host.requests()
+                .iter()
+                .any(|request| request.path_and_query == "/api/slow")
+        });
+        assert_eq!(flora_ffi_cancel(601), FFI_OK);
+        let _ = release.send(());
+        let frames = wait_for_completion(601);
+        assert!(api_response_for(&frames, 601).is_none());
+        assert!(frames_of(&frames, event_kind::SESSION_STATE).is_empty());
+        let completion = completion_for(&frames, 601).expect("completion");
+        assert_eq!(completion["status"], "cancelled");
+        assert!(completion["errorCode"].is_null());
+    });
+}
+
+#[test]
+fn explicit_session_refresh_reports_conflict_while_an_api_refresh_holds_the_slot() {
+    scoped(|| {
+        let host = FakeHost::new();
+        host.install();
+        ready();
+        sign_in_with(&host, 605, "access-old", "refresh-old", EXPIRES_2000);
+        host.push(
+            200,
+            Some(&login_body(
+                "access-new",
+                "refresh-new",
+                EXPIRES_2031,
+                false,
+            )),
+        );
+        host.push(200, Some(r#"{"ok":true}"#));
+        let refresh_hold = HoldGate::new();
+        host.hold_execute_path("/api/auth/refresh", Arc::clone(&refresh_hold));
+        assert_eq!(
+            submit_payload(
+                command_kind::API_REQUEST,
+                606,
+                &api_request_payload(606, "/api/held")
+            ),
+            FFI_OK
+        );
+        wait_until("the API refresh holds the slot", || {
+            refresh_hold.arrived() == 1
+        });
+        let frames = send_raw(command_kind::SESSION_REFRESH, 607, b"");
+        let auth = auth_result(&frames);
+        assert_eq!(auth["status"], "rejected");
+        assert_eq!(auth["errorCode"], "conflict");
+        assert_eq!(
+            completion_for(&frames, 607).expect("completion")["status"],
+            "ok"
+        );
+        refresh_hold.release();
+        let leader_frames = wait_for_completion(606);
+        assert_eq!(
+            api_response_for(&leader_frames, 606).expect("api.response")["status"],
+            200
+        );
+    });
+}
+
+#[test]
+fn sign_in_while_a_refresh_is_held_keeps_the_new_login() {
+    scoped(|| {
+        let host = FakeHost::new();
+        host.install();
+        ready();
+        sign_in_with(&host, 610, "access-old", "refresh-old", EXPIRES_2000);
+        host.push(
+            200,
+            Some(&login_body(
+                "access-stale",
+                "refresh-stale",
+                EXPIRES_2031,
+                false,
+            )),
+        );
+        host.push(
+            200,
+            Some(&login_body(
+                "access-new",
+                "refresh-new",
+                EXPIRES_2100,
+                false,
+            )),
+        );
+        host.push(200, Some(r#"{"ok":true}"#));
+        let refresh_hold = HoldGate::new();
+        host.hold_execute_path("/api/auth/refresh", Arc::clone(&refresh_hold));
+        assert_eq!(
+            submit_payload(
+                command_kind::API_REQUEST,
+                611,
+                &api_request_payload(611, "/api/work")
+            ),
+            FFI_OK
+        );
+        wait_until("the refresh reaches the host", || {
+            refresh_hold.arrived() == 1
+        });
+        let login_frames = send(
+            command_kind::SESSION_SIGN_IN,
+            612,
+            &json!({"identifier": "other@example.com", "password": "pw"}),
+        );
+        assert_eq!(auth_result(&login_frames)["status"], "authenticated");
+        assert_eq!(
+            frames_of(&login_frames, event_kind::SESSION_STATE)[0]["expiresAtMs"].as_u64(),
+            Some(EXPIRES_2100_MS)
+        );
+        assert_eq!(
+            host.tokens(),
+            Some((
+                "access-new".to_owned(),
+                "refresh-new".to_owned(),
+                EXPIRES_2100_MS
+            ))
+        );
+        refresh_hold.release();
+        let frames = wait_for_completion(611);
+        assert_eq!(
+            api_response_for(&frames, 611).expect("api.response")["status"],
+            200
+        );
+        assert_eq!(
+            completion_for(&frames, 611).expect("completion")["status"],
+            "ok"
+        );
+        let requests = host.requests();
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|request| request.path_and_query == "/api/auth/refresh")
+                .count(),
+            1
+        );
+        let work: Vec<_> = requests
+            .iter()
+            .filter(|request| request.path_and_query == "/api/work")
+            .collect();
+        assert_eq!(work.len(), 1);
+        assert_eq!(
+            work[0].headers.get("authorization").map(String::as_str),
+            Some("Bearer access-new")
+        );
+        assert_eq!(
+            host.tokens(),
+            Some((
+                "access-new".to_owned(),
+                "refresh-new".to_owned(),
+                EXPIRES_2100_MS
+            ))
+        );
+        assert_eq!(
+            host.clear_count(),
+            0,
+            "the stale refresh must not clear the fresh login tokens"
+        );
+        assert_eq!(session_state_json()["status"], "authenticated");
+    });
+}
+
+#[test]
+fn a_401_retry_reuses_a_refresh_completed_by_another_call() {
+    scoped(|| {
+        let host = FakeHost::new();
+        host.install();
+        ready();
+        sign_in_with(&host, 620, "access-old", "refresh-old", EXPIRES_2100);
+        host.push(401, Some(r#"{"error":"expired"}"#));
+        host.push(401, Some(r#"{"error":"expired"}"#));
+        host.push(
+            200,
+            Some(&login_body(
+                "access-new",
+                "refresh-new",
+                EXPIRES_2031,
+                false,
+            )),
+        );
+        host.push(200, Some(r#"{"ok":true}"#));
+        host.push(200, Some(r#"{"ok":true}"#));
+        let held = HoldGate::new();
+        host.hold_execute_path("/api/held", Arc::clone(&held));
+        assert_eq!(
+            submit_payload(
+                command_kind::API_REQUEST,
+                621,
+                &api_request_payload(621, "/api/held")
+            ),
+            FFI_OK
+        );
+        wait_until(
+            "the first API call is held after registering its epoch",
+            || held.arrived() == 1,
+        );
+        assert_eq!(
+            submit_payload(
+                command_kind::API_REQUEST,
+                622,
+                &api_request_payload(622, "/api/work")
+            ),
+            FFI_OK
+        );
+        let other_frames = wait_for_completion(622);
+        assert_eq!(
+            api_response_for(&other_frames, 622).expect("api.response")["status"],
+            200
+        );
+        assert_eq!(
+            host.requests()
+                .iter()
+                .filter(|request| request.path_and_query == "/api/auth/refresh")
+                .count(),
+            1
+        );
+        held.release();
+        let frames = wait_for_completion(621);
+        assert_eq!(
+            api_response_for(&frames, 621).expect("api.response")["status"],
+            200
+        );
+        assert_eq!(
+            completion_for(&frames, 621).expect("completion")["status"],
+            "ok"
+        );
+        let requests = host.requests();
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|request| request.path_and_query == "/api/auth/refresh")
+                .count(),
+            1,
+            "the 401 retry coalesces with the refresh another call completed"
+        );
+        assert_eq!(requests.len(), 5, "no second refresh and no extra retry");
+        let retried: Vec<_> = requests
+            .iter()
+            .filter(|request| {
+                request.path_and_query == "/api/held"
+                    && request.headers.get("authorization").map(String::as_str)
+                        == Some("Bearer access-new")
+            })
+            .collect();
+        assert_eq!(retried.len(), 1);
+        assert_eq!(
+            host.tokens(),
+            Some((
+                "access-new".to_owned(),
+                "refresh-new".to_owned(),
+                EXPIRES_2031_MS
+            ))
+        );
+    });
+}
+
+#[test]
+fn refresh_committed_while_sign_in_is_held_keeps_login_and_host_in_sync() {
+    scoped(|| {
+        let host = FakeHost::new();
+        host.install();
+        ready();
+        sign_in_with(&host, 630, "access-old", "refresh-old", EXPIRES_2000);
+        host.push(
+            200,
+            Some(&login_body(
+                "access-login",
+                "refresh-login",
+                EXPIRES_2031,
+                false,
+            )),
+        );
+        host.push(
+            200,
+            Some(&login_body(
+                "access-refreshed",
+                "refresh-refreshed",
+                EXPIRES_2100,
+                false,
+            )),
+        );
+        host.push(200, Some(r#"{"ok":true}"#));
+        let login_hold = HoldGate::new();
+        host.hold_execute_path("/api/auth/login", Arc::clone(&login_hold));
+        assert_eq!(
+            submit_payload(
+                command_kind::SESSION_SIGN_IN,
+                631,
+                &json!({"identifier": "other@example.com", "password": "pw"}),
+            ),
+            FFI_OK
+        );
+        wait_until("the sign-in login call is held", || {
+            login_hold.arrived() == 1
+        });
+        assert_eq!(
+            submit_payload(
+                command_kind::API_REQUEST,
+                632,
+                &api_request_payload(632, "/api/work")
+            ),
+            FFI_OK
+        );
+        let api_frames = wait_for_completion(632);
+        assert_eq!(
+            api_response_for(&api_frames, 632).expect("api.response")["status"],
+            200
+        );
+        assert_eq!(
+            host.tokens(),
+            Some((
+                "access-refreshed".to_owned(),
+                "refresh-refreshed".to_owned(),
+                EXPIRES_2100_MS
+            ))
+        );
+        login_hold.release();
+        let login_frames = wait_for_completion(631);
+        let auth = auth_result(&login_frames);
+        assert_eq!(auth["status"], "authenticated");
+        assert_eq!(
+            host.tokens(),
+            Some((
+                "access-login".to_owned(),
+                "refresh-login".to_owned(),
+                EXPIRES_2031_MS
+            ))
+        );
+        assert_eq!(host.clear_count(), 0);
+        assert_eq!(session_state_json()["status"], "authenticated");
+        assert_eq!(
+            session_state_json()["expiresAtMs"].as_u64(),
+            Some(EXPIRES_2031_MS)
+        );
+    });
+}
+
+#[test]
+fn a_refresh_clear_while_sign_in_is_held_does_not_write_the_host_store() {
+    scoped(|| {
+        let host = FakeHost::new();
+        host.install();
+        ready();
+        sign_in_with(&host, 640, "access-old", "refresh-old", EXPIRES_2000);
+        host.push(
+            200,
+            Some(&login_body(
+                "access-stale",
+                "refresh-stale",
+                EXPIRES_2031,
+                false,
+            )),
+        );
+        host.push(401, Some(r#"{"error":"refresh revoked"}"#));
+        host.push(200, Some(r#"{"ok":true}"#));
+        let login_hold = HoldGate::new();
+        host.hold_execute_path("/api/auth/login", Arc::clone(&login_hold));
+        assert_eq!(
+            submit_payload(
+                command_kind::SESSION_SIGN_IN,
+                641,
+                &json!({"identifier": "other@example.com", "password": "pw"}),
+            ),
+            FFI_OK
+        );
+        wait_until("the sign-in login call is held", || {
+            login_hold.arrived() == 1
+        });
+        assert_eq!(
+            submit_payload(
+                command_kind::API_REQUEST,
+                642,
+                &api_request_payload(642, "/api/work")
+            ),
+            FFI_OK
+        );
+        let api_frames = wait_for_completion(642);
+        assert_eq!(
+            api_response_for(&api_frames, 642).expect("api.response")["status"],
+            200
+        );
+        assert_eq!(host.tokens(), None);
+        assert_eq!(session_state_json()["status"], "anonymous");
+        login_hold.release();
+        let login_frames = wait_for_completion(641);
+        let auth = auth_result(&login_frames);
+        assert_eq!(auth["status"], "rejected");
+        assert_eq!(auth["errorCode"], "unavailable");
+        assert_eq!(
+            completion_for(&login_frames, 641).expect("completion")["status"],
+            "ok"
+        );
+        assert_eq!(host.tokens(), None);
+        assert_eq!(
+            host.clear_count(),
+            1,
+            "a stale login must not write and roll back the host token pair"
+        );
+        assert_eq!(session_state_json()["status"], "anonymous");
     });
 }

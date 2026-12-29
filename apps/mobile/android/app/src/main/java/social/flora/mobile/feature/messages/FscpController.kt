@@ -198,6 +198,8 @@ class FscpController private constructor(
     private val sleep: suspend (Long) -> Unit,
     private val provisioner: FscpV2Provisioner? = null,
     private val historyBackup: FscpV2HistoryBackupSession? = null,
+    private val bootstrapCache: FscpBootstrapCache? = null,
+    private val messageCache: FscpMessageCache? = null,
 ) {
     private val _state = MutableStateFlow(initial)
     val state: StateFlow<FscpUiState> = _state.asStateFlow()
@@ -341,11 +343,13 @@ class FscpController private constructor(
      * await of the pass (owner, resolve, provisioning) funnels exceptions and cancellation here, so
      * a failed check never spins and never publishes the default v1 status.
      */
-    suspend fun refreshBootstrapState(): FscpBootstrapStatus {
+    suspend fun refreshBootstrapState(): FscpBootstrapStatus = refreshBootstrapState(useCache = true)
+
+    private suspend fun refreshBootstrapState(useCache: Boolean): FscpBootstrapStatus {
         if (fixtureMode) return _state.value.status
         setInitialCheck(FscpInitialCheck.CHECKING)
         return try {
-            loadBootstrapVerdict()
+            loadBootstrapVerdict(useCache)
         } catch (cancelled: CancellationException) {
             setInitialCheck(FscpInitialCheck.FAILED)
             throw cancelled
@@ -354,9 +358,15 @@ class FscpController private constructor(
         }
     }
 
-    private suspend fun loadBootstrapVerdict(): FscpBootstrapStatus {
+    private suspend fun loadBootstrapVerdict(useCache: Boolean): FscpBootstrapStatus {
         val owner = resolveOwner() ?: return setInitialCheck(FscpInitialCheck.NO_USER)
         val client = gateway ?: return setInitialCheck(FscpInitialCheck.FAILED)
+        if (useCache && _state.value.initialCheck != FscpInitialCheck.SETTLED) {
+            bootstrapCache?.get(owner)?.let { cached ->
+                applyCachedBootstrapVerdict(cached)
+                return _state.value.status
+            }
+        }
         val v1Status = when (val result = client.resolve(
             FscpResolveRequest(
                 ownerUserUuid = owner,
@@ -377,16 +387,23 @@ class FscpController private constructor(
         } else {
             readProvisioningState(owner)
         }
+
         // The record rule keeps `PasswordRequired`; the raw verdict rides along so an unreadable
         // backup stays distinguishable without waiting for an FFI event.
         val backup = provisioning?.let(::fscpBackupStateForProvisioning)
+        val nextStatus = v1Status ?: FscpBootstrapStatus.TRANSIENT_ERROR
+        var recordedProvisioning = provisioning ?: _state.value.provisioning
+        var recordedBackup: FscpBackupUiState = backup ?: _state.value.backup
         _state.update { current ->
             val next = provisioning?.let { fscpProvisioningRecord(current.provisioning, it) }
                 ?: current.provisioning
+            val nextBackup = backup ?: current.backup
+            recordedProvisioning = next
+            recordedBackup = nextBackup
             current.copy(
-                status = v1Status ?: FscpBootstrapStatus.TRANSIENT_ERROR,
+                status = nextStatus,
                 provisioning = next,
-                backup = backup ?: current.backup,
+                backup = nextBackup,
                 initialCheck = fscpInitialCheckAfterRefresh(
                     current = current.initialCheck,
                     v1Status = v1Status,
@@ -395,7 +412,55 @@ class FscpController private constructor(
                 ),
             )
         }
+
+        val cache = bootstrapCache
+        if (cache != null) {
+            if (provisioning !is FscpProvisioningState.Failed &&
+                fscpBootstrapVerdictCacheable(nextStatus, recordedProvisioning)
+            ) {
+                cache.put(
+                    owner,
+                    FscpBootstrapVerdict(
+                        status = nextStatus,
+                        provisioning = recordedProvisioning,
+                        backup = recordedBackup,
+                    ),
+                )
+            } else {
+                cache.clear()
+            }
+        }
         return _state.value.status
+    }
+
+    private fun applyCachedBootstrapVerdict(cached: FscpBootstrapVerdict) {
+        _state.update { current ->
+            current.copy(
+                status = cached.status,
+                provisioning = fscpProvisioningRecord(current.provisioning, cached.provisioning),
+                backup = cached.backup ?: current.backup,
+                initialCheck = FscpInitialCheck.SETTLED,
+            )
+        }
+    }
+
+    /** Replaces the cached verdict with the current state after an explicit action. */
+    private fun refreshBootstrapCacheFromState(owner: String?) {
+        val cache = bootstrapCache ?: return
+        val key = owner?.trim()?.takeIf { it.isNotEmpty() } ?: cachedOwner ?: return
+        val snapshot = _state.value
+        if (fscpBootstrapVerdictCacheable(snapshot.status, snapshot.provisioning)) {
+            cache.put(
+                key,
+                FscpBootstrapVerdict(
+                    status = snapshot.status,
+                    provisioning = snapshot.provisioning,
+                    backup = snapshot.backup,
+                ),
+            )
+        } else {
+            cache.clear()
+        }
     }
 
     /** Applies [next] unless the check already settled, and returns the current status. */
@@ -490,6 +555,7 @@ class FscpController private constructor(
             return next
         }
         if (provisioner != null) {
+            bootstrapCache?.clear()
             val candidate = provisioner.provision(owner, restorePassword = password)
             val next = fscpUnlockStateForProvisioning(candidate)
             val backup = fscpBackupStateForProvisioning(candidate)
@@ -509,8 +575,14 @@ class FscpController private constructor(
                     ),
                 )
             }
+            if (candidate is FscpProvisioningState.Failed) {
+                bootstrapCache?.clear()
+            } else {
+                refreshBootstrapCacheFromState(owner)
+            }
             return next
         }
+        bootstrapCache?.clear()
         if (_state.value.status == FscpBootstrapStatus.KEY_MISMATCH) {
             client.clearMaterial(FscpMaterialRequest(owner))
         }
@@ -537,6 +609,7 @@ class FscpController private constructor(
                         initialCheck = FscpInitialCheck.SETTLED,
                     )
                 }
+                refreshBootstrapCacheFromState(owner)
                 next
             }
             is FscpOutcome.Rejected -> {
@@ -574,6 +647,7 @@ class FscpController private constructor(
         }
         val owner = resolveOwner() ?: return _state.value.status
         val client = gateway ?: return _state.value.status
+        bootstrapCache?.clear()
         val result = client.syncOnLogin(
             FscpSyncOnLoginRequest(
                 ownerUserUuid = owner,
@@ -588,6 +662,7 @@ class FscpController private constructor(
         if (result is FscpOutcome.Completed) {
             val status = fscpBootstrapStatusFromBridge(result.value.bootstrap.status)
             _state.update { it.copy(status = status) }
+            refreshBootstrapCacheFromState(owner)
             return status
         }
         return _state.value.status
@@ -604,17 +679,23 @@ class FscpController private constructor(
             // The banner of an unresolved check asks for the whole check again, not only for the
             // provisioning half of it.
             if (_state.value.initialCheck != FscpInitialCheck.SETTLED) {
-                refreshBootstrapState()
+                refreshBootstrapState(useCache = false)
                 return _state.value.provisioning
             }
             val owner = resolveOwner()
             if (provisioner != null && owner != null) {
+                bootstrapCache?.clear()
                 val candidate = provisioner.provision(owner)
                 _state.update { current ->
                     current.copy(provisioning = fscpProvisioningRecord(current.provisioning, candidate))
                 }
+                if (candidate is FscpProvisioningState.Failed) {
+                    bootstrapCache?.clear()
+                } else {
+                    refreshBootstrapCacheFromState(owner)
+                }
             } else {
-                refreshBootstrapState()
+                refreshBootstrapState(useCache = false)
             }
         }
         return _state.value.provisioning
@@ -644,6 +725,7 @@ class FscpController private constructor(
             applyBackup(next, affectsUnlock = true)
             return next
         }
+        bootstrapCache?.clear()
         val next = when (val result = gateway?.restoreKeyBackup(
             FscpV2RestoreKeyBackupRequest(
                 ownerUserUuid = owner,
@@ -667,6 +749,11 @@ class FscpController private constructor(
             null -> fscpBackupFailure(null, "mobile.chat.unlock.network_error")
         }
         applyBackup(next, affectsUnlock = true)
+        if (next is FscpBackupUiState.Restored) {
+            refreshBootstrapCacheFromState(owner)
+        } else {
+            bootstrapCache?.clear()
+        }
         return next
     }
 
@@ -690,6 +777,7 @@ class FscpController private constructor(
             _state.update { it.copy(backup = next) }
             return next
         }
+        bootstrapCache?.clear()
         val next = when (val result = gateway?.rotateKeyBackupPassphrase(
             FscpV2RotateKeyBackupPassphraseRequest(
                 newPassword = newPassword,
@@ -710,6 +798,11 @@ class FscpController private constructor(
             null -> fscpBackupFailure(null, "mobile.chat.unlock.network_error")
         }
         _state.update { current -> current.copy(backup = next) }
+        if (next is FscpBackupUiState.Rotated || next is FscpBackupUiState.Restored) {
+            refreshBootstrapCacheFromState(owner)
+        } else {
+            bootstrapCache?.clear()
+        }
         return next
     }
 
@@ -737,6 +830,7 @@ class FscpController private constructor(
             _state.update { it.copy(status = FscpBootstrapStatus.READY) }
             return next
         }
+        bootstrapCache?.clear()
         val outcome = when (val result = gateway?.bootstrapEpochWithPassword(request)) {
             is FscpOutcome.Completed -> fscpBootstrapOutcomeUi(result.value)
             is FscpOutcome.Rejected -> FscpBootstrapOutcomeUi.Rejected(
@@ -764,10 +858,14 @@ class FscpController private constructor(
         }
         if (outcome is FscpBootstrapOutcomeUi.Bootstrapped) {
             _state.update { it.copy(status = FscpBootstrapStatus.READY) }
+            refreshBootstrapCacheFromState(request.ownerUserUuid)
         } else if (outcome is FscpBootstrapOutcomeUi.Rejected) {
             _state.update {
                 it.copy(backup = FscpBackupUiState.Rejected(outcome.code, outcome.messageKey))
             }
+            bootstrapCache?.clear()
+        } else {
+            bootstrapCache?.clear()
         }
         return outcome
     }
@@ -985,11 +1083,73 @@ class FscpController private constructor(
         }
     }
 
-    /** Non-persisting preview of one `fscp2:` wire (`fscp.v2.receivePreview`). */
+    /** Previews are cached per owner + wire hash; only terminal states are stored or returned. */
+    private fun cachePreviewState(owner: String, wire: String, state: FscpPreviewUiState) {
+        val cache = messageCache ?: return
+        if (owner.isEmpty()) return
+        cache.putPreview(owner, wire, state)
+    }
+
+    /** One real `receiveDm` success feeds the received store and its renderable preview. */
+    private fun cacheReceivedOpened(
+        owner: String,
+        wire: String,
+        opened: FscpReceiveUiOutcome.Opened,
+    ) {
+        val cache = messageCache ?: return
+        if (owner.isEmpty()) return
+        val hasContent = opened.text != null || opened.images.isNotEmpty() || opened.voices.isNotEmpty()
+        if (!hasContent) return
+        cache.putReceived(owner, wire, opened)
+        val preview = when {
+            opened.text != null -> FscpPreviewUiState.Ready(opened.text)
+            opened.images.isNotEmpty() -> FscpPreviewUiState.Media
+            opened.voices.isNotEmpty() -> FscpPreviewUiState.Voice
+            else -> null
+        }
+        if (preview != null) cache.putPreview(owner, wire, preview)
+    }
+
+    /** Publishes the status-only preview field; repeated identical statuses do not re-emit. */
+    private fun publishPreviewStatus(status: FscpPreviewStatus) {
+        _state.update { current ->
+            if (current.preview == status) current else current.copy(preview = status)
+        }
+    }
+
+    /** Preview of one wire: `fscp2:` opens locally, a legacy `fscp1:` row only from history. */
     suspend fun loadPreview(ownerUserUuid: String?, wire: String): FscpPreviewUiState {
+        val owner = normalizeHistoryBackupOwner(ownerUserUuid.orEmpty())
         if (!fscpIsV2Wire(wire)) {
-            _state.update { it.copy(preview = FscpPreviewStatus.PASSTHROUGH) }
-            return FscpPreviewUiState.Passthrough
+            if (!fscpIsV1Wire(wire) || fixtureMode) {
+                publishPreviewStatus(FscpPreviewStatus.PASSTHROUGH)
+                return FscpPreviewUiState.Passthrough
+            }
+            if (owner.isNotEmpty()) {
+                messageCache?.getPreview(owner, wire)?.let { cached ->
+                    publishPreviewStatus(cached.flowStatus)
+                    return cached
+                }
+                if (messageCache?.isUnreadable(owner, wire) == true) {
+                    publishPreviewStatus(FscpPreviewStatus.UNAVAILABLE)
+                    return FscpPreviewUiState.Unavailable
+                }
+            }
+            // A v2-only device holds no v1 material, so the account's encrypted history is the
+            // only source for a legacy row; without it the row is permanently unavailable and
+            // must neither show a decrypt error nor be retried.
+            val next = if (owner.isEmpty()) {
+                FscpPreviewUiState.Unavailable
+            } else {
+                historyPreviewState(owner, wire) ?: run {
+                    messageCache?.markUnreadable(owner, wire)
+                    FscpPreviewUiState.Unavailable
+                }
+            }
+
+            cachePreviewState(owner, wire, next)
+            publishPreviewStatus(next.flowStatus)
+            return next
         }
         if (fixtureMode) {
             val next = if (wire.contains("decrypting")) {
@@ -997,11 +1157,14 @@ class FscpController private constructor(
             } else {
                 FscpPreviewUiState.Unavailable
             }
-            _state.update { it.copy(preview = next.flowStatus) }
+            publishPreviewStatus(next.flowStatus)
             return next
         }
-        val owner = normalizeHistoryBackupOwner(ownerUserUuid.orEmpty())
         if (owner.isNotEmpty()) {
+            messageCache?.getPreview(owner, wire)?.let { cached ->
+                publishPreviewStatus(cached.flowStatus)
+                return cached
+            }
             val own = FscpV2OwnPlaintext.read(owner, wire = wire)
             if (own != null) {
                 val next = when {
@@ -1010,7 +1173,8 @@ class FscpController private constructor(
                     own.voices.isNotEmpty() -> FscpPreviewUiState.Voice
                     else -> FscpPreviewUiState.Unavailable
                 }
-                _state.update { it.copy(preview = next.flowStatus) }
+                cachePreviewState(owner, wire, next)
+                publishPreviewStatus(next.flowStatus)
                 return next
             }
         }
@@ -1020,10 +1184,10 @@ class FscpController private constructor(
             nowUnixSeconds = System.currentTimeMillis() / 1000L,
         )
         if (request == null) {
-            _state.update { it.copy(preview = FscpPreviewStatus.UNAVAILABLE) }
+            publishPreviewStatus(FscpPreviewStatus.UNAVAILABLE)
             return FscpPreviewUiState.Unavailable
         }
-        _state.update { it.copy(preview = FscpPreviewStatus.DECRYPTING) }
+        publishPreviewStatus(FscpPreviewStatus.DECRYPTING)
         val next = when (val outcome = gateway?.receiveDmPreview(request)) {
             is FscpOutcome.Completed -> {
                 val dto = outcome.value
@@ -1057,13 +1221,18 @@ class FscpController private constructor(
             null -> historyPreviewState(request.ownerUserUuid, request.wire)
                 ?: FscpPreviewUiState.Unavailable
         }
-        _state.update { it.copy(preview = next.flowStatus) }
+        cachePreviewState(owner, wire, next)
+        publishPreviewStatus(next.flowStatus)
         return next
     }
 
     /**
      * Opens one inbound `fscp2:` wire with `fscp.v2.receiveDm`. `FFI_FSCP_IDENTITY_REBIND`
      * becomes a `Rebind` outcome and queues a rebind warning for the peer.
+     *
+     * A legacy `fscp1:` wire cannot be opened locally after the v2 cutover: it is answered only
+     * from the account's encrypted history backup, which a device that still held v1 material
+     * filled with the plaintexts it could open.
      *
      * Own rows are answered from the process-local own-plaintext cache (a sending device is not
      * a recipient of its own wire); any other wire that cannot be opened locally falls back to
@@ -1077,7 +1246,19 @@ class FscpController private constructor(
         nowUnixSeconds: Long = System.currentTimeMillis() / 1000L,
         messageUuid: String? = null,
     ): FscpReceiveUiOutcome {
-        if (!fscpIsV2Wire(wire)) return FscpReceiveUiOutcome.Failed
+        if (!fscpIsV2Wire(wire)) {
+            if (!fscpIsV1Wire(wire) || fixtureMode) return FscpReceiveUiOutcome.Failed
+            val owner = normalizeHistoryBackupOwner(ownerUserUuid.orEmpty())
+            if (owner.isEmpty()) return FscpReceiveUiOutcome.Unavailable
+            if (messageCache?.isUnreadable(owner, wire) == true) {
+                return FscpReceiveUiOutcome.Unreadable
+            }
+            val opened = historyReceiveOutcome(owner, wire, null, null)
+            if (opened != null) return opened
+            messageCache?.markUnreadable(owner, wire)
+            cachePreviewState(owner, wire, FscpPreviewUiState.Unavailable)
+            return FscpReceiveUiOutcome.Unreadable
+        }
         if (fixtureMode) return FscpReceiveUiOutcome.Failed
         val ownerNormalized = normalizeHistoryBackupOwner(ownerUserUuid.orEmpty())
         val facts = fscpReadV2WireSenderFacts(wire)
@@ -1099,6 +1280,11 @@ class FscpController private constructor(
                 )
             }
         }
+        if (ownerNormalized.isNotEmpty()) {
+            messageCache?.getReceived(ownerNormalized, wire)?.let { cached ->
+                return cached
+            }
+        }
         val request = fscpBuildReceiveRequest(
             ownerUserUuid = ownerUserUuid.orEmpty(),
             wire = wire,
@@ -1114,13 +1300,15 @@ class FscpController private constructor(
                     -> {
                         captureHistoryPlaintext(owner, request.wire, dto.plaintextJson)
                         val content = fscpPlaintextContent(dto.plaintextJson)
-                        FscpReceiveUiOutcome.Opened(
+                        val opened = FscpReceiveUiOutcome.Opened(
                             text = content?.text,
                             senderUserUuid = dto.senderIdentity?.userUuid ?: request.senderUserUuid,
                             senderDeviceUuid = request.senderDeviceUuid,
                             images = content?.images.orEmpty(),
                             voices = content?.voices.orEmpty(),
                         )
+                        cacheReceivedOpened(normalizeHistoryBackupOwner(owner), request.wire, opened)
+                        opened
                     }
                     FscpV2ReceiveOutcome.Dropped -> historyReceiveOutcome(
                         owner,
@@ -1620,6 +1808,8 @@ class FscpController private constructor(
             historyBackup: FscpV2HistoryBackupSession? = null,
             provisioner: FscpV2Provisioner? = null,
             ownerDeviceIds: FscpV2OwnerDeviceIds? = null,
+            bootstrapCache: FscpBootstrapCache = FscpBootstrapCache(),
+            messageCache: FscpMessageCache = FscpMessageCache(),
         ): FscpController {
             val events = ffiClient.events().mapNotNull { frame ->
                 try {
@@ -1669,6 +1859,8 @@ class FscpController private constructor(
                 sleep = { delay(it) },
                 provisioner = effectiveProvisioner,
                 historyBackup = historyBackup,
+                bootstrapCache = bootstrapCache,
+                messageCache = messageCache,
             )
         }
 
@@ -1696,6 +1888,8 @@ class FscpController private constructor(
             sleep: suspend (Long) -> Unit = {},
             provisioner: FscpV2Provisioner? = null,
             historyBackup: FscpV2HistoryBackupSession? = null,
+            bootstrapCache: FscpBootstrapCache = FscpBootstrapCache(),
+            messageCache: FscpMessageCache = FscpMessageCache(),
         ): FscpController = FscpController(
             gateway = gateway,
             events = events,
@@ -1708,6 +1902,8 @@ class FscpController private constructor(
             sleep = sleep,
             provisioner = provisioner,
             historyBackup = historyBackup,
+            bootstrapCache = bootstrapCache,
+            messageCache = messageCache,
         )
     }
 }

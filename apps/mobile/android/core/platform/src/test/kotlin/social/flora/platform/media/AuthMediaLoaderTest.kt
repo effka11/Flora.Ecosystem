@@ -3,7 +3,13 @@ package social.flora.platform.media
 import java.io.File
 import java.nio.file.Files
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -133,6 +139,224 @@ class AuthMediaLoaderTest {
         val third = loader.load("/api/media/a")
         assertTrue(third is MediaLoadResult.Success)
         assertFalse((third as MediaLoadResult.Success).fromMemoryCache)
+        assertEquals(2, harness.downloadCalls)
+    }
+
+    @Test
+    fun `load serves a published file from disk on a cold start without downloading`() = runBlocking {
+        val harness = Harness()
+        harness.download = harness.downloadWritten("cached-image".toByteArray())
+        val first = harness.loader().load("/api/media/disk", contentType = "image/x-flora-frc-i")
+        assertTrue(first is MediaLoadResult.Success)
+        first as MediaLoadResult.Success
+        assertFalse(first.fromDiskCache)
+        assertEquals(1, harness.downloadCalls)
+
+        val second = harness.loader().load("/api/media/disk", contentType = "image/x-flora-frc-i")
+        assertTrue(second is MediaLoadResult.Success)
+        second as MediaLoadResult.Success
+        assertTrue(second.fromDiskCache)
+        assertFalse(second.fromMemoryCache)
+        assertEquals(first.path, second.path)
+        assertEquals("cached-image", File(second.path).readText())
+        assertEquals(1, harness.downloadCalls)
+    }
+
+    @Test
+    fun `load serves a file from disk with null contentType without downloading`() = runBlocking {
+        val harness = Harness()
+        val pathAndQuery = "/api/media/cold-null-type"
+        val published = File(harness.cacheDir, MediaLogic.mediaCacheFileName(pathAndQuery, "jpg"))
+            .apply { writeBytes("cached-indexed".toByteArray()) }
+        val loader = harness.loader()
+
+        val result = loader.load(pathAndQuery)
+
+        assertTrue(result is MediaLoadResult.Success)
+        result as MediaLoadResult.Success
+        assertTrue(result.fromDiskCache)
+        assertFalse(result.fromMemoryCache)
+        assertEquals(published.path, result.path)
+        assertEquals("cached-indexed".length.toLong(), result.sizeBytes)
+        assertEquals("image/jpeg", result.contentType)
+        assertEquals("cached-indexed", File(result.path).readText())
+        assertEquals(0, harness.downloadCalls)
+    }
+
+    @Test
+    fun `parallel loads of one path coalesce into a single download`() = runBlocking {
+        val harness = Harness()
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        harness.download = { request, _ ->
+            val file = harness.sandbox.resolve(request.fileHandle) ?: error("sandbox file missing")
+            file.parentFile?.mkdirs()
+            file.writeBytes("shared-image".toByteArray())
+            started.complete(Unit)
+            release.await()
+            ApiOutcome.Completed(mediaResponse(200, request.requestId, "image/jpeg"))
+        }
+        val loader = harness.loader()
+        val pathAndQuery = "/api/media/coalesced"
+
+        coroutineScope {
+            val first = async { loader.load(pathAndQuery) }
+            started.await()
+            val second = async { loader.load(pathAndQuery) }
+            yield()
+            delay(20)
+            release.complete(Unit)
+            val firstResult = first.await()
+            val secondResult = second.await()
+            assertTrue(firstResult is MediaLoadResult.Success)
+            assertTrue(secondResult is MediaLoadResult.Success)
+            firstResult as MediaLoadResult.Success
+            secondResult as MediaLoadResult.Success
+            assertEquals(firstResult.path, secondResult.path)
+            assertEquals("shared-image".length.toLong(), secondResult.sizeBytes)
+        }
+        assertEquals(1, harness.downloadCalls)
+        assertEquals(1, harness.sandbox.unregistered)
+    }
+
+    @Test
+    fun `load does not cache failures and retries on the next call`() = runBlocking {
+        val harness = Harness()
+        val loader = harness.loader()
+        harness.download = { _, _ -> ApiOutcome.Unavailable }
+
+        val failed = loader.load("/api/media/retry")
+
+        assertEquals(
+            MediaLoadErrorKind.UNAVAILABLE,
+            (failed as MediaLoadResult.Failure).error.kind,
+        )
+        harness.download = harness.downloadWritten("recovered".toByteArray())
+        val recovered = loader.load("/api/media/retry")
+        assertTrue(recovered is MediaLoadResult.Success)
+        recovered as MediaLoadResult.Success
+        assertEquals("recovered".length.toLong(), recovered.sizeBytes)
+        assertEquals(2, harness.downloadCalls)
+    }
+
+    @Test
+    fun `cancelling the leading load cancels followers and clears the in-flight slot`() = runBlocking {
+        val harness = Harness()
+        val started = CompletableDeferred<Unit>()
+        val pending = CompletableDeferred<Unit>()
+        harness.download = { request, _ ->
+            val file = harness.sandbox.resolve(request.fileHandle) ?: error("sandbox file missing")
+            file.parentFile?.mkdirs()
+            file.writeBytes("stale".toByteArray())
+            started.complete(Unit)
+            pending.await()
+            ApiOutcome.Completed(mediaResponse(200, request.requestId, "image/jpeg"))
+        }
+        val loader = harness.loader()
+        val pathAndQuery = "/api/media/cancelled-leader"
+
+        val followerOutcome = coroutineScope {
+            val leader = async { loader.load(pathAndQuery) }
+            started.await()
+            val follower = async { runCatching { loader.load(pathAndQuery) } }
+            yield()
+            delay(20)
+            leader.cancel()
+            assertTrue(runCatching { leader.await() }.exceptionOrNull() is CancellationException)
+            withTimeout(5_000L) { follower.await() }
+        }
+
+        assertEquals(1, harness.downloadCalls)
+        assertFalse(followerOutcome.isSuccess)
+        assertTrue(followerOutcome.exceptionOrNull() is CancellationException)
+        assertEquals(listOf(100L), harness.cancelled)
+        assertEquals(1, harness.sandbox.unregistered)
+        assertTrue(harness.sandbox.files.values.all { !it.exists() })
+
+        harness.download = harness.downloadWritten("fresh".toByteArray())
+        val retried = withTimeout(5_000L) { loader.load(pathAndQuery) }
+        assertTrue(retried is MediaLoadResult.Success)
+        retried as MediaLoadResult.Success
+        assertEquals("fresh".length.toLong(), retried.sizeBytes)
+        assertEquals(2, harness.downloadCalls)
+    }
+
+    @Test
+    fun `disk index ignores oversized files and non matching names`() = runBlocking {
+        val harness = Harness()
+        val oversizedPath = "/api/media/oversized"
+        File(harness.cacheDir, MediaLogic.mediaCacheFileName(oversizedPath, "jpg"))
+            .writeBytes(ByteArray(9) { 1 })
+        val nonMatchingPath = "/api/media/not-indexed"
+        File(harness.cacheDir, "not-a-cache-name.jpg").writeBytes(ByteArray(3) { 1 })
+        File(harness.cacheDir, "${MediaLogic.sha256Hex(nonMatchingPath)}.jpg12345.tmp")
+            .writeBytes(ByteArray(3) { 1 })
+        val directoryPath = "/api/media/directory-entry"
+        File(harness.cacheDir, MediaLogic.mediaCacheFileName(directoryPath, "jpg")).mkdirs()
+        val loader = harness.loader(maxDownloadBytes = 8L)
+        harness.download = harness.downloadWritten("ok".toByteArray())
+
+        val oversized = loader.load(oversizedPath)
+        assertTrue(oversized is MediaLoadResult.Success)
+        oversized as MediaLoadResult.Success
+        assertFalse(oversized.fromDiskCache)
+        assertEquals(1, harness.downloadCalls)
+
+        val nonMatching = loader.load(nonMatchingPath, contentType = "image/jpeg")
+        assertTrue(nonMatching is MediaLoadResult.Success)
+        nonMatching as MediaLoadResult.Success
+        assertFalse(nonMatching.fromDiskCache)
+        assertEquals(2, harness.downloadCalls)
+
+        val directory = loader.load(directoryPath, contentType = "image/jpeg")
+        assertTrue(directory is MediaLoadResult.Success)
+        directory as MediaLoadResult.Success
+        assertFalse(directory.fromDiskCache)
+        assertEquals(3, harness.downloadCalls)
+    }
+
+    @Test
+    fun `published file is served from the disk index after memory cache clear`() = runBlocking {
+        val harness = Harness()
+        harness.download = harness.downloadWritten("indexed".toByteArray())
+        val loader = harness.loader()
+        val first = loader.load("/api/media/published")
+
+        loader.clearMemoryCache()
+        val second = loader.load("/api/media/published")
+
+        first as MediaLoadResult.Success
+        second as MediaLoadResult.Success
+        assertTrue(second.fromDiskCache)
+        assertFalse(second.fromMemoryCache)
+        assertEquals(first.path, second.path)
+        assertEquals("image/jpeg", second.contentType)
+        assertEquals(1, harness.downloadCalls)
+    }
+
+    @Test
+    fun `fri contentType aliases round trip through the disk index as the canonical type`() = runBlocking {
+        val harness = Harness()
+        val media = "frc-image".toByteArray()
+        for ((alias, pathAndQuery) in listOf(
+            "image/x-frc-i" to "/api/media/fri-x",
+            "image/frc-i" to "/api/media/fri-plain",
+        )) {
+            harness.download = harness.downloadWritten(media, contentType = alias)
+            val warm = harness.loader().load(pathAndQuery)
+            val cold = harness.loader().load(pathAndQuery)
+
+            warm as MediaLoadResult.Success
+            cold as MediaLoadResult.Success
+            assertTrue(warm.path.endsWith(".fri"))
+            assertEquals(warm.path, cold.path)
+            assertEquals(alias, warm.contentType)
+            assertFalse(warm.fromDiskCache)
+            assertTrue(cold.fromDiskCache)
+            assertFalse(cold.fromMemoryCache)
+            assertEquals("image/x-flora-frc-i", cold.contentType)
+            assertEquals("frc-image", File(cold.path).readText())
+        }
         assertEquals(2, harness.downloadCalls)
     }
 

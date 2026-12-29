@@ -79,6 +79,21 @@ internal class FscpV2Provisioner(
     private val historyBackup: FscpV2HistoryBackupSession? = null,
     private val onVerifiedDevice: ((String, String) -> Unit)? = null,
 ) {
+    private val restoredKeyBackupLock = Any()
+    private val restoredKeyBackupOwners = mutableSetOf<String>()
+
+    /** Clears owners whose key backup was already restored by this process instance. */
+    fun resetRestoredKeyBackupOwners() {
+        synchronized(restoredKeyBackupLock) { restoredKeyBackupOwners.clear() }
+    }
+
+    private fun isRestoredKeyBackup(owner: String): Boolean =
+        synchronized(restoredKeyBackupLock) { normalizeFscpV2Id(owner) in restoredKeyBackupOwners }
+
+    private fun markRestoredKeyBackup(owner: String) {
+        synchronized(restoredKeyBackupLock) { restoredKeyBackupOwners.add(normalizeFscpV2Id(owner)) }
+    }
+
     /**
      * Runs one provisioning pass for [ownerUserUuid].
      *
@@ -105,12 +120,16 @@ internal class FscpV2Provisioner(
                 provisionLocked(owner, device, manualRestore) { restorePasswordProven = true }
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
-                fscpFailed("unexpected", null)
+            } catch (error: Exception) {
+                if (error is FscpV2TransportException) {
+                    fscpFailed("network", "transport")
+                } else {
+                    fscpFailed("unexpected", null)
+                }
             }
         }
         if (state == FscpProvisioningState.Active || state == FscpProvisioningState.AlreadyActive) {
-            historyBackup?.sync(
+            historyBackup?.requestSync(
                 ownerUserUuid = owner,
                 fallbackPassword = manualRestore.takeIf { restorePasswordProven },
             )
@@ -129,7 +148,13 @@ internal class FscpV2Provisioner(
         val bundles: FscpV2DeviceBundlesDto? = try {
             when (val outcome = commands.deviceBundles(FscpV2DeviceBundlesRequest(owner))) {
                 is FscpOutcome.Completed -> outcome.value
-                else -> null
+                // An unanswered FFI probe is not proof of "no material": enrolling here would
+                // mint or rework material on a transient failure. Surface a retryable failure.
+                FscpOutcome.Unavailable,
+                FscpOutcome.TimedOut,
+                FscpOutcome.Cancelled,
+                -> return fscpFailed("ffi", "unavailable")
+                is FscpOutcome.Rejected -> null
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -201,20 +226,30 @@ internal class FscpV2Provisioner(
                     "active" -> {
                         // An untrusted active device becomes trusted after approval; restore a
                         // backup best-effort here so history keys appear once the password exists.
-                        val password = passwordProvider(owner)
-                        if (!password.isNullOrBlank()) {
-                            try {
-                                commands.restoreKeyBackup(
-                                    FscpV2RestoreKeyBackupRequest(
-                                        ownerUserUuid = owner,
-                                        password = password,
-                                        primaryKeyEpochId = primaryKeyEpochId,
-                                    ),
-                                )
-                            } catch (cancelled: CancellationException) {
-                                throw cancelled
-                            } catch (_: Exception) {
-                                // Still untrusted or backup missing: stay active without history keys.
+                        // A successful restore is remembered process-wide so a fresh controller or
+                        // an expired bootstrap cache does not repeat the expensive restore; a
+                        // failed restore leaves the owner unmarked and retries on the next pass.
+                        if (!isRestoredKeyBackup(owner)) {
+                            val password = passwordProvider(owner)
+                            if (!password.isNullOrBlank()) {
+                                try {
+                                    val restored = commands.restoreKeyBackup(
+                                        FscpV2RestoreKeyBackupRequest(
+                                            ownerUserUuid = owner,
+                                            password = password,
+                                            primaryKeyEpochId = primaryKeyEpochId,
+                                        ),
+                                    )
+                                    if (restored is FscpOutcome.Completed &&
+                                        restored.value.status == FscpV2BackupOutcomeStatus.Restored
+                                    ) {
+                                        markRestoredKeyBackup(owner)
+                                    }
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    // Still untrusted or backup missing: stay active without history keys.
+                                }
                             }
                         }
                         return fscpProvisioningStateFor("already-active")
@@ -299,7 +334,7 @@ internal class FscpV2Provisioner(
         }
         when (restored) {
             is FscpOutcome.Completed -> when (restored.value.status) {
-                FscpV2BackupOutcomeStatus.Restored -> Unit
+                FscpV2BackupOutcomeStatus.Restored -> markRestoredKeyBackup(owner)
                 FscpV2BackupOutcomeStatus.Missing -> return fscpFailed("backup", "missing")
                 FscpV2BackupOutcomeStatus.Rejected -> return fscpFailed(
                     "backup",

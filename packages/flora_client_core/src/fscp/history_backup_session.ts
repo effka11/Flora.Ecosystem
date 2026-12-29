@@ -4,7 +4,8 @@
  * A device caches decrypted message plaintexts keyed by the exact wire hash, batches new
  * entries and uploads them into the account's encrypted history backup on the server (merged,
  * password-sealed). The cache also answers fallback lookups when a local decrypt cannot open
- * an old message (for example an own message sent from another device).
+ * an old message (for example an own message sent from another device, or a legacy `fscp1:`
+ * row a v2-only device has no v1 material for).
  *
  * The account password comes only from the injected in-memory provider and is never stored.
  * A device that proved the password may cache the derived history key material in the injected

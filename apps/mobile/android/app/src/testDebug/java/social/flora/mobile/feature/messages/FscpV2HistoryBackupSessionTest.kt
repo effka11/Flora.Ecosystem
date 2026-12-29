@@ -4,6 +4,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -80,6 +81,23 @@ class FscpV2HistoryBackupSessionTest {
             pathAndQuery: String,
             body: JsonElement?,
         ): FscpV2HttpResponse {
+            started.complete(Unit)
+            release.await()
+            return FscpV2HttpResponse(404, null)
+        }
+    }
+
+    private class CountingBlockingTransport : FscpV2Transport {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        @Volatile var requests = 0
+
+        override suspend fun request(
+            method: BridgeHttpMethod,
+            pathAndQuery: String,
+            body: JsonElement?,
+        ): FscpV2HttpResponse {
+            requests += 1
             started.complete(Unit)
             release.await()
             return FscpV2HttpResponse(404, null)
@@ -350,5 +368,161 @@ class FscpV2HistoryBackupSessionTest {
         transport.release.complete(Unit)
         job.join()
         assertTrue(keyStore.saved.isEmpty())
+    }
+
+    @Test
+    fun `requestSync is single flight and does not block the caller`() = runBlocking {
+        val transport = CountingBlockingTransport()
+        val keyStore = MemoryKeyStore().also { it.save(owner, material) }
+        val session = session(transport, keyStore = keyStore)
+
+        session.requestSync(owner)
+        withTimeout(5_000L) { transport.started.await() }
+        session.requestSync(owner)
+        assertEquals(1, transport.requests)
+
+        transport.release.complete(Unit)
+        session.flush(owner)
+        assertEquals(1, transport.requests)
+        assertNull(session.lookup(owner, wire))
+    }
+
+    @Test
+    fun `requestSync swallows transport failures`() = runBlocking {
+        val transport = FakeTransport()
+        transport.responder = { throw FscpV2TransportException() }
+        val keyStore = MemoryKeyStore().also { it.save(owner, material) }
+        val session = session(transport, keyStore = keyStore)
+
+        session.requestSync(owner)
+
+        assertNull(session.lookup(owner, wire))
+    }
+
+    @Test
+    fun `unchanged history revision does not reopen or merge the record`() = runBlocking {
+        val transport = FakeTransport()
+        val keyStore = MemoryKeyStore().also { it.save(owner, material) }
+        var served = record(listOf(entry("first")))
+        transport.responder = { jsonRecordResponse(served) }
+        var opens = 0
+        val session = FscpV2HistoryBackupSession(
+            transport = transport,
+            getPassword = { null },
+            getDeviceUuid = { device },
+            keyStore = keyStore,
+            getPrimaryKeyEpochId = { epoch },
+            scope = kotlinx.coroutines.CoroutineScope(Dispatchers.Unconfined),
+            now = { createdAt },
+            nowMs = { 1_000L },
+            flushDelayMs = 0L,
+            cryptoDispatcher = Dispatchers.Unconfined,
+            openRecord = { ownerUserUuid, record, keyMaterial ->
+                opens += 1
+                openHistoryBackupRecordWithKeyV2(ownerUserUuid, record, keyMaterial)
+            },
+        )
+
+        session.sync(owner)
+        assertEquals(1, opens)
+        assertNotNull(session.lookup(owner, wire))
+
+        // Same revision with a different payload: the cached open is reused, so the new entry
+        // never enters the index and the record is not opened again.
+        served = record(listOf(entry("second", wireTwo)))
+        session.sync(owner)
+        assertEquals(1, opens)
+        assertNull(session.lookup(owner, wireTwo))
+        assertEquals(2, transport.requests.count { it.method == BridgeHttpMethod.GET })
+
+        // A newer revision is opened and indexed again.
+        served = record(listOf(entry("first"), entry("second", wireTwo)), revision = 2L)
+        session.sync(owner)
+        assertEquals(2, opens)
+        assertNotNull(session.lookup(owner, wireTwo))
+    }
+
+    @Test
+    fun `unchanged revision still flushes pending entries`() = runBlocking {
+        val transport = FakeTransport()
+        val keyStore = MemoryKeyStore().also { it.save(owner, material) }
+        val stored = record(listOf(entry("hello")))
+        transport.responder = { request ->
+            when (request.method) {
+                BridgeHttpMethod.GET -> jsonRecordResponse(stored)
+                else -> FscpV2HttpResponse(204, null)
+            }
+        }
+        var deviceUuid = device
+        var opens = 0
+        val session = FscpV2HistoryBackupSession(
+            transport = transport,
+            getPassword = { null },
+            getDeviceUuid = { deviceUuid },
+            keyStore = keyStore,
+            getPrimaryKeyEpochId = { epoch },
+            scope = kotlinx.coroutines.CoroutineScope(Dispatchers.Unconfined),
+            now = { createdAt },
+            nowMs = { 1_000L },
+            flushDelayMs = 0L,
+            cryptoDispatcher = Dispatchers.Unconfined,
+            openRecord = { ownerUserUuid, record, keyMaterial ->
+                opens += 1
+                openHistoryBackupRecordWithKeyV2(ownerUserUuid, record, keyMaterial)
+            },
+        )
+
+        session.sync(owner)
+        assertEquals(1, opens)
+
+        deviceUuid = ""
+        session.capture(owner, wireTwo, plaintextObj("queued"))
+        assertEquals(0, transport.requests.count { it.method == BridgeHttpMethod.POST })
+
+        deviceUuid = device
+        session.sync(owner)
+
+        assertEquals(1, opens)
+        val post = transport.requests.single { it.method == BridgeHttpMethod.POST }
+        val uploaded = parseHistoryBackupRecordV2(post.body as JsonObject)
+        assertEquals(2L, uploaded.historyRevision)
+        val opened = openHistoryBackupRecordWithKeyV2(owner, uploaded, material)
+        assertTrue(opened.plaintext.entries.any { it.wireHashBase64Url == historyWireHashV2(wireTwo) })
+    }
+
+    @Test
+    fun `reset clears the opened revision so the next sync reopens`() = runBlocking {
+        val transport = FakeTransport()
+        val keyStore = MemoryKeyStore().also { it.save(owner, material) }
+        val stored = record(listOf(entry("hello")))
+        transport.responder = { jsonRecordResponse(stored) }
+        var opens = 0
+        val session = FscpV2HistoryBackupSession(
+            transport = transport,
+            getPassword = { null },
+            getDeviceUuid = { device },
+            keyStore = keyStore,
+            getPrimaryKeyEpochId = { epoch },
+            scope = kotlinx.coroutines.CoroutineScope(Dispatchers.Unconfined),
+            now = { createdAt },
+            nowMs = { 1_000L },
+            flushDelayMs = 0L,
+            cryptoDispatcher = Dispatchers.Unconfined,
+            openRecord = { ownerUserUuid, record, keyMaterial ->
+                opens += 1
+                openHistoryBackupRecordWithKeyV2(ownerUserUuid, record, keyMaterial)
+            },
+        )
+
+        session.sync(owner)
+        assertEquals(1, opens)
+        session.sync(owner)
+        assertEquals(1, opens)
+
+        session.reset()
+        session.sync(owner)
+
+        assertEquals(2, opens)
+        assertNotNull(session.lookup(owner, wire))
     }
 }

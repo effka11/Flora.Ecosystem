@@ -2,11 +2,14 @@ package social.flora.mobile.feature.messages
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 
@@ -50,6 +53,12 @@ internal class FscpV2HistoryBackupSession(
     private val now: () -> String = ::fscpV2NowIso,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
     private val flushDelayMs: Long = V2_HISTORY_FLUSH_DELAY_MS,
+    private val cryptoDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val openRecord: (
+        ownerUserUuid: String,
+        record: FscpHistoryBackupRecord,
+        keyMaterial: FscpHistoryBackupKeyMaterial,
+    ) -> FscpHistoryBackupOpened = ::openHistoryBackupRecordWithKeyV2,
 ) {
     private class OwnerState {
         val mutex = Mutex()
@@ -62,6 +71,7 @@ internal class FscpV2HistoryBackupSession(
         var lastLookupSyncAtMs: Long? = null
         var keyMaterial: FscpHistoryBackupKeyMaterial? = null
         var keyLoaded = false
+        var openedRevision: Long? = null
     }
 
     private val sessionLock = Any()
@@ -208,10 +218,13 @@ internal class FscpV2HistoryBackupSession(
             return
         }
         if (record == null) {
+            synchronized(state) { state.openedRevision = null }
             val password = passwords.firstOrNull()
             if (keyMaterial == null && password != null) {
                 val derived = try {
-                    createHistoryBackupKeyMaterialV2(password = password, ownerUserUuid = owner)
+                    withContext(cryptoDispatcher) {
+                        createHistoryBackupKeyMaterialV2(password = password, ownerUserUuid = owner)
+                    }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
@@ -219,15 +232,13 @@ internal class FscpV2HistoryBackupSession(
                 }
                 persistKey(owner, state, derived)
             }
-        } else {
+        } else if (synchronized(state) { state.openedRevision != record.historyRevision }) {
             var opened: FscpHistoryBackupOpened? = null
             if (keyMaterial != null) {
                 try {
-                    opened = openHistoryBackupRecordWithKeyV2(
-                        ownerUserUuid = owner,
-                        record = record,
-                        keyMaterial = keyMaterial,
-                    )
+                    opened = withContext(cryptoDispatcher) {
+                        openRecord(owner, record, keyMaterial)
+                    }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
@@ -241,18 +252,18 @@ internal class FscpV2HistoryBackupSession(
             for (candidate in passwords) {
                 if (opened != null) break
                 val derived = try {
-                    createHistoryBackupKeyMaterialV2(password = candidate, kdf = record.kdf)
+                    withContext(cryptoDispatcher) {
+                        createHistoryBackupKeyMaterialV2(password = candidate, kdf = record.kdf)
+                    }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
                     null
                 } ?: continue
                 opened = try {
-                    openHistoryBackupRecordWithKeyV2(
-                        ownerUserUuid = owner,
-                        record = record,
-                        keyMaterial = derived,
-                    )
+                    withContext(cryptoDispatcher) {
+                        openRecord(owner, record, derived)
+                    }
                 } catch (cancelled: CancellationException) {
                     throw cancelled
                 } catch (_: Exception) {
@@ -267,6 +278,7 @@ internal class FscpV2HistoryBackupSession(
                 synchronized(state) { state.contextEpochId = record.primaryKeyEpochId }
             }
             synchronized(state) {
+                state.openedRevision = record.historyRevision
                 for (entry in plaintext.entries) {
                     if (!state.entries.containsKey(entry.wireHashBase64Url)) {
                         state.entries[entry.wireHashBase64Url] = entry
@@ -308,7 +320,9 @@ internal class FscpV2HistoryBackupSession(
                     if (keyMaterial == null) {
                         if (password == null) break
                         val derived = try {
-                            createHistoryBackupKeyMaterialV2(password = password, ownerUserUuid = owner)
+                            withContext(cryptoDispatcher) {
+                                createHistoryBackupKeyMaterialV2(password = password, ownerUserUuid = owner)
+                            }
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (_: Exception) {
@@ -319,15 +333,17 @@ internal class FscpV2HistoryBackupSession(
                     }
                     val material = keyMaterial ?: break
                     try {
-                        mergeHistoryBackupEntriesWithKeyV2(
-                            transport = transport,
-                            ownerUserUuid = owner,
-                            keyMaterial = material,
-                            deviceUuid = deviceUuid,
-                            primaryKeyEpochId = epoch,
-                            entries = batch,
-                            now = now,
-                        )
+                        withContext(cryptoDispatcher) {
+                            mergeHistoryBackupEntriesWithKeyV2(
+                                transport = transport,
+                                ownerUserUuid = owner,
+                                keyMaterial = material,
+                                deviceUuid = deviceUuid,
+                                primaryKeyEpochId = epoch,
+                                entries = batch,
+                                now = now,
+                            )
+                        }
                         uploaded = true
                         break
                     } catch (cancelled: CancellationException) {
@@ -344,10 +360,12 @@ internal class FscpV2HistoryBackupSession(
                                 break
                             }
                             val derived = try {
-                                createHistoryBackupKeyMaterialV2(
-                                    password = password,
-                                    kdf = existing?.kdf,
-                                )
+                                withContext(cryptoDispatcher) {
+                                    createHistoryBackupKeyMaterialV2(
+                                        password = password,
+                                        kdf = existing?.kdf,
+                                    )
+                                }
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (_: Exception) {
@@ -415,6 +433,47 @@ internal class FscpV2HistoryBackupSession(
             throw cancelled
         } catch (_: Exception) {
             // History sync is best-effort.
+        }
+    }
+
+    /**
+     * Requests one background sync without suspending the caller.
+     *
+     * Single-flight per owner: while another sync (including one started by [lookupOrSync]) is
+     * in flight the request joins it and no parallel pass starts. Errors are swallowed like in
+     * [sync].
+     */
+    fun requestSync(
+        ownerUserUuid: String,
+        primaryKeyEpochId: String? = null,
+        fallbackPassword: String? = null,
+    ) {
+        val owner = normalizeHistoryBackupOwner(ownerUserUuid)
+        if (owner.isEmpty()) return
+        val state = stateOf(owner)
+        val deferred = CompletableDeferred<Unit>()
+        val startHere = synchronized(state) {
+            if (state.syncInFlight != null) {
+                false
+            } else {
+                state.syncInFlight = deferred
+                true
+            }
+        }
+        if (!startHere) return
+        scope.launch {
+            try {
+                syncInternal(owner, primaryKeyEpochId, fallbackPassword)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // History sync is best-effort.
+            } finally {
+                synchronized(state) {
+                    if (state.syncInFlight === deferred) state.syncInFlight = null
+                }
+                deferred.complete(Unit)
+            }
         }
     }
 
@@ -522,6 +581,7 @@ internal class FscpV2HistoryBackupSession(
                     state.keyLoaded = false
                     state.contextEpochId = null
                     state.lastLookupSyncAtMs = null
+                    state.openedRevision = null
                 }
             }
         }

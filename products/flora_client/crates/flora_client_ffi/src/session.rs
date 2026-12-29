@@ -8,12 +8,16 @@
 //!
 //! ## State lock
 //!
-//! All mutable session data lives behind one process-wide mutex. Host callbacks are always
-//! invoked with the lock released; a command re-checks its captured epoch before committing, so
-//! a `session.sign_out` that lands while an HTTP call is in flight discards the stale result.
+//! All mutable session data lives behind one process-wide mutex paired with a `Condvar` for
+//! parallel API refresh waiters. Host callbacks are always invoked with the lock released; a
+//! command re-checks its captured epoch before committing, so a `session.sign_out` that lands
+//! while an HTTP call is in flight discards the stale result. TokenStore writes/clears and the
+//! matching session commit are serialized by a separate auth-mutation guard, because refresh
+//! leaders run on the API pool while `session.*` mutations run on the single worker.
 
 use std::collections::BTreeMap;
-use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::{Duration, Instant};
 
 use flora_client_bridge_contracts::{
     BridgeSessionStatus, SessionAuthErrorCode, SessionAuthResultDto, SessionAuthStatus,
@@ -29,12 +33,27 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::abi::FFI_HOST_ERROR;
+use crate::abi::{FFI_HOST_ERROR, FFI_TRANSPORT_TIMEOUT_MS};
 use crate::async_engine::{JobOutcome, is_cancelled};
 use crate::host_services::{self, HostDpopRequest, HostError, HostHttpRequest, HostHttpResponse};
 
 /// Skew inside which an access token is refreshed proactively before an API call.
 pub(crate) const ACCESS_REFRESH_SKEW_MS: u64 = 120_000;
+
+/// Bound for an API call waiting on an in-flight refresh leader; it exceeds the worst host HTTP
+/// timeout (connect + read) so only a stuck leader expires a waiter. Tests inject a millisecond
+/// bound.
+const REFRESH_WAIT_TIMEOUT_MS: u64 = FFI_TRANSPORT_TIMEOUT_MS * 2;
+
+/// Existing host-call timeout mapping (`FFI_HOST_ERROR`, detail `host timeout`).
+const REFRESH_WAIT_TIMEOUT_DETAIL: &str = "host timeout";
+
+/// Completed refresh outcomes kept for waiters that joined the single-flight slot.
+const REFRESH_OUTCOME_HISTORY: usize = 16;
+
+/// Recent API requests whose observed refresh epoch is remembered so a 401 retry coalesces with a
+/// refresh another parallel call already completed.
+const TRACKED_REQUEST_REFRESH_EPOCHS: usize = 64;
 
 /// One asynchronous session command.
 pub(crate) enum SessionJob {
@@ -69,7 +88,17 @@ struct SessionInner {
     registrations: BTreeMap<String, Zeroizing<String>>,
     resets: BTreeMap<String, ResetPending>,
     refreshing: bool,
-    /// Bumped by `session.sign_out` (and a 401 refresh clear): invalidates in-flight commits.
+    /// Attempt id of the current/last refresh leader; waiters match their shared outcome on it.
+    refresh_attempt: u64,
+    /// Outcomes of recently finished refresh attempts, keyed by attempt id.
+    refresh_outcomes: BTreeMap<u64, ApiRefreshOutcome>,
+    /// Refresh epoch observed by recent API requests, keyed by request id.
+    request_refresh_epochs: BTreeMap<u64, u64>,
+    /// Number of API calls currently waiting on the refresh slot (tests synchronise on it).
+    #[cfg(test)]
+    refresh_waiters: usize,
+    /// Bumped by a successful login, `session.sign_out` and a 401 refresh clear: invalidates
+    /// in-flight commits.
     epoch: u64,
     /// Token-generation counter: a queued refresh that observed an older value coalesces.
     refresh_epoch: u64,
@@ -87,6 +116,11 @@ impl SessionInner {
             registrations: BTreeMap::new(),
             resets: BTreeMap::new(),
             refreshing: false,
+            refresh_attempt: 0,
+            refresh_outcomes: BTreeMap::new(),
+            request_refresh_epochs: BTreeMap::new(),
+            #[cfg(test)]
+            refresh_waiters: 0,
             epoch: 0,
             refresh_epoch: 0,
             restore_blocked: false,
@@ -105,16 +139,65 @@ impl SessionInner {
     }
 }
 
-static SESSION: OnceLock<Mutex<SessionInner>> = OnceLock::new();
+struct SessionSlot {
+    state: Mutex<SessionInner>,
+    refresh_ready: Condvar,
+}
 
-fn session_slot() -> &'static Mutex<SessionInner> {
-    SESSION.get_or_init(|| Mutex::new(SessionInner::new()))
+static SESSION: OnceLock<SessionSlot> = OnceLock::new();
+
+fn session_slot() -> &'static SessionSlot {
+    SESSION.get_or_init(|| SessionSlot {
+        state: Mutex::new(SessionInner::new()),
+        refresh_ready: Condvar::new(),
+    })
 }
 
 fn lock_session() -> MutexGuard<'static, SessionInner> {
     session_slot()
+        .state
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Serializes host TokenStore writes/clears with the matching in-memory session commit: refresh
+/// leaders run on the API pool while `session.*` mutations run on the single worker.
+static AUTH_MUTATION: Mutex<()> = Mutex::new(());
+
+fn lock_auth_mutation() -> MutexGuard<'static, ()> {
+    AUTH_MUTATION.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Wake every API call waiting on the single-flight refresh slot.
+fn notify_refresh_waiters() {
+    session_slot().refresh_ready.notify_all();
+}
+
+#[cfg(test)]
+static REFRESH_WAIT_BOUND_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(REFRESH_WAIT_TIMEOUT_MS);
+
+fn refresh_wait_bound() -> Duration {
+    #[cfg(test)]
+    let millis = REFRESH_WAIT_BOUND_MS.load(std::sync::atomic::Ordering::SeqCst);
+    #[cfg(not(test))]
+    let millis = REFRESH_WAIT_TIMEOUT_MS;
+    Duration::from_millis(millis)
+}
+
+#[cfg(test)]
+pub(crate) fn set_refresh_wait_bound_for_tests(millis: u64) {
+    REFRESH_WAIT_BOUND_MS.store(millis, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(test)]
+pub(crate) fn refresh_waiters_for_tests() -> usize {
+    lock_session().refresh_waiters
+}
+
+#[cfg(test)]
+pub(crate) fn refresh_busy_for_tests() -> bool {
+    lock_session().refreshing
 }
 
 fn session_epoch() -> u64 {
@@ -199,32 +282,41 @@ pub(crate) fn restore_session() -> bool {
     if tokens.access().is_empty() || tokens.refresh().is_empty() {
         return false;
     }
-    let mut session = lock_session();
-    if session.is_authenticated() {
-        return false;
-    }
-    let meta = SessionMeta::new(tokens.expires_at_ms());
-    session.state = SessionState::Authenticated(meta);
-    session.tokens = Some(tokens);
-    session.refreshing = false;
-    session.epoch = session.epoch.saturating_add(1);
-    session.refresh_epoch = session.refresh_epoch.saturating_add(1);
-    true
+    let restored = {
+        let mut session = lock_session();
+        if session.is_authenticated() {
+            return false;
+        }
+        let meta = SessionMeta::new(tokens.expires_at_ms());
+        session.state = SessionState::Authenticated(meta);
+        session.tokens = Some(tokens);
+        session.refreshing = false;
+        session.epoch = session.epoch.saturating_add(1);
+        session.refresh_epoch = session.refresh_epoch.saturating_add(1);
+        true
+    };
+    notify_refresh_waiters();
+    restored
 }
 
 /// Drop every in-process session datum on `session.sign_out` (host store clear is the caller's
 /// job so no callback runs under the runtime lock unless the worker owns it).
 pub(crate) fn sign_out_local() {
-    let mut session = lock_session();
-    session.state = SessionState::Anonymous;
-    session.tokens = None;
-    session.pending_login = None;
-    session.registrations.clear();
-    session.resets.clear();
-    session.refreshing = false;
-    session.restore_blocked = false;
-    session.epoch = session.epoch.saturating_add(1);
-    session.refresh_epoch = session.refresh_epoch.saturating_add(1);
+    {
+        let _auth = lock_auth_mutation();
+        let mut session = lock_session();
+        session.state = SessionState::Anonymous;
+        session.tokens = None;
+        session.pending_login = None;
+        session.registrations.clear();
+        session.resets.clear();
+        session.refreshing = false;
+        session.restore_blocked = false;
+        session.request_refresh_epochs.clear();
+        session.epoch = session.epoch.saturating_add(1);
+        session.refresh_epoch = session.refresh_epoch.saturating_add(1);
+    }
+    notify_refresh_waiters();
 }
 
 /// Block restoring the host token pair until a pending logout clear succeeds.
@@ -240,6 +332,8 @@ pub(crate) fn clear_restore_blocked() {
 #[cfg(test)]
 pub(crate) fn reset_for_tests() {
     *lock_session() = SessionInner::new();
+    REFRESH_WAIT_BOUND_MS.store(REFRESH_WAIT_TIMEOUT_MS, std::sync::atomic::Ordering::SeqCst);
+    notify_refresh_waiters();
 }
 
 fn normalize_email(raw: &str) -> String {
@@ -503,21 +597,26 @@ fn commit_login(
     clear_pending_login: bool,
     remove_registration: Option<&str>,
 ) -> bool {
-    let mut session = lock_session();
-    if session.epoch != guard_epoch {
-        return false;
-    }
-    session.state = SessionState::Authenticated(meta);
-    session.tokens = Some(tokens);
-    session.refreshing = false;
-    session.refresh_epoch = session.refresh_epoch.saturating_add(1);
-    if clear_pending_login {
-        session.pending_login = None;
-    }
-    if let Some(email) = remove_registration {
-        session.registrations.remove(email);
-    }
-    true
+    let committed = {
+        let mut session = lock_session();
+        if session.epoch != guard_epoch {
+            return false;
+        }
+        session.state = SessionState::Authenticated(meta);
+        session.tokens = Some(tokens);
+        session.refreshing = false;
+        session.epoch = session.epoch.saturating_add(1);
+        session.refresh_epoch = session.refresh_epoch.saturating_add(1);
+        if clear_pending_login {
+            session.pending_login = None;
+        }
+        if let Some(email) = remove_registration {
+            session.registrations.remove(email);
+        }
+        true
+    };
+    notify_refresh_waiters();
+    committed
 }
 
 /// Store the pair through the host TokenStore and commit the authenticated session.
@@ -530,6 +629,15 @@ fn complete_login(
     remove_registration: Option<&str>,
 ) -> Result<SessionAuthResultDto, SessionFailure> {
     if is_cancelled(request_id) {
+        return Ok(rejected_result(
+            request_id,
+            SessionAuthErrorCode::Unavailable,
+        ));
+    }
+    let _auth = lock_auth_mutation();
+    // A refresh leader on the API pool may commit while the login HTTP call is in flight; the
+    // stale login must not overwrite and then roll back the already committed token pair.
+    if !epoch_matches(guard_epoch) {
         return Ok(rejected_result(
             request_id,
             SessionAuthErrorCode::Unavailable,
@@ -589,27 +697,40 @@ fn apply_pending_login(
     pending: PendingLogin,
     error: Option<String>,
 ) -> Option<bool> {
-    let mut session = lock_session();
-    if session.epoch != guard_epoch {
-        return None;
-    }
-    let had_tokens = session.tokens.is_some();
-    session.state = SessionState::TwoFactorPending { error };
-    session.tokens = None;
-    session.pending_login = Some(pending);
-    session.refreshing = false;
-    Some(had_tokens)
+    let result = {
+        let mut session = lock_session();
+        if session.epoch != guard_epoch {
+            return None;
+        }
+        let had_tokens = session.tokens.is_some();
+        session.state = SessionState::TwoFactorPending { error };
+        session.tokens = None;
+        session.pending_login = Some(pending);
+        session.refreshing = false;
+        session.epoch = session.epoch.saturating_add(1);
+        Some(had_tokens)
+    };
+    notify_refresh_waiters();
+    result
 }
 
 fn reset_challenge_after_rejection(guard_epoch: u64) {
-    let mut session = lock_session();
-    if session.epoch != guard_epoch {
-        return;
-    }
-    session.pending_login = None;
-    if matches!(session.state, SessionState::TwoFactorPending { .. }) {
-        session.state = SessionState::Anonymous;
-        session.refreshing = false;
+    let cleared = {
+        let mut session = lock_session();
+        if session.epoch != guard_epoch {
+            return;
+        }
+        session.pending_login = None;
+        if matches!(session.state, SessionState::TwoFactorPending { .. }) {
+            session.state = SessionState::Anonymous;
+            session.refreshing = false;
+            true
+        } else {
+            false
+        }
+    };
+    if cleared {
+        notify_refresh_waiters();
     }
 }
 
@@ -697,21 +818,21 @@ fn sign_in(
                 identifier: Zeroizing::new(identifier),
                 password,
             };
-            match apply_pending_login(guard_epoch, pending, error) {
-                None => {
-                    return Ok(rejected_result(
-                        request_id,
-                        SessionAuthErrorCode::Unavailable,
+            let applied = {
+                let _auth = lock_auth_mutation();
+                let applied = apply_pending_login(guard_epoch, pending, error);
+                if matches!(applied, Some(true)) && clear_tokens_host().is_err() {
+                    return Err(SessionFailure::Internal(
+                        "session.signIn: token store rollback failed",
                     ));
                 }
-                Some(true) => {
-                    if clear_tokens_host().is_err() {
-                        return Err(SessionFailure::Internal(
-                            "session.signIn: token store rollback failed",
-                        ));
-                    }
-                }
-                Some(false) => {}
+                applied
+            };
+            if applied.is_none() {
+                return Ok(rejected_result(
+                    request_id,
+                    SessionAuthErrorCode::Unavailable,
+                ));
             }
             if is_cancelled(request_id) {
                 return Ok(rejected_result(
@@ -1368,11 +1489,109 @@ enum RefreshResult {
     Internal(&'static str),
 }
 
-fn abandon_refresh(guard_epoch: u64) {
-    let mut session = lock_session();
-    if session.epoch == guard_epoch {
+fn api_outcome_of(result: &RefreshResult) -> ApiRefreshOutcome {
+    match result {
+        RefreshResult::Refreshed => ApiRefreshOutcome::Refreshed,
+        RefreshResult::Invalid => ApiRefreshOutcome::Invalid,
+        RefreshResult::Transient(_) => ApiRefreshOutcome::Transient,
+        RefreshResult::NotAuthenticated => ApiRefreshOutcome::NotAuthenticated,
+        RefreshResult::Conflict => ApiRefreshOutcome::Fresh,
+        RefreshResult::Internal(detail) => ApiRefreshOutcome::Internal(detail),
+    }
+}
+
+/// Release one attempt's refreshed slot, publish its outcome to waiters and wake them.
+fn finish_refresh_failure(attempt: u64, result: RefreshResult) -> RefreshResult {
+    let outcome = api_outcome_of(&result);
+    {
+        let mut session = lock_session();
+        finish_refresh_attempt_locked(&mut session, attempt, outcome);
+    }
+    notify_refresh_waiters();
+    result
+}
+
+fn finish_refresh_attempt_locked(
+    session: &mut SessionInner,
+    attempt: u64,
+    outcome: ApiRefreshOutcome,
+) {
+    if session.refreshing && session.refresh_attempt == attempt {
         session.refreshing = false;
     }
+    session.refresh_outcomes.insert(attempt, outcome);
+    while session.refresh_outcomes.len() > REFRESH_OUTCOME_HISTORY {
+        let Some(oldest) = session.refresh_outcomes.keys().next().copied() else {
+            break;
+        };
+        session.refresh_outcomes.remove(&oldest);
+    }
+}
+
+enum RefreshStart {
+    NotAuthenticated,
+    Wait {
+        attempt: u64,
+        epoch: u64,
+    },
+    Leader {
+        guard_epoch: u64,
+        attempt: u64,
+        refresh_token: Zeroizing<String>,
+        previous_meta: SessionMeta,
+    },
+}
+
+/// Non-forced API calls short-circuit with `Fresh` while the access token is far from expiry.
+enum ApiRefreshStart {
+    Fresh,
+    Start(RefreshStart),
+}
+
+fn begin_refresh_locked(session: &mut SessionInner) -> RefreshStart {
+    if !session.is_authenticated() || session.tokens.is_none() {
+        return RefreshStart::NotAuthenticated;
+    }
+    let Some(meta) = session.meta() else {
+        return RefreshStart::NotAuthenticated;
+    };
+    let refresh_token = match session.tokens.as_ref() {
+        Some(tokens) if !tokens.refresh().is_empty() => Zeroizing::new(tokens.refresh().to_owned()),
+        _ => return RefreshStart::NotAuthenticated,
+    };
+    if session.refreshing {
+        return RefreshStart::Wait {
+            attempt: session.refresh_attempt,
+            epoch: session.refresh_epoch,
+        };
+    }
+    session.refreshing = true;
+    session.refresh_attempt = session.refresh_attempt.saturating_add(1);
+    RefreshStart::Leader {
+        guard_epoch: session.epoch,
+        attempt: session.refresh_attempt,
+        refresh_token,
+        previous_meta: meta,
+    }
+}
+
+fn begin_refresh() -> RefreshStart {
+    let mut session = lock_session();
+    begin_refresh_locked(&mut session)
+}
+
+fn begin_api_refresh(force: bool) -> ApiRefreshStart {
+    let mut session = lock_session();
+    if !force
+        && session.is_authenticated()
+        && session.tokens.is_some()
+        && session
+            .meta()
+            .is_some_and(|meta| !meta_needs_refresh(meta, ACCESS_REFRESH_SKEW_MS))
+    {
+        return ApiRefreshStart::Fresh;
+    }
+    ApiRefreshStart::Start(begin_refresh_locked(&mut session))
 }
 
 fn epoch_matches(guard_epoch: u64) -> bool {
@@ -1380,79 +1599,112 @@ fn epoch_matches(guard_epoch: u64) -> bool {
 }
 
 fn perform_refresh(request_id: u64) -> RefreshResult {
-    let guard_epoch = session_epoch();
-    let (refresh_token, previous_meta) = {
-        let mut session = lock_session();
-        let Some(meta) = session.meta() else {
-            return RefreshResult::NotAuthenticated;
-        };
-        let refresh_token = match session.tokens.as_ref() {
-            Some(tokens) if !tokens.refresh().is_empty() => {
-                Zeroizing::new(tokens.refresh().to_owned())
-            }
-            _ => return RefreshResult::NotAuthenticated,
-        };
-        if session.refreshing {
-            return RefreshResult::Conflict;
-        }
-        session.refreshing = true;
-        (refresh_token, meta)
-    };
+    match begin_refresh() {
+        RefreshStart::NotAuthenticated => RefreshResult::NotAuthenticated,
+        RefreshStart::Wait { .. } => RefreshResult::Conflict,
+        RefreshStart::Leader {
+            guard_epoch,
+            attempt,
+            refresh_token,
+            previous_meta,
+        } => run_refresh(
+            request_id,
+            guard_epoch,
+            attempt,
+            refresh_token,
+            previous_meta,
+        ),
+    }
+}
+
+fn run_refresh(
+    request_id: u64,
+    guard_epoch: u64,
+    attempt: u64,
+    refresh_token: Zeroizing<String>,
+    previous_meta: SessionMeta,
+) -> RefreshResult {
     if is_cancelled(request_id) {
-        abandon_refresh(guard_epoch);
-        return RefreshResult::Transient(SessionAuthErrorCode::Unavailable);
+        return finish_refresh_failure(
+            attempt,
+            RefreshResult::Transient(SessionAuthErrorCode::Unavailable),
+        );
     }
     let body = json!({"refreshToken": refresh_token.as_str()});
     let response = match call_http("POST", "/api/auth/refresh", Some(body), None) {
         Ok(response) => response,
         Err(HostError::Network | HostError::Timeout | HostError::Storage) => {
-            abandon_refresh(guard_epoch);
-            return RefreshResult::Transient(SessionAuthErrorCode::Unavailable);
+            return finish_refresh_failure(
+                attempt,
+                RefreshResult::Transient(SessionAuthErrorCode::Unavailable),
+            );
         }
         Err(_) => {
-            abandon_refresh(guard_epoch);
-            return RefreshResult::Internal("session.refresh: host HTTP failed");
+            return finish_refresh_failure(
+                attempt,
+                RefreshResult::Internal("session.refresh: host HTTP failed"),
+            );
         }
     };
     if response.status == 200 {
         let mut text = response.body.unwrap_or_default();
         let Some(login) = parse_login_payload(&text) else {
             text.zeroize();
-            abandon_refresh(guard_epoch);
-            return RefreshResult::Internal("session.refresh: malformed login response");
+            return finish_refresh_failure(
+                attempt,
+                RefreshResult::Internal("session.refresh: malformed login response"),
+            );
         };
         text.zeroize();
         if is_cancelled(request_id) {
-            abandon_refresh(guard_epoch);
-            return RefreshResult::Transient(SessionAuthErrorCode::Unavailable);
+            return finish_refresh_failure(
+                attempt,
+                RefreshResult::Transient(SessionAuthErrorCode::Unavailable),
+            );
         }
+        // A `session.sign_in`/`session.sign_out` on the worker can land while the refresh HTTP
+        // call is in flight; the guard plus the login epoch bump keep the stale pair from
+        // overwriting or clearing the fresh session.
+        let auth = lock_auth_mutation();
         if !epoch_matches(guard_epoch) {
-            return RefreshResult::NotAuthenticated;
+            drop(auth);
+            return finish_refresh_failure(attempt, RefreshResult::NotAuthenticated);
         }
         let tokens =
             SessionTokens::new(login.access_token, login.refresh_token, login.expires_at_ms);
         match host_services::tokens_store(&tokens) {
             Ok(()) => clear_restore_blocked(),
             Err(HostError::Storage) => {
-                abandon_refresh(guard_epoch);
-                return RefreshResult::Transient(SessionAuthErrorCode::Unavailable);
+                drop(auth);
+                return finish_refresh_failure(
+                    attempt,
+                    RefreshResult::Transient(SessionAuthErrorCode::Unavailable),
+                );
             }
             Err(_) => {
-                abandon_refresh(guard_epoch);
-                return RefreshResult::Internal("session.refresh: token store failed");
+                drop(auth);
+                return finish_refresh_failure(
+                    attempt,
+                    RefreshResult::Internal("session.refresh: token store failed"),
+                );
             }
         }
         if is_cancelled(request_id) || !epoch_matches(guard_epoch) {
-            if clear_tokens_host().is_err() {
+            let cleared = clear_tokens_host();
+            drop(auth);
+            if cleared.is_err() {
                 mark_restore_blocked();
-                return RefreshResult::Internal("session.refresh: token rollback failed");
+                return finish_refresh_failure(
+                    attempt,
+                    RefreshResult::Internal("session.refresh: token rollback failed"),
+                );
             }
-            abandon_refresh(guard_epoch);
-            return if is_cancelled(request_id) {
+            let result = if is_cancelled(request_id) {
                 RefreshResult::Transient(SessionAuthErrorCode::Unavailable)
             } else {
                 RefreshResult::NotAuthenticated
             };
+            return finish_refresh_failure(attempt, result);
         }
         let meta = SessionMeta::new(login.expires_at_ms)
             .with_profile_completion(login.requires_profile_completion)
@@ -1464,25 +1716,36 @@ fn perform_refresh(request_id: u64) -> RefreshResult {
             } else {
                 session.state = SessionState::Authenticated(meta);
                 session.tokens = Some(tokens);
-                session.refreshing = false;
                 session.refresh_epoch = session.refresh_epoch.saturating_add(1);
+                finish_refresh_attempt_locked(&mut session, attempt, ApiRefreshOutcome::Refreshed);
                 true
             }
         };
         if !committed {
-            if clear_tokens_host().is_err() {
+            let cleared = clear_tokens_host();
+            drop(auth);
+            notify_refresh_waiters();
+            if cleared.is_err() {
                 mark_restore_blocked();
-                return RefreshResult::Internal("session.refresh: token rollback failed");
+                return finish_refresh_failure(
+                    attempt,
+                    RefreshResult::Internal("session.refresh: token rollback failed"),
+                );
             }
-            return RefreshResult::NotAuthenticated;
+            return finish_refresh_failure(attempt, RefreshResult::NotAuthenticated);
         }
+        drop(auth);
+        notify_refresh_waiters();
         return RefreshResult::Refreshed;
     }
     if response.status == 401 {
         if is_cancelled(request_id) {
-            abandon_refresh(guard_epoch);
-            return RefreshResult::Transient(SessionAuthErrorCode::Unavailable);
+            return finish_refresh_failure(
+                attempt,
+                RefreshResult::Transient(SessionAuthErrorCode::Unavailable),
+            );
         }
+        let auth = lock_auth_mutation();
         let cleared = {
             let mut session = lock_session();
             if session.epoch != guard_epoch {
@@ -1491,32 +1754,111 @@ fn perform_refresh(request_id: u64) -> RefreshResult {
                 session.state = SessionState::Anonymous;
                 session.tokens = None;
                 session.pending_login = None;
-                session.refreshing = false;
                 session.epoch = session.epoch.saturating_add(1);
                 session.refresh_epoch = session.refresh_epoch.saturating_add(1);
                 true
             }
         };
-        if !cleared {
-            return RefreshResult::Invalid;
-        }
-        return match clear_tokens_host() {
-            Ok(()) => {
-                clear_restore_blocked();
-                RefreshResult::Invalid
-            }
-            Err(_) => {
-                mark_restore_blocked();
-                RefreshResult::Transient(SessionAuthErrorCode::Unavailable)
+        let result = if !cleared {
+            RefreshResult::Invalid
+        } else {
+            match clear_tokens_host() {
+                Ok(()) => {
+                    clear_restore_blocked();
+                    RefreshResult::Invalid
+                }
+                Err(_) => {
+                    mark_restore_blocked();
+                    RefreshResult::Transient(SessionAuthErrorCode::Unavailable)
+                }
             }
         };
+        let outcome = api_outcome_of(&result);
+        {
+            let mut session = lock_session();
+            finish_refresh_attempt_locked(&mut session, attempt, outcome);
+        }
+        drop(auth);
+        notify_refresh_waiters();
+        return result;
     }
-    abandon_refresh(guard_epoch);
     let failure = classify_failure(Endpoint::Refresh, response.status, response.body.as_deref());
-    RefreshResult::Transient(failure)
+    finish_refresh_failure(attempt, RefreshResult::Transient(failure))
+}
+
+fn wait_for_refresh(attempt: u64, epoch_at_join: u64) -> ApiRefreshOutcome {
+    let deadline = Instant::now() + refresh_wait_bound();
+    let mut session = lock_session();
+    #[cfg(test)]
+    {
+        session.refresh_waiters = session.refresh_waiters.saturating_add(1);
+    }
+    let outcome = loop {
+        if let Some(outcome) = session.refresh_outcomes.get(&attempt).copied() {
+            break outcome;
+        }
+        if !session.refreshing || session.refresh_attempt != attempt {
+            let authenticated = session.is_authenticated() && session.tokens.is_some();
+            let epoch_advanced = session.refresh_epoch != epoch_at_join;
+            break if authenticated {
+                if epoch_advanced {
+                    ApiRefreshOutcome::Refreshed
+                } else {
+                    ApiRefreshOutcome::Fresh
+                }
+            } else if epoch_advanced {
+                ApiRefreshOutcome::Invalid
+            } else {
+                ApiRefreshOutcome::NotAuthenticated
+            };
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            break ApiRefreshOutcome::Internal(REFRESH_WAIT_TIMEOUT_DETAIL);
+        }
+        let (guard, _) = session_slot()
+            .refresh_ready
+            .wait_timeout(session, deadline.saturating_duration_since(now))
+            .unwrap_or_else(PoisonError::into_inner);
+        session = guard;
+    };
+    #[cfg(test)]
+    {
+        session.refresh_waiters = session.refresh_waiters.saturating_sub(1);
+    }
+    outcome
+}
+
+fn reuse_completed_refresh(request_id: u64) -> Option<ApiRefreshOutcome> {
+    let session = lock_session();
+    let observed = *session.request_refresh_epochs.get(&request_id)?;
+    if session.refresh_epoch == observed {
+        return None;
+    }
+    let authenticated = session.is_authenticated() && session.tokens.is_some();
+    Some(if authenticated {
+        ApiRefreshOutcome::Refreshed
+    } else {
+        ApiRefreshOutcome::NotAuthenticated
+    })
+}
+
+fn remember_refresh_epoch(request_id: u64) {
+    let mut session = lock_session();
+    if !session.request_refresh_epochs.contains_key(&request_id)
+        && session.request_refresh_epochs.len() >= TRACKED_REQUEST_REFRESH_EPOCHS
+    {
+        let Some(oldest) = session.request_refresh_epochs.keys().next().copied() else {
+            return;
+        };
+        session.request_refresh_epochs.remove(&oldest);
+    }
+    let epoch = session.refresh_epoch;
+    session.request_refresh_epochs.insert(request_id, epoch);
 }
 
 /// Outcome of a refresh requested by the API proxy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ApiRefreshOutcome {
     /// Access token is fresh enough; no refresh performed.
     Fresh,
@@ -1533,27 +1875,45 @@ pub(crate) enum ApiRefreshOutcome {
 }
 
 /// Refresh the session for an `api.*` call (single-flight; `force` is the 401 retry path).
+///
+/// When another call already holds the refresh slot, this call waits on the slot's `Condvar` with
+/// a bounded timeout (no runtime/session lock held while waiting) and then reuses the leader's
+/// outcome: success returns `Refreshed`, a growing `refresh_epoch` returns `Refreshed` without a
+/// second HTTP call, and a leader failure returns that same failure to every waiter.
 pub(crate) fn refresh_for_api(request_id: u64, force: bool) -> ApiRefreshOutcome {
-    {
-        let session = lock_session();
-        if !session.is_authenticated() || session.tokens.is_none() {
-            return ApiRefreshOutcome::NotAuthenticated;
-        }
-        let Some(meta) = session.meta() else {
-            return ApiRefreshOutcome::NotAuthenticated;
-        };
-        if !force && !meta_needs_refresh(meta, ACCESS_REFRESH_SKEW_MS) {
-            return ApiRefreshOutcome::Fresh;
-        }
+    if force && let Some(outcome) = reuse_completed_refresh(request_id) {
+        return outcome;
     }
-    match perform_refresh(request_id) {
-        RefreshResult::Refreshed => ApiRefreshOutcome::Refreshed,
-        RefreshResult::Invalid => ApiRefreshOutcome::Invalid,
-        RefreshResult::Transient(_) => ApiRefreshOutcome::Transient,
-        RefreshResult::NotAuthenticated => ApiRefreshOutcome::NotAuthenticated,
-        RefreshResult::Conflict => ApiRefreshOutcome::Fresh,
-        RefreshResult::Internal(detail) => ApiRefreshOutcome::Internal(detail),
-    }
+    let outcome = match begin_api_refresh(force) {
+        ApiRefreshStart::Fresh => ApiRefreshOutcome::Fresh,
+        ApiRefreshStart::Start(RefreshStart::NotAuthenticated) => {
+            ApiRefreshOutcome::NotAuthenticated
+        }
+        ApiRefreshStart::Start(RefreshStart::Wait { attempt, epoch }) => {
+            wait_for_refresh(attempt, epoch)
+        }
+        ApiRefreshStart::Start(RefreshStart::Leader {
+            guard_epoch,
+            attempt,
+            refresh_token,
+            previous_meta,
+        }) => match run_refresh(
+            request_id,
+            guard_epoch,
+            attempt,
+            refresh_token,
+            previous_meta,
+        ) {
+            RefreshResult::Refreshed => ApiRefreshOutcome::Refreshed,
+            RefreshResult::Invalid => ApiRefreshOutcome::Invalid,
+            RefreshResult::Transient(_) => ApiRefreshOutcome::Transient,
+            RefreshResult::NotAuthenticated => ApiRefreshOutcome::NotAuthenticated,
+            RefreshResult::Conflict => ApiRefreshOutcome::Fresh,
+            RefreshResult::Internal(detail) => ApiRefreshOutcome::Internal(detail),
+        },
+    };
+    remember_refresh_epoch(request_id);
+    outcome
 }
 
 fn session_refresh(

@@ -92,10 +92,14 @@ int32_t ffi_cancel(uint64_t request_id);
 - Асинхронные команды (`fscp.resolve`, `fscp.syncOnLogin`, `fscp.checkEpoch`,
   `fscp.materialStatus`, `fscp.clearMaterial`, `fscp.wipeMaterial`, все `session.*` кроме
   `session.sign_out`, `api.request`/`api.upload`/`api.download`) валидируют payload,
-  фиксируются как in-flight и исполняются одним worker-потоком: `ffi_command` возвращает
-  `FFI_OK` до результата. Не более `FFI_ASYNC_INFLIGHT_LIMIT` (8) одновременно; следующая —
-  `FFI_BACKPRESSURE`. `session.*` и `api.*` используют тот же worker, лимит, `ffi_cancel` и
-  идемпотентный replay, что FSCP (§2.5).
+  фиксируются как in-flight и исполняются worker-потоками: `ffi_command` возвращает `FFI_OK` до
+  результата. `fscp.*`, `fscp.v2.*` и `session.*` идут строго последовательно на одном
+  FIFO-потоке `flora-ffi-worker`; `api.request`/`api.upload`/`api.download` — на выделенном пуле
+  из `FFI_API_WORKER_THREADS = 4` потоков `flora-ffi-api-0..3` с общей FIFO-очередью. Общий
+  лимит — не более `FFI_ASYNC_INFLIGHT_LIMIT` (8) одновременно; следующая — `FFI_BACKPRESSURE`.
+  Все команды используют общий `ffi_cancel`, идемпотентный replay, `finish`/bounded backpressure
+  и порядок событий `session.state` → typed → `command.completed` (§2.5); потоки пула не читают
+  и не пишут transport-seam `CURRENT_REQUEST` и не трогают FSCP-фасад.
 - `session.sign_out` очищает сессию и host TokenStore (ошибка очистки — `rejected` +
   `FFI_HOST_ERROR`), с payload `SessionSignOutRequest` исполняет стирание материала на worker-е
   и завершается только после него (§2.2); без payload команда синхронна и материал не трогает.
@@ -219,8 +223,9 @@ int32_t ffi_cancel(uint64_t request_id);
 - **Feature gate.** Номера 12–29 закреплены в ABI-таблице, но исполняются только в `fcs2`-сборке;
   без неё тот же номер даёт `FFI_UNSUPPORTED_KIND` (−3), номер не переиспользуется и не
   смягчается до no-op (`an_unknown_command_kind_is_refused` в `flora_client_ffi/src/lib.rs`).
-- **Execution.** Команды идут на общий worker, подчиняются тому же in-flight limit (`FFI_ASYNC_INFLIGHT_LIMIT`
-  = 8, далее `FFI_BACKPRESSURE`) и `ffi_cancel`; payload валидируется против bridge-DTO до запуска,
+- **Execution.** Команды идут на единый `flora-ffi-worker` (не на пул `api.*`, порядок команд
+  сохраняется), подчиняются общему in-flight limit (`FFI_ASYNC_INFLIGHT_LIMIT` = 8, далее
+  `FFI_BACKPRESSURE`) и `ffi_cancel`; payload валидируется против bridge-DTO до запуска,
   битый payload — `rejected`/`FFI_INVALID_ARGUMENT` без записи в стор
   (`malformed_v2_payloads_are_rejected_before_any_write`).
 - **Results.** `materialEnsure` идемпотентна: материал генерируется один раз, повторный вызов
@@ -413,7 +418,10 @@ Schema — `artifacts/contracts/bridge/bridge.schema.json` (`x-bridge-version: 1
   код → `unknown`); сеть/таймаут/протокол → `TransportError`, pending остаётся для повтора.
   `bootstrapped` применяет epoch/device record в `NativeV2Stores` (active bundle genesis-устройства
   доступен через `deviceBundles`), `rejected` историю не меняет (терминальный `notAllowed` снимает
-  pending). Отказ до типизированного исхода (сеть, malformed spec) — `command.completed` `rejected`
+  и pending, и genesis material отклонённой попытки). Непринятый bootstrap (pending-запись плюс
+  genesis material после транспортного или протокольного сбоя) не считается опубликованным
+  материалом: `fscp.v2.deviceBundles` отвечает отказом, а `fscp.v2.materialEnsure` для другой
+  серверной epoch сбрасывает такую пару и генерирует материал заново. Отказ до типизированного исхода (сеть, malformed spec) — `command.completed` `rejected`
   + `FFI_FSCP_ERROR` (−11) без result-события.
 - Новые `$defs` v9: `FscpV2ApplyD2dEnvelopeRequest` (закрытый: `ownerUserUuid`,
   `recoveryRequestId`, `sourceDeviceUuid`, `expiresAtUnixSeconds` — неотрицательные Unix-секунды
@@ -605,26 +613,44 @@ completion-токены живут только в ядре между шага�
 `FFI_HOST_ERROR` без `session.auth`. `session.state` эмитится при каждом изменении
 `SessionStateDto` и bump-ает `generation`.
 
-**Refresh single-flight.** `session.refresh` не несёт payload. Ядро ведёт один refresh-слот:
-команда, отправленная пока предыдущая ротация в полёте, после её завершения видит newer
-`refresh_epoch` и coalesce-ится в `authenticated` без второго HTTP-запроса; параллельный вызов
-при активном слоте получает `rejected` `conflict`. Ротация сохраняет новую пару в TokenStore и
-обновляет `session.state` (`expiresAtMs`). `401` на refresh очищает токены и сессию
-(`session.state` `anonymous`, `rejected` `invalidCredentials`). Прочие ошибки — transient
-(`rejected` `unavailable`/closed-код) с сохранением сессии.
+**Refresh single-flight.** `session.refresh` не несёт payload. Ядро ведёт один refresh-слот на
+процесс: ротация сохраняет новую пару в TokenStore и обновляет `session.state` (`expiresAtMs`).
+Команда `session.refresh`, отправленная пока предыдущая ротация в полёте на worker-е, после её
+завершения видит newer `refresh_epoch` и coalesce-ится в `authenticated` без второго
+HTTP-запроса; явный `session.refresh` при активном слоте (в том числе удерживаемом API-вызовом)
+получает `rejected` `conflict`. Параллельные `api.*`-вызовы (пул `flora-ffi-api-*`), которым
+нужен refresh, при занятом слоте ждут на `Condvar` с ограниченным ожиданием не меньше худшего
+host-таймаута (без удержания runtime/session-локов), затем переиспользуют исход лидера: успех →
+`Refreshed` с новой парой; если `refresh_epoch` вырос — `Refreshed` без второго HTTP-запроса
+(401-retry берёт новый access-токен); отказ лидера (401 с очисткой сессии либо
+сетевая/transient ошибка) → тот же отказ всем ожидающим, `/api/auth/refresh` ровно один и без
+повторного запуска refresh (новый refresh возможен только у нового независимого вызова после
+освобождения слота). Если ограниченное ожидание истекло раньше завершения лидера, ожидающий
+завершает вызов ошибкой таймаута host-вызова (`FFI_HOST_ERROR`, detail `host timeout`) без
+второго `/api/auth/refresh`; слот и сброс `SessionInner::refreshing` остаются у лидера. Любое
+место, сбрасывающее `SessionInner::refreshing`, уведомляет `Condvar`. `401` на refresh очищает
+токены и сессию (`session.state` `anonymous`, `rejected` `invalidCredentials`). Прочие ошибки —
+transient (`rejected` `unavailable`/closed-код) с сохранением сессии.
 
 **API proxy runtime.** `api.request` валидирует `BridgeApiRequestDto` (`requestId == command
-request_id`, иначе `FFI_INVALID_ARGUMENT` до worker-а), добавляет `authorization: Bearer` при
+request_id`, иначе `FFI_INVALID_ARGUMENT` до пула), добавляет `authorization: Bearer` при
 аутентифицированной сессии и `dpop` при наличии signer-а, `content-type: application/json` при
-непрозрачном JSON-body. Проактивный refresh выполняется за 120 s до `expiresAtMs`; `401`
-запускает `refresh` single-flight и один retry с новым access-токеном. Любой HTTP-статус
-100..=599 (включая 4xx/5xx) возвращается как `api.response` + `command.completed` `ok`; тело
-`api.request` — текст (если > `FFI_MAX_PAYLOAD` или превышает лимит DTO — `command.completed`
-`rejected` + `FFI_PAYLOAD_TOO_LARGE` без `api.response`). `api.upload`/`api.download` требуют
-непустой `fileHandle` и metadata, вызывают `http_transfer` и отвечают `api.response` с
-`body = null`. Ошибки хоста (сеть/таймаут/protocol/невалидный статус или заголовок) —
-`command.completed` `rejected` + `FFI_HOST_ERROR` без `api.response`; тела ответов и секреты не
-логируются. `session.state` (при auto-refresh) идёт перед `api.response`.
+непрозрачном JSON-body. `api.request`/`api.upload`/`api.download` исполняются пулом
+`flora-ffi-api-0..3` (`FFI_API_WORKER_THREADS = 4`): хэндлы сессии и фасада берутся короткими
+критическими секциями, host-callback (`http_execute`/`http_transfer`) и сетевой I/O идут без
+runtime/session/facade-локов, потоки пула не читают и не пишут `CURRENT_REQUEST`. Проактивный
+refresh выполняется за 120 s до `expiresAtMs`; `401` запускает `refresh` single-flight (см.
+выше) и один retry с новым access-токеном. Любой HTTP-статус 100..=599 (включая 4xx/5xx)
+возвращается как `api.response` + `command.completed` `ok`; тело `api.request` — текст (если >
+`FFI_MAX_PAYLOAD` или превышает лимит DTO — `command.completed` `rejected` +
+`FFI_PAYLOAD_TOO_LARGE` без `api.response`). `api.upload`/`api.download` требуют непустой
+`fileHandle` и metadata, вызывают `http_transfer` и отвечают `api.response` с `body = null`.
+Ошибки хоста (сеть/таймаут/protocol/невалидный статус или заголовок) — `command.completed`
+`rejected` + `FFI_HOST_ERROR` без `api.response`; таймаут ожидания refresh-лидера мапится в тот
+же `FFI_HOST_ERROR` с detail `host timeout`. Тела ответов и секреты не логируются. Завершения
+потокобезопасны под runtime-локом: для каждого `request_id` порядок `session.state` (если
+публикуется) → `api.response` → `command.completed` сохраняется и при одновременном завершении
+нескольких API-команд; события не теряются и не перемешивают `request_id`.
 
 ## 3. Доставка и backpressure
 

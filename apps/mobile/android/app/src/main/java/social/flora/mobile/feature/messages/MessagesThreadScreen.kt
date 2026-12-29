@@ -201,6 +201,10 @@ fun MessagesThreadScreen(runtime: FloraRuntime, route: FloraRoute) {
     var loadError by remember(fixture, conversationUuid) { mutableStateOf(false) }
     var hadRawMessages by remember(fixture, conversationUuid) { mutableStateOf(false) }
     var latestPeerWire by remember(conversationUuid) { mutableStateOf<String?>(null) }
+    var rawPage by remember(fixture, conversationUuid) { mutableStateOf<ThreadMessagesPage?>(null) }
+    val decryptedMessageIds = remember(fixture, conversationUuid) { mutableSetOf<String>() }
+    val decryptedWires = remember(fixture, conversationUuid) { mutableSetOf<String>() }
+    var viewerUuid by remember(fixture, conversationUuid) { mutableStateOf<String?>(null) }
     var draft by remember(conversationUuid) { mutableStateOf("") }
     var draftImages by remember(fixture, conversationUuid) {
         mutableStateOf(ThreadFixture.initialDraftImages(fixture))
@@ -319,70 +323,35 @@ fun MessagesThreadScreen(runtime: FloraRuntime, route: FloraRoute) {
         }
     }
 
-    suspend fun applyThreadPage(page: ThreadMessagesPage, resolvedPeer: ThreadPeer) {
-        hadRawMessages = page.items.isNotEmpty()
-        val owner = loadFloraViewerUuid(dataCache, profileApi) { api.viewerUserUuid() }
-        val pagePeerUuid = page.items.firstOrNull { !it.isFromMe && it.senderUserUuid.isNotBlank() }
-            ?.senderUserUuid
-            .orEmpty()
-        val peerUuid = resolvedPeer.userUuid.ifBlank { pagePeerUuid }
-        if (resolvedPeer.userUuid.isBlank() && pagePeerUuid.isNotBlank()) {
-            loadedPeer = resolvedPeer.copy(userUuid = pagePeerUuid)
-        }
-        val mapped = ArrayList<ThreadMessage>(page.items.size)
-        val wireRows = ArrayList<Pair<Boolean, String?>>(page.items.size)
-        for (dto in page.items) {
-            val base = ThreadFixture.messageFromDto(dto)
-            val wire = dto.encryptedPayload.trim()
-            wireRows += dto.isFromMe to wire
-            if (fscpIsV2Wire(wire)) {
-                val outcome = controller.receiveWire(
-                    ownerUserUuid = owner,
-                    wire = wire,
-                    peerUserUuid = peerUuid.ifEmpty { null },
-                    peerDisplayName = "",
-                    messageUuid = dto.messageUuid,
-                )
-                mapped += when (outcome) {
-                    is FscpReceiveUiOutcome.Opened -> {
-                        val images = outcome.images.map { image ->
-                            ThreadImageBlock(
-                                ratio = THREAD_DEFAULT_IMAGE_RATIO,
-                                assetUuid = image.assetUuid,
-                                contentType = image.contentType,
-                                encryption = image.encryption,
-                            )
-                        }
-                        val voice = outcome.voices.firstOrNull()
-                        if (outcome.text != null || images.isNotEmpty() || voice != null) {
-                            base.copy(
-                                text = outcome.text.orEmpty(),
-                                kind = when {
-                                    images.isNotEmpty() -> ThreadMessageKind.PHOTO
-                                    voice != null -> ThreadMessageKind.VOICE
-                                    else -> ThreadMessageKind.TEXT
-                                },
-                                images = images,
-                                voiceDurationMs = voice?.durationMs,
-                                voiceWaveform = voice?.waveform.orEmpty(),
-                                voice = voice,
-                                decryptState = ThreadDecryptState.OK,
-                            )
-                        } else {
-                            base.copy(decryptState = ThreadDecryptState.FAILED)
-                        }
-                    }
-                    else -> base.copy(decryptState = ThreadDecryptState.FAILED)
+    suspend fun publishRawPage(page: ThreadMessagesPage) {
+        val owner = viewerUuid ?: withContext(Dispatchers.IO) { runtime.storedSessionOwner() }
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        val cache = runtime.fscpMessageCache
+        val placeholders = withContext(Dispatchers.Default) {
+            page.items.map { dto ->
+                val placeholder = ThreadFixture.messageFromDto(dto)
+                if (
+                    owner != null &&
+                    fscpIsV1Wire(dto.encryptedPayload) &&
+                    cache.isUnreadable(owner, dto.encryptedPayload)
+                ) {
+                    placeholder.copy(decryptState = ThreadDecryptState.UNAVAILABLE)
+                } else {
+                    placeholder
                 }
-            } else {
-                mapped += base
             }
         }
-        messages = mapped
-        latestPeerWire = fscpSelectPeerWireOldestFirst(wireRows)
-        if (owner != null && peerUuid.isNotEmpty()) {
-            controller.refreshIdentityWarnings(owner, peerUuid)
+        rawPage = page
+        hadRawMessages = page.items.isNotEmpty()
+        latestPeerWire = fscpSelectPeerWireOldestFirst(
+            page.items.map { it.isFromMe to it.encryptedPayload.trim() },
+        )
+        val pagePeerUuid = threadPagePeerUuid(page)
+        if (loadedPeer.userUuid.isBlank() && pagePeerUuid.isNotBlank()) {
+            loadedPeer = loadedPeer.copy(userUuid = pagePeerUuid)
         }
+        messages = mergeThreadMessages(messages, placeholders)
     }
 
     LaunchedEffect(fixtureMode, controller, sessionAuthenticated) {
@@ -390,89 +359,119 @@ fun MessagesThreadScreen(runtime: FloraRuntime, route: FloraRoute) {
         // authenticated session keeps a cold-start race from settling on a false "no user".
         if (!fixtureMode && sessionAuthenticated) controller.refreshBootstrapState()
     }
+    FscpBootstrapAutoRetry(
+        controller = controller,
+        initialCheck = fscpState.initialCheck,
+        fixtureMode = fixtureMode,
+        sessionAuthenticated = sessionAuthenticated,
+        scope = scope,
+    )
 
-    LaunchedEffect(conversationUuid, fixtureMode, fscpReadiness, fscpChecking) {
-        if (!fixtureMode) {
-            // Hold the fetch and receive until the initial check lands; `fscpChecking` is a key so
-            // a locked verdict (readiness stays locked) still loads once the check stops polling.
-            if (fscpChecking) return@LaunchedEffect
-            loading = true
-            loadError = false
-            if (conversationUuid.isEmpty()) {
-                // Real traffic without a conversation id: no request, no preview fallback.
-                loading = false
-                loadError = true
-                hadRawMessages = false
-                messages = emptyList()
-                return@LaunchedEffect
-            }
-            val threadKey = FloraPreloadKeys.threadFirst(conversationUuid)
-            val cachedPage = dataCache?.peek<ThreadMessagesPage>(threadKey)
-            val conversationsPage = if (dataCache == null) {
-                api.loadConversations()
-            } else {
-                val loaded = dataCache.fetch(
-                    FloraPreloadKeys.MESSAGES_CONVERSATIONS,
-                    FloraPreloadTtl.DEFAULT_MS,
-                ) { api.loadConversations() }
-                if (loaded == null || loaded.items.any { it.conversationUuid == conversationUuid }) {
-                    loaded
+    LaunchedEffect(conversationUuid, fixtureMode) {
+        if (fixtureMode) return@LaunchedEffect
+        if (conversationUuid.isEmpty()) {
+            // Real traffic without a conversation id: no request, no preview fallback.
+            loading = false
+            loadError = true
+            hadRawMessages = false
+            rawPage = null
+            messages = emptyList()
+            return@LaunchedEffect
+        }
+        val threadKey = FloraPreloadKeys.threadFirst(conversationUuid)
+        val cachedPage = dataCache?.peek<ThreadMessagesPage>(threadKey)
+        val cachedConversation = dataCache?.peek<MessagesConversationsPage>(
+            FloraPreloadKeys.MESSAGES_CONVERSATIONS,
+        )?.items?.firstOrNull { it.conversationUuid == conversationUuid }
+        val knownPeer = threadPeerMergeSeeded(
+            loadedPeer,
+            cachedConversation?.let(::threadPeerFromConversation),
+        )
+        if (knownPeer != loadedPeer) loadedPeer = knownPeer
+        val effectScope = this
+        loadThreadPage(
+            conversationUuid = conversationUuid,
+            knownPeer = knownPeer,
+            cachedPage = cachedPage,
+            fetchConversations = {
+                if (dataCache == null) {
+                    api.loadConversations()
                 } else {
-                    dataCache.fetch(
+                    val loaded = dataCache.fetch(
                         FloraPreloadKeys.MESSAGES_CONVERSATIONS,
                         FloraPreloadTtl.DEFAULT_MS,
-                        force = true,
                     ) { api.loadConversations() }
+                    if (loaded == null || loaded.items.any { it.conversationUuid == conversationUuid }) {
+                        loaded
+                    } else {
+                        dataCache.fetch(
+                            FloraPreloadKeys.MESSAGES_CONVERSATIONS,
+                            FloraPreloadTtl.DEFAULT_MS,
+                            force = true,
+                        ) { api.loadConversations() }
+                    }
                 }
-            }
-            val conversation = conversationsPage
-                ?.items
-                ?.firstOrNull { it.conversationUuid == conversationUuid }
-            var resolvedPeer = threadPeerMergeSeeded(
-                loadedPeer,
-                conversation?.let(::threadPeerFromConversation),
-            )
-            if (resolvedPeer != loadedPeer) loadedPeer = resolvedPeer
-            if (cachedPage != null) {
-                applyThreadPage(cachedPage, resolvedPeer)
-                resolvedPeer = threadPeerMergeSeeded(
-                    loadedPeer,
-                    conversation?.let(::threadPeerFromConversation),
-                )
-                if (resolvedPeer != loadedPeer) loadedPeer = resolvedPeer
-            }
-            val page = if (dataCache == null) {
-                api.loadMessages(
-                    conversationUuid,
-                    otherUserUuid = resolvedPeer.userUuid.takeIf { it.isNotBlank() },
-                )
-            } else {
-                dataCache.fetch(
-                    threadKey,
-                    FloraPreloadTtl.THREAD_SCREEN_MS,
-                ) {
-                    api.loadMessages(
-                        conversationUuid,
-                        otherUserUuid = resolvedPeer.userUuid.takeIf { it.isNotBlank() },
-                    )
+            },
+            fetchMessages = { otherUserUuid ->
+                if (dataCache == null) {
+                    api.loadMessages(conversationUuid, otherUserUuid = otherUserUuid)
+                } else {
+                    dataCache.fetch(
+                        threadKey,
+                        FloraPreloadTtl.THREAD_SCREEN_MS,
+                    ) {
+                        api.loadMessages(conversationUuid, otherUserUuid = otherUserUuid)
+                    }
                 }
-            }
-            if (page == null) {
-                if (cachedPage == null) {
-                    loadError = true
+            },
+            markRead = { api.markConversationRead(conversationUuid) },
+            scope = effectScope,
+            onPeer = { resolved -> if (resolved != loadedPeer) loadedPeer = resolved },
+            onPage = { page -> publishRawPage(page) },
+            onLoading = { value -> loading = value },
+            onError = { failed ->
+                loadError = failed
+                if (failed) {
                     hadRawMessages = false
+                    rawPage = null
                     messages = emptyList()
                 }
-            } else if (page != cachedPage) {
-                applyThreadPage(page, resolvedPeer)
-            }
-            val loadedPage = page ?: cachedPage
-            if (loadedPage != null && loadedPage.items.isNotEmpty() &&
-                api.markConversationRead(conversationUuid)
-            ) {
-                dataCache?.invalidate(FloraPreloadKeys.MESSAGES_CONVERSATIONS)
-            }
-            loading = false
+            },
+            onReadMarked = { dataCache?.invalidate(FloraPreloadKeys.MESSAGES_CONVERSATIONS) },
+        )
+    }
+
+    LaunchedEffect(rawPage, fscpReadiness, fscpChecking, fixtureMode) {
+        if (fixtureMode) return@LaunchedEffect
+        val page = rawPage ?: return@LaunchedEffect
+        val owner = if (fscpChecking) {
+            null
+        } else {
+            viewerUuid ?: loadFloraViewerUuid(dataCache, profileApi) {
+                api.viewerUserUuid()
+            }?.also { viewerUuid = it }
+        }
+        val peerUuid = loadedPeer.userUuid.ifBlank { threadPagePeerUuid(page) }
+        decryptThreadPage(
+            page = page,
+            fscpChecking = fscpChecking,
+            decryptedMessageUuids = decryptedMessageIds,
+            decryptedWires = decryptedWires,
+            receiveWire = { dto ->
+                controller.receiveWire(
+                    ownerUserUuid = owner,
+                    wire = dto.encryptedPayload.trim(),
+                    peerUserUuid = peerUuid.ifEmpty { null },
+                    peerDisplayName = "",
+                    messageUuid = dto.messageUuid,
+                )
+            },
+            onMessage = { message ->
+                messages = applyThreadMessage(messages, message)
+            },
+        )
+        if (!fscpChecking && owner != null && peerUuid.isNotEmpty()) {
+            controller.refreshIdentityWarnings(owner, peerUuid)
         }
     }
 

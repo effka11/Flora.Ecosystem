@@ -70,6 +70,7 @@ import social.flora.i18n.format
 import social.flora.mobile.app.FloraRuntime
 import social.flora.mobile.app.FloraScreenProvider
 import social.flora.mobile.app.FloraScreenRegistry
+import social.flora.mobile.feature.common.loadConcurrently
 import social.flora.mobile.feature.feed.FeedAvatar
 import social.flora.mobile.feature.profile.ProfileApi
 import social.flora.mobile.feature.profile.ProfileMe
@@ -256,16 +257,22 @@ fun PeopleScreen(runtime: FloraRuntime) {
             }
 
             else -> {
-                val followers = loadPeopleList(
-                    dataCache,
-                    FloraPreloadKeys.peopleFollowers(username),
-                    force,
-                ) { api.followers(username, 50) }
-                val following = loadPeopleList(
-                    dataCache,
-                    FloraPreloadKeys.peopleFollowing(username),
-                    force,
-                ) { api.following(username, 50) }
+                val (followers, following) = loadConcurrently(
+                    {
+                        loadPeopleList(
+                            dataCache,
+                            FloraPreloadKeys.peopleFollowers(username),
+                            force,
+                        ) { api.followers(username, 50) }
+                    },
+                    {
+                        loadPeopleList(
+                            dataCache,
+                            FloraPreloadKeys.peopleFollowing(username),
+                            force,
+                        ) { api.following(username, 50) }
+                    },
+                )
                 if (followers != null && following != null) {
                     serverFollowing = serverFollowing + following.map { it.username }
                     peopleFriends(followers, following)

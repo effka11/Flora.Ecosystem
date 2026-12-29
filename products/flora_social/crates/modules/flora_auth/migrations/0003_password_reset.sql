@@ -1,5 +1,5 @@
 -- Password reset: pending email challenges + short-lived completion grants.
--- Владелец — модуль Auth (architecture.md §11.1). Только additive.
+-- Владелец — модуль Auth (next-architecture.md §11.1). Только additive.
 
 CREATE TABLE IF NOT EXISTS flora_core.pending_password_resets (
     reset_token   uuid        NOT NULL PRIMARY KEY,

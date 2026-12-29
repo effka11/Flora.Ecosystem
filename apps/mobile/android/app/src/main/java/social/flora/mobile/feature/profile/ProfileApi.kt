@@ -51,16 +51,19 @@ class ProfileApi(private val api: FloraApiClient) {
         return api.delete("/api/auth/profile/${encode(handle)}/follow").isSuccess
     }
 
-    /** GET `/api/auth/me`; null when the request fails or the payload is not an object. */
+    /** GET `/api/auth/me` through the shared cached read; null when it fails or is not an object. */
     suspend fun getMe(): ProfileMe? {
-        val result = api.get("/api/auth/me")
+        val result = api.getAuthMe()
         if (!result.isSuccess) return null
         return parseProfileMe(result.body)
     }
 
     /** DELETE `/api/auth/profile/avatar`; true only on a successful response. */
-    suspend fun deleteAvatar(): Boolean =
-        api.delete("/api/auth/profile/avatar").isSuccess
+    suspend fun deleteAvatar(): Boolean {
+        val result = api.delete("/api/auth/profile/avatar")
+        if (result.isSuccess) api.invalidateAuthMe()
+        return result.isSuccess
+    }
 
     private fun handleForPath(username: String): String =
         stripLeadingAt(username.trim()).lowercase(Locale.ROOT)

@@ -163,7 +163,11 @@ try {
     $sshExe = @(New-SshTransportOpts -IdentityKey $IdentityFile) + @("-l", $User, $Server)
     $remoteCmd = ('set -euo pipefail; export TS={0}; mkdir -p /tmp/flora-d-$TS; tar -xzf - -C /tmp/flora-d-$TS; bash /tmp/flora-d-$TS/remote_deploy_payload_install.sh' -f $ts)
 
-    $tarPath = (Get-Command -Name tar -CommandType Application -ErrorAction Stop).Path
+    $tarCandidates = @(Get-Command -Name tar -CommandType Application -ErrorAction Stop)
+    $systemTar = $tarCandidates |
+        Where-Object { $_.Path -like (Join-Path $env:SystemRoot "System32\tar.exe") } |
+        Select-Object -First 1
+    $tarPath = if ($systemTar) { $systemTar.Path } else { $tarCandidates[0].Path }
 
     Write-Host "Deploying Gov payload to server..."
     if ($deployOnWindows) {

@@ -490,3 +490,119 @@ fun selectionAnyMuted(
 
 /** Selection bulk skip alert enum. */
 enum class MessagesGroupSkipAction { MUTE, UNMUTE, FOLDER }
+
+/** One conversation row whose encrypted wire still needs a decrypted preview. */
+data class MessagesPreviewTarget(val conversationUuid: String, val wire: String)
+
+/** Trimmed wire to decrypt for [conversation], or `null` when the row needs no preview. */
+fun messagesPreviewWire(conversation: MessagesConversation): String? {
+    val wire = conversation.lastMessageWire?.trim().orEmpty()
+    return if (conversation.lastMessageContent.isNullOrBlank() && wire.isNotEmpty()) wire else null
+}
+
+/** Conversation rows that need a preview, in list order. */
+fun messagesPreviewTargets(
+    conversations: List<MessagesConversation>,
+): List<MessagesPreviewTarget> = conversations.mapNotNull { item ->
+    messagesPreviewWire(item)?.let { wire -> MessagesPreviewTarget(item.conversationUuid, wire) }
+}
+
+/** Merges one resolved preview without dropping previews that are already shown. */
+fun applyMessagesPreview(
+    current: Map<String, FscpPreviewUiState>,
+    conversationUuid: String,
+    preview: FscpPreviewUiState,
+): Map<String, FscpPreviewUiState> = current + (conversationUuid to preview)
+
+/**
+ * Fills [current] with cached terminal previews for [targets] without calling the controller.
+ *
+ * A terminal entry already shown for a conversation wins; missing entries and retryable
+ * (`Decrypting`/`Failed`) ones are replaced with a cached terminal value when one exists.
+ * [current] must contain only previews whose wire matches the current target wire
+ * ([messagesPreviewsMatchingWires]); this function matches entries by conversation only.
+ */
+fun messagesPreviewsWithCache(
+    targets: List<MessagesPreviewTarget>,
+    current: Map<String, FscpPreviewUiState>,
+    cachedPreview: (wire: String) -> FscpPreviewUiState?,
+): Map<String, FscpPreviewUiState> {
+    var next = current
+    for (target in targets) {
+        val existing = next[target.conversationUuid]
+        if (existing != null && fscpPreviewStateTerminal(existing)) continue
+        val cached = cachedPreview(target.wire) ?: continue
+        if (!fscpPreviewStateTerminal(cached)) continue
+        next = applyMessagesPreview(next, target.conversationUuid, cached)
+    }
+    return next
+}
+
+/**
+ * Drops previews in [previews] whose conversation wire no longer matches [targets].
+ *
+ * [resolvedWireByConversation] records the wire each shown preview was produced for; a preview
+ * present for a target with a different (or unknown) recorded wire belongs to an older message
+ * and must be re-resolved. Non-target entries are kept and the input map instance is returned
+ * when every target-present entry matches.
+ */
+fun messagesPreviewsMatchingWires(
+    targets: List<MessagesPreviewTarget>,
+    previews: Map<String, FscpPreviewUiState>,
+    resolvedWireByConversation: Map<String, String>,
+): Map<String, FscpPreviewUiState> {
+    val mismatched = mutableSetOf<String>()
+    for (target in targets) {
+        if (
+            target.conversationUuid in previews &&
+            resolvedWireByConversation[target.conversationUuid] != target.wire
+        ) {
+            mismatched += target.conversationUuid
+        }
+    }
+    if (mismatched.isEmpty()) return previews
+    return previews.filterKeys { uuid -> uuid !in mismatched }
+}
+
+/**
+ * Maps every target present in [previews] to the wire that preview is bound to, including
+ * retryable (`Decrypting`/`Failed`) placeholders; targets without a preview are omitted.
+ */
+fun messagesPreviewWires(
+    targets: List<MessagesPreviewTarget>,
+    previews: Map<String, FscpPreviewUiState>,
+): Map<String, String> {
+    if (targets.isEmpty() || previews.isEmpty()) return emptyMap()
+    val wires = mutableMapOf<String, String>()
+    for (target in targets) {
+        if (target.conversationUuid in previews) {
+            wires[target.conversationUuid] = target.wire
+        }
+    }
+    return wires
+}
+
+/**
+ * Resolves previews sequentially in list order (the shared FSCP controller keeps
+ * its FFI call order) and publishes every result as soon as it is ready.
+ *
+ * Targets whose [initial] preview is already terminal are skipped; only missing,
+ * `Decrypting` and `Failed` entries load from the controller. [initial] must contain only
+ * previews whose wire matches the current target wire ([messagesPreviewsMatchingWires]).
+ */
+suspend fun resolveMessagesPreviews(
+    targets: List<MessagesPreviewTarget>,
+    initial: Map<String, FscpPreviewUiState>,
+    onPreview: (Map<String, FscpPreviewUiState>) -> Unit,
+    loadPreview: suspend (wire: String) -> FscpPreviewUiState,
+): Map<String, FscpPreviewUiState> {
+    var current = initial
+    for (target in targets) {
+        val existing = current[target.conversationUuid]
+        if (existing != null && fscpPreviewStateTerminal(existing)) continue
+        val preview = loadPreview(target.wire)
+        current = applyMessagesPreview(current, target.conversationUuid, preview)
+        onPreview(current)
+    }
+    return current
+}

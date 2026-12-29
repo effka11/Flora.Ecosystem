@@ -1,5 +1,5 @@
 -- FSCP-G v1: server-issued group conversations, roster, single-wire messages, per-member reads.
--- Spec: documents/fscp/groups_and_organizer.md. Bootstrap key epoch only.
+-- Spec: documents/fscp/groups-and-organizer.md. Bootstrap key epoch only.
 
 CREATE TABLE flora_core.group_conversations (
     conversation_uuid UUID NOT NULL,

@@ -41,6 +41,7 @@ class AndroidHostServicesHttpTest {
     )
 
     private class MiniHttpServer(
+        private val keepAlive: Boolean = false,
         private val handler: (HttpRequestData) -> HttpResponseData,
     ) : AutoCloseable {
         private val serverSocket = ServerSocket(
@@ -54,6 +55,9 @@ class AndroidHostServicesHttpTest {
 
         val port: Int
             get() = serverSocket.localPort
+
+        @Volatile var connectionsAccepted = 0
+        @Volatile var requestsAccepted = 0
 
         fun start() {
             thread.start()
@@ -71,6 +75,7 @@ class AndroidHostServicesHttpTest {
                 } catch (_: IOException) {
                     return
                 }
+                connectionsAccepted += 1
                 try {
                     socket.use { handle(it) }
                 } catch (_: IOException) {
@@ -82,45 +87,52 @@ class AndroidHostServicesHttpTest {
         private fun handle(socket: Socket) {
             socket.soTimeout = 5_000
             val input = socket.getInputStream().buffered()
-            val head = readHead(input) ?: return
-            val lines = head.split("\r\n")
-            val requestLine = lines.firstOrNull()?.split(" ") ?: return
-            if (requestLine.size < 2) {
-                return
-            }
-            val headers = LinkedHashMap<String, String>()
-            for (line in lines.drop(1)) {
-                val separator = line.indexOf(':')
-                if (separator <= 0) {
-                    continue
-                }
-                val name = line.substring(0, separator).trim().lowercase(Locale.ROOT)
-                headers[name] = line.substring(separator + 1).trim()
-            }
-            val body = readBody(input, headers["content-length"]?.toIntOrNull() ?: 0)
-            val response = handler(
-                HttpRequestData(
-                    method = requestLine[0],
-                    path = requestLine[1],
-                    headers = headers,
-                    body = body,
-                ),
-            )
             val output = socket.getOutputStream()
-            val builder = StringBuilder()
-            builder.append("HTTP/1.1 ${response.status} ${response.reason}\r\n")
-            for ((name, value) in response.headers) {
-                builder.append("$name: $value\r\n")
+            while (true) {
+                val head = readHead(input) ?: return
+                val lines = head.split("\r\n")
+                val requestLine = lines.firstOrNull()?.split(" ") ?: return
+                if (requestLine.size < 2) {
+                    return
+                }
+                val headers = LinkedHashMap<String, String>()
+                for (line in lines.drop(1)) {
+                    val separator = line.indexOf(':')
+                    if (separator <= 0) {
+                        continue
+                    }
+                    val name = line.substring(0, separator).trim().lowercase(Locale.ROOT)
+                    headers[name] = line.substring(separator + 1).trim()
+                }
+                val body = readBody(input, headers["content-length"]?.toIntOrNull() ?: 0)
+                requestsAccepted += 1
+                val response = handler(
+                    HttpRequestData(
+                        method = requestLine[0],
+                        path = requestLine[1],
+                        headers = headers,
+                        body = body,
+                    ),
+                )
+                val builder = StringBuilder()
+                builder.append("HTTP/1.1 ${response.status} ${response.reason}\r\n")
+                for ((name, value) in response.headers) {
+                    builder.append("$name: $value\r\n")
+                }
+                if (response.status != 204 && response.status != 304) {
+                    builder.append("Content-Length: ${response.body.size}\r\n")
+                }
+                builder.append(
+                    if (keepAlive) "Connection: keep-alive\r\n\r\n" else "Connection: close\r\n\r\n",
+                )
+                output.write(builder.toString().toByteArray(Charsets.ISO_8859_1))
+                if (response.body.isNotEmpty()) {
+                    output.write(response.body)
+                }
+                output.flush()
+                if (!keepAlive) return
+                if (headers["connection"]?.lowercase(Locale.ROOT) == "close") return
             }
-            if (response.status != 204 && response.status != 304) {
-                builder.append("Content-Length: ${response.body.size}\r\n")
-            }
-            builder.append("Connection: close\r\n\r\n")
-            output.write(builder.toString().toByteArray(Charsets.ISO_8859_1))
-            if (response.body.isNotEmpty()) {
-                output.write(response.body)
-            }
-            output.flush()
         }
 
         private fun readHead(input: java.io.InputStream): String? {
@@ -268,6 +280,108 @@ class AndroidHostServicesHttpTest {
             assertEquals("header.payload.signature", request.headers["dpop"])
             assertEquals("application/json", request.headers["accept"])
             assertEquals("application/json", request.headers["content-type"])
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun `httpExecute reuses one keep-alive connection across requests`() {
+        val server = MiniHttpServer(keepAlive = true) {
+            HttpResponseData(status = 200, body = "ok".toByteArray())
+        }
+        server.start()
+        try {
+            withConfigured("http://127.0.0.1:${server.port}") {
+                repeat(3) {
+                    val response = AndroidHostServices.httpExecute(
+                        requestJson("GET", "/api/echo", emptyMap(), null),
+                    )
+                    assertEquals(200, parseResponse(response).getValue("status").jsonPrimitive.content.toInt())
+                }
+            }
+            assertEquals(3, server.requestsAccepted)
+            assertEquals(1, server.connectionsAccepted)
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun `httpExecute reuses one keep-alive connection for 204 and 304 responses`() {
+        val server = MiniHttpServer(keepAlive = true) { request ->
+            when (request.path) {
+                "/api/no-content" -> HttpResponseData(status = 204, reason = "No Content")
+                "/api/not-modified" -> HttpResponseData(status = 304, reason = "Not Modified")
+                else -> HttpResponseData(status = 404, reason = "Not Found")
+            }
+        }
+        server.start()
+        try {
+            withConfigured("http://127.0.0.1:${server.port}") {
+                listOf(
+                    "/api/no-content" to 204,
+                    "/api/not-modified" to 304,
+                    "/api/no-content" to 204,
+                    "/api/not-modified" to 304,
+                ).forEach { (path, expectedStatus) ->
+                    val response = AndroidHostServices.httpExecute(
+                        requestJson("GET", path, emptyMap(), null),
+                    )
+                    val parsed = parseResponse(response)
+                    assertEquals(
+                        expectedStatus,
+                        parsed.getValue("status").jsonPrimitive.content.toInt(),
+                    )
+                    assertTrue(parsed.getValue("body") is JsonNull)
+                }
+            }
+            assertEquals(4, server.requestsAccepted)
+            assertEquals(1, server.connectionsAccepted)
+        } finally {
+            server.close()
+        }
+    }
+
+    @Test
+    fun `httpTransfer download reuses one keep-alive connection across requests`() {
+        val downloadBytes = ByteArray(32 * 1024) { ((it * 7) % 251).toByte() }
+        val server = MiniHttpServer(keepAlive = true) { request ->
+            if (request.path == "/api/download") {
+                HttpResponseData(
+                    status = 200,
+                    headers = listOf("Content-Type" to "application/octet-stream"),
+                    body = downloadBytes,
+                )
+            } else {
+                HttpResponseData(status = 404, reason = "Not Found")
+            }
+        }
+        server.start()
+        try {
+            withConfigured("http://127.0.0.1:${server.port}") {
+                repeat(3) { index ->
+                    val handle = requireNotNull(
+                        AndroidHostServices.registerSandboxFile("download-$index.bin"),
+                    )
+                    val file = requireNotNull(AndroidHostServices.resolveSandboxFile(handle))
+                    val response = AndroidHostServices.httpTransfer(
+                        transferJson(
+                            direction = "download",
+                            method = "GET",
+                            pathAndQuery = "/api/download",
+                            headers = mapOf("authorization" to "Bearer token"),
+                            fileHandle = handle,
+                        ),
+                    )
+                    val parsed = parseResponse(response)
+                    assertEquals(200, parsed.getValue("status").jsonPrimitive.content.toInt())
+                    assertTrue(parsed.getValue("body") is JsonNull)
+                    assertArrayEquals(downloadBytes, file.readBytes())
+                }
+            }
+            assertEquals(3, server.requestsAccepted)
+            assertEquals(1, server.connectionsAccepted)
         } finally {
             server.close()
         }

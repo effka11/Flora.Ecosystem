@@ -10,6 +10,7 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.put
+import social.flora.ffi.ApiError
 import social.flora.ffi.ApiErrorKind
 import social.flora.ffi.ApiResult
 import social.flora.ffi.FloraApiClient
@@ -24,6 +25,13 @@ internal interface MessagesTransport {
     suspend fun post(pathAndQuery: String, body: JsonElement): ApiResult
 
     suspend fun delete(pathAndQuery: String): ApiResult
+
+    /**
+     * Shared cached auth-me read; production delegates to [FloraApiClient.getAuthMe]. A fake that
+     * does not override it reports the read as unavailable, so [MessagesApi.viewerUserUuid] keeps
+     * its null-on-failure contract instead of throwing.
+     */
+    suspend fun getAuthMe(): ApiResult = ApiResult.Failure(ApiError(ApiErrorKind.UNAVAILABLE))
 }
 
 private class FloraMessagesTransport(private val api: FloraApiClient) : MessagesTransport {
@@ -33,6 +41,8 @@ private class FloraMessagesTransport(private val api: FloraApiClient) : Messages
         api.postOrUpload(pathAndQuery, body)
 
     override suspend fun delete(pathAndQuery: String): ApiResult = api.delete(pathAndQuery)
+
+    override suspend fun getAuthMe(): ApiResult = api.getAuthMe()
 }
 
 /**
@@ -206,9 +216,9 @@ class MessagesApi internal constructor(private val api: MessagesTransport) {
         return ThreadMessagesPage(items = loaded.items.reversed(), nextCursor = loaded.nextCursor)
     }
 
-    /** Signed-in owner uuid from `/api/auth/me` for the FSCP commands; null on failure. */
+    /** Signed-in owner uuid from the shared auth-me read for the FSCP commands; null on failure. */
     suspend fun viewerUserUuid(): String? {
-        val result = api.get("/api/auth/me")
+        val result = api.getAuthMe()
         if (!result.isSuccess) return null
         val obj = result.body as? JsonObject ?: return null
         return obj.readString("userUuid")?.trim()?.takeIf { it.isNotEmpty() }

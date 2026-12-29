@@ -5,7 +5,11 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.file.Files
 import java.util.TimeZone
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.jsonObject
@@ -14,6 +18,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import social.flora.ffi.ApiDownloadSandbox
@@ -34,6 +39,7 @@ import social.flora.ffi.contracts.BridgeApiUploadRequestDto
 import social.flora.ffi.contracts.BridgeCommandStatus
 import social.flora.ffi.contracts.CommandResultDto
 import social.flora.i18n.FloraI18nKeys
+import social.flora.mobile.media.FscpMediaEncryption
 import social.flora.mobile.shell.FloraShellFixture
 
 class MessagesThreadLogicTest {
@@ -1972,5 +1978,623 @@ class MessagesThreadLogicTest {
 
         override suspend fun delete(pathAndQuery: String): ApiResult =
             error("loaders only issue GET")
+    }
+
+    private fun dto(
+        id: String,
+        wire: String = "",
+        fromMe: Boolean = false,
+        sender: String = "peer-1",
+        createdAt: String = "2026-12-26T12:00:00Z",
+        read: Boolean = false,
+    ): ThreadMessageDto = ThreadMessageDto(
+        messageUuid = id,
+        senderUserUuid = sender,
+        encryptedPayload = wire,
+        createdAt = createdAt,
+        isFromMe = fromMe,
+        isRead = read,
+    )
+
+    private fun pageOf(
+        vararg items: ThreadMessageDto,
+        nextCursor: String? = null,
+    ): ThreadMessagesPage = ThreadMessagesPage(items = items.toList(), nextCursor = nextCursor)
+
+    @Test
+    fun `mergeThreadPages dedupes by message id keeps fresh values and preserves order`() {
+        val cached = pageOf(
+            dto("m1", wire = "old-1"),
+            dto("m2", wire = "old-2", read = false),
+            dto("m3", wire = "same-3"),
+            nextCursor = "cached-cursor",
+        )
+        val fresh = pageOf(
+            dto("m2", wire = "fresh-2", read = true),
+            dto("m3", wire = "same-3"),
+            dto("m4", wire = "fresh-4"),
+            nextCursor = "fresh-cursor",
+        )
+
+        val merged = requireNotNull(mergeThreadPages(cached, fresh))
+
+        assertEquals(listOf("m1", "m2", "m3", "m4"), merged.items.map { it.messageUuid })
+        assertEquals("old-1", merged.items[0].encryptedPayload)
+        assertEquals("fresh-2", merged.items[1].encryptedPayload)
+        assertTrue(merged.items[1].isRead)
+        assertEquals("fresh-4", merged.items[3].encryptedPayload)
+        assertEquals("fresh-cursor", merged.nextCursor)
+
+        assertEquals(fresh, mergeThreadPages(null, fresh))
+        assertEquals(cached, mergeThreadPages(cached, null))
+        assertNull(mergeThreadPages(null, null))
+    }
+
+    @Test
+    fun `threadDecryptTargets excludes decrypted ids wires and plaintext rows`() {
+        val page = pageOf(
+            dto("m1", wire = "fscp2:wire-1"),
+            dto("m2", wire = " fscp2:wire-2 "),
+            dto("m3", wire = "fscp2:wire-3"),
+            dto("m4", wire = "plain text"),
+            dto("m5", wire = "fscp1:legacy-wire"),
+            dto("m6", wire = "   "),
+        )
+
+        val targets = threadDecryptTargets(
+            page = page,
+            decryptedMessageUuids = setOf("m1"),
+            decryptedWires = setOf("fscp2:wire-2"),
+        )
+
+        assertEquals(listOf("m3", "m5"), targets.map { it.messageUuid })
+    }
+
+    @Test
+    fun `threadMessageFromOutcome maps text images voices and failed placeholders`() {
+        val text = threadMessageFromOutcome(
+            dto("m1", wire = "fscp2:w1"),
+            FscpReceiveUiOutcome.Opened(
+                text = "hello",
+                senderUserUuid = null,
+                senderDeviceUuid = null,
+            ),
+        )
+        assertEquals(ThreadDecryptState.OK, text.decryptState)
+        assertEquals("hello", text.text)
+        assertEquals(ThreadMessageKind.TEXT, text.kind)
+
+        val encryption = FscpMediaEncryption.AesGcm("key", "nonce")
+        val photo = threadMessageFromOutcome(
+            dto("m2", wire = "fscp2:w2"),
+            FscpReceiveUiOutcome.Opened(
+                text = "caption",
+                senderUserUuid = null,
+                senderDeviceUuid = null,
+                images = listOf(
+                    FscpPlaintextImage(
+                        assetUuid = "asset-1",
+                        contentType = "image/jpeg",
+                        encryption = encryption,
+                    ),
+                ),
+            ),
+        )
+        assertEquals(ThreadDecryptState.OK, photo.decryptState)
+        assertEquals(ThreadMessageKind.PHOTO, photo.kind)
+        assertEquals("asset-1", photo.images.single().assetUuid)
+        assertEquals(THREAD_DEFAULT_IMAGE_RATIO, photo.images.single().ratio, 0.0001f)
+
+        val voiceBlock = FscpPlaintextVoice(
+            assetUuid = "voice-1",
+            contentType = "audio/ogg",
+            encryption = encryption,
+            durationMs = 4_200L,
+            waveform = listOf(0.5f),
+        )
+        val voice = threadMessageFromOutcome(
+            dto("m3", wire = "fscp2:w3"),
+            FscpReceiveUiOutcome.Opened(
+                text = null,
+                senderUserUuid = null,
+                senderDeviceUuid = null,
+                voices = listOf(voiceBlock),
+            ),
+        )
+        assertEquals(ThreadDecryptState.OK, voice.decryptState)
+        assertEquals(ThreadMessageKind.VOICE, voice.kind)
+        assertEquals(4_200L, voice.voiceDurationMs)
+        assertEquals(voiceBlock, voice.voice)
+
+        val empty = threadMessageFromOutcome(
+            dto("m4", wire = "fscp2:w4"),
+            FscpReceiveUiOutcome.Opened(
+                text = null,
+                senderUserUuid = null,
+                senderDeviceUuid = null,
+            ),
+        )
+        assertEquals(ThreadDecryptState.FAILED, empty.decryptState)
+        assertEquals("", empty.text)
+
+        val failed = threadMessageFromOutcome(
+            dto("m5", wire = "fscp2:w5"),
+            FscpReceiveUiOutcome.Failed,
+        )
+        assertEquals(ThreadDecryptState.FAILED, failed.decryptState)
+        assertEquals("", failed.text)
+    }
+
+    @Test
+    fun `thread message merge keeps decrypted rows and local echoes while replacing placeholders`() {
+        val decrypted = ThreadMessage(
+            id = "m1",
+            isFromMe = false,
+            text = "hello",
+            decryptState = ThreadDecryptState.OK,
+        )
+        val freshPlaceholder = ThreadFixture.messageFromDto(dto("m1", wire = "fscp2:w1", read = true))
+        val local = ThreadMessage(
+            id = "local-1",
+            isFromMe = true,
+            text = "optimistic",
+            sendStatus = ThreadSendStatus.SENDING,
+        )
+        val placeholder2 = ThreadFixture.messageFromDto(dto("m2", wire = "fscp2:w2"))
+
+        val merged = mergeThreadMessages(
+            current = listOf(decrypted, local),
+            pageMessages = listOf(freshPlaceholder, placeholder2),
+        )
+
+        assertEquals(listOf("m1", "m2", "local-1"), merged.map { it.id })
+        assertEquals("hello", merged[0].text)
+        assertEquals(ThreadDecryptState.OK, merged[0].decryptState)
+        assertTrue(merged[0].isRead)
+        assertEquals(ThreadSendStatus.SENDING, merged[2].sendStatus)
+
+        val updated = applyThreadMessage(
+            merged,
+            decrypted.copy(id = "m2", text = "two", decryptState = ThreadDecryptState.OK),
+        )
+        assertEquals(listOf("m1", "m2", "local-1"), updated.map { it.id })
+        assertEquals("two", updated[1].text)
+        assertEquals(ThreadDecryptState.OK, updated[1].decryptState)
+        assertSame(updated, applyThreadMessage(updated, updated[1].copy()))
+        assertSame(merged, applyThreadMessage(merged, decrypted.copy(id = "missing")))
+    }
+
+    @Test
+    fun `progressive thread decrypt publishes the first message before the second finishes`() =
+        runBlocking {
+            val page = pageOf(
+                dto("m1", wire = "fscp2:wire-1"),
+                dto("m2", wire = "fscp2:wire-2"),
+            )
+            val firstPublished = CompletableDeferred<Unit>()
+            val secondGate = CompletableDeferred<Unit>()
+            val published = CopyOnWriteArrayList<String>()
+            val rows = CopyOnWriteArrayList<ThreadMessage>()
+            val started = CopyOnWriteArrayList<String>()
+            val decryptedIds = mutableSetOf<String>()
+            val decryptedWires = mutableSetOf<String>()
+            var idsWhenSecondStarted: Set<String> = emptySet()
+            val job = launch {
+                decryptThreadPage(
+                    page = page,
+                    fscpChecking = false,
+                    decryptedMessageUuids = decryptedIds,
+                    decryptedWires = decryptedWires,
+                    receiveWire = { dto ->
+                        started += dto.messageUuid
+                        if (dto.messageUuid == "m1") {
+                            FscpReceiveUiOutcome.Opened(
+                                text = "one",
+                                senderUserUuid = null,
+                                senderDeviceUuid = null,
+                            )
+                        } else {
+                            idsWhenSecondStarted = decryptedIds.toSet()
+                            secondGate.await()
+                            FscpReceiveUiOutcome.Opened(
+                                text = "two",
+                                senderUserUuid = null,
+                                senderDeviceUuid = null,
+                            )
+                        }
+                    },
+                    onMessage = { message ->
+                        published += message.id
+                        rows += message
+                        if (message.id == "m1") firstPublished.complete(Unit)
+                    },
+                )
+            }
+
+            withTimeout(5_000) { firstPublished.await() }
+            assertEquals(listOf("m1"), published.toList())
+            assertEquals("one", rows.single().text)
+            assertFalse(job.isCompleted)
+
+            secondGate.complete(Unit)
+            withTimeout(5_000) { job.join() }
+
+            assertEquals(listOf("m1", "m2"), published.toList())
+            assertEquals(listOf("m1", "m2"), started.toList())
+            assertEquals(listOf("one", "two"), rows.map { it.text })
+            assertEquals(setOf("m1"), idsWhenSecondStarted)
+            assertEquals(setOf("m1", "m2"), decryptedIds)
+            assertEquals(setOf("fscp2:wire-1", "fscp2:wire-2"), decryptedWires)
+        }
+
+    @Test
+    fun `thread decrypt waits for the settled fscp check and skips already decrypted rows`() =
+        runBlocking {
+            val page = pageOf(
+                dto("m1", wire = "fscp2:wire-1"),
+                dto("m2", wire = "fscp2:wire-2"),
+            )
+            val decryptedIds = mutableSetOf<String>()
+            val decryptedWires = mutableSetOf<String>()
+            val calls = CopyOnWriteArrayList<String>()
+            val messages = CopyOnWriteArrayList<ThreadMessage>()
+            val receive: suspend (ThreadMessageDto) -> FscpReceiveUiOutcome = { dto ->
+                calls += dto.messageUuid
+                FscpReceiveUiOutcome.Opened(
+                    text = "text-${dto.messageUuid}",
+                    senderUserUuid = null,
+                    senderDeviceUuid = null,
+                )
+            }
+
+            val whileChecking = decryptThreadPage(
+                page = page,
+                fscpChecking = true,
+                decryptedMessageUuids = decryptedIds,
+                decryptedWires = decryptedWires,
+                receiveWire = receive,
+                onMessage = { messages += it },
+            )
+            assertTrue(whileChecking.isEmpty())
+            assertTrue(calls.isEmpty())
+            assertTrue(messages.isEmpty())
+
+            val decrypted = decryptThreadPage(
+                page = page,
+                fscpChecking = false,
+                decryptedMessageUuids = decryptedIds,
+                decryptedWires = decryptedWires,
+                receiveWire = receive,
+                onMessage = { messages += it },
+            )
+            assertEquals(listOf("m1", "m2"), decrypted.map { it.id })
+            assertEquals(listOf("m1", "m2"), calls.toList())
+            assertEquals(listOf("m1", "m2"), messages.map { it.id })
+            assertEquals(
+                listOf(ThreadDecryptState.OK, ThreadDecryptState.OK),
+                messages.map { it.decryptState },
+            )
+
+            val repeat = decryptThreadPage(
+                page = page,
+                fscpChecking = false,
+                decryptedMessageUuids = decryptedIds,
+                decryptedWires = decryptedWires,
+                receiveWire = receive,
+                onMessage = { messages += it },
+            )
+            assertTrue(repeat.isEmpty())
+            assertEquals(listOf("m1", "m2"), calls.toList())
+            assertEquals(2, messages.size)
+        }
+
+    @Test
+    fun `thread fetch publishes cached and fresh pages before fscp and conversations settle`() =
+        runBlocking {
+            val cached = pageOf(dto("m1", wire = "fscp2:wire-1"))
+            val fresh = pageOf(
+                dto("m1", wire = "fscp2:wire-1"),
+                dto("m2", wire = "fscp2:wire-2"),
+            )
+            val freshGate = CompletableDeferred<ThreadMessagesPage?>()
+            val conversationsGate = CompletableDeferred<MessagesConversationsPage?>()
+            val fetchStarted = CompletableDeferred<String?>()
+            val pages = CopyOnWriteArrayList<ThreadMessagesPage>()
+            val loadings = CopyOnWriteArrayList<Boolean>()
+            val errors = CopyOnWriteArrayList<Boolean>()
+            val peerUpdates = CopyOnWriteArrayList<ThreadPeer>()
+            val peerUpdated = CompletableDeferred<ThreadPeer>()
+            val requestedOther = CopyOnWriteArrayList<String?>()
+            val childScope = this
+            var result: ThreadMessagesPage? = null
+            val job = launch {
+                result = loadThreadPage(
+                    conversationUuid = "conv-1",
+                    knownPeer = ThreadPeer(conversationUuid = "conv-1", userUuid = "peer-1"),
+                    cachedPage = cached,
+                    fetchConversations = { conversationsGate.await() },
+                    fetchMessages = { otherUserUuid ->
+                        requestedOther += otherUserUuid
+                        fetchStarted.complete(otherUserUuid)
+                        freshGate.await()
+                    },
+                    markRead = { false },
+                    scope = childScope,
+                    onPeer = { peer ->
+                        peerUpdates += peer
+                        peerUpdated.complete(peer)
+                    },
+                    onPage = { page -> pages += page },
+                    onLoading = { value -> loadings += value },
+                    onError = { value -> errors += value },
+                    onReadMarked = {},
+                )
+            }
+
+            assertEquals("peer-1", withTimeout(5_000) { fetchStarted.await() })
+            assertEquals(listOf(cached), pages.toList())
+            assertEquals(listOf(true, false), loadings.toList())
+            assertTrue(errors.none { it })
+            assertTrue(peerUpdates.isEmpty())
+
+            freshGate.complete(fresh)
+            withTimeout(5_000) { job.join() }
+            val expectedMerged = requireNotNull(mergeThreadPages(cached, fresh))
+            assertEquals(expectedMerged, result)
+            assertEquals(listOf(cached, expectedMerged), pages.toList())
+            assertEquals(listOf(true, false), loadings.toList())
+            assertEquals(listOf("peer-1"), requestedOther.toList())
+            assertTrue(peerUpdates.isEmpty())
+
+            conversationsGate.complete(
+                MessagesConversationsPage(
+                    items = listOf(
+                        MessagesConversation(
+                            conversationUuid = "conv-1",
+                            otherUserUuid = "peer-1",
+                            otherUsername = "peer",
+                            otherDisplayName = "Server Peer",
+                            otherUserIsOnline = true,
+                        ),
+                    ),
+                    nextCursor = null,
+                ),
+            )
+            val peer = withTimeout(5_000) { peerUpdated.await() }
+            assertEquals("peer-1", peer.userUuid)
+            assertEquals("Server Peer", peer.displayName)
+            assertTrue(peer.isOnline)
+            assertEquals(listOf(peer), peerUpdates.toList())
+        }
+
+    @Test
+    fun `thread fetch allows deep link without peer and keeps cached page on error`() =
+        runBlocking {
+            val cached = pageOf(dto("m1", wire = "fscp2:wire-1"))
+            val cachedPages = CopyOnWriteArrayList<ThreadMessagesPage>()
+            val cachedErrors = CopyOnWriteArrayList<Boolean>()
+            val cachedLoadings = CopyOnWriteArrayList<Boolean>()
+            val requestedWithCache = CopyOnWriteArrayList<String?>()
+            val cachedResult = loadThreadPage(
+                conversationUuid = "conv-2",
+                knownPeer = ThreadPeer(conversationUuid = "conv-2", userUuid = ""),
+                cachedPage = cached,
+                fetchConversations = { null },
+                fetchMessages = { otherUserUuid ->
+                    requestedWithCache += otherUserUuid
+                    null
+                },
+                markRead = { false },
+                scope = this,
+                onPeer = {},
+                onPage = { page -> cachedPages += page },
+                onLoading = { value -> cachedLoadings += value },
+                onError = { value -> cachedErrors += value },
+                onReadMarked = {},
+            )
+
+            assertEquals(cached, cachedResult)
+            assertEquals(listOf(cached), cachedPages.toList())
+            assertEquals(1, requestedWithCache.size)
+            assertNull(requestedWithCache.single())
+            assertEquals(listOf(false), cachedErrors.toList())
+            assertEquals(listOf(true, false), cachedLoadings.toList())
+
+            val pages = CopyOnWriteArrayList<ThreadMessagesPage>()
+            val errors = CopyOnWriteArrayList<Boolean>()
+            val loadings = CopyOnWriteArrayList<Boolean>()
+            val requestedWithoutCache = CopyOnWriteArrayList<String?>()
+            val failed = loadThreadPage(
+                conversationUuid = "conv-3",
+                knownPeer = ThreadPeer(conversationUuid = "conv-3", userUuid = ""),
+                cachedPage = null,
+                fetchConversations = { null },
+                fetchMessages = { otherUserUuid ->
+                    requestedWithoutCache += otherUserUuid
+                    null
+                },
+                markRead = { false },
+                scope = this,
+                onPeer = {},
+                onPage = { page -> pages += page },
+                onLoading = { value -> loadings += value },
+                onError = { value -> errors += value },
+                onReadMarked = {},
+            )
+
+            assertNull(failed)
+            assertTrue(pages.isEmpty())
+            assertEquals(1, requestedWithoutCache.size)
+            assertNull(requestedWithoutCache.single())
+            assertEquals(listOf(false, true), errors.toList())
+            assertEquals(listOf(true, false), loadings.toList())
+        }
+
+    @Test
+    fun `markConversationRead starts after page publication and never holds loading false`() =
+        runBlocking {
+            val page = pageOf(dto("m1", wire = "fscp2:wire-1"))
+            val events = CopyOnWriteArrayList<String>()
+            val markStarted = CompletableDeferred<Unit>()
+            val markGate = CompletableDeferred<Boolean>()
+            val invalidated = CompletableDeferred<Unit>()
+            val result = loadThreadPage(
+                conversationUuid = "conv-4",
+                knownPeer = ThreadPeer(conversationUuid = "conv-4", userUuid = "peer-4"),
+                cachedPage = page,
+                fetchConversations = { null },
+                fetchMessages = { page },
+                markRead = {
+                    events += "markRead"
+                    markStarted.complete(Unit)
+                    markGate.await()
+                },
+                scope = this,
+                onPeer = {},
+                onPage = { published -> events += "page:${published.items.size}" },
+                onLoading = { value -> events += "loading:$value" },
+                onError = { value -> events += "error:$value" },
+                onReadMarked = {
+                    events += "invalidate"
+                    invalidated.complete(Unit)
+                },
+            )
+            events += "loaded"
+
+            assertEquals(page, result)
+            assertTrue("loading:false" in events)
+            assertFalse("invalidate" in events)
+            assertTrue(events.indexOf("page:1") in 0 until events.indexOf("loaded"))
+
+            withTimeout(5_000) { markStarted.await() }
+            assertTrue(events.indexOf("page:1") < events.indexOf("markRead"))
+            assertTrue(events.indexOf("loading:false") in 0 until events.indexOf("markRead"))
+            assertFalse("invalidate" in events)
+
+            markGate.complete(true)
+            withTimeout(5_000) { invalidated.await() }
+            assertEquals("invalidate", events.last())
+        }
+
+    @Test
+    fun `thread decrypt failure keeps placeholder and continues to next message`() = runBlocking {
+        val page = pageOf(
+            dto("m1", wire = "fscp2:wire-1"),
+            dto("m2", wire = "fscp2:wire-2"),
+        )
+        val decryptedIds = mutableSetOf<String>()
+        val decryptedWires = mutableSetOf<String>()
+        val calls = CopyOnWriteArrayList<String>()
+        val messages = CopyOnWriteArrayList<ThreadMessage>()
+        val result = decryptThreadPage(
+            page = page,
+            fscpChecking = false,
+            decryptedMessageUuids = decryptedIds,
+            decryptedWires = decryptedWires,
+            receiveWire = { dto ->
+                calls += dto.messageUuid
+                if (dto.messageUuid == "m1") {
+                    FscpReceiveUiOutcome.Failed
+                } else {
+                    FscpReceiveUiOutcome.Opened(
+                        text = "ok",
+                        senderUserUuid = null,
+                        senderDeviceUuid = null,
+                    )
+                }
+            },
+            onMessage = { messages += it },
+        )
+
+        assertEquals(listOf("m1", "m2"), calls.toList())
+        assertEquals(listOf("m1", "m2"), result.map { it.id })
+        assertEquals(ThreadDecryptState.FAILED, result[0].decryptState)
+        assertEquals(ThreadDecryptState.OK, result[1].decryptState)
+        assertEquals("ok", result[1].text)
+        assertEquals(listOf("m1", "m2"), messages.map { it.id })
+        assertEquals(setOf("m2"), decryptedIds)
+        assertEquals(setOf("fscp2:wire-2"), decryptedWires)
+
+        val retry = decryptThreadPage(
+            page = page,
+            fscpChecking = false,
+            decryptedMessageUuids = decryptedIds,
+            decryptedWires = decryptedWires,
+            receiveWire = { dto ->
+                calls += dto.messageUuid
+                FscpReceiveUiOutcome.Opened(
+                    text = "retry",
+                    senderUserUuid = null,
+                    senderDeviceUuid = null,
+                )
+            },
+            onMessage = { messages += it },
+        )
+        assertEquals(listOf("m1", "m2", "m1"), calls.toList())
+        assertEquals(listOf("m1"), retry.map { it.id })
+        assertEquals("retry", retry.single().text)
+    }
+
+    @Test
+    fun `unreadable legacy outcome stays terminal and renders the neutral placeholder`() = runBlocking {
+        val page = pageOf(
+            dto("m1", wire = "fscp1:legacy-wire-1"),
+            dto("m2", wire = "fscp2:wire-2"),
+        )
+        val decryptedIds = mutableSetOf<String>()
+        val decryptedWires = mutableSetOf<String>()
+        val calls = CopyOnWriteArrayList<String>()
+        val messages = CopyOnWriteArrayList<ThreadMessage>()
+        val receive: suspend (ThreadMessageDto) -> FscpReceiveUiOutcome = { item ->
+            calls += item.messageUuid
+            if (item.messageUuid == "m1") {
+                FscpReceiveUiOutcome.Unreadable
+            } else {
+                FscpReceiveUiOutcome.Opened(
+                    text = "ok",
+                    senderUserUuid = null,
+                    senderDeviceUuid = null,
+                )
+            }
+        }
+        val result = decryptThreadPage(
+            page = page,
+            fscpChecking = false,
+            decryptedMessageUuids = decryptedIds,
+            decryptedWires = decryptedWires,
+            receiveWire = receive,
+            onMessage = { messages += it },
+        )
+
+        assertEquals(listOf("m1", "m2"), calls.toList())
+        assertEquals(
+            listOf(ThreadDecryptState.UNAVAILABLE, ThreadDecryptState.OK),
+            result.map { it.decryptState },
+        )
+        val legacy = result[0]
+        assertEquals("Расшифровка недоступна", threadBubbleBody(legacy, copy))
+        assertTrue(threadMessageVisible(legacy))
+        assertFalse(threadCanReply(legacy, copy))
+        assertFalse(threadCanCopy(legacy, copy))
+        assertFalse(threadCanReport(legacy))
+        assertEquals(setOf("m1", "m2"), decryptedIds)
+        assertEquals(setOf("fscp1:legacy-wire-1", "fscp2:wire-2"), decryptedWires)
+
+        val repeated = decryptThreadPage(
+            page = page,
+            fscpChecking = false,
+            decryptedMessageUuids = decryptedIds,
+            decryptedWires = decryptedWires,
+            receiveWire = receive,
+            onMessage = { messages += it },
+        )
+        assertTrue(repeated.isEmpty())
+        assertEquals(listOf("m1", "m2"), calls.toList())
+
+        val merged = mergeThreadMessages(
+            current = listOf(message("m1", false, decrypt = ThreadDecryptState.UNAVAILABLE)),
+            pageMessages = listOf(ThreadFixture.messageFromDto(page.items[0])),
+        )
+        assertEquals(ThreadDecryptState.UNAVAILABLE, merged.single().decryptState)
     }
 }

@@ -178,10 +178,13 @@ object AndroidHostServices : FfiHostServices {
         val baseOrigin = requireConfiguredOrigin()
         val request = parseHttpRequest(requestJson)
         val url = buildUrl(baseOrigin, request.pathAndQuery)
-        var connection: HttpURLConnection? = null
+        val conn = try {
+            openConnection(url, request.method)
+        } catch (error: Exception) {
+            throw mapHostHttpError(error)
+        }
+        var completed = false
         try {
-            val conn = openConnection(url, request.method)
-            connection = conn
             applyHeaders(conn, request.headers, acceptJson = true)
             if (request.body != null) {
                 val body = request.body.toByteArray(Charsets.UTF_8)
@@ -194,11 +197,15 @@ object AndroidHostServices : FfiHostServices {
             val headers = responseHeaders(conn)
             val body = readResponseBody(conn, status)
             notifyDevVerificationCode(request.pathAndQuery, status, body)
-            return encodeHttpResponse(status, headers, body)
+            val response = encodeHttpResponse(status, headers, body)
+            completed = true
+            return response
         } catch (error: Exception) {
             throw mapHostHttpError(error)
         } finally {
-            connection?.disconnect()
+            // A fully consumed response keeps its socket in the keep-alive pool;
+            // disconnect() would close it and force a new TCP/TLS handshake per request.
+            if (!completed) conn.disconnect()
         }
     }
 
@@ -208,10 +215,13 @@ object AndroidHostServices : FfiHostServices {
         val file = resolveSandboxFile(request.fileHandle)
             ?: throw FfiHostCallException(FfiHostStatus.PROTOCOL)
         val url = buildUrl(baseOrigin, request.pathAndQuery)
-        var connection: HttpURLConnection? = null
+        val conn = try {
+            openConnection(url, request.method)
+        } catch (error: Exception) {
+            throw mapHostHttpError(error)
+        }
+        var completed = false
         try {
-            val conn = openConnection(url, request.method)
-            connection = conn
             applyHeaders(conn, request.headers, acceptJson = false)
             if (request.direction == "upload") {
                 if (!file.isFile) {
@@ -238,7 +248,9 @@ object AndroidHostServices : FfiHostServices {
                 val status = responseStatus(conn)
                 val headers = responseHeaders(conn)
                 val body = readResponseBody(conn, status)
-                return encodeHttpResponse(status, headers, body)
+                val response = encodeHttpResponse(status, headers, body)
+                completed = true
+                return response
             }
             if (request.direction != "download") {
                 throw FfiHostCallException(FfiHostStatus.PROTOCOL)
@@ -246,6 +258,7 @@ object AndroidHostServices : FfiHostServices {
             val status = responseStatus(conn)
             val headers = responseHeaders(conn)
             if (status == 204 || status == 304) {
+                closeEmptyBody(conn)
                 writeDownloadFile(file, ByteArrayInputStream(ByteArray(0)))
             } else {
                 val stream = if (status >= 400) conn.errorStream else conn.inputStream
@@ -255,11 +268,13 @@ object AndroidHostServices : FfiHostServices {
                     stream.use { source -> writeDownloadFile(file, source) }
                 }
             }
-            return encodeHttpResponse(status, headers, null)
+            val response = encodeHttpResponse(status, headers, null)
+            completed = true
+            return response
         } catch (error: Exception) {
             throw mapHostHttpError(error)
         } finally {
-            connection?.disconnect()
+            if (!completed) conn.disconnect()
         }
     }
 
@@ -710,8 +725,13 @@ object AndroidHostServices : FfiHostServices {
         return result
     }
 
+    private fun closeEmptyBody(connection: HttpURLConnection) {
+        runCatching { connection.inputStream?.close() }
+    }
+
     private fun readResponseBody(connection: HttpURLConnection, status: Int): String? {
         if (status == 204 || status == 304) {
+            closeEmptyBody(connection)
             return null
         }
         val stream = if (status >= 400) connection.errorStream else connection.inputStream

@@ -16,9 +16,10 @@ function epochRequest(init?: {
 }): NextRequest {
   const headers: Record<string, string> = {
     "content-type": "application/json",
-    origin: init?.origin ?? "https://social.flora.example",
     "x-forwarded-for": init?.ip ?? "198.51.100.7",
   };
+  const origin = init?.origin === undefined ? "https://social.flora.example" : init.origin;
+  if (origin !== null) headers.origin = origin;
   if (init?.authorization !== null) {
     headers.authorization = init?.authorization ?? "Bearer access-token";
   }
@@ -69,6 +70,25 @@ test("epoch-check proxy enforces the shell route table", async (t) => {
       );
       assert.equal(response.status, 403);
       assert.equal(called, false);
+    });
+
+    await t.test("lets a native Bearer client without browser metadata pass", async () => {
+      let called = false;
+      globalThis.fetch = (async () => {
+        called = true;
+        return Response.json(DTO);
+      }) as typeof fetch;
+
+      const response = await proxyFscpEpochCheck(
+        epochRequest({
+          origin: null,
+          csrfCookie: null,
+          csrfHeader: null,
+          ip: "198.51.100.8",
+        }),
+      );
+      assert.equal(response.status, 200);
+      assert.equal(called, true);
     });
 
     await t.test("rejects a mismatched CSRF double-submit token", async () => {
