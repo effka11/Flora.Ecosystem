@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use flora_shared::config::FloraConfig;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
@@ -23,10 +23,16 @@ struct ApnsCredentials {
     sandbox: bool,
 }
 
+/// APNs accepts a provider token for at most one hour; re-sign well before that.
+const APNS_JWT_TTL_SECONDS: i64 = 50 * 60;
+
 pub struct ApnsPushSender {
     http: reqwest::Client,
     credentials: Option<ApnsCredentials>,
     token_repo: Arc<PushTokenRepo>,
+    /// Cached provider JWT + its `iat`; signing ES256 once per window instead of
+    /// once per device delivery.
+    jwt_cache: Mutex<Option<(String, i64)>>,
 }
 
 impl ApnsPushSender {
@@ -46,7 +52,44 @@ impl ApnsPushSender {
                 .unwrap_or_default(),
             credentials,
             token_repo,
+            jwt_cache: Mutex::new(None),
         }
+    }
+
+    fn cached_jwt(&self, credentials: &ApnsCredentials) -> Option<String> {
+        let now = OffsetDateTime::now_utc().unix_timestamp();
+        {
+            let cache = self
+                .jwt_cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some((token, issued_at)) = cache.as_ref() {
+                if cached_jwt_is_fresh(*issued_at, now) {
+                    return Some(token.clone());
+                }
+            }
+        }
+        let mut header = Header::new(Algorithm::ES256);
+        header.kid = Some(credentials.key_id.clone());
+        let jwt = encode(
+            &header,
+            &ApnsClaims {
+                iss: &credentials.team_id,
+                iat: now,
+            },
+            &credentials.private_key,
+        )
+        .map_err(|error| {
+            tracing::warn!(%error, "APNs JWT creation failed");
+            error
+        })
+        .ok()?;
+        let mut cache = self
+            .jwt_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *cache = Some((jwt.clone(), now));
+        Some(jwt)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -64,21 +107,8 @@ impl ApnsPushSender {
         let Some(credentials) = self.credentials.as_ref() else {
             return;
         };
-        let mut header = Header::new(Algorithm::ES256);
-        header.kid = Some(credentials.key_id.clone());
-        let jwt = match encode(
-            &header,
-            &ApnsClaims {
-                iss: &credentials.team_id,
-                iat: OffsetDateTime::now_utc().unix_timestamp(),
-            },
-            &credentials.private_key,
-        ) {
-            Ok(value) => value,
-            Err(error) => {
-                tracing::warn!(%error, "APNs JWT creation failed");
-                return;
-            }
+        let Some(jwt) = self.cached_jwt(credentials) else {
+            return;
         };
         let payload = apns_message_payload(
             title,
@@ -140,6 +170,10 @@ impl ApnsPushSender {
             }
         }
     }
+}
+
+fn cached_jwt_is_fresh(issued_at: i64, now: i64) -> bool {
+    now >= issued_at && now.saturating_sub(issued_at) < APNS_JWT_TTL_SECONDS
 }
 
 fn apns_message_payload(
@@ -261,5 +295,13 @@ mod tests {
             serde_json::from_slice::<serde_json::Value>(&fallback).unwrap()["encryptedPreview"]
                 .is_null()
         );
+    }
+
+    #[test]
+    fn cached_jwt_is_fresh_up_to_the_refresh_window() {
+        assert!(cached_jwt_is_fresh(1_000, 1_000));
+        assert!(cached_jwt_is_fresh(1_000, 1_000 + APNS_JWT_TTL_SECONDS - 1));
+        assert!(!cached_jwt_is_fresh(1_000, 1_000 + APNS_JWT_TTL_SECONDS));
+        assert!(!cached_jwt_is_fresh(1_000, 999));
     }
 }

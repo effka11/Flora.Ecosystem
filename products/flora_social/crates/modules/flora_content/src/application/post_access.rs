@@ -283,13 +283,6 @@ impl PostAccessService {
             .iter()
             .filter_map(|post_uuid| targets.get(post_uuid).map(|target| target.author_uuid))
             .collect();
-        let blocked: HashSet<Uuid> = self
-            .account_sanction_status
-            .blocked_among(&authors)
-            .await?
-            .into_iter()
-            .collect();
-
         let community_ids: Vec<Uuid> = unique
             .iter()
             .filter_map(|post_uuid| {
@@ -300,14 +293,40 @@ impl PostAccessService {
             .collect::<HashSet<_>>()
             .into_iter()
             .collect();
-        let public_communities: HashSet<Uuid> = self
-            .repo
-            .community_privacy(&community_ids)
-            .await?
+        let profile_owners: Vec<Uuid> = unique
+            .iter()
+            .filter_map(|post_uuid| targets.get(post_uuid))
+            .filter(|target| target.community_id.is_none())
+            .map(|target| target.author_uuid)
+            .collect::<HashSet<_>>()
+            .into_iter()
+            .collect();
+        let (blocked, community_privacy, accessible_owners) = tokio::join!(
+            async {
+                self.account_sanction_status
+                    .blocked_among(&authors)
+                    .await
+                    .map(|ids| ids.into_iter().collect::<HashSet<Uuid>>())
+            },
+            self.repo.community_privacy(&community_ids),
+            async {
+                if profile_owners.is_empty() {
+                    Ok::<HashSet<Uuid>, String>(HashSet::new())
+                } else {
+                    self.profile_access
+                        .accessible_owners(viewer, &profile_owners, ProfileAccessField::Posts)
+                        .await
+                        .map(|ids| ids.into_iter().collect())
+                }
+            },
+        );
+        let blocked = blocked?;
+        let public_communities: HashSet<Uuid> = community_privacy?
             .into_iter()
             .filter(|(_, is_private)| !is_private)
             .map(|(community_id, _)| community_id)
             .collect();
+        let accessible_owners = accessible_owners?;
         // A missing community row stays private, matching `is_community_private`.
         let private_communities: Vec<Uuid> = community_ids
             .iter()
@@ -323,24 +342,6 @@ impl PostAccessService {
                 .into_iter()
                 .collect(),
             _ => HashSet::new(),
-        };
-
-        let profile_owners: Vec<Uuid> = unique
-            .iter()
-            .filter_map(|post_uuid| targets.get(post_uuid))
-            .filter(|target| target.community_id.is_none())
-            .map(|target| target.author_uuid)
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .collect();
-        let accessible_owners: HashSet<Uuid> = if profile_owners.is_empty() {
-            HashSet::new()
-        } else {
-            self.profile_access
-                .accessible_owners(viewer, &profile_owners, ProfileAccessField::Posts)
-                .await?
-                .into_iter()
-                .collect()
         };
 
         let mut resolved = HashMap::with_capacity(unique.len());

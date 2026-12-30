@@ -7,11 +7,10 @@
 //! `wasm-entry` hydrates. `/` is an entry redirect, not a rendered page.
 
 use axum::Router;
-use axum::extract::rejection::QueryRejection;
-use axum::extract::{Path, Query, RawQuery, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use flora_shell::cookies::{csrf_cookie, read_cookie};
 use flora_shell::csrf::new_csrf_token;
 use flora_shell::epoch_check::ShellState;
@@ -19,14 +18,14 @@ use flora_shell::render::{
     COOKIE_VARY, ERROR_CACHE_CONTROL, PILOT_CACHE_CONTROL, PRIVATE_CACHE_CONTROL,
     render_response_with_body_and_cache,
 };
+use flora_shell::session_guard::{self, AccessTokenOutcome};
 use flora_shell::session_is_live;
-use serde::Deserialize;
+use flora_shell::{UnreadCounts, ViewerOutcome};
 use social_web_view::content::{
-    self, AccountRender, ErrorKind, LOGIN_HREF, PageContent, PageData, Route, Theme,
+    self, AccountRender, LOGIN_HREF, PageContent, PageData, Route, Theme,
 };
 use social_web_view::hydration;
 use social_web_view::i18n::Locale;
-use social_web_view::pilot;
 
 use crate::view;
 
@@ -80,9 +79,10 @@ pub struct RouteFlags {
     pub music: bool,
     /// Mount `/notifications` on this shell.
     pub notifications: bool,
-    /// Mount `/messages` (the read-only conversation list shell) and the
-    /// residual opener script on this shell.
+    /// Mount `/messages` (the chat opener) and its script on this shell.
     pub messages: bool,
+    /// Mount `/settings` on this shell.
+    pub settings: bool,
 }
 
 impl RouteFlags {
@@ -110,6 +110,7 @@ impl RouteFlags {
             music: !disabled("SHELL_ROUTE_MUSIC"),
             notifications: !disabled("SHELL_ROUTE_NOTIFICATIONS"),
             messages: !disabled("SHELL_ROUTE_MESSAGES"),
+            settings: !disabled("SHELL_ROUTE_SETTINGS"),
         }
     }
 
@@ -137,6 +138,7 @@ impl RouteFlags {
             music: true,
             notifications: true,
             messages: true,
+            settings: true,
         }
     }
 }
@@ -159,15 +161,136 @@ pub fn app_with(flags: RouteFlags) -> Router<ShellState> {
     let mut router = Router::new()
         // Logout is an action, not a page: it stays mounted so a stale
         // session can always be torn down through the shell.
-        .route("/logout", post(crate::logout::submit));
+        .route("/logout", post(crate::logout::submit))
+        // The live plane (badge counters and their SRI-pinned script) serves
+        // every signed-in dashboard page, so it is not tied to a page flag.
+        .route(crate::unread::UNREAD_PATH, get(crate::unread::data))
+        .route(
+            crate::notifications::LIVE_SCRIPT_PATH,
+            get(crate::notifications::script),
+        )
+        // Post reactions are actions on feed and profile cards, gated by the
+        // content upstream and the live session rather than by a page flag.
+        .route(
+            "/api/posts/{post_uuid}/like",
+            post(crate::post_actions::like),
+        )
+        .route(
+            "/api/posts/{post_uuid}/repost",
+            post(crate::post_actions::repost),
+        )
+        .route(
+            "/api/posts/{post_uuid}",
+            delete(crate::post_actions::delete_post),
+        )
+        // Comment thread proxies and mutations for feed post cards.
+        .route(
+            "/api/posts/{post_uuid}/comments",
+            get(crate::comment_actions::list_comments)
+                .post(crate::comment_actions::create_comment)
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    crate::comment_actions::COMMENT_BODY_LIMIT,
+                )),
+        )
+        .route(
+            "/api/posts/{post_uuid}/comments/{comment_uuid}",
+            delete(crate::comment_actions::delete_comment),
+        )
+        .route(
+            "/api/posts/{post_uuid}/comments/{comment_uuid}/replies",
+            get(crate::comment_actions::comment_replies),
+        )
+        .route(
+            "/api/posts/{post_uuid}/comments/{comment_uuid}/like",
+            post(crate::comment_actions::like_comment)
+                .delete(crate::comment_actions::unlike_comment),
+        )
+        // Read-only transcoding poll for processing video plates; the live
+        // script drives it from `data-flora-video-poll`.
+        .route(
+            "/api/posts/{post_uuid}/video/status",
+            get(crate::video_status::status),
+        )
+        .route(
+            "/api/posts/{post_uuid}/not-interested",
+            post(crate::post_actions::not_interested),
+        )
+        .route(
+            "/api/feed/authors/{author_uuid}/hide",
+            post(crate::post_actions::hide_author)
+                .delete(crate::feed_settings_actions::unhide_author),
+        )
+        .route(
+            "/api/communities/{community_id}/dismiss",
+            post(crate::post_actions::dismiss_community)
+                .delete(crate::feed_settings_actions::undismiss_community),
+        )
+        // Feed settings and hidden-feed reads/writes for the settings page.
+        .route(
+            "/api/auth/me/feed-settings",
+            get(crate::feed_settings_actions::get_settings)
+                .patch(crate::feed_settings_actions::patch_settings)
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    crate::feed_settings_actions::FEED_SETTINGS_BODY_SIZE_LIMIT,
+                )),
+        )
+        .route(
+            "/api/auth/me/feed/not-interested",
+            delete(crate::feed_settings_actions::clear_not_interested),
+        )
+        .route(
+            "/api/auth/me/feed/hidden-authors",
+            get(crate::feed_settings_actions::list_hidden_authors),
+        )
+        .route(
+            "/api/auth/me/feed/dismissed-communities",
+            get(crate::feed_settings_actions::list_dismissed_communities),
+        )
+        .route(
+            "/api/communities/{community_id}/join",
+            post(crate::post_actions::join_community).delete(crate::post_actions::leave_community),
+        )
+        // Settings avatar mutations share the live-action gate (same-origin →
+        // CSRF → action rate → session → access token); the body limit caps the
+        // multipart upload before the handler parses it.
+        .route(
+            "/api/auth/profile/avatar",
+            post(crate::avatar_actions::upload)
+                .delete(crate::avatar_actions::delete)
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    crate::avatar_actions::AVATAR_BODY_LIMIT,
+                )),
+        )
+        // Live privacy and blocklist actions for `/settings`; the PATCH body is
+        // a closed field set with a small cap, and blocklist usernames are
+        // validated inside the handler before they reach the upstream path.
+        .route(
+            "/api/auth/me/privacy",
+            get(crate::settings_actions::get_privacy)
+                .patch(crate::settings_actions::update_privacy)
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    crate::settings_actions::PRIVACY_BODY_SIZE_LIMIT,
+                )),
+        )
+        .route(
+            "/api/auth/me/blocks",
+            get(crate::settings_actions::list_blocks),
+        )
+        .route(
+            "/api/auth/me/blocks/{username}",
+            post(crate::settings_actions::block_user).delete(crate::settings_actions::unblock_user),
+        );
     if flags.root {
         router = router.route("/", get(root));
     }
     if flags.feed {
-        router = router.route("/feed", get(feed));
+        router = router.route("/feed", get(crate::feed_page::show));
     }
     if flags.profile_public {
-        router = router.route("/profile/{username}", get(profile));
+        router = router.route(
+            "/profile/{username}",
+            get(crate::profile_page::show_public_limited),
+        );
     }
     if flags.rules {
         router = router.route("/rules", get(rules));
@@ -176,10 +299,22 @@ pub fn app_with(flags: RouteFlags) -> Router<ShellState> {
         router = router.route("/download", get(download));
     }
     if flags.people {
-        router = router.route("/people", get(people));
+        router = router
+            .route("/people", get(crate::people_page::show))
+            .route("/api/people/follow", post(crate::people_actions::follow))
+            .route("/api/people/dismiss", post(crate::people_actions::dismiss));
     }
     if flags.profile {
-        router = router.route("/profile", get(profile_own));
+        router = router.route(
+            "/profile",
+            get(crate::profile_page::show_own).post(crate::profile_page::submit_own),
+        );
+    }
+    if flags.settings {
+        router = router.route(
+            "/settings",
+            get(crate::settings::show).post(crate::settings::submit),
+        );
     }
     if flags.compose {
         router = router
@@ -238,15 +373,23 @@ pub fn app_with(flags: RouteFlags) -> Router<ShellState> {
             .route("/notifications", get(crate::notifications::show))
             .route("/api/notifications", get(crate::notifications::data))
             .route(
-                crate::notifications::LIVE_SCRIPT_PATH,
-                get(crate::notifications::script),
+                "/api/notifications/read-all",
+                post(crate::notifications::mark_all_read),
+            )
+            .route(
+                "/api/notifications/all",
+                delete(crate::notifications::delete_all),
+            )
+            .route(
+                "/api/notifications/{notification_uuid}/read",
+                post(crate::notifications::mark_read),
             );
     }
     if flags.login {
         router = router.route("/login", get(crate::login::show).post(crate::login::submit));
     }
     if flags.messages {
-        router = router.route("/messages", get(crate::messages::show)).route(
+        router = router.route("/messages", get(crate::opener::show)).route(
             crate::opener::OPENER_SCRIPT_PATH,
             get(crate::opener::script),
         );
@@ -261,91 +404,8 @@ async fn root() -> Response {
     redirect_to_login()
 }
 
-async fn feed(
-    State(state): State<ShellState>,
-    headers: HeaderMap,
-    RawQuery(query): RawQuery,
-) -> Response {
-    let Ok(session) = page_session(&state, &headers) else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-    let locale = locale(&headers);
-    let page_number = match page_parameter(query.as_deref()) {
-        Ok(Some(page)) => page,
-        Ok(None) => 1,
-        Err(()) => {
-            return respond(
-                page_data(
-                    &session,
-                    &state,
-                    Route::Error {
-                        kind: ErrorKind::InvalidPage,
-                    },
-                    locale,
-                ),
-                &session,
-                &state,
-                StatusCode::BAD_REQUEST,
-            );
-        }
-    };
-    if page_number > pilot::total_pages() {
-        return respond(
-            page_data(
-                &session,
-                &state,
-                Route::Error {
-                    kind: ErrorKind::NotFound,
-                },
-                locale,
-            ),
-            &session,
-            &state,
-            StatusCode::NOT_FOUND,
-        );
-    }
-    respond(
-        page_data(&session, &state, Route::Feed { page: page_number }, locale),
-        &session,
-        &state,
-        StatusCode::OK,
-    )
-}
-
-async fn profile(
-    State(state): State<ShellState>,
-    headers: HeaderMap,
-    Path(username): Path<String>,
-) -> Response {
-    let Ok(session) = page_session(&state, &headers) else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-    let locale = locale(&headers);
-    if pilot::profile(&username).is_none() {
-        return respond(
-            page_data(
-                &session,
-                &state,
-                Route::Error {
-                    kind: ErrorKind::ProfileNotFound,
-                },
-                locale,
-            ),
-            &session,
-            &state,
-            StatusCode::NOT_FOUND,
-        );
-    }
-    respond(
-        page_data(&session, &state, Route::Profile { username }, locale),
-        &session,
-        &state,
-        StatusCode::OK,
-    )
-}
-
 async fn rules(State(state): State<ShellState>, headers: HeaderMap) -> Response {
-    let Ok(session) = page_session(&state, &headers) else {
+    let Ok(session) = page_session(&state, &headers).await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     respond(
@@ -361,7 +421,7 @@ async fn rules(State(state): State<ShellState>, headers: HeaderMap) -> Response 
 /// from the content model, so the document language is pinned to Russian instead
 /// of negotiating a locale the page does not have.
 async fn download(State(state): State<ShellState>, headers: HeaderMap) -> Response {
-    let Ok(session) = page_session(&state, &headers) else {
+    let Ok(session) = page_session(&state, &headers).await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     respond(
@@ -372,89 +432,11 @@ async fn download(State(state): State<ShellState>, headers: HeaderMap) -> Respon
     )
 }
 
-/// Query of `/people`; unknown parameters are ignored. A repeated `q` is a
-/// duplicate field, which serde rejects and the handler answers as a localized
-/// `InvalidQuery` page.
-#[derive(Debug, Deserialize)]
-struct PeopleParams {
-    #[serde(default)]
-    q: Option<String>,
-}
-
-async fn people(
-    State(state): State<ShellState>,
-    headers: HeaderMap,
-    params: Result<Query<PeopleParams>, QueryRejection>,
-) -> Response {
-    let Ok(session) = page_session(&state, &headers) else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-    let locale = locale(&headers);
-    // A repeated or undecodable `q` is a client error; render the localized
-    // page instead of axum's plain-text extractor rejection.
-    let Ok(Query(params)) = params else {
-        return respond(
-            page_data(
-                &session,
-                &state,
-                Route::Error {
-                    kind: ErrorKind::InvalidQuery,
-                },
-                locale,
-            ),
-            &session,
-            &state,
-            StatusCode::BAD_REQUEST,
-        );
-    };
-    let query = params
-        .q
-        .map(|value| value.trim().to_string())
-        .filter(|value| !value.is_empty());
-    if query
-        .as_deref()
-        .is_some_and(|value| !valid_people_query(value))
-    {
-        return respond(
-            page_data(
-                &session,
-                &state,
-                Route::Error {
-                    kind: ErrorKind::InvalidQuery,
-                },
-                locale,
-            ),
-            &session,
-            &state,
-            StatusCode::BAD_REQUEST,
-        );
-    }
-    respond(
-        page_data(&session, &state, Route::People { query }, locale),
-        &session,
-        &state,
-        StatusCode::OK,
-    )
-}
-
-/// `/profile` requires a live shell session, like `/notifications`. The viewer
-/// and profile contract (`/api/auth/me`) is not closed yet, so the page renders
-/// the recorded pilot viewer fixture until that contract lands (P6-1 residual).
-async fn profile_own(State(state): State<ShellState>, headers: HeaderMap) -> Response {
-    let Ok(session) = page_session(&state, &headers) else {
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-    if !session.signed_in {
-        return redirect_to_login();
-    }
-    respond(
-        page_data(&session, &state, Route::ProfileOwn, locale(&headers)),
-        &session,
-        &state,
-        StatusCode::OK,
-    )
-}
-
+// `/profile` lives in `crate::profile_page` (own + public read through the
+// profile upstream), `/feed` in `crate::feed_page` and `/people` in
+// `crate::people_page`; those handlers supersede the pilot renderers removed
+// from this file.
+//
 // `/notifications` lives in `crate::notifications`: the page is SSR-only and
 // reads the inbox upstream, and the same module owns the `/api/notifications`
 // refresh route and its live script.
@@ -472,12 +454,6 @@ pub(crate) fn redirect_to_login() -> Response {
     response
 }
 
-/// A search text must be bounded and free of control characters: it is echoed
-/// into the field and carried in the hydration payload.
-fn valid_people_query(query: &str) -> bool {
-    query.chars().count() <= PEOPLE_QUERY_MAX_CHARS && !query.chars().any(char::is_control)
-}
-
 /// Render-only signed-in chrome resolved from the session cookie.
 pub(crate) struct PageSession {
     pub(crate) account: Option<AccountRender>,
@@ -490,7 +466,10 @@ pub(crate) struct PageSession {
 /// A live session always gets a CSRF value for the logout form: the existing
 /// cookie when present, a freshly minted one (returned as `Set-Cookie`)
 /// otherwise. Tokens never enter the hydration payload.
-pub(crate) fn page_session(state: &ShellState, headers: &HeaderMap) -> Result<PageSession, ()> {
+pub(crate) async fn page_session(
+    state: &ShellState,
+    headers: &HeaderMap,
+) -> Result<PageSession, ()> {
     let Some(session_id) = session_cookie(state, headers) else {
         return Ok(PageSession {
             account: None,
@@ -519,10 +498,57 @@ pub(crate) fn page_session(state: &ShellState, headers: &HeaderMap) -> Result<Pa
             (token, Some(cookie))
         }
     };
+    let identity = viewer_identity(state, &session_id).await;
     Ok(PageSession {
-        account: Some(AccountRender { csrf_token }),
+        account: Some(AccountRender {
+            csrf_token,
+            ..identity.unwrap_or_default()
+        }),
         csrf_cookie,
         signed_in: true,
+    })
+}
+
+/// Signed-in account chrome identity from `GET /api/auth/me` plus the sidebar
+/// unread counters.
+///
+/// Authentication/transport failures keep the session live and leave the
+/// sidebar on its neutral fallback instead of failing the whole page; each
+/// unread counter fails closed to `0`.
+async fn viewer_identity(state: &ShellState, session_id: &str) -> Option<AccountRender> {
+    let access_token = match session_guard::access_token(state, session_id).await {
+        AccessTokenOutcome::Token(token) => token,
+        AccessTokenOutcome::Unauthenticated | AccessTokenOutcome::Unavailable => return None,
+    };
+    let me_future = async {
+        let auth = state.auth.as_ref()?;
+        match auth.me(&access_token).await {
+            Ok(ViewerOutcome::Viewer(me)) => Some(me),
+            Ok(ViewerOutcome::Unauthenticated | ViewerOutcome::Unavailable) | Err(_) => None,
+        }
+    };
+    let unread_future = async {
+        match state.unread.as_ref() {
+            Some(upstream) => upstream.counts(&access_token).await,
+            None => UnreadCounts::default(),
+        }
+    };
+    let (me, unread) = tokio::join!(me_future, unread_future);
+    let me = me?;
+    Some(AccountRender {
+        user_uuid: me.user_uuid.clone(),
+        display_name: me.display_name.clone(),
+        username: me.username.clone(),
+        email: me.email.clone(),
+        phone: me.phone.clone(),
+        avatar_uuid: me.avatar_uuid.clone(),
+        birth_date: me.birth_date.clone().unwrap_or_default(),
+        status: me.status.clone(),
+        account_blocked: me.account_blocked,
+        account_blocked_until: me.account_blocked_until.clone().unwrap_or_default(),
+        unread_messages: unread.messages,
+        unread_notifications: unread.notifications,
+        ..AccountRender::default()
     })
 }
 
@@ -555,25 +581,6 @@ pub(crate) fn locale(headers: &HeaderMap) -> Locale {
             .get(header::ACCEPT_LANGUAGE)
             .and_then(|value| value.to_str().ok()),
     )
-}
-
-/// Reads `page=` without pulling a query-deserializer; a non-numeric or
-/// non-positive value is a client error, an absent value is page 1.
-fn page_parameter(query: Option<&str>) -> Result<Option<usize>, ()> {
-    let Some(query) = query else {
-        return Ok(None);
-    };
-    for pair in query.split('&') {
-        let Some(value) = pair.strip_prefix("page=") else {
-            continue;
-        };
-        let page: usize = value.parse().map_err(|_| ())?;
-        if page == 0 {
-            return Err(());
-        }
-        return Ok(Some(page));
-    }
-    Ok(None)
 }
 
 /// Renders one page with the cache policy of its session state.
@@ -611,10 +618,17 @@ pub(crate) fn respond_content(
     // client entry could re-render from the payload; `/download` and
     // `/communities/own` render static snapshots with no client router state;
     // the composer carries single-use form tokens. None of these pages links the
-    // wasm loader, and the live script belongs to notifications only.
+    // wasm loader. The live script (inbox refresh + sidebar badge counters) is
+    // pinned on `/notifications` and on every signed-in dashboard page whose
+    // chrome carries the badges.
     let ssr_only = matches!(
         data.route,
-        Route::Communities
+        Route::Feed { .. }
+            | Route::Profile { .. }
+            | Route::ProfileOwn
+            | Route::People { .. }
+            | Route::Settings
+            | Route::Communities
             | Route::Community { .. }
             | Route::CommunitySettings { .. }
             | Route::CommunitiesOwn
@@ -628,7 +642,12 @@ pub(crate) fn respond_content(
             | Route::Download
             | Route::Compose
     );
-    let live_script = matches!(data.route, Route::Notifications);
+    let live_badges = data
+        .account
+        .as_ref()
+        .is_some_and(|account| !account.account_blocked)
+        && !matches!(data.route, Route::Login | Route::Rules | Route::Download);
+    let live_script = matches!(data.route, Route::Notifications) || live_badges;
     let hydration = if ssr_only {
         hydration::HydrationAttributes::ssr_only()
     } else {
@@ -687,6 +706,8 @@ mod tests {
     use axum::body::Body;
     use axum::http::Request;
     use ed25519_dalek::SigningKey;
+    use flora_shell::people_upstream::ReqwestPeopleUpstream;
+    use flora_shell::profile_upstream::ReqwestProfileUpstream;
     use flora_shell::{
         MemorySessions, ReqwestEpochUpstream, SessionTokens, ShellPolicy, UpstreamKeyRing,
         service_jwt::unix_now,
@@ -704,6 +725,12 @@ mod tests {
                 UpstreamKeyRing::new("kid", SigningKey::from_bytes(&[7_u8; 32])).expect("ring"),
             ),
         )
+        .with_profile(Arc::new(
+            ReqwestProfileUpstream::new("http://127.0.0.1:9").expect("profile upstream"),
+        ))
+        .with_people(Arc::new(
+            ReqwestPeopleUpstream::new("http://127.0.0.1:9").expect("people upstream"),
+        ))
     }
 
     /// Shell with one live session under `session-1`.
@@ -725,6 +752,12 @@ mod tests {
                 UpstreamKeyRing::new("kid", SigningKey::from_bytes(&[7_u8; 32])).expect("ring"),
             ),
         )
+        .with_profile(Arc::new(
+            ReqwestProfileUpstream::new("http://127.0.0.1:9").expect("profile upstream"),
+        ))
+        .with_people(Arc::new(
+            ReqwestPeopleUpstream::new("http://127.0.0.1:9").expect("people upstream"),
+        ))
     }
 
     fn get(uri: &str, cookie: Option<&str>) -> Request<Body> {
@@ -760,16 +793,16 @@ mod tests {
             .await
             .expect("login");
         assert_eq!(login.status(), StatusCode::NOT_FOUND);
-        let feed = app
+        let rules = app
             .oneshot(
                 Request::builder()
-                    .uri("/feed")
+                    .uri("/rules")
                     .body(Body::empty())
                     .expect("request"),
             )
             .await
-            .expect("feed");
-        assert_eq!(feed.status(), StatusCode::OK);
+            .expect("rules");
+        assert_eq!(rules.status(), StatusCode::OK);
     }
 
     #[tokio::test]
@@ -850,8 +883,8 @@ mod tests {
             .await
             .expect("script");
         assert_eq!(script.status(), StatusCode::NOT_FOUND);
-        let feed = app.oneshot(get("/feed", None)).await.expect("feed");
-        assert_eq!(feed.status(), StatusCode::OK);
+        let rules = app.oneshot(get("/rules", None)).await.expect("rules");
+        assert_eq!(rules.status(), StatusCode::OK);
     }
 
     #[tokio::test]
@@ -912,7 +945,7 @@ mod tests {
             .oneshot(get("/profile", Some("__Host-flora_refresh=session-1")))
             .await
             .expect("own profile");
-        assert_eq!(own.status(), StatusCode::OK);
+        assert_ne!(own.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]
@@ -928,8 +961,8 @@ mod tests {
             .await
             .expect("rules");
         assert_eq!(rules.status(), StatusCode::NOT_FOUND);
-        let feed = app.oneshot(get("/feed", None)).await.expect("feed");
-        assert_eq!(feed.status(), StatusCode::OK);
+        let download = app.oneshot(get("/download", None)).await.expect("download");
+        assert_eq!(download.status(), StatusCode::OK);
     }
 
     #[tokio::test]
@@ -950,7 +983,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn profile_own_requires_a_live_session_and_renders_privately() {
+    async fn profile_own_anonymous_and_stale_sessions_redirect_to_login() {
         let app = app_with(RouteFlags::all()).with_state(state());
         let anonymous = app
             .clone()
@@ -965,36 +998,11 @@ mod tests {
         );
 
         let stale = app
-            .clone()
             .oneshot(get("/profile", Some("__Host-flora_refresh=gone")))
             .await
             .expect("stale profile");
         assert_eq!(stale.status(), StatusCode::SEE_OTHER);
         assert_eq!(header_value(&stale, header::LOCATION), Some("/login"));
-
-        let app = app_with(RouteFlags::all()).with_state(state_with_session());
-        let response = app
-            .oneshot(get("/profile", Some("__Host-flora_refresh=session-1")))
-            .await
-            .expect("profile");
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(
-            header_value(&response, header::CACHE_CONTROL),
-            Some(PRIVATE_CACHE_CONTROL)
-        );
-        assert_eq!(header_value(&response, header::VARY), Some(COOKIE_VARY));
-        let body = axum::body::to_bytes(response.into_body(), 1024 * 1024)
-            .await
-            .expect("body");
-        let html = String::from_utf8(body.to_vec()).expect("utf8");
-        assert!(html.contains("Your profile"));
-        assert!(html.contains("@alice"));
-        assert!(html.contains("href=\"/profile/alice\""));
-        assert!(html.contains("href=\"/profile\""));
-        assert!(html.contains("aria-current=\"page\""));
-        assert!(html.contains("form action=\"/logout\""));
-        assert!(html.contains("data-flora-payload="));
-        assert!(html.contains("profile_own"));
     }
 
     #[tokio::test]
@@ -1015,9 +1023,9 @@ mod tests {
             .oneshot(get("/profile/alice", None))
             .await
             .expect("public profile");
-        assert_eq!(public.status(), StatusCode::OK);
+        assert_eq!(public.status(), StatusCode::SERVICE_UNAVAILABLE);
         let people = app.oneshot(get("/people", None)).await.expect("people");
-        assert_eq!(people.status(), StatusCode::OK);
+        assert_eq!(people.status(), StatusCode::SEE_OTHER);
     }
 
     #[tokio::test]
@@ -1062,8 +1070,8 @@ mod tests {
             .await
             .expect("compose alias");
         assert_eq!(alias.status(), StatusCode::NOT_FOUND);
-        let feed = app.oneshot(get("/feed", None)).await.expect("feed");
-        assert_eq!(feed.status(), StatusCode::OK);
+        let rules = app.oneshot(get("/rules", None)).await.expect("rules");
+        assert_eq!(rules.status(), StatusCode::OK);
     }
 
     #[tokio::test]
@@ -1099,7 +1107,7 @@ mod tests {
             .await
             .expect("notifications");
         assert_eq!(notifications.status(), StatusCode::NOT_FOUND);
-        let people = app.oneshot(get("/people", None)).await.expect("people");
-        assert_eq!(people.status(), StatusCode::OK);
+        let rules = app.oneshot(get("/rules", None)).await.expect("rules");
+        assert_eq!(rules.status(), StatusCode::OK);
     }
 }

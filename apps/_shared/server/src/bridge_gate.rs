@@ -20,7 +20,7 @@ use crate::bridge_ticket::{
     BridgeTicketError, BridgeTicketRequest, apply_bridge_exchange_headers,
     consume_bridge_ticket_for_origin, issue_bridge_ticket,
 };
-use crate::bridge_token::{BridgeTokenRequest, issue_bridge_token};
+use crate::bridge_token::{BridgeTokenRequest, issue_bridge_token, verify_bridge_token};
 use crate::cookies::read_cookie;
 use crate::csrf;
 use crate::epoch_check::ShellState;
@@ -71,7 +71,10 @@ pub async fn issue_ticket(
     if let Err(error) = csrf::verify(&state.policy, &headers) {
         return json_error(StatusCode::FORBIDDEN, &format!("csrf: {error}"), None);
     }
-    if !state.bridge_rate.allow(addr.ip()) {
+    if !state
+        .bridge_rate
+        .allow(crate::headers::client_ip(&headers, addr.ip()))
+    {
         return rate_limited(None);
     }
 
@@ -161,7 +164,10 @@ pub async fn exchange(
     let Some(origin) = cors_origin(&state, &headers) else {
         return json_error(StatusCode::FORBIDDEN, "bridge origin is not allowed", None);
     };
-    if !state.bridge_rate.allow(addr.ip()) {
+    if !state
+        .bridge_rate
+        .allow(crate::headers::client_ip(&headers, addr.ip()))
+    {
         return rate_limited(Some(&origin));
     }
     let request: BridgeExchangeRequest = match serde_json::from_slice(&body) {
@@ -239,6 +245,77 @@ pub async fn exchange_preflight(State(state): State<ShellState>, headers: Header
 /// `OPTIONS /api/fscp/epoch-check`: allow-listed preflight for the messaging
 /// origin only.
 pub async fn epoch_check_preflight(
+    State(state): State<ShellState>,
+    headers: HeaderMap,
+) -> Response {
+    preflight(&state, &headers, BRIDGE_PROXY_ALLOW_HEADERS)
+}
+
+/// `POST /api/fscp/account-password`: bridge-authorized sign-in password
+/// handoff to the messaging origin.
+///
+/// The shell login form proves the account password server-side; the messaging
+/// origin receives it once behind a live bridge token so a fresh browser can
+/// restore the account key backup without asking the user again. A missing,
+/// expired or logged-out handoff answers `404` and the chat stays quiet.
+pub async fn account_password(
+    State(state): State<ShellState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(origin) = cors_origin(&state, &headers) else {
+        return messaging_error(StatusCode::FORBIDDEN, "bridge origin is not allowed", None);
+    };
+    if !state
+        .messaging_rate
+        .allow(crate::headers::client_ip(&headers, addr.ip()))
+    {
+        let mut response = messaging_error(
+            StatusCode::TOO_MANY_REQUESTS,
+            "account password rate limit",
+            Some(&origin),
+        );
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+        return response;
+    }
+    let Some(token) = bearer_token(&headers) else {
+        return messaging_error(
+            StatusCode::UNAUTHORIZED,
+            "bridge token required",
+            Some(&origin),
+        );
+    };
+    let Some(store) = &state.replay else {
+        return messaging_error(
+            StatusCode::UNAUTHORIZED,
+            "bridge store unavailable",
+            Some(&origin),
+        );
+    };
+    let Ok(binding) = verify_bridge_token(store.as_ref(), token, unix_now(), &origin).await else {
+        return messaging_error(
+            StatusCode::UNAUTHORIZED,
+            "bridge token is not accepted",
+            Some(&origin),
+        );
+    };
+    let Some(password) = state.account_passwords.peek(&binding.session_id) else {
+        return messaging_error(
+            StatusCode::NOT_FOUND,
+            "no account password is waiting",
+            Some(&origin),
+        );
+    };
+    let mut response = Json(serde_json::json!({ "password": password })).into_response();
+    apply_messaging_cors(&mut response, &origin);
+    no_store(response)
+}
+
+/// `OPTIONS /api/fscp/account-password`: allow-listed preflight for the
+/// messaging origin only.
+pub async fn account_password_preflight(
     State(state): State<ShellState>,
     headers: HeaderMap,
 ) -> Response {
@@ -416,6 +493,14 @@ fn json_error(status: StatusCode, message: &str, origin: Option<&str>) -> Respon
     let mut response = (status, Json(serde_json::json!({ "error": message }))).into_response();
     if let Some(origin) = origin {
         apply_cors(&mut response, origin, BRIDGE_EXCHANGE_ALLOW_HEADERS);
+    }
+    no_store(response)
+}
+
+fn messaging_error(status: StatusCode, message: &str, origin: Option<&str>) -> Response {
+    let mut response = (status, Json(serde_json::json!({ "error": message }))).into_response();
+    if let Some(origin) = origin {
+        apply_messaging_cors(&mut response, origin);
     }
     no_store(response)
 }
@@ -799,6 +884,109 @@ mod tests {
             .expect("request");
         let response = router.oneshot(foreign).await.expect("response");
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn account_password_handoff_is_bridge_gated_and_short_lived() {
+        let (state, _) = state(true);
+        let passwords = state.account_passwords.clone();
+        let router = public_router(state);
+        let issued = {
+            let request = ticket_request().body(Body::empty()).expect("request");
+            let response = router.clone().oneshot(request).await.expect("response");
+            let (_, _, body) = response_body(response).await;
+            serde_json::from_slice::<crate::shell_contract::BridgeTicketGrant>(&body)
+                .expect("grant")
+        };
+        let response = router
+            .clone()
+            .oneshot(exchange_request(issued.ticket.as_str()))
+            .await
+            .expect("response");
+        let (_, _, body) = response_body(response).await;
+        let token: crate::shell_contract::BridgeToken =
+            serde_json::from_slice(&body).expect("bridge token");
+
+        let handoff = |bearer: Option<&str>, origin: &str| {
+            let mut builder = Request::builder()
+                .method("POST")
+                .uri(crate::bridge_token::BRIDGE_ACCOUNT_PASSWORD_PATH)
+                .header("origin", origin)
+                .extension(connect_info());
+            if let Some(token) = bearer {
+                builder = builder.header("authorization", format!("Bearer {token}"));
+            }
+            builder.body(Body::empty()).expect("request")
+        };
+
+        let response = router
+            .clone()
+            .oneshot(handoff(None, MESSAGING_ORIGIN))
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        let response = router
+            .clone()
+            .oneshot(handoff(Some(token.token.as_str()), "https://evil.example"))
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+        let response = router
+            .clone()
+            .oneshot(handoff(Some(token.token.as_str()), MESSAGING_ORIGIN))
+            .await
+            .expect("response");
+        let (status, headers, _) = response_body(response).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(
+            headers
+                .get("access-control-allow-origin")
+                .and_then(|v| v.to_str().ok()),
+            Some(MESSAGING_ORIGIN)
+        );
+
+        passwords.remember("session-1", "  Secret-Pass 1 ");
+        let response = router
+            .clone()
+            .oneshot(handoff(Some(token.token.as_str()), MESSAGING_ORIGIN))
+            .await
+            .expect("response");
+        let (status, headers, body) = response_body(response).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            headers.get("cache-control").and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        let json: serde_json::Value = serde_json::from_slice(&body).expect("json");
+        assert_eq!(json["password"], "  Secret-Pass 1 ");
+
+        let preflight = Request::builder()
+            .method("OPTIONS")
+            .uri(crate::bridge_token::BRIDGE_ACCOUNT_PASSWORD_PATH)
+            .header("origin", MESSAGING_ORIGIN)
+            .header("access-control-request-method", "POST")
+            .header("access-control-request-headers", "authorization")
+            .extension(connect_info())
+            .body(Body::empty())
+            .expect("request");
+        let response = router.clone().oneshot(preflight).await.expect("response");
+        let (status, headers, _) = response_body(response).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(
+            headers
+                .get("access-control-allow-headers")
+                .and_then(|v| v.to_str().ok()),
+            Some(BRIDGE_PROXY_ALLOW_HEADERS)
+        );
+
+        passwords.forget("session-1");
+        let response = router
+            .oneshot(handoff(Some(token.token.as_str()), MESSAGING_ORIGIN))
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]

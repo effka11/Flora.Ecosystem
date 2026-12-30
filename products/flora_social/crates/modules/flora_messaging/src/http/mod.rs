@@ -19,8 +19,10 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::Router;
+use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Extension, Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{Method, Request, StatusCode};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
 use flora_messaging_contracts::{
@@ -39,7 +41,7 @@ use crate::application::{
     E2eKeyBackupService, FrankingService, FscpEpochCheckService, GroupSendError, GroupService,
     SendMessageError, signing_unavailable_body,
 };
-use crate::http::rate_limit::FixedWindowLimiter;
+use crate::http::rate_limit::{FixedWindowLimiter, client_ip_key};
 
 /// JWT user (тот же тип, что внедряет flora-social).
 #[derive(Clone, Copy, Debug)]
@@ -59,6 +61,8 @@ pub struct MessagingState {
     pub epoch_check: Arc<FscpEpochCheckService>,
     pub franking: Arc<FrankingService>,
     pub upload_limiter: Arc<FixedWindowLimiter>,
+    /// Bounds authenticated messaging mutations per client IP+user.
+    pub write_limiter: Arc<FixedWindowLimiter>,
     #[cfg(feature = "fcs2")]
     pub pre_key_lease: Arc<crate::application::fscp_v2::PreKeyLeaseService>,
     #[cfg(feature = "fcs2")]
@@ -73,6 +77,32 @@ pub struct MessagingState {
     pub fscp_v2_d2d: Arc<crate::application::fscp_v2::FscpV2D2dService>,
     #[cfg(feature = "fcs2")]
     pub fscp_v2_proof: Arc<crate::application::fscp_v2::FscpV2DeviceProofService>,
+}
+
+/// Per-IP+user ceil for messaging mutations: GET/HEAD/OPTIONS pass,
+/// authenticated non-GET requests share a 120/min fixed window.
+async fn limit_messaging_writes(
+    State(limiter): State<Arc<FixedWindowLimiter>>,
+    request: Request<Body>,
+    next: Next,
+) -> Response {
+    let method = request.method();
+    if *method == Method::GET || *method == Method::HEAD || *method == Method::OPTIONS {
+        return next.run(request).await;
+    }
+    let Some(user_uuid) = request.extensions().get::<CurrentUser>().map(|user| user.0) else {
+        return next.run(request).await;
+    };
+    let ip = client_ip_key(request.headers());
+    if !limiter.check_and_increment(&format!("write:{ip}:{user_uuid}")) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(axum::http::header::RETRY_AFTER, "60")],
+            Json(serde_json::json!({ "error": "Слишком много запросов. Попробуйте позже." })),
+        )
+            .into_response();
+    }
+    next.run(request).await
 }
 
 /// Write-gate вешается снаружи `with_state`, чтобы JWT-слой `flora-social`
@@ -417,6 +447,10 @@ pub fn protected_router(
     let proof_service = state.fscp_v2_proof.clone();
     let router = router
         .layer(DefaultBodyLimit::max(MESSAGING_BODY_LIMIT))
+        .layer(axum::middleware::from_fn_with_state(
+            state.write_limiter.clone(),
+            limit_messaging_writes,
+        ))
         .with_state(state);
     #[cfg(feature = "fcs2")]
     let router = device_proof::gate(router, proof_service);
@@ -1219,7 +1253,11 @@ mod route_tests {
         let chat_list = Arc::new(ChatListService::new(Arc::new(ChatListRepo::new(
             pool.clone(),
         ))));
-        let assets = Arc::new(AssetService::new(pool.clone(), accounts, messages_access));
+        let assets = Arc::new(AssetService::new(
+            pool.clone(),
+            accounts,
+            messages_access.clone(),
+        ));
         let epochs = Arc::new(E2eEpochService::new(pool.clone(), tokens.clone()));
         #[cfg(feature = "fcs2")]
         let fscp_v2_store: Arc<dyn crate::application::fscp_v2::types::FscpV2Store> =
@@ -1227,6 +1265,7 @@ mod route_tests {
         #[cfg(feature = "fcs2")]
         let pre_key_lease = Arc::new(crate::application::fscp_v2::PreKeyLeaseService::new(
             fscp_v2_store.clone(),
+            messages_access.clone(),
         ));
         let epoch_check = Arc::new(FscpEpochCheckService::new(pool));
 
@@ -1240,6 +1279,7 @@ mod route_tests {
             epoch_check,
             franking,
             upload_limiter: crate::http::rate_limit::default_upload_limiter(),
+            write_limiter: crate::http::rate_limit::default_write_limiter(),
             #[cfg(feature = "fcs2")]
             pre_key_lease,
             #[cfg(feature = "fcs2")]
@@ -3383,5 +3423,65 @@ mod route_tests {
             )
             .expect("approve signature");
         }
+    }
+}
+
+#[cfg(test)]
+mod write_limit_tests {
+    use super::*;
+
+    use http_body_util::BodyExt;
+    use tower::util::ServiceExt;
+    use uuid::Uuid;
+
+    fn app(limiter: Arc<FixedWindowLimiter>) -> Router {
+        Router::new()
+            .route(
+                "/api/messaging/groups",
+                post(|| async { "ok" }).get(|| async { "list" }),
+            )
+            .layer(axum::middleware::from_fn_with_state(
+                limiter,
+                limit_messaging_writes,
+            ))
+    }
+
+    async fn send(router: &Router, method: Method, uri: &str) -> StatusCode {
+        let mut request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .body(Body::empty())
+            .expect("request");
+        request
+            .extensions_mut()
+            .insert(CurrentUser(Uuid::from_u128(7)));
+        let response = router.clone().oneshot(request).await.expect("response");
+        let status = response.status();
+        let _ = response.into_body().collect().await;
+        status
+    }
+
+    #[tokio::test]
+    async fn authenticated_mutations_are_rate_limited_but_reads_pass() {
+        let router = app(Arc::new(FixedWindowLimiter::new(
+            2,
+            std::time::Duration::from_secs(60),
+        )));
+        assert_eq!(
+            send(&router, Method::POST, "/api/messaging/groups").await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            send(&router, Method::POST, "/api/messaging/groups").await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            send(&router, Method::POST, "/api/messaging/groups").await,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        assert_eq!(
+            send(&router, Method::GET, "/api/messaging/groups").await,
+            StatusCode::OK
+        );
     }
 }

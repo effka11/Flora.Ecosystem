@@ -253,11 +253,20 @@ class PushTokenRegistrarTest {
     }
 
     @Test
-    fun `unregister failure still clears local sync state`() = runBlocking {
+    fun `unregister failure keeps local sync state for retry`() = runBlocking {
         val fixture = Fixture()
         assertTrue(fixture.registrar.register("owner-1"))
         fixture.api.unregisterThrows = true
         assertFalse(fixture.registrar.unregister())
+        assertEquals("fcm_token_1", fixture.syncState.syncedToken())
+
+        fixture.api.unregisterThrows = false
+        fixture.api.unregisterResult = false
+        assertFalse(fixture.registrar.unregister())
+        assertEquals("fcm_token_1", fixture.syncState.syncedToken())
+
+        fixture.api.unregisterResult = true
+        assertTrue(fixture.registrar.unregister())
         assertNull(fixture.syncState.syncedToken())
     }
 

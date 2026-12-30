@@ -1,6 +1,7 @@
 //! Resumable FRC-I (FRI-only) backfill for Content-owned tables.
 
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 use frc_i_integration::{FRC_I_MIME, IngestOptions, coerce_to_fri};
 use sqlx::PgPool;
@@ -47,7 +48,12 @@ async fn backfill_post_images(pool: &PgPool) -> u64 {
         }
         for (uuid, bytes) in rows {
             cursor = uuid;
-            if let Some(encoded) = encode(&bytes, 2048, 85, "post image", uuid)
+            let encoded =
+                tokio::task::spawn_blocking(move || encode(&bytes, 2048, 85, "post image", uuid))
+                    .await
+                    .ok()
+                    .flatten();
+            if let Some(encoded) = encoded
                 && update_post_image(pool, uuid, &encoded).await
             {
                 converted += 1;
@@ -86,7 +92,13 @@ async fn backfill_community_avatars(pool: &PgPool) -> u64 {
         }
         for (uuid, bytes) in rows {
             cursor = uuid;
-            if let Some(encoded) = encode(&bytes, 2048, 90, "community avatar", uuid)
+            let encoded = tokio::task::spawn_blocking(move || {
+                encode(&bytes, 2048, 90, "community avatar", uuid)
+            })
+            .await
+            .ok()
+            .flatten();
+            if let Some(encoded) = encoded
                 && update_community_avatar(pool, uuid, &encoded).await
             {
                 converted += 1;
@@ -125,7 +137,12 @@ async fn backfill_video_posters(pool: &PgPool) -> u64 {
         }
         for (uuid, bytes) in rows {
             cursor = uuid;
-            if let Some(encoded) = encode(&bytes, 1280, 85, "video poster", uuid)
+            let encoded =
+                tokio::task::spawn_blocking(move || encode(&bytes, 1280, 85, "video poster", uuid))
+                    .await
+                    .ok()
+                    .flatten();
+            if let Some(encoded) = encoded
                 && update_video_poster(pool, uuid, &encoded).await
             {
                 converted += 1;
@@ -198,16 +215,43 @@ fn decode_via_ffmpeg_png(bytes: &[u8]) -> Result<Vec<u8>, String> {
         cleanup();
         return Err(error.to_string());
     }
-    let status = Command::new("ffmpeg")
+    let mut child = match Command::new("ffmpeg")
         .args(["-hide_banner", "-loglevel", "error", "-y", "-i"])
         .arg(&input)
         .args(["-frames:v", "1"])
         .arg(&output)
-        .status();
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(error) => {
+            cleanup();
+            return Err(error.to_string());
+        }
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Err("ffmpeg timeout".to_string());
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break Err(error.to_string());
+            }
+        }
+    };
     let result = match status {
         Ok(code) if code.success() => std::fs::read(&output).map_err(|e| e.to_string()),
         Ok(code) => Err(format!("ffmpeg exit {code}")),
-        Err(error) => Err(error.to_string()),
+        Err(error) => Err(error),
     };
     cleanup();
     result

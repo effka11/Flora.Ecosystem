@@ -20,6 +20,7 @@ import social.flora.mobile.app.FloraRuntime
 import social.flora.mobile.push.FloraPushNotifications
 import social.flora.mobile.push.FloraPushRuntime
 import social.flora.navigation.FloraRoute
+import social.flora.navigation.FloraSurface
 
 /**
  * Host activity of the native Compose shell and the app's launcher since P7.
@@ -48,28 +49,24 @@ class FloraShellActivity : ComponentActivity() {
         FloraPushRuntime.attach(applicationContext)
         runtime = FloraRuntime.application(applicationContext)
         val shellIntent = intent
-        forcedRoute = floraShellRouteFromExtra(
-            floraShellDebugExtra(
-                shellIntent?.getStringExtra(FLORA_SHELL_SCREEN_EXTRA),
-                BuildConfig.DEBUG,
-            ),
-        )
         fixture = FloraShellFixture.fromExtra(
             floraShellDebugExtra(
                 shellIntent?.getStringExtra(FLORA_SHELL_FIXTURE_EXTRA),
                 BuildConfig.DEBUG,
             ),
         )
-        runtime.setTheme(
-            floraShellThemeFromExtra(
+        applyThemeOverride(shellIntent)
+        val restored = savedInstanceState != null && restoreInstanceState(savedInstanceState)
+        if (!restored) {
+            forcedRoute = floraShellRouteFromExtra(
                 floraShellDebugExtra(
-                    shellIntent?.getStringExtra(FLORA_SHELL_THEME_EXTRA),
+                    shellIntent?.getStringExtra(FLORA_SHELL_SCREEN_EXTRA),
                     BuildConfig.DEBUG,
                 ),
-            ),
-        )
-        if (forcedRoute == null) {
-            applyDeepLink(intent)
+            )
+            if (forcedRoute == null) {
+                applyDeepLink(intent)
+            }
         }
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -111,6 +108,25 @@ class FloraShellActivity : ComponentActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (::runtime.isInitialized) {
+            outState.putBundle(
+                STATE_NAV,
+                Bundle().apply {
+                    runtime.navigator.save().forEach { (key, value) -> putString(key, value) }
+                },
+            )
+        }
+        forcedRoute?.let { route ->
+            outState.putString(STATE_FORCED_SURFACE, route.surface.id)
+            outState.putBundle(
+                STATE_FORCED_PARAMS,
+                Bundle().apply { route.params.forEach { (key, value) -> putString(key, value) } },
+            )
+        }
+    }
+
     override fun onStart() {
         super.onStart()
         FloraPushRuntime.setAppForeground(applicationContext, true)
@@ -145,14 +161,7 @@ class FloraShellActivity : ComponentActivity() {
                 BuildConfig.DEBUG,
             ),
         )
-        runtime.setTheme(
-            floraShellThemeFromExtra(
-                floraShellDebugExtra(
-                    intent.getStringExtra(FLORA_SHELL_THEME_EXTRA),
-                    BuildConfig.DEBUG,
-                ),
-            ),
-        )
+        applyThemeOverride(intent)
         val extra = floraShellDebugExtra(
             intent.getStringExtra(FLORA_SHELL_SCREEN_EXTRA),
             BuildConfig.DEBUG,
@@ -164,6 +173,42 @@ class FloraShellActivity : ComponentActivity() {
         applyDeepLink(intent)
     }
 
+    private fun restoreInstanceState(state: Bundle): Boolean {
+        var restored = false
+        state.getBundle(STATE_NAV)?.let { saved ->
+            val snapshot = LinkedHashMap<String, String>()
+            for (key in saved.keySet()) {
+                saved.getString(key)?.let { snapshot[key] = it }
+            }
+            if (snapshot.isNotEmpty()) {
+                runtime.navigator.restore(snapshot)
+                restored = true
+            }
+        }
+        val surfaceId = state.getString(STATE_FORCED_SURFACE)
+        if (surfaceId != null) {
+            val surface = FloraSurface.fromId(surfaceId) ?: FloraSurface.NOT_FOUND
+            val params = LinkedHashMap<String, String>()
+            state.getBundle(STATE_FORCED_PARAMS)?.let { saved ->
+                for (key in saved.keySet()) {
+                    saved.getString(key)?.let { params[key] = it }
+                }
+            }
+            forcedRoute = FloraRoute(surface, params)
+            restored = true
+        }
+        return restored
+    }
+
+    private fun applyThemeOverride(shellIntent: Intent?) {
+        floraShellThemeOverride(
+            floraShellDebugExtra(
+                shellIntent?.getStringExtra(FLORA_SHELL_THEME_EXTRA),
+                BuildConfig.DEBUG,
+            ),
+        )?.let(runtime::setTheme)
+    }
+
     private fun applyDeepLink(intent: Intent?) {
         val raw = floraShellDeepLinkRaw(
             intentData = intent?.data?.toString(),
@@ -172,12 +217,18 @@ class FloraShellActivity : ComponentActivity() {
                 BuildConfig.DEBUG,
             ),
         )
-        val route = resolveValidShellDeepLink(raw) ?: return
+        val route = resolveValidShellDeepLink(raw, BuildConfig.DEBUG) ?: return
         if (fixture != FloraShellFixture.None) {
             forcedRoute = route
             return
         }
         forcedRoute = null
         runtime.navigator.navigate(route)
+    }
+
+    private companion object {
+        const val STATE_NAV = "flora_shell_nav_state"
+        const val STATE_FORCED_SURFACE = "flora_shell_forced_surface"
+        const val STATE_FORCED_PARAMS = "flora_shell_forced_params"
     }
 }

@@ -40,7 +40,7 @@ impl ProfilePostsService {
     ) -> Result<ProfilePostsOutcome, String> {
         let normalized = flora_shared::latin_identifiers::normalize_username(Some(username), 50);
         if normalized.is_empty() {
-            return Ok(ProfilePostsOutcome::BadUsername);
+            return Ok(ProfilePostsOutcome::NotFound);
         }
         let Some(owner_uuid) = self.accounts.find_uuid_by_username(&normalized).await? else {
             return Ok(ProfilePostsOutcome::NotFound);
@@ -53,7 +53,7 @@ impl ProfilePostsService {
             return Ok(ProfilePostsOutcome::Posts(Vec::new()));
         }
         let take = i64::from(take.clamp(1, 50));
-        let skip = i64::from(skip.max(0));
+        let skip = i64::from(flora_shared::list_window::bounded_skip(skip));
         let posts = self
             .repo
             .profile_posts_by_author(owner_uuid, skip, take)
@@ -118,7 +118,7 @@ impl ProfilePostsService {
             return Ok(ProfilePostsOutcome::Posts(Vec::new()));
         }
         let take = i64::from(take.clamp(1, 50));
-        let skip = i64::from(skip.max(0));
+        let skip = i64::from(flora_shared::list_window::bounded_skip(skip));
         let posts = if liked {
             self.repo
                 .profile_liked_posts(owner_uuid, skip, take)

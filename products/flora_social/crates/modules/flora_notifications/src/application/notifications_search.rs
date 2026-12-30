@@ -4,7 +4,7 @@
 //! Empty search stays on SQL. Scores stay off the wire.
 
 use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, RwLock, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
 use fsa_core::notifications::{NotificationDoc, NotificationsQuery, NotificationsSearch};
@@ -13,6 +13,12 @@ use uuid::Uuid;
 
 const IDLE_EVICT: Duration = Duration::from_secs(15 * 60);
 const TOMBSTONE_COMPACT_RATIO: f64 = 0.2;
+
+/// Отравленный lock не должен навсегда выключать поиск уведомлений.
+fn write_recover<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
+    lock.write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 enum NotifOp {
     Upsert(NotificationDoc),
@@ -28,13 +34,21 @@ pub struct UserNotifIndex {
 
 #[derive(Clone)]
 pub struct NotificationSearchIndex {
-    users: Arc<RwLock<HashMap<Uuid, UserNotifIndex>>>,
+    state: Arc<RwLock<IndexState>>,
+}
+
+struct IndexState {
+    users: HashMap<Uuid, UserNotifIndex>,
+    last_evict: Instant,
 }
 
 impl NotificationSearchIndex {
     pub fn new() -> Self {
         Self {
-            users: Arc::new(RwLock::new(HashMap::new())),
+            state: Arc::new(RwLock::new(IndexState {
+                users: HashMap::new(),
+                last_evict: Instant::now(),
+            })),
         }
     }
 
@@ -46,9 +60,9 @@ impl NotificationSearchIndex {
         skip: i32,
         take: i32,
     ) -> Option<Vec<Uuid>> {
-        let mut users = self.users.write().expect("notifications search index");
-        evict_idle(&mut users);
-        let slot = users.get_mut(&recipient)?;
+        let mut state = write_recover(&self.state);
+        evict_idle_if_due(&mut state);
+        let slot = state.users.get_mut(&recipient)?;
         if !slot.ready {
             return None;
         }
@@ -68,12 +82,12 @@ impl NotificationSearchIndex {
 
     /// Insert a !ready slot if missing. `true` = caller should spawn a lazy rebuild.
     pub fn begin_lazy_rebuild(&self, recipient: Uuid) -> bool {
-        let mut users = self.users.write().expect("notifications search index");
-        evict_idle(&mut users);
-        if users.contains_key(&recipient) {
+        let mut state = write_recover(&self.state);
+        evict_idle_if_due(&mut state);
+        if state.users.contains_key(&recipient) {
             return false;
         }
-        users.insert(
+        state.users.insert(
             recipient,
             UserNotifIndex {
                 search: NotificationsSearch::new(),
@@ -86,17 +100,26 @@ impl NotificationSearchIndex {
     }
 
     pub fn finish_rebuild(&self, recipient: Uuid, docs: Vec<NotificationDoc>) {
-        let mut users = self.users.write().expect("notifications search index");
-        evict_idle(&mut users);
-        let Some(slot) = users.get_mut(&recipient) else {
-            return;
-        };
         let mut fresh = NotificationsSearch::new();
         for doc in docs {
             if let Err(error) = fresh.upsert(doc) {
                 tracing::warn!(%error, %recipient, "notifications FSA-N rebuild upsert failed");
             }
         }
+        self.install_rebuilt(recipient, fresh);
+    }
+
+    /// Install an index built off the async worker; pending CRUD is replayed under lock.
+    pub fn finish_rebuild_prepared(&self, recipient: Uuid, fresh: NotificationsSearch) {
+        self.install_rebuilt(recipient, fresh);
+    }
+
+    fn install_rebuilt(&self, recipient: Uuid, mut fresh: NotificationsSearch) {
+        let mut state = write_recover(&self.state);
+        evict_idle_if_due(&mut state);
+        let Some(slot) = state.users.get_mut(&recipient) else {
+            return;
+        };
         if let Some(ops) = slot.pending.as_ref() {
             for op in ops {
                 apply_one(&mut fresh, op);
@@ -110,16 +133,16 @@ impl NotificationSearchIndex {
     }
 
     pub fn abandon_rebuild(&self, recipient: Uuid) {
-        let mut users = self.users.write().expect("notifications search index");
-        if users.get(&recipient).is_some_and(|slot| !slot.ready) {
-            users.remove(&recipient);
+        let mut state = write_recover(&self.state);
+        if state.users.get(&recipient).is_some_and(|slot| !slot.ready) {
+            state.users.remove(&recipient);
         }
     }
 
     pub fn upsert_if_present(&self, recipient: Uuid, doc: NotificationDoc) {
-        let mut users = self.users.write().expect("notifications search index");
-        evict_idle(&mut users);
-        let Some(slot) = users.get_mut(&recipient) else {
+        let mut state = write_recover(&self.state);
+        evict_idle_if_due(&mut state);
+        let Some(slot) = state.users.get_mut(&recipient) else {
             return;
         };
         slot.last_used = Instant::now();
@@ -131,9 +154,9 @@ impl NotificationSearchIndex {
     }
 
     pub fn remove_if_present(&self, recipient: Uuid, notification_uuid: Uuid) {
-        let mut users = self.users.write().expect("notifications search index");
-        evict_idle(&mut users);
-        let Some(slot) = users.get_mut(&recipient) else {
+        let mut state = write_recover(&self.state);
+        evict_idle_if_due(&mut state);
+        let Some(slot) = state.users.get_mut(&recipient) else {
             return;
         };
         slot.last_used = Instant::now();
@@ -146,14 +169,14 @@ impl NotificationSearchIndex {
     }
 
     pub fn has_slot(&self, recipient: Uuid) -> bool {
-        let mut users = self.users.write().expect("notifications search index");
-        evict_idle(&mut users);
-        users.contains_key(&recipient)
+        let mut state = write_recover(&self.state);
+        evict_idle_if_due(&mut state);
+        state.users.contains_key(&recipient)
     }
 
     pub fn drop_user(&self, recipient: Uuid) {
-        let mut users = self.users.write().expect("notifications search index");
-        users.remove(&recipient);
+        let mut state = write_recover(&self.state);
+        state.users.remove(&recipient);
     }
 }
 
@@ -212,9 +235,18 @@ fn apply_one(search: &mut NotificationsSearch, op: &NotifOp) {
     }
 }
 
-fn evict_idle(users: &mut HashMap<Uuid, UserNotifIndex>) {
+/// Sweep idle slots at most once per minute instead of on every lookup/update.
+const EVICT_SWEEP_INTERVAL: Duration = Duration::from_secs(60);
+
+fn evict_idle_if_due(state: &mut IndexState) {
     let now = Instant::now();
-    users.retain(|_, slot| now.saturating_duration_since(slot.last_used) < IDLE_EVICT);
+    if now.saturating_duration_since(state.last_evict) < EVICT_SWEEP_INTERVAL {
+        return;
+    }
+    state
+        .users
+        .retain(|_, slot| now.saturating_duration_since(slot.last_used) < IDLE_EVICT);
+    state.last_evict = now;
 }
 
 fn maybe_compact(search: &mut NotificationsSearch) {
@@ -320,6 +352,37 @@ mod tests {
         assert!(
             ids.contains(&live),
             "CRUD during lazy rebuild must survive finish_rebuild"
+        );
+    }
+
+    #[test]
+    fn idle_slots_are_evicted_only_when_sweep_is_due() {
+        let now = Instant::now();
+        let Some(stale) = now.checked_sub(IDLE_EVICT + Duration::from_secs(1)) else {
+            return;
+        };
+        let viewer = Uuid::from_u128(1);
+        let mut state = IndexState {
+            users: HashMap::from([(
+                viewer,
+                UserNotifIndex {
+                    search: NotificationsSearch::new(),
+                    ready: true,
+                    last_used: stale,
+                    pending: None,
+                },
+            )]),
+            last_evict: now,
+        };
+        evict_idle_if_due(&mut state);
+        assert!(state.users.contains_key(&viewer), "sweep is not due yet");
+        state.last_evict = now
+            .checked_sub(EVICT_SWEEP_INTERVAL + Duration::from_secs(1))
+            .unwrap_or(stale);
+        evict_idle_if_due(&mut state);
+        assert!(
+            !state.users.contains_key(&viewer),
+            "due sweep evicts idle slot"
         );
     }
 

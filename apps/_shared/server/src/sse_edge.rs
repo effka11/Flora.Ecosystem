@@ -113,17 +113,35 @@ pub async fn events(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: HeaderMap,
 ) -> Response {
+    // Resolve the cheap origin/CORS verdict and the per-IP connect budget before
+    // touching the bridge-token replay store or any session state.
+    let ip = crate::headers::client_ip(&headers, addr.ip());
+    let early_cors_origin = match headers
+        .get(header::ORIGIN)
+        .and_then(|value| value.to_str().ok())
+    {
+        None => None,
+        Some(origin) => {
+            if let Some(allowed) = messaging_origin_of(&state, &headers) {
+                Some(allowed)
+            } else if state.policy.is_same_origin(origin) {
+                None
+            } else {
+                return error_response(StatusCode::FORBIDDEN, "sse origin is not allowed", None);
+            }
+        }
+    };
+    if !state.sse_rate.allow(ip) {
+        return with_retry_after(error_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            "sse connect rate limit",
+            early_cors_origin.as_deref(),
+        ));
+    }
     let (session_id, cors_origin) = match subject_of(&state, &headers).await {
         Ok(subject) => subject,
         Err(response) => return *response,
     };
-    if !state.sse_rate.allow(addr.ip()) {
-        return with_retry_after(error_response(
-            StatusCode::TOO_MANY_REQUESTS,
-            "sse connect rate limit",
-            cors_origin.as_deref(),
-        ));
-    }
     let Some(tokens) = state.sessions.tokens(&session_id) else {
         return error_response(
             StatusCode::UNAUTHORIZED,
@@ -149,7 +167,7 @@ pub async fn events(
         );
     };
     let hub = supervisor.hub();
-    let guard = match hub.try_open_connection(&session_id, &addr.ip().to_string()) {
+    let guard = match hub.try_open_connection(&session_id, &ip.to_string()) {
         Ok(guard) => guard,
         Err(crate::sse::SseError::ConnectionLimit { .. }) => {
             return with_retry_after(error_response(

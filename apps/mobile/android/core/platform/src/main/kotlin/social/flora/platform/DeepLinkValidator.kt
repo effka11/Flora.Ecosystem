@@ -32,6 +32,7 @@ object DeepLinkValidator {
     const val FLORA_GOV_HOST = "gov.flora-s.net"
 
     val FLORA_DEEP_LINK_SCHEMES: List<String> = listOf("flora", "flora-dev")
+    val PRODUCTION_DEEP_LINK_SCHEMES: List<String> = listOf("flora")
 
     private val UUID_PATTERN = Regex(
         "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
@@ -48,14 +49,15 @@ object DeepLinkValidator {
     /**
      * Validates one inbound deep link against the RN allowlist:
      * `flora://messages`, `flora://messages/<uuid>`, `flora://notifications`
-     * (also accepted under `flora-dev://` and with an empty authority).
+     * (also accepted under `flora-dev://` in debug builds and with an empty authority).
      */
-    fun validate(raw: String?): DeepLinkTarget? {
+    fun validate(raw: String?, allowDevScheme: Boolean = true): DeepLinkTarget? {
         if (raw == null) return null
         if (raw.isEmpty() || raw.length > MAX_LINK_LENGTH) return null
 
+        val schemes = if (allowDevScheme) FLORA_DEEP_LINK_SCHEMES else PRODUCTION_DEEP_LINK_SCHEMES
         var remainder: String? = null
-        for (scheme in FLORA_DEEP_LINK_SCHEMES) {
+        for (scheme in schemes) {
             val prefix = "$scheme://"
             if (raw.startsWith(prefix)) {
                 remainder = raw.substring(prefix.length)

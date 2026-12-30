@@ -194,7 +194,7 @@ fn app(pool: &PgPool, golden: &Value) -> Router {
         OrganizerService::new(Arc::new(OrganizerRepo::new(pool.clone())))
             .with_device_registry(Arc::new(GoldenRegistry(registry_from_golden(golden)))),
     );
-    organizer_router(OrganizerState { organizer }, Arc::new(UnblockedAccounts))
+    organizer_router(OrganizerState::new(organizer), Arc::new(UnblockedAccounts))
 }
 
 async fn post(router: &Router, caller: Uuid, wire: &str) -> (StatusCode, String) {

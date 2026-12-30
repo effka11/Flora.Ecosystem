@@ -57,13 +57,15 @@ impl AvatarService {
         {
             return Err(AvatarUploadError::BadType);
         }
-        let (data, stored_content_type) = match process_post_image(&file.bytes) {
-            Ok(v) => v,
-            Err(PostImageProcessError::TooManyPixels)
-            | Err(PostImageProcessError::InvalidFormat) => {
-                return Err(AvatarUploadError::Unreadable);
-            }
-        };
+        let bytes = file.bytes;
+        let (data, stored_content_type) =
+            match tokio::task::spawn_blocking(move || process_post_image(&bytes)).await {
+                Ok(Ok(v)) => v,
+                Ok(Err(
+                    PostImageProcessError::TooManyPixels | PostImageProcessError::InvalidFormat,
+                ))
+                | Err(_) => return Err(AvatarUploadError::Unreadable),
+            };
 
         let avatar_uuid = new_uuid();
         avatars::insert_user_avatar(

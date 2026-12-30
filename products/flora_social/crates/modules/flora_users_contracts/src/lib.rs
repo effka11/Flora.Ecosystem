@@ -1,5 +1,6 @@
 //! Контракты модуля Users — DTO и trait-порты без бизнес-логики (architecture.md §2.2).
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 
@@ -232,6 +233,49 @@ pub trait OnlineStatusAccess: Send + Sync {
         viewer_user_uuid: Uuid,
         subject_user_uuid: Uuid,
     ) -> BoxFuture<'_, Result<bool, String>>;
+
+    /// Пакетный эквивалент [`Self::can_see_online`] для списков без N+1 запросов.
+    ///
+    /// Возвращает видимость по каждому subject; отсутствующий ключ трактуется
+    /// вызывающими как «скрыто». Реализации по умолчанию деградируют до
+    /// последовательных вызовов `can_see_online`.
+    fn can_see_online_many(
+        &self,
+        viewer_user_uuid: Uuid,
+        subject_user_uuids: &[Uuid],
+    ) -> BoxFuture<'_, Result<HashMap<Uuid, bool>, String>> {
+        let subjects = subject_user_uuids.to_vec();
+        Box::pin(async move {
+            let mut out = HashMap::with_capacity(subjects.len());
+            for subject_user_uuid in &subjects {
+                let visible = self
+                    .can_see_online(viewer_user_uuid, *subject_user_uuid)
+                    .await?;
+                out.insert(*subject_user_uuid, visible);
+            }
+            Ok(out)
+        })
+    }
+
+    /// Обратный батч: видимость `subject` для множества `viewer` (fan-out presence).
+    /// Отсутствующий ключ трактуется вызывающими как «скрыто».
+    fn can_see_online_for_viewers(
+        &self,
+        subject_user_uuid: Uuid,
+        viewer_user_uuids: &[Uuid],
+    ) -> BoxFuture<'_, Result<HashMap<Uuid, bool>, String>> {
+        let viewers = viewer_user_uuids.to_vec();
+        Box::pin(async move {
+            let mut out = HashMap::with_capacity(viewers.len());
+            for viewer_user_uuid in viewers {
+                let visible = self
+                    .can_see_online(viewer_user_uuid, subject_user_uuid)
+                    .await?;
+                out.insert(viewer_user_uuid, visible);
+            }
+            Ok(out)
+        })
+    }
 }
 
 /// Порт `IProfileAccessPolicy` для поля Messages (public profile `canMessageByMe`, compose gate).
@@ -322,6 +366,27 @@ pub trait UserAvatarMedia: Send + Sync {
         &self,
         avatar_uuid: Uuid,
     ) -> BoxFuture<'_, Result<Option<UserAvatarMediaBlob>, String>>;
+
+    /// Владелец user-аватара по uuid — для проверки санкций перед публичной отдачей.
+    fn owner_user_uuid(&self, avatar_uuid: Uuid) -> BoxFuture<'_, Result<Option<Uuid>, String>>;
+
+    /// Пакетный аналог `owner_user_uuid`: пары (avatar_uuid, owner_user_uuid) только для
+    /// существующих avatar-строк. Default-loop для заглушек; SQL — один запрос.
+    fn owner_user_uuids(
+        &self,
+        avatar_uuids: &[Uuid],
+    ) -> BoxFuture<'_, Result<Vec<(Uuid, Uuid)>, String>> {
+        let avatar_uuids = avatar_uuids.to_vec();
+        Box::pin(async move {
+            let mut owners = Vec::new();
+            for avatar_uuid in avatar_uuids {
+                if let Some(owner_user_uuid) = self.owner_user_uuid(avatar_uuid).await? {
+                    owners.push((avatar_uuid, owner_user_uuid));
+                }
+            }
+            Ok(owners)
+        })
+    }
 
     /// Пакетный аналог `by_uuid` для list/feed без N+1: только существующие
     /// непустые avatar-uuid, без загрузки байтов.

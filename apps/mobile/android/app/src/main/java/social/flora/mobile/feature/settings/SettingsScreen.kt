@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
 import kotlin.math.max
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -382,7 +383,8 @@ fun SettingsScreen(
         val notificationsChanged =
             !settingsNotificationsDraftEqual(notifications, notificationsBaseline)
         val anyDraftChanged = accountChanged || feedChanged || privacyChanged || notificationsChanged
-        if (!anyDraftChanged && !themeDraft.dirty) {
+        val themeChanged = themeDraft.dirty
+        if (!anyDraftChanged && !themeChanged) {
             confirmKind = null
             return
         }
@@ -414,6 +416,7 @@ fun SettingsScreen(
                 notificationsBaseline = normalized
             }
             themeDraft = themeDraft.commit()
+            if (themeChanged) runtime.persistTheme(themeDraft.saved)
             confirmKind = null
             saveSuccess = if (anyDraftChanged) {
                 strings.get("mobile.settings.saved")
@@ -486,6 +489,8 @@ fun SettingsScreen(
                     notifications = normalized
                     notificationsBaseline = normalized
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 ok = false
                 errorKey = "mobile.settings.save_error"
@@ -494,6 +499,7 @@ fun SettingsScreen(
                 avatarPending = null
                 avatarPreview = null
                 themeDraft = themeDraft.commit()
+                if (themeChanged) runtime.persistTheme(themeDraft.saved)
                 saving = false
                 confirmKind = null
                 saveSuccess = strings.get("mobile.settings.saved")

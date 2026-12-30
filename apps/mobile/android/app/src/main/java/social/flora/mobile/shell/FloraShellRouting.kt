@@ -33,6 +33,10 @@ internal const val FLORA_SHELL_DEEPLINK_EXTRA = "flora_shell_deeplink"
 internal fun floraShellThemeFromExtra(value: String?): FloraThemeId =
     FloraThemeId.fromId(value ?: "") ?: FloraThemeId.DEFAULT
 
+/** Resolves a theme override only when the `flora_shell_theme` extra is actually present. */
+internal fun floraShellThemeOverride(value: String?): FloraThemeId? =
+    if (value == null) null else floraShellThemeFromExtra(value)
+
 /** The activity's own `flora://native-shell` entry link is not a screen route. */
 internal fun isNativeShellDeepLink(raw: String?): Boolean {
     if (raw == null) return false
@@ -51,15 +55,15 @@ internal fun floraShellDeepLinkRaw(intentData: String?, extra: String?): String?
  * invalid, foreign or unknown links and for the native-shell entry link; the
  * activity treats `null` as rejected and never navigates on it.
  */
-internal fun resolveValidShellDeepLink(raw: String?): FloraRoute? {
+internal fun resolveValidShellDeepLink(raw: String?, debugBuild: Boolean = true): FloraRoute? {
     if (raw == null || isNativeShellDeepLink(raw)) return null
-    val resolved = DeepLinkRouter.resolve(raw) ?: return null
+    val resolved = DeepLinkRouter.resolve(raw, allowDevScheme = debugBuild) ?: return null
     val surface = FloraSurface.fromId(resolved.surfaceId) ?: return null
     return FloraRoute(surface, resolved.params)
 }
 
 /** Parses an inbound intent data link; the native-shell entry link returns `null`. */
-internal fun floraShellDeepLinkRoute(raw: String?): FloraRoute? {
+internal fun floraShellDeepLinkRoute(raw: String?, debugBuild: Boolean = true): FloraRoute? {
     if (raw == null || isNativeShellDeepLink(raw)) return null
-    return resolveValidShellDeepLink(raw) ?: FloraRoute(FloraSurface.NOT_FOUND)
+    return resolveValidShellDeepLink(raw, debugBuild) ?: FloraRoute(FloraSurface.NOT_FOUND)
 }

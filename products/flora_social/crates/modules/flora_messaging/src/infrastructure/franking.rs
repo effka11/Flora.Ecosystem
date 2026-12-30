@@ -287,6 +287,26 @@ impl FrankingRepo {
         .map_err(|e| e.to_string())
     }
 
+    /// Батч `is_active_reviewer` для списка кандидатов (один SQL).
+    pub async fn active_reviewers_among(&self, user_uuids: &[Uuid]) -> Result<Vec<Uuid>, String> {
+        if user_uuids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut unique = user_uuids.to_vec();
+        unique.sort_unstable();
+        unique.dedup();
+        sqlx::query_scalar(
+            r#"
+            SELECT user_uuid FROM flora_core.franking_reviewers
+            WHERE revoked_at IS NULL AND user_uuid = ANY($1)
+            "#,
+        )
+        .bind(&unique)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| e.to_string())
+    }
+
     pub async fn active_reviewer_uuids(&self) -> Result<Vec<Uuid>, String> {
         sqlx::query_scalar(
             r#"
@@ -410,6 +430,39 @@ impl FrankingRepo {
         .bind(user_uuid)
         .bind(device_uuid)
         .fetch_one(&self.pool)
+        .await
+        .map_err(|e| e.to_string())
+    }
+
+    /// Батч `has_active_device` по парам (user_uuid, device_uuid) — один SQL.
+    pub async fn active_device_pairs(
+        &self,
+        pairs: &[(Uuid, Uuid)],
+    ) -> Result<Vec<(Uuid, Uuid)>, String> {
+        if pairs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let users: Vec<Uuid> = pairs.iter().map(|(user, _)| *user).collect();
+        let devices: Vec<Uuid> = pairs.iter().map(|(_, device)| *device).collect();
+        sqlx::query_as(
+            r#"
+            SELECT requested.user_uuid, requested.device_uuid
+            FROM UNNEST($1::uuid[], $2::uuid[]) AS requested(user_uuid, device_uuid)
+            WHERE EXISTS(
+                SELECT 1 FROM flora_core.user_device_keys k
+                WHERE k.user_uuid = requested.user_uuid
+                  AND k.device_uuid = requested.device_uuid
+                  AND k.status = 'Active'
+            ) OR EXISTS(
+                SELECT 1 FROM flora_core.user_e2e_keys e
+                WHERE e.user_uuid = requested.user_uuid
+                  AND e.device_uuid = requested.device_uuid
+            )
+            "#,
+        )
+        .bind(&users)
+        .bind(&devices)
+        .fetch_all(&self.pool)
         .await
         .map_err(|e| e.to_string())
     }

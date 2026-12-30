@@ -160,6 +160,8 @@ pub fn compose(
                 inbox: Arc::clone(&inbox),
                 push_tokens,
                 hub: Arc::clone(&hub),
+                list_limiter: crate::http::rate_limit::default_inbox_limiter(),
+                write_limiter: crate::http::rate_limit::default_write_limiter(),
             },
             account_status,
             #[cfg(feature = "fcs2")]

@@ -104,6 +104,18 @@ class FloraDeepLinksTest {
     }
 
     @Test
+    fun `release callers can reject the dev scheme`() {
+        assertEquals(
+            FloraSurface.NOT_FOUND,
+            FloraDeepLinks.parse("flora-dev://notifications", allowDevScheme = false).surface,
+        )
+        assertEquals(
+            FloraSurface.NOTIFICATIONS,
+            FloraDeepLinks.parse("flora://notifications", allowDevScheme = false).surface,
+        )
+    }
+
+    @Test
     fun `settings section query maps onto the split settings surfaces`() {
         val sections = mapOf(
             "account" to FloraSurface.SETTINGS_ACCOUNT,

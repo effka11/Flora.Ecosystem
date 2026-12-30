@@ -17,9 +17,10 @@ use std::thread::{self, Thread};
 
 use flora_client_fscp::v2::{
     AccountIdentityPublicV2, FscpV2DeviceStore, FscpV2OutboxStore, FscpV2ReplayStore,
-    FscpV2SessionRecordV2, FscpV2SessionStatus, FscpV2SessionStore, FscpV2StoredDeviceRecord,
-    FscpV2StoredDeviceStatus, MessageReplayKeyV2, PersistedOutboundSendV2, RatchetPositionV2,
-    SealedAccountIdentityV2, SecureRandom, StoredInboundResultV2, encode_base64url_v2,
+    FscpV2SessionRecordV2, FscpV2SessionRole, FscpV2SessionStatus, FscpV2SessionStore,
+    FscpV2StoredDeviceRecord, FscpV2StoredDeviceStatus, MessageReplayKeyV2,
+    PersistedOutboundSendV2, RatchetPositionV2, SealedAccountIdentityV2, SecureRandom,
+    StoredInboundResultV2, encode_base64url_v2,
 };
 use flora_client_fscp::v2_material::{
     FscpV2DeviceMaterialPartsV2, FscpV2DeviceMaterialV2, FscpV2OneTimePreKeyPartsV2,
@@ -396,6 +397,7 @@ fn session_record() -> FscpV2SessionRecordV2 {
     FscpV2SessionRecordV2 {
         session_id: SESSION_ID.to_owned(),
         own_device_uuid: uuid(DEVICE),
+        role: FscpV2SessionRole::Responder,
         state: json!({"sessionId": SESSION_ID}),
         status: FscpV2SessionStatus::Ready,
         consecutive_key_mismatches: 0,
@@ -633,14 +635,14 @@ fn an_unsupported_version_and_an_unknown_field_fail_closed() {
         let vault = MemoryVault::default();
         sealed_payload(
             &vault,
-            r#"{"version":5,"material":null,"sessions":[],"storedInbound":[],"ratchetPositions":[],"outbox":[],"devices":[],"sealedIdentities":[]}"#,
+            r#"{"version":6,"material":null,"sessions":[],"storedInbound":[],"ratchetPositions":[],"outbox":[],"devices":[],"sealedIdentities":[]}"#,
         );
         let error = WebFscpV2Store::open_with_platform(USER, platform(&vault, SEAL_KEY))
             .await
-            .expect_err("version 5 must fail closed");
+            .expect_err("version 6 must fail closed");
         assert!(matches!(
             error,
-            WebFscpV2StoreError::UnsupportedVersion { found: 5 }
+            WebFscpV2StoreError::UnsupportedVersion { found: 6 }
         ));
 
         let vault = MemoryVault::default();
@@ -810,7 +812,7 @@ fn sender_identity_anchors_survive_persist_and_reopen() {
     });
 
     let value = sealed_payload_value(&vault);
-    assert_eq!(value["version"], json!(4));
+    assert_eq!(value["version"], json!(5));
     let anchors = value["senderIdentityAnchors"]
         .as_array()
         .expect("senderIdentityAnchors array");
@@ -1335,7 +1337,7 @@ fn session_metadata_survives_persist_and_reopen_and_clears_on_delete() {
 
         store_a.persist().await.expect("persist");
         let value = sealed_payload_value(&vault);
-        assert_eq!(value["version"], json!(4));
+        assert_eq!(value["version"], json!(5));
         let metadata = value["sessionMetadata"]
             .as_array()
             .expect("sessionMetadata array");

@@ -65,13 +65,19 @@ impl std::fmt::Display for SendError {
 pub struct SmtpVerificationCodeSender {
     options: SmtpOptions,
     development: bool,
+    mailer: Option<Result<AsyncSmtpTransport<Tokio1Executor>, String>>,
 }
 
 impl SmtpVerificationCodeSender {
     pub fn new(options: SmtpOptions, development: bool) -> Self {
+        // Транспорт (с пулом соединений) строится один раз, а не на каждое письмо.
+        let mailer = options
+            .configured()
+            .then(|| build_mailer(&options).map_err(|error| error.to_string()));
         Self {
             options,
             development,
+            mailer,
         }
     }
 
@@ -112,30 +118,36 @@ impl SmtpVerificationCodeSender {
     }
 
     async fn dispatch(&self, message: Message) -> Result<(), SendError> {
-        let builder = if self.options.enable_ssl {
-            AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&self.options.host)
-                .map_err(|e| SendError::Smtp(e.to_string()))?
-                .port(self.options.port)
-        } else {
-            AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&self.options.host)
-                .port(self.options.port)
+        let mailer = match &self.mailer {
+            Some(Ok(mailer)) => mailer,
+            Some(Err(error)) => return Err(SendError::Smtp(error.clone())),
+            None => return Err(SendError::NotConfiguredProduction),
         };
-
-        let mailer = if !self.options.username.trim().is_empty() {
-            builder
-                .credentials(Credentials::new(
-                    self.options.username.clone(),
-                    self.options.password.clone(),
-                ))
-                .build()
-        } else {
-            builder.build()
-        };
-
         mailer.send(message).await.map_err(|e| {
             warn!(error = %e, "SMTP send failed");
             SendError::Smtp(e.to_string())
         })?;
         Ok(())
     }
+}
+
+fn build_mailer(options: &SmtpOptions) -> Result<AsyncSmtpTransport<Tokio1Executor>, SendError> {
+    let builder = if options.enable_ssl {
+        AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&options.host)
+            .map_err(|e| SendError::Smtp(e.to_string()))?
+            .port(options.port)
+    } else {
+        AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&options.host).port(options.port)
+    };
+
+    Ok(if !options.username.trim().is_empty() {
+        builder
+            .credentials(Credentials::new(
+                options.username.clone(),
+                options.password.clone(),
+            ))
+            .build()
+    } else {
+        builder.build()
+    })
 }

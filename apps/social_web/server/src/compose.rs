@@ -14,7 +14,7 @@
 use std::net::SocketAddr;
 
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, State};
+use axum::extract::{ConnectInfo, RawQuery, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use flora_client_api_contracts::CreatePostRequest;
@@ -56,22 +56,31 @@ const REJECTED_DIGEST: &str = "compose:rejected";
 const UNAVAILABLE_DIGEST: &str = "compose:unavailable";
 
 /// GET `/feed/compose`.
-pub async fn show(State(state): State<ShellState>, headers: HeaderMap) -> Response {
-    show_with_surface(state, headers, ComposeSurface::FeedCompose).await
+pub async fn show(
+    State(state): State<ShellState>,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response {
+    show_with_surface(state, headers, ComposeSurface::FeedCompose, query).await
 }
 
 /// GET `/compose`: the same composer form under the `compose` layout surface.
-pub async fn show_alias(State(state): State<ShellState>, headers: HeaderMap) -> Response {
-    show_with_surface(state, headers, ComposeSurface::Compose).await
+pub async fn show_alias(
+    State(state): State<ShellState>,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Response {
+    show_with_surface(state, headers, ComposeSurface::Compose, query).await
 }
 
 async fn show_with_surface(
     state: ShellState,
     headers: HeaderMap,
     surface: ComposeSurface,
+    query: Option<String>,
 ) -> Response {
     let page_locale = locale(&headers);
-    let Ok(session) = page_session(&state, &headers) else {
+    let Ok(session) = page_session(&state, &headers).await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     if !session.signed_in {
@@ -80,6 +89,7 @@ async fn show_with_surface(
     let Some(session_id) = session_cookie(&state, &headers) else {
         return redirect_to_login();
     };
+    let mode = parse_compose_mode(query.as_deref()).unwrap_or_default();
     render_with_surface(
         &state,
         &session,
@@ -89,6 +99,7 @@ async fn show_with_surface(
         "",
         StatusCode::OK,
         surface,
+        &mode,
     )
 }
 
@@ -100,7 +111,7 @@ pub async fn submit(
     body: Bytes,
 ) -> Response {
     let page_locale = locale(&headers);
-    let Ok(session) = page_session(&state, &headers) else {
+    let Ok(session) = page_session(&state, &headers).await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     if !session.signed_in {
@@ -123,9 +134,11 @@ pub async fn submit(
             Some(ComposeErrorKind::FormExpired),
             "",
             StatusCode::FORBIDDEN,
+            "",
         );
     }
-    match forms.check_rate(client.ip(), COMPOSE_ACTION_ID, now).await {
+    let ip = flora_shell::headers::client_ip(&headers, client.ip());
+    match forms.check_rate(ip, COMPOSE_ACTION_ID, now).await {
         FormRateDecision::Allow => {}
         FormRateDecision::Limited {
             retry_after_seconds,
@@ -138,6 +151,7 @@ pub async fn submit(
                 Some(ComposeErrorKind::RateLimited),
                 "",
                 StatusCode::TOO_MANY_REQUESTS,
+                "",
             );
             if let Ok(value) = HeaderValue::from_str(&retry_after_seconds.to_string()) {
                 response.headers_mut().insert(header::RETRY_AFTER, value);
@@ -153,6 +167,7 @@ pub async fn submit(
                 Some(ComposeErrorKind::Unavailable),
                 "",
                 StatusCode::SERVICE_UNAVAILABLE,
+                "",
             );
         }
     }
@@ -168,6 +183,7 @@ pub async fn submit(
                 Some(ComposeErrorKind::FormExpired),
                 "",
                 StatusCode::FORBIDDEN,
+                "",
             );
         }
     };
@@ -180,6 +196,7 @@ pub async fn submit(
             Some(ComposeErrorKind::FormExpired),
             "",
             StatusCode::FORBIDDEN,
+            "",
         );
     };
     let fields = match verify_submission_request(&state.policy, &schema, &token, &headers, &body) {
@@ -188,6 +205,10 @@ pub async fn submit(
             return form_rejection_response(&state, &session, &session_id, page_locale, &rejection);
         }
     };
+    let mode = fields
+        .get("mode")
+        .and_then(|value| normalize_compose_mode(value))
+        .unwrap_or_default();
     if verify_submission_timing(&token, now, state.policy.form_min_fill_seconds).is_err() {
         return render(
             &state,
@@ -197,6 +218,7 @@ pub async fn submit(
             Some(ComposeErrorKind::FormExpired),
             "",
             StatusCode::FORBIDDEN,
+            &mode,
         );
     }
 
@@ -211,6 +233,7 @@ pub async fn submit(
                 Some(ComposeErrorKind::Unavailable),
                 "",
                 error.status(),
+                &mode,
             );
         }
     };
@@ -224,6 +247,7 @@ pub async fn submit(
                 page_locale,
                 record.status,
                 &record.digest,
+                &mode,
             );
         }
         FormAdmission::InFlight {
@@ -237,6 +261,7 @@ pub async fn submit(
                 Some(ComposeErrorKind::Unavailable),
                 "",
                 StatusCode::CONFLICT,
+                &mode,
             );
             if let Ok(value) = HeaderValue::from_str(&retry_after_seconds.to_string()) {
                 response.headers_mut().insert(header::RETRY_AFTER, value);
@@ -252,6 +277,7 @@ pub async fn submit(
                 Some(ComposeErrorKind::FormExpired),
                 "",
                 policy.status(),
+                &mode,
             );
         }
     };
@@ -275,6 +301,7 @@ pub async fn submit(
             Some(ComposeErrorKind::Empty),
             draft,
             StatusCode::BAD_REQUEST,
+            &mode,
         );
     }
     if trimmed.chars().count() > COMPOSE_MAX_CHARS {
@@ -294,6 +321,7 @@ pub async fn submit(
             Some(ComposeErrorKind::TooLong),
             draft,
             StatusCode::BAD_REQUEST,
+            &mode,
         );
     }
     let Ok(text) = CreatePostRequestContent::try_from(trimmed) else {
@@ -313,13 +341,14 @@ pub async fn submit(
             Some(ComposeErrorKind::TooLong),
             draft,
             StatusCode::BAD_REQUEST,
+            &mode,
         );
     };
 
     let mutation = match access_token(&state, &session_id).await {
         AccessTokenOutcome::Token(access_token) => {
             let request = CreatePostRequest {
-                community_id: None,
+                community_id: community_id_from_mode(&mode),
                 content: Some(text),
             };
             match content.create_post(&access_token, &request).await {
@@ -357,6 +386,7 @@ pub async fn submit(
                 Some(error),
                 draft,
                 status,
+                &mode,
             )
         }
         Mutation::Unauthenticated => {
@@ -383,6 +413,7 @@ pub async fn submit(
                 Some(ComposeErrorKind::Unavailable),
                 draft,
                 StatusCode::SERVICE_UNAVAILABLE,
+                &mode,
             )
         }
     }
@@ -414,7 +445,12 @@ fn schema() -> FormSchema {
         COMPOSE_FORM_ID,
         COMPOSE_ROUTE_SCOPE,
         COMPOSE_ACTION,
-        vec![FormFieldSpec::new("content", FormFieldKind::TextArea, true)],
+        vec![
+            FormFieldSpec::new("content", FormFieldKind::TextArea, true),
+            // The community scope is optional UI state, not a shell-owned
+            // constant: the shell validates and normalizes it before use.
+            FormFieldSpec::new("mode", FormFieldKind::Text, false),
+        ],
     )
 }
 
@@ -435,6 +471,7 @@ fn cached_response(
     page_locale: Locale,
     status: u16,
     digest: &str,
+    mode: &str,
 ) -> Response {
     match StatusCode::from_u16(status) {
         Ok(StatusCode::SEE_OTHER) if digest == CREATED_DIGEST => redirect_to_feed(),
@@ -447,6 +484,7 @@ fn cached_response(
             Some(ComposeErrorKind::Rejected),
             "",
             StatusCode::BAD_REQUEST,
+            mode,
         ),
         Ok(StatusCode::SERVICE_UNAVAILABLE) => render(
             state,
@@ -456,6 +494,7 @@ fn cached_response(
             Some(ComposeErrorKind::Unavailable),
             "",
             StatusCode::SERVICE_UNAVAILABLE,
+            mode,
         ),
         _ => redirect_to_login(),
     }
@@ -476,6 +515,7 @@ fn form_rejection_response(
         Some(ComposeErrorKind::FormExpired),
         "",
         rejection.status(),
+        "",
     )
 }
 
@@ -493,6 +533,54 @@ fn redirect_to_feed() -> Response {
     response
 }
 
+/// Prefix of a compose mode bound to a community draft scope.
+const COMPOSE_COMMUNITY_MODE_PREFIX: &str = "community:";
+
+/// Parses `?mode=community:<uuid>` into the canonical mode echoed in the form.
+fn parse_compose_mode(query: Option<&str>) -> Option<String> {
+    let query = query?;
+    for pair in query.split('&') {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if key == "mode" {
+            return normalize_compose_mode(&crate::feed_page::percent_decode(value));
+        }
+    }
+    None
+}
+
+/// Canonical `community:<uuid>` mode; any other value is a personal post.
+fn normalize_compose_mode(raw: &str) -> Option<String> {
+    let community = raw
+        .trim()
+        .strip_prefix(COMPOSE_COMMUNITY_MODE_PREFIX)?
+        .trim()
+        .to_ascii_lowercase();
+    is_uuid(&community).then(|| format!("{COMPOSE_COMMUNITY_MODE_PREFIX}{community}"))
+}
+
+fn community_id_from_mode(mode: &str) -> Option<String> {
+    mode.strip_prefix(COMPOSE_COMMUNITY_MODE_PREFIX)
+        .map(str::to_string)
+}
+
+/// Canonical UUID shape (`8-4-4-4-12` hex).
+fn is_uuid(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+    for (index, byte) in bytes.iter().enumerate() {
+        if matches!(index, 8 | 13 | 18 | 23) {
+            if *byte != b'-' {
+                return false;
+            }
+        } else if !byte.is_ascii_hexdigit() {
+            return false;
+        }
+    }
+    true
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render(
     state: &ShellState,
@@ -502,6 +590,7 @@ fn render(
     error: Option<ComposeErrorKind>,
     draft: &str,
     status: StatusCode,
+    mode: &str,
 ) -> Response {
     render_with_surface(
         state,
@@ -512,6 +601,7 @@ fn render(
         draft,
         status,
         ComposeSurface::FeedCompose,
+        mode,
     )
 }
 
@@ -526,6 +616,7 @@ fn render_with_surface(
     draft: &str,
     status: StatusCode,
     surface: ComposeSurface,
+    mode: &str,
 ) -> Response {
     let Some(account) = &session.account else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
@@ -550,15 +641,19 @@ fn render_with_surface(
         csrf_token: account.csrf_token.clone(),
         error,
         value: draft.to_string(),
+        mode: mode.to_string(),
     });
     let Ok(content) = resolve(&data) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     // The form carries a single-use token: the page must not invite hydration.
     let hydration = HydrationAttributes::ssr_only();
-    let Ok(page) = view::page(&content) else {
+    let Ok(mut page) = view::page(&content) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
+    if !account.account_blocked {
+        page.push_head(crate::notifications::live_script_head_tag());
+    }
     let body = view::body(&content, &hydration);
     let Ok(mut response) = render_response_with_body(&page, &body, &state.policy, status) else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
@@ -648,6 +743,7 @@ mod tests {
         outcome: CreatePostOutcome,
         calls: AtomicU32,
         last_content: std::sync::Mutex<Option<String>>,
+        last_community: std::sync::Mutex<Option<String>>,
     }
 
     impl StubContent {
@@ -656,6 +752,7 @@ mod tests {
                 outcome,
                 calls: AtomicU32::new(0),
                 last_content: std::sync::Mutex::new(None),
+                last_community: std::sync::Mutex::new(None),
             })
         }
     }
@@ -669,6 +766,7 @@ mod tests {
             self.calls.fetch_add(1, Ordering::SeqCst);
             *self.last_content.lock().expect("content lock") =
                 request.content.as_ref().map(|value| value.to_string());
+            *self.last_community.lock().expect("community lock") = request.community_id.clone();
             let outcome = self.outcome.clone();
             Box::pin(async move { Ok(outcome) })
         }
@@ -729,6 +827,16 @@ mod tests {
         builder.body(Body::empty()).expect("request")
     }
 
+    fn get_request_query(query: &str, cookie: Option<&str>) -> Request<Body> {
+        let mut builder = Request::builder()
+            .uri(format!("{COMPOSE_ACTION}?{query}"))
+            .header(header::ACCEPT_LANGUAGE, "en");
+        if let Some(cookie) = cookie {
+            builder = builder.header(header::COOKIE, cookie);
+        }
+        builder.body(Body::empty()).expect("request")
+    }
+
     fn post(body: String, cookie: &str) -> Request<Body> {
         Request::builder()
             .method("POST")
@@ -778,6 +886,10 @@ mod tests {
         .join("&")
     }
 
+    fn form_body_with_mode(token: &str, csrf: &str, content: &str, mode: &str) -> String {
+        format!("{}&mode={mode}", form_body(token, csrf, content))
+    }
+
     async fn body_string(response: Response) -> String {
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
@@ -825,7 +937,16 @@ mod tests {
         assert!(body.contains("name=\"__flora_form_token\""));
         assert!(body.contains("name=\"__flora_csrf\""));
         assert!(!body.contains("data-flora-payload"));
-        assert!(!body.contains("<script"));
+        let pinned = format!(
+            "<script src=\"{}\" integrity=\"{}\" defer></script>",
+            crate::notifications::LIVE_SCRIPT_PATH,
+            crate::notifications::script_integrity()
+        );
+        assert!(body.contains(&pinned), "the live badge script is linked");
+        assert!(
+            !body.replace(&pinned, "").contains("<script"),
+            "no inline script"
+        );
     }
 
     #[tokio::test]
@@ -940,5 +1061,81 @@ mod tests {
         let body = body_string(response).await;
         assert!(body.contains("role=\"alert\""));
         assert!(body.contains("hello"));
+    }
+
+    #[tokio::test]
+    async fn a_community_mode_renders_a_hidden_mode_and_posts_it_as_community_id() {
+        let content = StubContent::new(created());
+        let (state, _) = state(content.clone());
+        let app = app(state);
+        let community_id = "8e3f8f7c-3a0f-4c12-9d6f-3a8a4f2b1c9d";
+        let mode = format!("community:{community_id}");
+        let page = body_string(
+            app.clone()
+                .oneshot(get_request_query(
+                    &format!("mode={mode}"),
+                    Some(TEST_COOKIE),
+                ))
+                .await
+                .expect("page"),
+        )
+        .await;
+        assert_eq!(hidden(&page, "mode"), mode);
+        let token = hidden(&page, "__flora_form_token");
+        let csrf = hidden(&page, "__flora_csrf");
+        let response = app
+            .oneshot(post(
+                form_body_with_mode(&token, &csrf, "Community hello", &mode),
+                TEST_COOKIE,
+            ))
+            .await
+            .expect("submit");
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(header_value(&response, header::LOCATION), Some("/feed"));
+        assert_eq!(content.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            content
+                .last_community
+                .lock()
+                .expect("community lock")
+                .as_deref(),
+            Some(community_id)
+        );
+    }
+
+    #[tokio::test]
+    async fn an_invalid_community_mode_is_ignored_and_never_selects_a_community() {
+        let content = StubContent::new(created());
+        let (state, _) = state(content.clone());
+        let app = app(state);
+        let page = body_string(
+            app.clone()
+                .oneshot(get_request_query(
+                    "mode=community:not-a-uuid",
+                    Some(TEST_COOKIE),
+                ))
+                .await
+                .expect("page"),
+        )
+        .await;
+        assert!(!page.contains("name=\"mode\""));
+        let token = hidden(&page, "__flora_form_token");
+        let csrf = hidden(&page, "__flora_csrf");
+        let response = app
+            .oneshot(post(
+                form_body_with_mode(&token, &csrf, "Personal hello", "community:not-a-uuid"),
+                TEST_COOKIE,
+            ))
+            .await
+            .expect("submit");
+        assert_eq!(response.status(), StatusCode::SEE_OTHER);
+        assert_eq!(content.calls.load(Ordering::SeqCst), 1);
+        assert!(
+            content
+                .last_community
+                .lock()
+                .expect("community lock")
+                .is_none()
+        );
     }
 }

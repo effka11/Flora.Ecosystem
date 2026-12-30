@@ -1,4 +1,7 @@
 #![forbid(unsafe_code)]
+// The v2 chat profile opens its own device; the v1 registry panel stays as the
+// SSR contract surface until the v2 panel replaces it.
+#![allow(dead_code)]
 // Listener slots hold `Closure<dyn FnMut(…)>` keep-alives by design, exactly like `web_chat`.
 #![allow(clippy::type_complexity)]
 //! Trusted-device registry panel of the `chat` route group (`P6-2u`/`P6-2w`).

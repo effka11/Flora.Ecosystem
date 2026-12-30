@@ -1423,9 +1423,14 @@ pub(super) fn check_strict_json_text(text: &str) -> Result<(), EnvelopeErrorV2> 
     Ok(())
 }
 
+/// Глубина вложенности контейнеров: та же граница, что у `serde_json` (128),
+/// иначе 220 КБ вложенных `[` дают стековое переполнение до serde-парсера.
+const STRICT_JSON_MAX_DEPTH: usize = 128;
+
 struct StrictJsonScanner<'a> {
     bytes: &'a [u8],
     index: usize,
+    depth: usize,
 }
 
 impl<'a> StrictJsonScanner<'a> {
@@ -1433,6 +1438,7 @@ impl<'a> StrictJsonScanner<'a> {
         Self {
             bytes: text.as_bytes(),
             index: 0,
+            depth: 0,
         }
     }
 
@@ -1452,8 +1458,19 @@ impl<'a> StrictJsonScanner<'a> {
     fn parse_value(&mut self) -> Result<(), EnvelopeErrorV2> {
         self.skip_whitespace();
         match self.peek() {
-            Some(b'{') => self.parse_object(),
-            Some(b'[') => self.parse_array(),
+            Some(open @ (b'{' | b'[')) => {
+                if self.depth >= STRICT_JSON_MAX_DEPTH {
+                    return Err(EnvelopeErrorV2::Malformed("JSON nesting is too deep"));
+                }
+                self.depth += 1;
+                let result = if open == b'{' {
+                    self.parse_object()
+                } else {
+                    self.parse_array()
+                };
+                self.depth -= 1;
+                result
+            }
             Some(b'"') => {
                 self.parse_string()?;
                 Ok(())
@@ -1591,5 +1608,30 @@ impl<'a> StrictJsonScanner<'a> {
             ));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod strict_json_scanner_tests {
+    use super::*;
+
+    #[test]
+    fn deep_nesting_is_rejected_before_recursion_overflows() {
+        let too_many_open = "[".repeat(200_000);
+        assert!(check_strict_json_text(&too_many_open).is_err());
+
+        let at_limit = format!(
+            "{}{}",
+            "[".repeat(STRICT_JSON_MAX_DEPTH),
+            "]".repeat(STRICT_JSON_MAX_DEPTH)
+        );
+        assert!(check_strict_json_text(&at_limit).is_ok());
+
+        let over_limit = format!(
+            "{}0{}",
+            "[".repeat(STRICT_JSON_MAX_DEPTH + 1),
+            "]".repeat(STRICT_JSON_MAX_DEPTH + 1)
+        );
+        assert!(check_strict_json_text(&over_limit).is_err());
     }
 }

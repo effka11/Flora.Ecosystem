@@ -52,6 +52,9 @@ pub struct MessagingConfig {
     pub media_origin: Option<String>,
     /// Verified route-group assets; `None` serves the page without wasm.
     pub assets: Option<Arc<flora_shell::WasmAssets>>,
+    /// Dev-only Next static tree (`SHELL_DEV_WEB_DIR`): hashed fonts. `None`
+    /// when unset; production nginx owns `/_next/static/*`.
+    pub dev_web: Option<Arc<flora_shell::dev_assets::DevWebAssets>>,
     /// `/messages` rollback flag.
     pub route_messages: bool,
     /// CSP report group; `None` keeps the header report-free.
@@ -93,6 +96,7 @@ impl MessagingConfig {
             )),
             _ => None,
         };
+        let dev_web = flora_shell::dev_assets::DevWebAssets::from_env().map(Arc::new);
         let route_messages = !std::env::var("MESSAGING_ROUTE_MESSAGES").is_ok_and(|value| {
             matches!(
                 value.trim().to_ascii_lowercase().as_str(),
@@ -107,6 +111,7 @@ impl MessagingConfig {
             shell_origin,
             media_origin,
             assets,
+            dev_web,
             route_messages,
             csp_report_to,
         };
@@ -160,6 +165,9 @@ pub fn app(config: Arc<MessagingConfig>) -> Router {
     }
     if config.assets.is_some() {
         router = router.route("/flora-assets/{*path}", get(assets));
+    }
+    if config.dev_web.is_some() {
+        router = router.route("/_next/static/{*path}", get(next_static));
     }
     router.fallback(not_found).with_state(config)
 }
@@ -290,7 +298,7 @@ fn content_security_policy(nonce: &str, config: &MessagingConfig) -> String {
         format!("script-src 'self' 'nonce-{nonce}' 'wasm-unsafe-eval'"),
         format!("style-src 'self' 'nonce-{nonce}'"),
         "style-src-attr 'none'".to_string(),
-        format!("img-src 'self' blob:{media}"),
+        format!("img-src 'self' blob:{media} {}", config.shell_origin),
         format!("media-src 'self' blob:{media}"),
         "font-src 'self'".to_string(),
         format!("connect-src 'self' {}{media}", config.shell_origin),
@@ -319,6 +327,16 @@ async fn assets(
 ) -> Response {
     match &config.assets {
         Some(assets) => flora_shell::serve_from(assets, &path, &headers),
+        None => not_found().await,
+    }
+}
+
+async fn next_static(
+    State(config): State<Arc<MessagingConfig>>,
+    Path(path): Path<String>,
+) -> Response {
+    match config.dev_web.as_deref() {
+        Some(dev) => dev.next_static(&path),
         None => not_found().await,
     }
 }
@@ -359,10 +377,22 @@ fn origin_only(value: &str) -> Option<String> {
     let rest = trimmed
         .strip_prefix("http://")
         .or_else(|| trimmed.strip_prefix("https://"))?;
-    if rest.is_empty()
-        || rest
+    if rest.is_empty() {
+        return None;
+    }
+    let (host, port) = match rest.rsplit_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (rest, None),
+    };
+    if let Some(port) = port
+        && (port.is_empty() || !port.chars().all(|ch| ch.is_ascii_digit()))
+    {
+        return None;
+    }
+    if host.is_empty()
+        || !host
             .chars()
-            .any(|ch| matches!(ch, '/' | '?' | '#' | '@' | '\\'))
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_' | '[' | ']'))
     {
         return None;
     }
@@ -381,6 +411,7 @@ mod tests {
             shell_origin: DEFAULT_SHELL_ORIGIN.to_string(),
             media_origin: None,
             assets: None,
+            dev_web: None,
             route_messages: true,
             csp_report_to: Some(CSP_REPORT_GROUP.to_string()),
         }
@@ -423,6 +454,7 @@ mod tests {
         assert!(csp.contains("connect-src 'self' https://social.flora-s.net"));
         assert!(csp.contains("frame-ancestors https://social.flora-s.net"));
         assert!(csp.contains("'wasm-unsafe-eval'"));
+        assert!(csp.contains("font-src 'self'"));
         assert!(
             csp.contains("img-src 'self' blob:"),
             "a decrypted photo paints from a same-origin blob URL"
@@ -485,6 +517,47 @@ mod tests {
                 .expect("response");
             assert_eq!(response.status(), StatusCode::NOT_FOUND, "{uri}");
         }
+    }
+
+    #[tokio::test]
+    async fn the_dev_static_route_serves_hashed_fonts_from_the_web_tree() {
+        let root =
+            std::env::temp_dir().join(format!("flora-messaging-fonts-{}", std::process::id()));
+        let media = root.join(".next").join("static").join("media");
+        std::fs::create_dir_all(&media).expect("media dir");
+        std::fs::write(media.join("d199036473b62475-s.p.woff2"), b"wOF2-test-font")
+            .expect("font file");
+        let mut with_dev = config();
+        with_dev.dev_web = Some(Arc::new(flora_shell::dev_assets::DevWebAssets::new(&root)));
+        let response = app(Arc::new(with_dev))
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/_next/static/media/d199036473b62475-s.p.woff2")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok()),
+            Some("font/woff2")
+        );
+        let _ = std::fs::remove_dir_all(&root);
+
+        let missing = app(Arc::new(config()))
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/_next/static/media/d199036473b62475-s.p.woff2")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("response");
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]

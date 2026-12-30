@@ -88,8 +88,12 @@ object DeepLinkRouter {
     /**
      * Resolves a raw inbound link. Returns `null` for anything outside the
      * allowlist, malformed input or foreign hosts; this method never throws.
+     *
+     * `flora-dev://` is a debug-build scheme: `allowDevScheme = false` (release)
+     * treats it as a foreign scheme so an external app cannot drive screens in
+     * production.
      */
-    fun resolve(raw: String?): DeepLinkRoute? {
+    fun resolve(raw: String?, allowDevScheme: Boolean = true): DeepLinkRoute? {
         if (raw == null) return null
         if (raw.isEmpty() || raw.length > MAX_LINK_LENGTH) return null
         if (raw.any { it.code < 0x20 || it.code == 0x7F || it.isWhitespace() }) return null
@@ -99,7 +103,8 @@ object DeepLinkRouter {
         val scheme = raw.substring(0, schemeEnd)
         val rest = raw.substring(schemeEnd + 3)
         return when (scheme) {
-            SCHEME, DEV_SCHEME -> parseCustomScheme(rest)
+            SCHEME -> parseCustomScheme(rest)
+            DEV_SCHEME -> if (allowDevScheme) parseCustomScheme(rest) else null
             WEB_SCHEME -> parseWebLink(rest)
             else -> null
         }

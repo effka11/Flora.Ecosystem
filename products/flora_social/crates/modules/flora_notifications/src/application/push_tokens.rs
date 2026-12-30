@@ -8,6 +8,8 @@ use uuid::Uuid;
 
 use crate::infrastructure::{PushTokenRecord, PushTokenRepo};
 
+const MAX_PUSH_TOKEN_BYTES: usize = 512;
+
 pub struct SecurePreviewRegistration<'a> {
     pub installation_uuid: Uuid,
     pub protocol_version: i32,
@@ -45,6 +47,11 @@ impl PushTokenService {
         let normalized = token.trim();
         if normalized.is_empty() {
             return Ok(());
+        }
+        if normalized.len() > MAX_PUSH_TOKEN_BYTES
+            || !normalized.chars().all(|c| c.is_ascii_graphic())
+        {
+            return Err("Некорректный push token.".into());
         }
         let plat = normalize_platform(platform);
         let normalized_provider = normalize_provider(provider, &plat);

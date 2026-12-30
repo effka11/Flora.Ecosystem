@@ -101,6 +101,14 @@ function Test-GovNextCommand {
     )
 }
 
+function Stop-SocialMessagingProcesses {
+    Stop-ListenersOnPort -Port 3002
+
+    Get-Process -Name "social-messaging-server" -ErrorAction SilentlyContinue | ForEach-Object {
+        Stop-ProcessSafe -ProcessId $_.Id -Reason "social-messaging-server.exe"
+    }
+}
+
 function Stop-SocialNextProcesses {
     Stop-ListenersOnPort -Port 3000
 
@@ -158,8 +166,9 @@ if ($Api) {
 }
 
 if ($Web) {
-    Write-Host "Flora dev: freeing Next.js port 3000 (Social)..."
+    Write-Host "Flora dev: freeing Web ports 3000 (shell/Next) + 3002 (messaging origin)..."
     Stop-SocialNextProcesses
+    Stop-SocialMessagingProcesses
     Start-Sleep -Milliseconds 200
 }
 

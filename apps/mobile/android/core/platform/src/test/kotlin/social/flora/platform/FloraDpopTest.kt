@@ -132,6 +132,26 @@ class FloraDpopTest {
     }
 
     @Test
+    fun `ensureKey replaces a StrongBox-backed pair with a fresh TEE key`() {
+        val legacy = testKeyPair()
+        val tee = testKeyPair()
+        val access = FakeDpopKeyStoreAccess().apply {
+            installEntry(legacy)
+            strongBoxEntry = state.entry
+            generatedPair = tee
+        }
+        val cache = DpopKeyStoreCache(access)
+
+        val publicKey = cache.ensureKey()
+        assertEquals(coordinate(tee.public, x = true), publicKey.x)
+        assertEquals(coordinate(tee.public, x = false), publicKey.y)
+        assertEquals(1, access.state.deleteEntryCalls)
+        assertEquals(1, access.generateCalls)
+        val signature = cache.sign("header.payload")
+        assertTrue(verifySignature(tee.public, "header.payload", signature))
+    }
+
+    @Test
     fun `deleteKey clears cache even when alias is already gone`() {
         val pair = testKeyPair()
         val access = FakeDpopKeyStoreAccess().apply { installEntry(pair) }
@@ -292,6 +312,7 @@ private class FakeDpopKeyStoreAccess : DpopKeyStoreAccess {
     var loadKeyStoreError: Exception? = null
     var generateError: Exception? = null
     var generatedPair: KeyPair? = null
+    var strongBoxEntry: KeyStore.Entry? = null
 
     override fun loadKeyStore(): KeyStore {
         loadKeyStoreCalls += 1
@@ -326,6 +347,8 @@ private class FakeDpopKeyStoreAccess : DpopKeyStoreAccess {
         installEntry(pair)
         return pair
     }
+
+    override fun isStrongBoxBacked(entry: KeyStore.Entry): Boolean = entry === strongBoxEntry
 
     fun installEntry(pair: KeyPair, privateKey: PrivateKey = pair.private) {
         state.entry = KeyStore.PrivateKeyEntry(

@@ -75,6 +75,7 @@ pub fn compose(
         flow,
         uploads,
         upload_limiter: http::rate_limit::default_upload_limiter(),
+        write_limiter: http::rate_limit::default_write_limiter(),
     };
     MusicModule {
         router: http::router(state, account_status),

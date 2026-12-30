@@ -18,7 +18,9 @@ use crate::application::avatar::avatar_service;
 use crate::application::people_recommendation::PeopleRecommendationService;
 use crate::application::people_search::SearchAwareProfileProvisioner;
 use crate::http::UsersState;
-use crate::http::rate_limit::default_upload_limiter;
+use crate::http::rate_limit::{
+    default_read_limiter, default_search_limiter, default_upload_limiter, default_write_limiter,
+};
 use crate::infrastructure::profile_reads::SqlUserProfileQueries;
 use crate::infrastructure::recommendation::SqlUserRecommendationQueries;
 use crate::infrastructure::store::SqlUsersStore;
@@ -163,7 +165,7 @@ pub fn compose(
 ) -> UsersModule {
     let backfill_pool = pool.clone();
     let store = Arc::new(SqlUsersStore::new(pool.clone()));
-    let (follow_graph, _, _) = infrastructure::social_graph::as_ports(pool.clone());
+    let (follow_graph, blocks, _) = infrastructure::social_graph::as_ports(pool.clone());
     {
         let host = people_search.clone();
         let rebuild_pool = pool.clone();
@@ -193,6 +195,7 @@ pub fn compose(
         profiles: store.clone(),
         privacy: store.clone(),
         blocklist: store.clone(),
+        blocks,
         presence: presence.as_presence(),
         presence_service: presence.clone(),
         accounts,
@@ -208,6 +211,9 @@ pub fn compose(
         notifications,
         people_search,
         upload_limiter: default_upload_limiter(),
+        search_limiter: default_search_limiter(),
+        write_limiter: default_write_limiter(),
+        read_limiter: default_read_limiter(),
     };
     UsersModule {
         protected_router: http::protected_router(state.clone()),

@@ -48,13 +48,22 @@ impl PeopleSearchHost {
     pub async fn rebuild(&self, pool: PgPool, accounts: Arc<dyn AccountDirectory>) {
         match load_person_docs(&pool, accounts.as_ref()).await {
             Ok(docs) => {
-                let mut fresh = PeopleSearch::new();
-                for doc in docs {
-                    if let Err(error) = fresh.upsert(doc) {
-                        tracing::warn!(%error, "people search rebuild upsert failed");
+                let built = tokio::task::spawn_blocking(move || {
+                    let mut fresh = PeopleSearch::new();
+                    for doc in docs {
+                        if let Err(error) = fresh.upsert(doc) {
+                            tracing::warn!(%error, "people search rebuild upsert failed");
+                        }
+                    }
+                    fresh
+                })
+                .await;
+                match built {
+                    Ok(fresh) => self.install_rebuilt(fresh).await,
+                    Err(error) => {
+                        tracing::warn!(%error, "people search rebuild task failed");
                     }
                 }
-                self.install_rebuilt(fresh).await;
             }
             Err(error) => {
                 tracing::warn!(%error, "people search rebuild failed");
@@ -134,7 +143,7 @@ impl PeopleSearchHost {
             return Ok(Vec::new());
         }
         let take = take.clamp(1, 50) as usize;
-        let skip = skip.max(0) as usize;
+        let skip = flora_shared::list_window::bounded_skip(skip) as usize;
         let need = skip + take;
         let blocked: HashSet<Uuid> = self
             .blocks
@@ -144,10 +153,17 @@ impl PeopleSearchHost {
             .collect();
 
         const SEARCH_BATCH: usize = 50;
+        // The engine clamps its offset to `max_results_window`; without a batch
+        // cap a window full of filtered-out (blocked/self) hits would repeat the
+        // same final batch forever.
+        const MAX_SEARCH_BATCHES: usize = 24;
         let now = OffsetDateTime::now_utc().unix_timestamp();
         let mut visible = Vec::new();
+        let mut seen: HashSet<Uuid> = HashSet::new();
         let mut fsa_offset = 0;
-        loop {
+        let mut batches = 0usize;
+        while batches < MAX_SEARCH_BATCHES {
+            batches += 1;
             let mut people_query = PeopleQuery::new(query, now);
             people_query.limit = SEARCH_BATCH;
             people_query.offset = fsa_offset;
@@ -160,12 +176,17 @@ impl PeopleSearchHost {
                 break;
             }
             fsa_offset += batch_len;
-            visible.extend(
-                hits.into_iter()
-                    .filter_map(|hit| Uuid::parse_str(&hit.id).ok())
-                    .filter(|id| *id != viewer && !blocked.contains(id)),
-            );
-            if visible.len() >= need || batch_len < SEARCH_BATCH {
+            let before = visible.len();
+            for id in hits
+                .into_iter()
+                .filter_map(|hit| Uuid::parse_str(&hit.id).ok())
+                .filter(|id| *id != viewer && !blocked.contains(id))
+            {
+                if seen.insert(id) {
+                    visible.push(id);
+                }
+            }
+            if visible.len() >= need || batch_len < SEARCH_BATCH || visible.len() == before {
                 break;
             }
         }

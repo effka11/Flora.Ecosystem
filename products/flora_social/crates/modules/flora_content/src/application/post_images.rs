@@ -80,13 +80,15 @@ impl PostImagesService {
             {
                 return Ok(Err(UploadPostImagesError::BadType));
             }
-            let (data, stored_content_type) = match process_post_image(&file.bytes) {
-                Ok(v) => v,
-                Err(PostImageProcessError::TooManyPixels)
-                | Err(PostImageProcessError::InvalidFormat) => {
-                    return Ok(Err(UploadPostImagesError::Unreadable));
-                }
-            };
+            let bytes = file.bytes;
+            let (data, stored_content_type) =
+                match tokio::task::spawn_blocking(move || process_post_image(&bytes)).await {
+                    Ok(Ok(v)) => v,
+                    Ok(Err(
+                        PostImageProcessError::TooManyPixels | PostImageProcessError::InvalidFormat,
+                    ))
+                    | Err(_) => return Ok(Err(UploadPostImagesError::Unreadable)),
+                };
             let image_uuid = new_uuid();
             self.repo
                 .insert_post_image(

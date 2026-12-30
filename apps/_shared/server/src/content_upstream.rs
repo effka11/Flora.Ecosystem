@@ -20,6 +20,27 @@ use crate::epoch_check::BoxFuture;
 /// Create-post path on `flora-api` (Bearer access token).
 pub const CONTENT_CREATE_POST_PATH: &str = "/api/auth/posts";
 
+/// Post reaction path prefix on `flora-api` (`{prefix}{post_uuid}/like` or `/repost`).
+pub const CONTENT_POST_PATH_PREFIX: &str = "/api/auth/posts/";
+
+/// Feed author-hide path prefix (`{prefix}{author_uuid}/hide` HTTP POST).
+pub const CONTENT_FEED_AUTHOR_HIDE_PREFIX: &str = "/api/auth/feed/authors/";
+
+/// Community dismiss path prefix (`{prefix}{community_id}/dismiss` HTTP POST).
+pub const CONTENT_COMMUNITY_DISMISS_PREFIX: &str = "/api/auth/communities/";
+
+/// Feed settings path (`GET`/`PATCH /api/auth/me/feed-settings`).
+pub const CONTENT_FEED_SETTINGS_PATH: &str = "/api/auth/me/feed-settings";
+
+/// Clear "not interested" marks (`DELETE /api/auth/me/feed/not-interested`).
+pub const CONTENT_CLEAR_NOT_INTERESTED_PATH: &str = "/api/auth/me/feed/not-interested";
+
+/// Hidden feed authors list (`GET /api/auth/me/feed/hidden-authors`).
+pub const CONTENT_HIDDEN_AUTHORS_PATH: &str = "/api/auth/me/feed/hidden-authors";
+
+/// Dismissed communities list (`GET /api/auth/me/feed/dismissed-communities`).
+pub const CONTENT_DISMISSED_COMMUNITIES_PATH: &str = "/api/auth/me/feed/dismissed-communities";
+
 /// Upstream request timeout.
 pub const CONTENT_UPSTREAM_TIMEOUT_SECONDS: u64 = 5;
 
@@ -68,6 +89,49 @@ pub enum ContentUpstreamError {
     Client,
 }
 
+/// Outcome of one post reaction mutation (like/repost).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PostReactionOutcome {
+    /// The reaction was applied or removed.
+    Done,
+    /// The post does not exist or is not visible to the viewer.
+    NotFound,
+    /// The upstream rejected the call (400/403/409/422).
+    Rejected,
+    /// The access token is no longer valid: drop the shell session.
+    Unauthenticated,
+    /// The upstream is unhealthy or broke the contract; keep the session.
+    Unavailable,
+}
+
+/// Outcome of one post video status read (`GET .../video/status`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VideoStatusOutcome {
+    /// 200 with the closed upstream JSON body (`videoUuid`,`status`,...).
+    Loaded(Vec<u8>),
+    /// The post or its video is absent or not visible to the viewer.
+    NotFound,
+    /// The access token is no longer valid: drop the shell session.
+    Unauthenticated,
+    /// The upstream is unhealthy, broke the contract or the body exceeded the cap.
+    Unavailable,
+}
+
+/// Outcome of one content JSON read or settings update.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ContentJsonOutcome {
+    /// 200 with the closed upstream JSON body.
+    Loaded(Vec<u8>),
+    /// The upstream rejected the payload (400/422).
+    Rejected,
+    /// The resource is absent or not visible to the viewer.
+    NotFound,
+    /// The access token is no longer valid: drop the shell session.
+    Unauthenticated,
+    /// The upstream is unhealthy, broke the contract or the body exceeded the cap.
+    Unavailable,
+}
+
 /// Shell → `flora-api` content port.
 pub trait ContentUpstream: Send + Sync {
     /// Creates one post with the given server-side access token.
@@ -76,12 +140,219 @@ pub trait ContentUpstream: Send + Sync {
         access_token: &'a str,
         request: &'a CreatePostRequest,
     ) -> BoxFuture<'a, Result<CreatePostOutcome, ContentUpstreamError>>;
+
+    /// Applies (`liked = true`) or removes a like on a post. Transports that
+    /// do not override this fail closed as unavailable.
+    fn set_like<'a>(
+        &'a self,
+        access_token: &'a str,
+        post_uuid: &'a str,
+        liked: bool,
+    ) -> BoxFuture<'a, PostReactionOutcome> {
+        let _ = (access_token, post_uuid, liked);
+        Box::pin(async { PostReactionOutcome::Unavailable })
+    }
+
+    /// Applies or removes a repost on a post.
+    fn set_repost<'a>(
+        &'a self,
+        _access_token: &'a str,
+        _post_uuid: &'a str,
+        _reposted: bool,
+    ) -> BoxFuture<'a, PostReactionOutcome> {
+        let _ = (_access_token, _post_uuid, _reposted);
+        Box::pin(async { PostReactionOutcome::Unavailable })
+    }
+
+    /// Marks a post as "not interested" for the viewer (`POST .../not-interested`).
+    fn mark_not_interested<'a>(
+        &'a self,
+        _access_token: &'a str,
+        _post_uuid: &'a str,
+    ) -> BoxFuture<'a, PostReactionOutcome> {
+        let _ = (_access_token, _post_uuid);
+        Box::pin(async { PostReactionOutcome::Unavailable })
+    }
+
+    /// Hides a post author from the viewer's recommendations (`POST .../hide`).
+    fn hide_author<'a>(
+        &'a self,
+        _access_token: &'a str,
+        _author_uuid: &'a str,
+    ) -> BoxFuture<'a, PostReactionOutcome> {
+        let _ = (_access_token, _author_uuid);
+        Box::pin(async { PostReactionOutcome::Unavailable })
+    }
+
+    /// Dismisses a community from the viewer's recommendations (`POST .../dismiss`).
+    fn dismiss_community<'a>(
+        &'a self,
+        _access_token: &'a str,
+        _community_id: &'a str,
+    ) -> BoxFuture<'a, PostReactionOutcome> {
+        let _ = (_access_token, _community_id);
+        Box::pin(async { PostReactionOutcome::Unavailable })
+    }
+
+    /// Join (`join = true`) or leave one community.
+    fn set_community_join<'a>(
+        &'a self,
+        _access_token: &'a str,
+        _community_id: &'a str,
+        _join: bool,
+    ) -> BoxFuture<'a, PostReactionOutcome> {
+        let _ = (_access_token, _community_id, _join);
+        Box::pin(async { PostReactionOutcome::Unavailable })
+    }
+
+    /// Reads the transcoding status of a post video (`GET .../video/status`).
+    fn post_video_status<'a>(
+        &'a self,
+        _access_token: &'a str,
+        _post_uuid: &'a str,
+    ) -> BoxFuture<'a, VideoStatusOutcome> {
+        let _ = (_access_token, _post_uuid);
+        Box::pin(async { VideoStatusOutcome::Unavailable })
+    }
+
+    /// Deletes one post owned by the viewer (`DELETE /api/auth/posts/{uuid}`).
+    fn delete_post<'a>(
+        &'a self,
+        _access_token: &'a str,
+        _post_uuid: &'a str,
+    ) -> BoxFuture<'a, PostReactionOutcome> {
+        let _ = (_access_token, _post_uuid);
+        Box::pin(async { PostReactionOutcome::Unavailable })
+    }
+
+    /// Reads the root comment thread of one post (`GET .../comments`).
+    fn list_post_comments<'a>(
+        &'a self,
+        _access_token: &'a str,
+        _post_uuid: &'a str,
+        _skip: u32,
+        _take: u16,
+        _include_replies: bool,
+    ) -> BoxFuture<'a, ContentJsonOutcome> {
+        let _ = (_access_token, _post_uuid, _skip, _take, _include_replies);
+        Box::pin(async { ContentJsonOutcome::Unavailable })
+    }
+
+    /// Reads direct replies to one comment (`GET .../comments/{id}/replies`).
+    fn list_comment_replies<'a>(
+        &'a self,
+        _access_token: &'a str,
+        _post_uuid: &'a str,
+        _comment_uuid: &'a str,
+        _skip: u32,
+        _take: u16,
+    ) -> BoxFuture<'a, ContentJsonOutcome> {
+        let _ = (_access_token, _post_uuid, _comment_uuid, _skip, _take);
+        Box::pin(async { ContentJsonOutcome::Unavailable })
+    }
+
+    /// Creates one root comment or a reply (`POST .../comments`).
+    fn create_comment<'a>(
+        &'a self,
+        _access_token: &'a str,
+        _post_uuid: &'a str,
+        _content: &'a str,
+        _parent_comment_uuid: Option<&'a str>,
+    ) -> BoxFuture<'a, PostReactionOutcome> {
+        let _ = (_access_token, _post_uuid, _content, _parent_comment_uuid);
+        Box::pin(async { PostReactionOutcome::Unavailable })
+    }
+
+    /// Likes (`like = true`) or unlikes one comment.
+    fn set_comment_like<'a>(
+        &'a self,
+        _access_token: &'a str,
+        _post_uuid: &'a str,
+        _comment_uuid: &'a str,
+        _like: bool,
+    ) -> BoxFuture<'a, PostReactionOutcome> {
+        let _ = (_access_token, _post_uuid, _comment_uuid, _like);
+        Box::pin(async { PostReactionOutcome::Unavailable })
+    }
+
+    /// Deletes one comment owned by the viewer.
+    fn delete_comment<'a>(
+        &'a self,
+        _access_token: &'a str,
+        _post_uuid: &'a str,
+        _comment_uuid: &'a str,
+    ) -> BoxFuture<'a, PostReactionOutcome> {
+        let _ = (_access_token, _post_uuid, _comment_uuid);
+        Box::pin(async { PostReactionOutcome::Unavailable })
+    }
+
+    /// Reads the viewer's feed settings (`GET /api/auth/me/feed-settings`).
+    fn read_feed_settings<'a>(
+        &'a self,
+        _access_token: &'a str,
+    ) -> BoxFuture<'a, ContentJsonOutcome> {
+        Box::pin(async { ContentJsonOutcome::Unavailable })
+    }
+
+    /// Updates the viewer's feed settings (`PATCH /api/auth/me/feed-settings`).
+    fn update_feed_settings<'a>(
+        &'a self,
+        _access_token: &'a str,
+        _patch: &'a serde_json::Value,
+    ) -> BoxFuture<'a, ContentJsonOutcome> {
+        Box::pin(async { ContentJsonOutcome::Unavailable })
+    }
+
+    /// Clears every "not interested" mark (`DELETE /api/auth/me/feed/not-interested`).
+    fn clear_not_interested<'a>(
+        &'a self,
+        _access_token: &'a str,
+    ) -> BoxFuture<'a, PostReactionOutcome> {
+        Box::pin(async { PostReactionOutcome::Unavailable })
+    }
+
+    /// Lists hidden feed authors (`GET /api/auth/me/feed/hidden-authors`).
+    fn list_hidden_authors<'a>(
+        &'a self,
+        _access_token: &'a str,
+    ) -> BoxFuture<'a, ContentJsonOutcome> {
+        Box::pin(async { ContentJsonOutcome::Unavailable })
+    }
+
+    /// Restores one hidden author (`DELETE /api/auth/feed/authors/{uuid}/hide`).
+    fn unhide_author<'a>(
+        &'a self,
+        _access_token: &'a str,
+        _author_uuid: &'a str,
+    ) -> BoxFuture<'a, PostReactionOutcome> {
+        let _ = _author_uuid;
+        Box::pin(async { PostReactionOutcome::Unavailable })
+    }
+
+    /// Lists dismissed communities (`GET /api/auth/me/feed/dismissed-communities`).
+    fn list_dismissed_communities<'a>(
+        &'a self,
+        _access_token: &'a str,
+    ) -> BoxFuture<'a, ContentJsonOutcome> {
+        Box::pin(async { ContentJsonOutcome::Unavailable })
+    }
+
+    /// Restores one dismissed community (`DELETE /api/auth/communities/{id}/dismiss`).
+    fn undismiss_community<'a>(
+        &'a self,
+        _access_token: &'a str,
+        _community_id: &'a str,
+    ) -> BoxFuture<'a, PostReactionOutcome> {
+        let _ = _community_id;
+        Box::pin(async { PostReactionOutcome::Unavailable })
+    }
 }
 
 /// `reqwest` content transport.
 #[derive(Debug, Clone)]
 pub struct ReqwestContentUpstream {
     client: reqwest::Client,
+    base: String,
     create_post_url: String,
     max_body_bytes: usize,
 }
@@ -104,6 +375,7 @@ impl ReqwestContentUpstream {
             .map_err(|_| ContentUpstreamError::Client)?;
         Ok(Self {
             client,
+            base: base.to_string(),
             create_post_url,
             max_body_bytes: CONTENT_UPSTREAM_MAX_BODY_BYTES,
         })
@@ -139,6 +411,514 @@ impl ContentUpstream for ReqwestContentUpstream {
                 .ok_or(ContentUpstreamError::Client)?;
             Ok(classify_create_post(status.as_u16(), &body))
         })
+    }
+
+    fn set_like<'a>(
+        &'a self,
+        access_token: &'a str,
+        post_uuid: &'a str,
+        liked: bool,
+    ) -> BoxFuture<'a, PostReactionOutcome> {
+        self.send_reaction(access_token, post_uuid, "like", liked)
+    }
+
+    fn set_repost<'a>(
+        &'a self,
+        access_token: &'a str,
+        post_uuid: &'a str,
+        reposted: bool,
+    ) -> BoxFuture<'a, PostReactionOutcome> {
+        self.send_reaction(access_token, post_uuid, "repost", reposted)
+    }
+
+    fn mark_not_interested<'a>(
+        &'a self,
+        access_token: &'a str,
+        post_uuid: &'a str,
+    ) -> BoxFuture<'a, PostReactionOutcome> {
+        self.send_control(
+            access_token,
+            CONTENT_POST_PATH_PREFIX,
+            post_uuid,
+            "not-interested",
+        )
+    }
+
+    fn hide_author<'a>(
+        &'a self,
+        access_token: &'a str,
+        author_uuid: &'a str,
+    ) -> BoxFuture<'a, PostReactionOutcome> {
+        self.send_control(
+            access_token,
+            CONTENT_FEED_AUTHOR_HIDE_PREFIX,
+            author_uuid,
+            "hide",
+        )
+    }
+
+    fn dismiss_community<'a>(
+        &'a self,
+        access_token: &'a str,
+        community_id: &'a str,
+    ) -> BoxFuture<'a, PostReactionOutcome> {
+        self.send_control(
+            access_token,
+            CONTENT_COMMUNITY_DISMISS_PREFIX,
+            community_id,
+            "dismiss",
+        )
+    }
+
+    fn set_community_join<'a>(
+        &'a self,
+        access_token: &'a str,
+        community_id: &'a str,
+        join: bool,
+    ) -> BoxFuture<'a, PostReactionOutcome> {
+        let method = if join {
+            reqwest::Method::POST
+        } else {
+            reqwest::Method::DELETE
+        };
+        self.send_control_with(
+            access_token,
+            CONTENT_COMMUNITY_DISMISS_PREFIX,
+            community_id,
+            "join",
+            method,
+        )
+    }
+
+    fn post_video_status<'a>(
+        &'a self,
+        access_token: &'a str,
+        post_uuid: &'a str,
+    ) -> BoxFuture<'a, VideoStatusOutcome> {
+        Box::pin(async move {
+            if !crate::ids::valid_uuid(post_uuid) {
+                return VideoStatusOutcome::NotFound;
+            }
+            let path = format!("{CONTENT_POST_PATH_PREFIX}{post_uuid}/video/status");
+            let Ok(url) = flora_client_http::join_url(&self.base, &path) else {
+                return VideoStatusOutcome::Unavailable;
+            };
+            let Ok(response) = self
+                .client
+                .get(&url)
+                .header(reqwest::header::ACCEPT, "application/json")
+                .bearer_auth(access_token)
+                .send()
+                .await
+            else {
+                return VideoStatusOutcome::Unavailable;
+            };
+            let status = response.status().as_u16();
+            match status {
+                200 => match read_capped(response, self.max_body_bytes).await {
+                    Some(body) => VideoStatusOutcome::Loaded(body),
+                    None => VideoStatusOutcome::Unavailable,
+                },
+                401 => VideoStatusOutcome::Unauthenticated,
+                404 => VideoStatusOutcome::NotFound,
+                _ => VideoStatusOutcome::Unavailable,
+            }
+        })
+    }
+
+    fn delete_post<'a>(
+        &'a self,
+        access_token: &'a str,
+        post_uuid: &'a str,
+    ) -> BoxFuture<'a, PostReactionOutcome> {
+        Box::pin(async move {
+            if !crate::ids::valid_uuid(post_uuid) {
+                return PostReactionOutcome::NotFound;
+            }
+            let path = format!("{CONTENT_POST_PATH_PREFIX}{post_uuid}");
+            let Ok(url) = flora_client_http::join_url(&self.base, &path) else {
+                return PostReactionOutcome::Unavailable;
+            };
+            let Ok(response) = self
+                .client
+                .delete(&url)
+                .header(reqwest::header::ACCEPT, "application/json")
+                .bearer_auth(access_token)
+                .send()
+                .await
+            else {
+                return PostReactionOutcome::Unavailable;
+            };
+            let status = response.status().as_u16();
+            if read_capped(response, self.max_body_bytes).await.is_none() {
+                return PostReactionOutcome::Unavailable;
+            }
+            classify_reaction(status)
+        })
+    }
+
+    fn list_post_comments<'a>(
+        &'a self,
+        access_token: &'a str,
+        post_uuid: &'a str,
+        skip: u32,
+        take: u16,
+        include_replies: bool,
+    ) -> BoxFuture<'a, ContentJsonOutcome> {
+        Box::pin(async move {
+            if !crate::ids::valid_uuid(post_uuid) {
+                return ContentJsonOutcome::NotFound;
+            }
+            let path = format!(
+                "{CONTENT_POST_PATH_PREFIX}{post_uuid}/comments?skip={skip}&take={take}&includeReplies={}",
+                if include_replies { "true" } else { "false" }
+            );
+            self.read_content_json(access_token, path).await
+        })
+    }
+
+    fn list_comment_replies<'a>(
+        &'a self,
+        access_token: &'a str,
+        post_uuid: &'a str,
+        comment_uuid: &'a str,
+        skip: u32,
+        take: u16,
+    ) -> BoxFuture<'a, ContentJsonOutcome> {
+        Box::pin(async move {
+            if !crate::ids::valid_uuid(post_uuid) || !crate::ids::valid_uuid(comment_uuid) {
+                return ContentJsonOutcome::NotFound;
+            }
+            let path = format!(
+                "{CONTENT_POST_PATH_PREFIX}{post_uuid}/comments/{comment_uuid}/replies?skip={skip}&take={take}"
+            );
+            self.read_content_json(access_token, path).await
+        })
+    }
+
+    fn create_comment<'a>(
+        &'a self,
+        access_token: &'a str,
+        post_uuid: &'a str,
+        content: &'a str,
+        parent_comment_uuid: Option<&'a str>,
+    ) -> BoxFuture<'a, PostReactionOutcome> {
+        Box::pin(async move {
+            if !crate::ids::valid_uuid(post_uuid) {
+                return PostReactionOutcome::NotFound;
+            }
+            let mut body = serde_json::json!({ "content": content });
+            if let Some(parent) = parent_comment_uuid {
+                if !crate::ids::valid_uuid(parent) {
+                    return PostReactionOutcome::NotFound;
+                }
+                body["parentCommentUuid"] = serde_json::Value::String(parent.to_string());
+            }
+            let path = format!("{CONTENT_POST_PATH_PREFIX}{post_uuid}/comments");
+            self.send_comment_json(access_token, reqwest::Method::POST, path, body)
+                .await
+        })
+    }
+
+    fn set_comment_like<'a>(
+        &'a self,
+        access_token: &'a str,
+        post_uuid: &'a str,
+        comment_uuid: &'a str,
+        like: bool,
+    ) -> BoxFuture<'a, PostReactionOutcome> {
+        Box::pin(async move {
+            if !crate::ids::valid_uuid(post_uuid) || !crate::ids::valid_uuid(comment_uuid) {
+                return PostReactionOutcome::NotFound;
+            }
+            let path =
+                format!("{CONTENT_POST_PATH_PREFIX}{post_uuid}/comments/{comment_uuid}/like");
+            let method = if like {
+                reqwest::Method::POST
+            } else {
+                reqwest::Method::DELETE
+            };
+            self.send_comment_json(access_token, method, path, serde_json::json!({}))
+                .await
+        })
+    }
+
+    fn delete_comment<'a>(
+        &'a self,
+        access_token: &'a str,
+        post_uuid: &'a str,
+        comment_uuid: &'a str,
+    ) -> BoxFuture<'a, PostReactionOutcome> {
+        Box::pin(async move {
+            if !crate::ids::valid_uuid(post_uuid) || !crate::ids::valid_uuid(comment_uuid) {
+                return PostReactionOutcome::NotFound;
+            }
+            let path = format!("{CONTENT_POST_PATH_PREFIX}{post_uuid}/comments/{comment_uuid}");
+            self.send_comment_mutation(access_token, reqwest::Method::DELETE, path, None)
+                .await
+        })
+    }
+
+    fn read_feed_settings<'a>(
+        &'a self,
+        access_token: &'a str,
+    ) -> BoxFuture<'a, ContentJsonOutcome> {
+        self.read_content_json(access_token, CONTENT_FEED_SETTINGS_PATH.to_string())
+    }
+
+    fn update_feed_settings<'a>(
+        &'a self,
+        access_token: &'a str,
+        patch: &'a serde_json::Value,
+    ) -> BoxFuture<'a, ContentJsonOutcome> {
+        Box::pin(async move {
+            let Ok(url) = flora_client_http::join_url(&self.base, CONTENT_FEED_SETTINGS_PATH)
+            else {
+                return ContentJsonOutcome::Unavailable;
+            };
+            let Ok(response) = self
+                .client
+                .patch(&url)
+                .header(reqwest::header::ACCEPT, "application/json")
+                .bearer_auth(access_token)
+                .json(patch)
+                .send()
+                .await
+            else {
+                return ContentJsonOutcome::Unavailable;
+            };
+            let status = response.status().as_u16();
+            let body = read_capped(response, self.max_body_bytes).await;
+            match (status, body) {
+                (200, Some(body)) => ContentJsonOutcome::Loaded(body),
+                (_, None) => ContentJsonOutcome::Unavailable,
+                (400 | 422, _) => ContentJsonOutcome::Rejected,
+                (401, _) => ContentJsonOutcome::Unauthenticated,
+                (404, _) => ContentJsonOutcome::NotFound,
+                _ => ContentJsonOutcome::Unavailable,
+            }
+        })
+    }
+
+    fn clear_not_interested<'a>(
+        &'a self,
+        access_token: &'a str,
+    ) -> BoxFuture<'a, PostReactionOutcome> {
+        self.send_comment_mutation(
+            access_token,
+            reqwest::Method::DELETE,
+            CONTENT_CLEAR_NOT_INTERESTED_PATH.to_string(),
+            None,
+        )
+    }
+
+    fn list_hidden_authors<'a>(
+        &'a self,
+        access_token: &'a str,
+    ) -> BoxFuture<'a, ContentJsonOutcome> {
+        self.read_content_json(access_token, CONTENT_HIDDEN_AUTHORS_PATH.to_string())
+    }
+
+    fn unhide_author<'a>(
+        &'a self,
+        access_token: &'a str,
+        author_uuid: &'a str,
+    ) -> BoxFuture<'a, PostReactionOutcome> {
+        Box::pin(async move {
+            if !crate::ids::valid_uuid(author_uuid) {
+                return PostReactionOutcome::NotFound;
+            }
+            let path = format!("{CONTENT_FEED_AUTHOR_HIDE_PREFIX}{author_uuid}/hide");
+            self.send_comment_mutation(access_token, reqwest::Method::DELETE, path, None)
+                .await
+        })
+    }
+
+    fn list_dismissed_communities<'a>(
+        &'a self,
+        access_token: &'a str,
+    ) -> BoxFuture<'a, ContentJsonOutcome> {
+        self.read_content_json(access_token, CONTENT_DISMISSED_COMMUNITIES_PATH.to_string())
+    }
+
+    fn undismiss_community<'a>(
+        &'a self,
+        access_token: &'a str,
+        community_id: &'a str,
+    ) -> BoxFuture<'a, PostReactionOutcome> {
+        self.send_control_with(
+            access_token,
+            CONTENT_COMMUNITY_DISMISS_PREFIX,
+            community_id,
+            "dismiss",
+            reqwest::Method::DELETE,
+        )
+    }
+}
+
+impl ReqwestContentUpstream {
+    fn send_reaction<'a>(
+        &'a self,
+        access_token: &'a str,
+        post_uuid: &'a str,
+        action: &'static str,
+        on: bool,
+    ) -> BoxFuture<'a, PostReactionOutcome> {
+        Box::pin(async move {
+            if !crate::ids::valid_uuid(post_uuid) {
+                return PostReactionOutcome::NotFound;
+            }
+            let path = format!("{CONTENT_POST_PATH_PREFIX}{post_uuid}/{action}");
+            let Ok(url) = flora_client_http::join_url(&self.base, &path) else {
+                return PostReactionOutcome::Unavailable;
+            };
+            let method = if on {
+                reqwest::Method::POST
+            } else {
+                reqwest::Method::DELETE
+            };
+            let Ok(response) = self
+                .client
+                .request(method, &url)
+                .header(reqwest::header::ACCEPT, "application/json")
+                .bearer_auth(access_token)
+                .send()
+                .await
+            else {
+                return PostReactionOutcome::Unavailable;
+            };
+            let status = response.status().as_u16();
+            if read_capped(response, self.max_body_bytes).await.is_none() {
+                return PostReactionOutcome::Unavailable;
+            }
+            classify_reaction(status)
+        })
+    }
+
+    fn send_control<'a>(
+        &'a self,
+        access_token: &'a str,
+        prefix: &'static str,
+        uuid: &'a str,
+        action: &'static str,
+    ) -> BoxFuture<'a, PostReactionOutcome> {
+        self.send_control_with(access_token, prefix, uuid, action, reqwest::Method::POST)
+    }
+
+    fn send_control_with<'a>(
+        &'a self,
+        access_token: &'a str,
+        prefix: &'static str,
+        uuid: &'a str,
+        action: &'static str,
+        method: reqwest::Method,
+    ) -> BoxFuture<'a, PostReactionOutcome> {
+        Box::pin(async move {
+            if !crate::ids::valid_uuid(uuid) {
+                return PostReactionOutcome::NotFound;
+            }
+            let path = format!("{prefix}{uuid}/{action}");
+            let Ok(url) = flora_client_http::join_url(&self.base, &path) else {
+                return PostReactionOutcome::Unavailable;
+            };
+            let Ok(response) = self
+                .client
+                .request(method, &url)
+                .header(reqwest::header::ACCEPT, "application/json")
+                .bearer_auth(access_token)
+                .send()
+                .await
+            else {
+                return PostReactionOutcome::Unavailable;
+            };
+            let status = response.status().as_u16();
+            if read_capped(response, self.max_body_bytes).await.is_none() {
+                return PostReactionOutcome::Unavailable;
+            }
+            classify_reaction(status)
+        })
+    }
+
+    fn read_content_json<'a>(
+        &'a self,
+        access_token: &'a str,
+        path: String,
+    ) -> BoxFuture<'a, ContentJsonOutcome> {
+        Box::pin(async move {
+            let Ok(url) = flora_client_http::join_url(&self.base, &path) else {
+                return ContentJsonOutcome::Unavailable;
+            };
+            let Ok(response) = self
+                .client
+                .get(&url)
+                .header(reqwest::header::ACCEPT, "application/json")
+                .bearer_auth(access_token)
+                .send()
+                .await
+            else {
+                return ContentJsonOutcome::Unavailable;
+            };
+            match response.status().as_u16() {
+                200 => match read_capped(response, self.max_body_bytes).await {
+                    Some(body) => ContentJsonOutcome::Loaded(body),
+                    None => ContentJsonOutcome::Unavailable,
+                },
+                400 | 422 => ContentJsonOutcome::Rejected,
+                401 => ContentJsonOutcome::Unauthenticated,
+                404 => ContentJsonOutcome::NotFound,
+                _ => ContentJsonOutcome::Unavailable,
+            }
+        })
+    }
+
+    fn send_comment_json<'a>(
+        &'a self,
+        access_token: &'a str,
+        method: reqwest::Method,
+        path: String,
+        body: serde_json::Value,
+    ) -> BoxFuture<'a, PostReactionOutcome> {
+        self.send_comment_mutation(access_token, method, path, Some(body))
+    }
+
+    fn send_comment_mutation<'a>(
+        &'a self,
+        access_token: &'a str,
+        method: reqwest::Method,
+        path: String,
+        body: Option<serde_json::Value>,
+    ) -> BoxFuture<'a, PostReactionOutcome> {
+        Box::pin(async move {
+            let Ok(url) = flora_client_http::join_url(&self.base, &path) else {
+                return PostReactionOutcome::Unavailable;
+            };
+            let mut request = self
+                .client
+                .request(method, &url)
+                .header(reqwest::header::ACCEPT, "application/json")
+                .bearer_auth(access_token);
+            if let Some(body) = body {
+                request = request.json(&body);
+            }
+            let Ok(response) = request.send().await else {
+                return PostReactionOutcome::Unavailable;
+            };
+            let status = response.status().as_u16();
+            if read_capped(response, self.max_body_bytes).await.is_none() {
+                return PostReactionOutcome::Unavailable;
+            }
+            classify_reaction(status)
+        })
+    }
+}
+
+fn classify_reaction(status: u16) -> PostReactionOutcome {
+    match status {
+        200 | 201 | 204 => PostReactionOutcome::Done,
+        400 | 403 | 409 | 422 => PostReactionOutcome::Rejected,
+        401 => PostReactionOutcome::Unauthenticated,
+        404 => PostReactionOutcome::NotFound,
+        _ => PostReactionOutcome::Unavailable,
     }
 }
 
@@ -213,5 +993,20 @@ mod tests {
         let rendered = format!("{outcome:?}");
         assert!(!rendered.contains("hello"));
         assert!(rendered.contains("redacted"));
+    }
+
+    #[test]
+    fn reaction_statuses_map_to_closed_outcomes() {
+        for status in [200, 201, 204] {
+            assert_eq!(classify_reaction(status), PostReactionOutcome::Done);
+        }
+        for status in [400, 403, 409, 422] {
+            assert_eq!(classify_reaction(status), PostReactionOutcome::Rejected);
+        }
+        assert_eq!(classify_reaction(401), PostReactionOutcome::Unauthenticated);
+        assert_eq!(classify_reaction(404), PostReactionOutcome::NotFound);
+        for status in [302, 429, 500, 503] {
+            assert_eq!(classify_reaction(status), PostReactionOutcome::Unavailable);
+        }
     }
 }

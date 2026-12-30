@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use flora_shared::config::FloraConfig;
@@ -16,6 +16,23 @@ use super::PushTokenRepo;
 
 const FCM_SCOPE: &str = "https://www.googleapis.com/auth/firebase.messaging";
 const TOKEN_REFRESH_SKEW: Duration = Duration::from_secs(60);
+
+/// Отравленный lock не должен навсегда ломать доступ к FCM token cache.
+fn lock_recover<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
+    lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Char-boundary safe token prefix for logs (tokens are user-supplied, not guaranteed ASCII).
+fn token_prefix(token: &str) -> &str {
+    if token.len() <= 8 {
+        return token;
+    }
+    let mut end = 8;
+    while end > 0 && !token.is_char_boundary(end) {
+        end -= 1;
+    }
+    &token[..end]
+}
 
 #[derive(Debug, Clone, Deserialize)]
 struct ServiceAccount {
@@ -64,7 +81,11 @@ impl FcmPushSender {
             );
         }
         Self {
-            http: reqwest::Client::new(),
+            http: reqwest::Client::builder()
+                .connect_timeout(Duration::from_secs(3))
+                .timeout(Duration::from_secs(10))
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new()),
             credentials,
             public_media_base_url: configured_public_media_base_url(cfg),
             token_cache: Mutex::new(None),
@@ -348,7 +369,7 @@ impl FcmPushSender {
             match self.post_fcm(sa, &payload).await {
                 Ok(()) => any_ok = true,
                 Err(FcmSendError::InvalidToken) => {
-                    let prefix = if token.len() > 8 { &token[..8] } else { token };
+                    let prefix = token_prefix(token);
                     tracing::info!("Removing invalid FCM token prefix {prefix}");
                     if let Err(e) = self
                         .push_tokens
@@ -359,7 +380,7 @@ impl FcmPushSender {
                     }
                 }
                 Err(FcmSendError::Other(msg)) => {
-                    let prefix = if token.len() > 8 { &token[..8] } else { token };
+                    let prefix = token_prefix(token);
                     tracing::warn!("FCM send failed for token prefix {prefix}: {msg}");
                 }
             }
@@ -400,7 +421,7 @@ impl FcmPushSender {
 
     async fn access_token(&self, sa: &ServiceAccount) -> Result<String, String> {
         {
-            let cache = self.token_cache.lock().expect("fcm token cache");
+            let cache = lock_recover(&self.token_cache);
             if let Some(cached) = cache.as_ref()
                 && Instant::now() + TOKEN_REFRESH_SKEW < cached.expires_at
             {
@@ -453,7 +474,7 @@ impl FcmPushSender {
         }
         let token_response: TokenResponse = response.json().await.map_err(|e| e.to_string())?;
         let expires_at = Instant::now() + Duration::from_secs(token_response.expires_in);
-        let mut cache = self.token_cache.lock().expect("fcm token cache");
+        let mut cache = lock_recover(&self.token_cache);
         *cache = Some(CachedAccessToken {
             token: token_response.access_token.clone(),
             expires_at,
@@ -823,6 +844,14 @@ mod tests {
         );
         assert!(!data.contains_key("messagePreview"));
         assert!(!data.contains_key("preview"));
+    }
+
+    #[test]
+    fn token_prefix_never_splits_multibyte_characters() {
+        assert_eq!(token_prefix("abcdefghijk"), "abcdefgh");
+        assert_eq!(token_prefix("short"), "short");
+        let cyrillic = "aaaaaaaж";
+        assert_eq!(token_prefix(cyrillic), "aaaaaaa");
     }
 
     #[test]

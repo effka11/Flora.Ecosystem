@@ -78,6 +78,27 @@ fn unsupported_v2_suite() -> SendMessageError {
     }
 }
 
+/// Maximum number of attachment asset uuids per kind on one message. It bounds
+/// the per-message asset lookups and the link table rows before any DB work.
+pub const MAX_MESSAGE_ASSET_UUIDS: usize = 20;
+
+/// Rejects oversized attachment lists before the send path touches any port.
+fn validate_asset_counts(
+    voice: &[Uuid],
+    image: &[Uuid],
+    video: &[Uuid],
+) -> Result<(), SendMessageError> {
+    if voice.len() > MAX_MESSAGE_ASSET_UUIDS
+        || image.len() > MAX_MESSAGE_ASSET_UUIDS
+        || video.len() > MAX_MESSAGE_ASSET_UUIDS
+    {
+        return Err(SendMessageError::BadRequest(format!(
+            "Слишком много вложений в сообщении: допустимо не более {MAX_MESSAGE_ASSET_UUIDS} каждого типа."
+        )));
+    }
+    Ok(())
+}
+
 pub struct ConversationService {
     repo: Arc<MessagingRepo>,
     accounts: Arc<dyn AccountDirectory>,
@@ -210,10 +231,19 @@ impl ConversationService {
         }
 
         let other_uuids: Vec<Uuid> = page.iter().map(|p| p.other_user_uuid).collect();
-        let usernames = self.accounts.usernames_by_uuids(&other_uuids).await?;
-        let profiles = self.profiles.by_uuids(&other_uuids).await?;
-        let last_seen = self.presence.last_seen_by_uuids(&other_uuids).await?;
-        let online_flags = self.presence.is_online_by_uuids(&other_uuids).await?;
+        let (usernames, profiles, last_seen, online_flags, can_see_by) = tokio::join!(
+            self.accounts.usernames_by_uuids(&other_uuids),
+            self.profiles.by_uuids(&other_uuids),
+            self.presence.last_seen_by_uuids(&other_uuids),
+            self.presence.is_online_by_uuids(&other_uuids),
+            self.online_access
+                .can_see_online_many(user_uuid, &other_uuids),
+        );
+        let usernames = usernames?;
+        let profiles = profiles?;
+        let last_seen = last_seen?;
+        let online_flags = online_flags?;
+        let can_see_by = can_see_by?;
 
         let user_by: std::collections::HashMap<_, _> = usernames.into_iter().collect();
         let prof_by: std::collections::HashMap<_, _> =
@@ -234,10 +264,10 @@ impl ConversationService {
                 .unwrap_or_else(|| username.clone());
             let avatar = prof.and_then(|p| p.avatar_uuid.map(|u| u.to_string()));
 
-            let can_see = self
-                .online_access
-                .can_see_online(user_uuid, peer.other_user_uuid)
-                .await?;
+            let can_see = can_see_by
+                .get(&peer.other_user_uuid)
+                .copied()
+                .unwrap_or(false);
             let (other_user_is_online, other_user_last_seen_at) = resolve_online_for_viewer(
                 can_see,
                 *online_by.get(&peer.other_user_uuid).unwrap_or(&false),
@@ -277,6 +307,30 @@ impl ConversationService {
         })
     }
 
+    /// Резолвит собеседника диалога без скана всех сообщений:
+    /// известный `other_user_uuid` проверяется напрямую по `dm_conversation_uuid`,
+    /// и только legacy-клиент без него уходит в лёгкий список peer-uuid.
+    async fn resolve_other(
+        &self,
+        user_uuid: Uuid,
+        conversation_uuid: Uuid,
+        other_user_uuid: Option<Uuid>,
+    ) -> Result<Option<Uuid>, String> {
+        if let Some(other) = other_user_uuid
+            .filter(|u| !u.is_nil() && *u != user_uuid)
+            .filter(|other| dm_conversation_uuid(&user_uuid, other) == conversation_uuid)
+        {
+            return Ok(Some(other));
+        }
+        let partners = self.repo.peer_user_uuids(user_uuid).await?;
+        Ok(resolve_other_user(
+            user_uuid,
+            partners,
+            conversation_uuid,
+            other_user_uuid,
+        ))
+    }
+
     pub async fn messages_page(
         &self,
         user_uuid: Uuid,
@@ -288,14 +342,10 @@ impl ConversationService {
         let take = take.clamp(1, 100) as usize;
         let cursor_at = decode_cursor(cursor);
 
-        let peers = self.repo.peer_rows(user_uuid).await?;
-        let other = resolve_other_user(
-            user_uuid,
-            peers.iter().map(|p| p.other_user_uuid),
-            conversation_uuid,
-            other_user_uuid,
-        );
-        let Some(other_uuid) = other else {
+        let Some(other_uuid) = self
+            .resolve_other(user_uuid, conversation_uuid, other_user_uuid)
+            .await?
+        else {
             return Ok(None);
         };
 
@@ -360,6 +410,11 @@ impl ConversationService {
                 "Поля encryptedForReceiver и encryptedForSender обязательны.".into(),
             ));
         }
+        validate_asset_counts(
+            &request.voice_asset_uuids,
+            &request.image_asset_uuids,
+            &request.video_asset_uuids,
+        )?;
 
         // FCS-2: v2 wire обслуживается отдельным §7-проходом; v1 путь не меняется
         // в default-профиле. В `fcs2`-профиле v1/unknown suite отклоняется точным
@@ -604,14 +659,10 @@ impl ConversationService {
         conversation_uuid: Uuid,
         other_user_uuid: Option<Uuid>,
     ) -> Result<bool, String> {
-        let peers = self.repo.peer_rows(user_uuid).await?;
-        let other = resolve_other_user(
-            user_uuid,
-            peers.iter().map(|p| p.other_user_uuid),
-            conversation_uuid,
-            other_user_uuid,
-        );
-        let Some(other_uuid) = other else {
+        let Some(other_uuid) = self
+            .resolve_other(user_uuid, conversation_uuid, other_user_uuid)
+            .await?
+        else {
             return Ok(false);
         };
         let rows = self.repo.mark_read(user_uuid, other_uuid).await?;
@@ -630,16 +681,21 @@ impl ConversationService {
         other_user_uuid: Option<Uuid>,
         is_typing: bool,
     ) -> Result<bool, String> {
-        let peers = self.repo.peer_rows(user_uuid).await?;
-        let other = resolve_other_user(
-            user_uuid,
-            peers.iter().map(|p| p.other_user_uuid),
-            conversation_uuid,
-            other_user_uuid,
-        );
-        let Some(other_uuid) = other else {
+        let Some(other_uuid) = self
+            .resolve_other(user_uuid, conversation_uuid, other_user_uuid)
+            .await?
+        else {
             return Ok(false);
         };
+        // Typing follows the same incoming-messages gate as `send_message`;
+        // denied pairs return `Ok(false)` (HTTP 404) so a block is not revealed.
+        if !self
+            .messages_access
+            .can_send_messages(user_uuid, other_uuid)
+            .await?
+        {
+            return Ok(false);
+        }
         self.typing_notifier
             .notify_typing(other_uuid, conversation_uuid, user_uuid, is_typing)
             .await;
@@ -663,14 +719,10 @@ impl ConversationService {
         conversation_uuid: Uuid,
         other_user_uuid: Option<Uuid>,
     ) -> Result<DeleteConversationOutcome, String> {
-        let peers = self.repo.peer_rows(user_uuid).await?;
-        let other = resolve_other_user(
-            user_uuid,
-            peers.iter().map(|p| p.other_user_uuid),
-            conversation_uuid,
-            other_user_uuid,
-        );
-        let Some(other_uuid) = other else {
+        let Some(other_uuid) = self
+            .resolve_other(user_uuid, conversation_uuid, other_user_uuid)
+            .await?
+        else {
             return Ok(DeleteConversationOutcome::NotFound);
         };
         self.repo.delete_conversation(user_uuid, other_uuid).await
@@ -687,10 +739,19 @@ impl ConversationService {
         }
 
         let other_uuids: Vec<Uuid> = peers.iter().map(|p| p.other_user_uuid).collect();
-        let usernames = self.accounts.usernames_by_uuids(&other_uuids).await?;
-        let profiles = self.profiles.by_uuids(&other_uuids).await?;
-        let last_seen = self.presence.last_seen_by_uuids(&other_uuids).await?;
-        let online_flags = self.presence.is_online_by_uuids(&other_uuids).await?;
+        let (usernames, profiles, last_seen, online_flags, can_see_by) = tokio::join!(
+            self.accounts.usernames_by_uuids(&other_uuids),
+            self.profiles.by_uuids(&other_uuids),
+            self.presence.last_seen_by_uuids(&other_uuids),
+            self.presence.is_online_by_uuids(&other_uuids),
+            self.online_access
+                .can_see_online_many(user_uuid, &other_uuids),
+        );
+        let usernames = usernames?;
+        let profiles = profiles?;
+        let last_seen = last_seen?;
+        let online_flags = online_flags?;
+        let can_see_by = can_see_by?;
 
         let user_by: std::collections::HashMap<_, _> = usernames.into_iter().collect();
         let prof_by: std::collections::HashMap<_, _> =
@@ -711,10 +772,10 @@ impl ConversationService {
                 .unwrap_or_else(|| username.clone());
             let avatar = prof.and_then(|p| p.avatar_uuid.map(|u| u.to_string()));
 
-            let can_see = self
-                .online_access
-                .can_see_online(user_uuid, peer.other_user_uuid)
-                .await?;
+            let can_see = can_see_by
+                .get(&peer.other_user_uuid)
+                .copied()
+                .unwrap_or(false);
             let (other_user_is_online, other_user_last_seen_at) = resolve_online_for_viewer(
                 can_see,
                 *online_by.get(&peer.other_user_uuid).unwrap_or(&false),
@@ -754,7 +815,7 @@ impl ConversationService {
                 "Нельзя запросить переписку с самим собой.".into(),
             )));
         }
-        let skip = skip.max(0) as usize;
+        let skip = flora_shared::list_window::bounded_skip(skip) as usize;
         let take = take.clamp(1, 100) as usize;
         let rows = self
             .repo
@@ -927,12 +988,13 @@ fn truncate_preview(content: Option<&str>) -> Option<String> {
 
 #[cfg(not(feature = "fcs2"))]
 fn dedupe_uuids(uuids: Vec<Uuid>) -> Vec<Uuid> {
-    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::with_capacity(uuids.len());
+    let mut out = Vec::with_capacity(uuids.len());
     for u in uuids {
         if u.is_nil() {
             continue;
         }
-        if !out.contains(&u) {
+        if seen.insert(u) {
             out.push(u);
         }
     }
@@ -1064,5 +1126,144 @@ mod tests {
             }
             other => panic!("unexpected: {other:?}"),
         }
+    }
+
+    #[derive(Default)]
+    struct RecordingTypingNotifier {
+        calls: std::sync::Mutex<Vec<(Uuid, Uuid, Uuid, bool)>>,
+    }
+
+    impl MessageTypingNotifier for RecordingTypingNotifier {
+        fn notify_typing(
+            &self,
+            recipient_user_uuid: Uuid,
+            conversation_uuid: Uuid,
+            sender_user_uuid: Uuid,
+            is_typing: bool,
+        ) -> flora_messaging_contracts::BoxFuture<'_, ()> {
+            self.calls.lock().expect("typing calls").push((
+                recipient_user_uuid,
+                conversation_uuid,
+                sender_user_uuid,
+                is_typing,
+            ));
+            Box::pin(async {})
+        }
+    }
+
+    fn typing_service(
+        allow_messages: bool,
+        notifier: Arc<RecordingTypingNotifier>,
+    ) -> ConversationService {
+        use crate::application::franking::FrankingService;
+        use crate::application::test_ports::{
+            RecordingSanctions, StubAccounts, StubOnlineStatus, StubPresence, StubProfiles,
+            lazy_pool,
+        };
+        use crate::infrastructure::FrankingRepo;
+
+        let accounts: Arc<dyn AccountDirectory> = Arc::new(StubAccounts);
+        let franking = Arc::new(FrankingService::new(
+            Arc::new(FrankingRepo::new(lazy_pool())),
+            None,
+            accounts.clone(),
+            Arc::new(RecordingSanctions::default()),
+        ));
+        ConversationService::new(
+            Arc::new(MessagingRepo::new(lazy_pool())),
+            accounts,
+            Arc::new(StubProfiles),
+            Arc::new(StubPresence),
+            Arc::new(StubOnlineStatus),
+            Arc::new(crate::application::test_ports::StubMessagesAccess(
+                allow_messages,
+            )),
+            Arc::new(flora_messaging_contracts::NoopMessageSentNotifier),
+            notifier,
+            Arc::new(flora_messaging_contracts::NoopMessageReadNotifier),
+            Arc::new(flora_messaging_contracts::NoopPushPreviewTargetProvider),
+            franking,
+        )
+    }
+
+    #[tokio::test]
+    async fn typing_is_dropped_without_notifying_when_messages_access_forbids() {
+        let notifier = Arc::new(RecordingTypingNotifier::default());
+        let service = typing_service(false, notifier.clone());
+        let user = Uuid::from_u128(11);
+        let other = Uuid::from_u128(12);
+        let conversation = dm_conversation_uuid(&user, &other);
+
+        let result = service
+            .set_typing(user, conversation, Some(other), true)
+            .await;
+
+        assert_eq!(result, Ok(false));
+        assert!(notifier.calls.lock().expect("typing calls").is_empty());
+    }
+
+    #[tokio::test]
+    async fn typing_is_notified_when_messages_access_allows() {
+        let notifier = Arc::new(RecordingTypingNotifier::default());
+        let service = typing_service(true, notifier.clone());
+        let user = Uuid::from_u128(21);
+        let other = Uuid::from_u128(22);
+        let conversation = dm_conversation_uuid(&user, &other);
+
+        let result = service
+            .set_typing(user, conversation, Some(other), true)
+            .await;
+
+        assert_eq!(result, Ok(true));
+        assert_eq!(
+            notifier.calls.lock().expect("typing calls").as_slice(),
+            &[(other, conversation, user, true)]
+        );
+    }
+
+    #[tokio::test]
+    async fn oversized_attachment_lists_are_rejected_before_any_port_or_db_call() {
+        let notifier = Arc::new(RecordingTypingNotifier::default());
+        let service = typing_service(true, notifier);
+        let sender = Uuid::from_u128(31);
+        let receiver = Uuid::from_u128(32);
+        let too_many: Vec<Uuid> = (0..=MAX_MESSAGE_ASSET_UUIDS as u128)
+            .map(Uuid::from_u128)
+            .collect();
+        for (voice, image, video) in [
+            (too_many.clone(), Vec::new(), Vec::new()),
+            (Vec::new(), too_many.clone(), Vec::new()),
+            (Vec::new(), Vec::new(), too_many.clone()),
+        ] {
+            let request = PostConversationMessageRequest {
+                encrypted_for_receiver: "wire-for-receiver".into(),
+                encrypted_for_sender: "wire-for-sender".into(),
+                voice_asset_uuids: voice,
+                image_asset_uuids: image,
+                video_asset_uuids: video,
+                encrypted_push_previews: Vec::new(),
+                push_preview: None,
+            };
+            let result = service
+                .send_message(sender, dm_conversation_uuid(&sender, &receiver), request)
+                .await;
+            assert!(
+                matches!(result, Err(SendMessageError::BadRequest(_))),
+                "oversized asset list must be rejected: {result:?}"
+            );
+        }
+
+        let boundary: Vec<Uuid> = (0..MAX_MESSAGE_ASSET_UUIDS as u128)
+            .map(Uuid::from_u128)
+            .collect();
+        assert!(validate_asset_counts(&boundary, &boundary, &boundary).is_ok());
+    }
+
+    #[cfg(not(feature = "fcs2"))]
+    #[test]
+    fn dedupe_uuids_keeps_order_and_drops_nil() {
+        let a = Uuid::from_u128(1);
+        let b = Uuid::from_u128(2);
+        assert_eq!(dedupe_uuids(vec![a, Uuid::nil(), b, a]), vec![a, b]);
     }
 }

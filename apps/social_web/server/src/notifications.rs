@@ -6,8 +6,12 @@
 //! entry could re-render from `data-flora-payload`. The same module owns:
 //!
 //! - `GET /notifications` — the authenticated page;
-//! - `GET /api/notifications` — the same-origin refresh the live script calls
-//!   after an inbox signal on `GET /api/events`;
+//! - `GET /api/notifications?category=&search=` — the same-origin refresh the
+//!   live script calls after an inbox signal on `GET /api/events` and when the
+//!   viewer switches a tab or searches;
+//! - `POST /api/notifications/read-all`, `POST /api/notifications/{uuid}/read`
+//!   and `DELETE /api/notifications/all` — same-origin, CSRF-checked inbox
+//!   mutations driven by the live script (row click, clear-all, open mark-all);
 //! - the shell-owned live script, pinned by SRI like the `/messages` opener.
 //!
 //! Fail closed: an unconfigured upstream unmounts the page, an anonymous or
@@ -20,19 +24,28 @@ use std::sync::Arc;
 use std::sync::LazyLock;
 
 use axum::body::Body;
-use axum::extract::{ConnectInfo, State};
+use axum::extract::rejection::QueryRejection;
+use axum::extract::{ConnectInfo, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use data_encoding::{BASE64, HEXLOWER};
 use flora_client_api_contracts::NotificationsPageDto;
+use flora_shell::csrf;
 use flora_shell::epoch_check::ShellState;
 use flora_shell::headers::is_same_origin_request;
-use flora_shell::notifications_upstream::{NotificationsOutcome, NotificationsUpstream};
+use flora_shell::notifications_upstream::{
+    NotificationsActionOutcome, NotificationsCategory, NotificationsOutcome, NotificationsQuery,
+    NotificationsUpstream, NotificationsUpstreamError, valid_notification_uuid,
+    valid_notifications_search,
+};
 use flora_shell::render::{COOKIE_VARY, ERROR_CACHE_CONTROL, PRIVATE_CACHE_CONTROL};
 use flora_shell::session_guard::{self, AccessTokenOutcome};
 use render_contracts::HeadTag;
+use serde::Deserialize;
 use sha2::{Digest, Sha256, Sha384};
-use social_web_view::content::{ErrorKind, NotificationRow, NotificationsRender, Route};
+use social_web_view::content::{
+    ErrorKind, NotificationKind, NotificationRow, NotificationsRender, Route,
+};
 
 use crate::routes::{locale, page_data, page_session, redirect_to_login, respond, session_cookie};
 
@@ -91,7 +104,7 @@ pub async fn show(State(state): State<ShellState>, headers: HeaderMap) -> Respon
     let Some(notifications) = state.notifications.clone() else {
         return not_found();
     };
-    let Ok(session) = page_session(&state, &headers) else {
+    let Ok(session) = page_session(&state, &headers).await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     if !session.signed_in {
@@ -101,7 +114,13 @@ pub async fn show(State(state): State<ShellState>, headers: HeaderMap) -> Respon
         return redirect_to_login();
     };
     let page_locale = locale(&headers);
-    let outcome = read_inbox(&state, &notifications, &session_id).await;
+    let outcome = read_inbox(
+        &state,
+        &notifications,
+        &session_id,
+        &NotificationsQuery::default(),
+    )
+    .await;
     match outcome {
         InboxRead::Loaded(page) => {
             let mut data = page_data(&session, &state, Route::Notifications, page_locale);
@@ -113,6 +132,8 @@ pub async fn show(State(state): State<ShellState>, headers: HeaderMap) -> Respon
                         uuid: item.notification_uuid.clone(),
                         text: item.text.clone(),
                         is_read: item.is_read,
+                        kind: NotificationKind::from_wire(&item.type_),
+                        created_at: item.created_at.clone(),
                     })
                     .collect(),
                 unread: page.unread_count,
@@ -147,6 +168,7 @@ pub async fn show(State(state): State<ShellState>, headers: HeaderMap) -> Respon
 pub async fn data(
     State(state): State<ShellState>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    query: Result<Query<NotificationsDataQuery>, QueryRejection>,
     headers: HeaderMap,
 ) -> Response {
     let Some(notifications) = state.notifications.clone() else {
@@ -155,17 +177,26 @@ pub async fn data(
     if !is_same_origin_request(&state.policy, &headers) {
         return error_response(StatusCode::FORBIDDEN, "refresh is not same-origin");
     }
-    if !state.notifications_rate.allow(addr.ip()) {
+    if !state
+        .notifications_rate
+        .allow(flora_shell::headers::client_ip(&headers, addr.ip()))
+    {
         let mut response = error_response(StatusCode::TOO_MANY_REQUESTS, "refresh rate limit");
         response
             .headers_mut()
             .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
         return response;
     }
+    let Ok(Query(query)) = query else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid notifications query");
+    };
+    let Ok(query) = parse_data_query(&query) else {
+        return error_response(StatusCode::BAD_REQUEST, "invalid notifications query");
+    };
     let Some(session_id) = session_cookie(&state, &headers) else {
         return error_response(StatusCode::UNAUTHORIZED, "session cookie is missing");
     };
-    match read_inbox(&state, &notifications, &session_id).await {
+    match read_inbox(&state, &notifications, &session_id, &query).await {
         InboxRead::Loaded(page) => json_response(StatusCode::OK, &page),
         InboxRead::Unauthenticated => {
             state.sessions.remove_session(&session_id);
@@ -176,6 +207,185 @@ pub async fn data(
             "notification inbox is unavailable",
         ),
     }
+}
+
+/// Query of `GET /api/notifications` (`category`, `search`).
+#[derive(Debug, Deserialize)]
+pub struct NotificationsDataQuery {
+    category: Option<String>,
+    search: Option<String>,
+}
+
+/// Validates the raw data-plane query and sanitizes it into the upstream query.
+fn parse_data_query(raw: &NotificationsDataQuery) -> Result<NotificationsQuery, ()> {
+    if let Some(category) = raw
+        .category
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        && NotificationsCategory::parse(category).is_none()
+        && !category.eq_ignore_ascii_case("all")
+    {
+        return Err(());
+    }
+    if let Some(search) = raw
+        .search
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        && !valid_notifications_search(search)
+    {
+        return Err(());
+    }
+    Ok(NotificationsQuery::from_raw(
+        raw.category.as_deref(),
+        raw.search.as_deref(),
+    ))
+}
+
+/// One authorized inbox mutation against the upstream.
+struct ActionGuard {
+    notifications: Arc<dyn NotificationsUpstream>,
+    access_token: String,
+    session_id: String,
+}
+
+/// Shared guard for inbox mutations: same-origin, double-submit CSRF, rate
+/// limit and a live shell session with a refreshed access token.
+async fn authorize_action(
+    state: &ShellState,
+    addr: SocketAddr,
+    headers: &HeaderMap,
+) -> Result<ActionGuard, Response> {
+    let Some(notifications) = state.notifications.clone() else {
+        return Err(not_found());
+    };
+    if !is_same_origin_request(&state.policy, headers) {
+        return Err(error_response(
+            StatusCode::FORBIDDEN,
+            "mutation is not same-origin",
+        ));
+    }
+    if let Err(error) = csrf::verify(&state.policy, headers) {
+        return Err(error_response(
+            StatusCode::FORBIDDEN,
+            &format!("csrf: {error}"),
+        ));
+    }
+    if !state
+        .notifications_rate
+        .allow(flora_shell::headers::client_ip(headers, addr.ip()))
+    {
+        let mut response = error_response(StatusCode::TOO_MANY_REQUESTS, "refresh rate limit");
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+        return Err(response);
+    }
+    let Some(session_id) = session_cookie(state, headers) else {
+        return Err(error_response(
+            StatusCode::UNAUTHORIZED,
+            "session cookie is missing",
+        ));
+    };
+    let token = match session_guard::access_token(state, &session_id).await {
+        AccessTokenOutcome::Token(token) => token,
+        AccessTokenOutcome::Unauthenticated => {
+            state.sessions.remove_session(&session_id);
+            return Err(error_response(
+                StatusCode::UNAUTHORIZED,
+                "session is not active",
+            ));
+        }
+        AccessTokenOutcome::Unavailable => {
+            return Err(error_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "notification inbox is unavailable",
+            ));
+        }
+    };
+    Ok(ActionGuard {
+        notifications,
+        access_token: token,
+        session_id,
+    })
+}
+
+/// Maps one upstream mutation outcome into the data-plane response.
+fn action_response(
+    state: &ShellState,
+    guard: &ActionGuard,
+    outcome: Result<NotificationsActionOutcome, NotificationsUpstreamError>,
+    single: bool,
+) -> Response {
+    match outcome {
+        Ok(NotificationsActionOutcome::Done) => {
+            let mut response = StatusCode::NO_CONTENT.into_response();
+            apply_data_plane_headers(&mut response);
+            response
+        }
+        Ok(NotificationsActionOutcome::NotFound) if single => {
+            error_response(StatusCode::NOT_FOUND, "notification not found")
+        }
+        Ok(NotificationsActionOutcome::NotFound)
+        | Ok(NotificationsActionOutcome::Unavailable)
+        | Err(_) => error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "notification inbox is unavailable",
+        ),
+        Ok(NotificationsActionOutcome::Unauthenticated) => {
+            state.sessions.remove_session(&guard.session_id);
+            error_response(StatusCode::UNAUTHORIZED, "session is not active")
+        }
+    }
+}
+
+/// POST `/api/notifications/read-all`: marks the viewer's inbox read.
+pub async fn mark_all_read(
+    State(state): State<ShellState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    let guard = match authorize_action(&state, addr, &headers).await {
+        Ok(guard) => guard,
+        Err(response) => return response,
+    };
+    let outcome = guard.notifications.mark_all_read(&guard.access_token).await;
+    action_response(&state, &guard, outcome, false)
+}
+
+/// POST `/api/notifications/{notification_uuid}/read`: marks one row read.
+pub async fn mark_read(
+    State(state): State<ShellState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Path(notification_uuid): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let guard = match authorize_action(&state, addr, &headers).await {
+        Ok(guard) => guard,
+        Err(response) => return response,
+    };
+    if !valid_notification_uuid(&notification_uuid) {
+        return error_response(StatusCode::BAD_REQUEST, "invalid notification uuid");
+    }
+    let outcome = guard
+        .notifications
+        .mark_read(&guard.access_token, &notification_uuid)
+        .await;
+    action_response(&state, &guard, outcome, true)
+}
+
+/// DELETE `/api/notifications/all`: deletes the viewer's inbox.
+pub async fn delete_all(
+    State(state): State<ShellState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+) -> Response {
+    let guard = match authorize_action(&state, addr, &headers).await {
+        Ok(guard) => guard,
+        Err(response) => return response,
+    };
+    let outcome = guard.notifications.delete_all(&guard.access_token).await;
+    action_response(&state, &guard, outcome, false)
 }
 
 /// One inbox read: the access-token guard and the upstream share one verdict.
@@ -192,9 +402,10 @@ async fn read_inbox(
     state: &ShellState,
     notifications: &Arc<dyn NotificationsUpstream>,
     session_id: &str,
+    query: &NotificationsQuery,
 ) -> InboxRead {
     match session_guard::access_token(state, session_id).await {
-        AccessTokenOutcome::Token(token) => match notifications.page(&token).await {
+        AccessTokenOutcome::Token(token) => match notifications.page_query(&token, query).await {
             Ok(NotificationsOutcome::Loaded(page)) => InboxRead::Loaded(page),
             Ok(NotificationsOutcome::Unauthenticated) => InboxRead::Unauthenticated,
             Ok(NotificationsOutcome::Unavailable) | Err(_) => InboxRead::Unavailable,
@@ -331,6 +542,161 @@ mod tests {
                 })
             })
         }
+
+        fn mark_read<'a>(
+            &'a self,
+            _access_token: &'a str,
+            _notification_uuid: &'a str,
+        ) -> BoxFuture<'a, Result<NotificationsActionOutcome, NotificationsUpstreamError>> {
+            let outcome = stub_action(self.0);
+            Box::pin(async move { Ok(outcome) })
+        }
+
+        fn mark_all_read<'a>(
+            &'a self,
+            _access_token: &'a str,
+        ) -> BoxFuture<'a, Result<NotificationsActionOutcome, NotificationsUpstreamError>> {
+            let outcome = stub_action(self.0);
+            Box::pin(async move { Ok(outcome) })
+        }
+
+        fn delete_all<'a>(
+            &'a self,
+            _access_token: &'a str,
+        ) -> BoxFuture<'a, Result<NotificationsActionOutcome, NotificationsUpstreamError>> {
+            let outcome = stub_action(self.0);
+            Box::pin(async move { Ok(outcome) })
+        }
+    }
+
+    fn stub_action(stub: Stub) -> NotificationsActionOutcome {
+        match stub {
+            Stub::Page => NotificationsActionOutcome::Done,
+            Stub::Unauthenticated => NotificationsActionOutcome::Unauthenticated,
+            Stub::Unavailable => NotificationsActionOutcome::Unavailable,
+        }
+    }
+
+    /// Stub inbox that records every mutation call and answers the same outcome.
+    struct ActionStub {
+        outcome: NotificationsActionOutcome,
+        calls: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl ActionStub {
+        fn new(outcome: NotificationsActionOutcome) -> Self {
+            Self {
+                outcome,
+                calls: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+
+        fn calls(&self) -> Vec<String> {
+            self.calls.lock().expect("action calls").clone()
+        }
+    }
+
+    impl NotificationsUpstream for ActionStub {
+        fn page<'a>(
+            &'a self,
+            _access_token: &'a str,
+        ) -> BoxFuture<'a, Result<NotificationsOutcome, NotificationsUpstreamError>> {
+            Box::pin(async { Ok(NotificationsOutcome::Unavailable) })
+        }
+
+        fn mark_read<'a>(
+            &'a self,
+            _access_token: &'a str,
+            notification_uuid: &'a str,
+        ) -> BoxFuture<'a, Result<NotificationsActionOutcome, NotificationsUpstreamError>> {
+            self.calls
+                .lock()
+                .expect("action calls")
+                .push(format!("mark_read:{notification_uuid}"));
+            let outcome = self.outcome;
+            Box::pin(async move { Ok(outcome) })
+        }
+
+        fn mark_all_read<'a>(
+            &'a self,
+            _access_token: &'a str,
+        ) -> BoxFuture<'a, Result<NotificationsActionOutcome, NotificationsUpstreamError>> {
+            self.calls
+                .lock()
+                .expect("action calls")
+                .push("mark_all_read".to_string());
+            let outcome = self.outcome;
+            Box::pin(async move { Ok(outcome) })
+        }
+
+        fn delete_all<'a>(
+            &'a self,
+            _access_token: &'a str,
+        ) -> BoxFuture<'a, Result<NotificationsActionOutcome, NotificationsUpstreamError>> {
+            self.calls
+                .lock()
+                .expect("action calls")
+                .push("delete_all".to_string());
+            let outcome = self.outcome;
+            Box::pin(async move { Ok(outcome) })
+        }
+    }
+
+    /// Stub inbox that captures the exact query the shell forwards upstream.
+    struct QueryInbox {
+        queries: std::sync::Mutex<Vec<NotificationsQuery>>,
+    }
+
+    impl QueryInbox {
+        fn new() -> Self {
+            Self {
+                queries: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+
+        fn queries(&self) -> Vec<NotificationsQuery> {
+            self.queries.lock().expect("queries").clone()
+        }
+    }
+
+    impl NotificationsUpstream for QueryInbox {
+        fn page<'a>(
+            &'a self,
+            _access_token: &'a str,
+        ) -> BoxFuture<'a, Result<NotificationsOutcome, NotificationsUpstreamError>> {
+            Box::pin(async { Ok(NotificationsOutcome::Loaded(page())) })
+        }
+
+        fn page_query<'a>(
+            &'a self,
+            _access_token: &'a str,
+            query: &'a NotificationsQuery,
+        ) -> BoxFuture<'a, Result<NotificationsOutcome, NotificationsUpstreamError>> {
+            self.queries.lock().expect("queries").push(query.clone());
+            Box::pin(async { Ok(NotificationsOutcome::Loaded(page())) })
+        }
+
+        fn mark_read<'a>(
+            &'a self,
+            _access_token: &'a str,
+            _notification_uuid: &'a str,
+        ) -> BoxFuture<'a, Result<NotificationsActionOutcome, NotificationsUpstreamError>> {
+            Box::pin(async { Ok(NotificationsActionOutcome::Done) })
+        }
+
+        fn mark_all_read<'a>(
+            &'a self,
+            _access_token: &'a str,
+        ) -> BoxFuture<'a, Result<NotificationsActionOutcome, NotificationsUpstreamError>> {
+            Box::pin(async { Ok(NotificationsActionOutcome::Done) })
+        }
+
+        fn delete_all<'a>(
+            &'a self,
+            _access_token: &'a str,
+        ) -> BoxFuture<'a, Result<NotificationsActionOutcome, NotificationsUpstreamError>> {
+            Box::pin(async { Ok(NotificationsActionOutcome::Done) })
+        }
     }
 
     fn page() -> NotificationsPageDto {
@@ -403,7 +769,32 @@ mod tests {
             .expect("request")
     }
 
+    /// Same-origin mutation request with an explicit method, cookie and CSRF header.
+    fn mutation(
+        method: &str,
+        uri: &str,
+        cookie: Option<&str>,
+        csrf: Option<&str>,
+        origin: bool,
+    ) -> Request<Body> {
+        let mut builder = Request::builder().method(method).uri(uri);
+        if let Some(cookie) = cookie {
+            builder = builder.header(header::COOKIE, cookie);
+        }
+        if let Some(csrf) = csrf {
+            builder = builder.header("x-flora-csrf", csrf);
+        }
+        if origin {
+            builder = builder.header(header::ORIGIN, "https://social.flora-s.net");
+        }
+        builder
+            .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 4000))))
+            .body(Body::empty())
+            .expect("request")
+    }
+
     const SESSION: &str = "__Host-flora_refresh=session-1";
+    const MUTATION_COOKIE: &str = "__Host-flora_refresh=session-1; __Host-flora_csrf=csrf-1";
 
     fn header_value(response: &Response, name: header::HeaderName) -> Option<&str> {
         response
@@ -450,6 +841,9 @@ mod tests {
         let html = body_text(response).await;
         assert!(html.contains("Alice liked your post"));
         assert!(html.contains("Carol started following you"));
+        assert!(html.contains("flora-notifications__icon flora-notifications__icon--like"));
+        assert!(html.contains("flora-notifications__icon flora-notifications__icon--reply"));
+        assert!(html.contains("class=\"flora-notifications__body\""));
         assert!(html.contains("data-flora-unread=\"true\""));
         assert!(html.contains(NOTIFICATIONS_LIST_ID));
         assert!(html.contains("Unread: 1"));
@@ -481,6 +875,31 @@ mod tests {
                     }))
                 })
             }
+
+            fn mark_read<'a>(
+                &'a self,
+                _access_token: &'a str,
+                _notification_uuid: &'a str,
+            ) -> BoxFuture<'a, Result<NotificationsActionOutcome, NotificationsUpstreamError>>
+            {
+                Box::pin(async { Ok(NotificationsActionOutcome::Unavailable) })
+            }
+
+            fn mark_all_read<'a>(
+                &'a self,
+                _access_token: &'a str,
+            ) -> BoxFuture<'a, Result<NotificationsActionOutcome, NotificationsUpstreamError>>
+            {
+                Box::pin(async { Ok(NotificationsActionOutcome::Unavailable) })
+            }
+
+            fn delete_all<'a>(
+                &'a self,
+                _access_token: &'a str,
+            ) -> BoxFuture<'a, Result<NotificationsActionOutcome, NotificationsUpstreamError>>
+            {
+                Box::pin(async { Ok(NotificationsActionOutcome::Unavailable) })
+            }
         }
         let state = state(None).with_notifications(Arc::new(Empty));
         let response = app_with(RouteFlags::all())
@@ -490,7 +909,13 @@ mod tests {
             .expect("notifications");
         assert_eq!(response.status(), StatusCode::OK);
         let html = body_text(response).await;
-        assert!(html.contains("No notifications yet."));
+        assert!(
+            html.contains(
+                "Пока нет уведомлений. Здесь появятся лайки, комментарии и другие события."
+            )
+        );
+        assert!(html.contains("Стереть уведомления"));
+        assert!(html.contains("Поиск по уведомлениям"));
         assert!(!html.contains("flora-notifications__item\""));
     }
 
@@ -638,11 +1063,27 @@ mod tests {
             "flora-notifications-unread",
             "flora-notifications-status",
             "data-flora-unread-template",
+            "data-flora-nav-badge",
+            "data-flora-nav-icon",
+            "var UNREAD_PATH = \"/api/unread\"",
+            "var DATA_PATH = \"/api/notifications\"",
+            "var READ_ALL_PATH = \"/api/notifications/read-all\"",
+            "var CLEAR_ALL_PATH = \"/api/notifications/all\"",
+            "data-flora-csrf",
+            "data-flora-tab",
+            "data-flora-created-at",
+            "flora-notifications__time",
+            "x-flora-csrf",
+            "method: method",
+            "flora-dash-nav__badge",
             "textContent",
             "credentials: \"same-origin\"",
             "cache: \"no-store\"",
             "notification_removed",
             "resync",
+            "\"message\"",
+            "\"read\"",
+            "\"connected\"",
         ] {
             assert!(LIVE_SCRIPT.contains(needle), "{needle}");
         }
@@ -650,5 +1091,260 @@ mod tests {
             assert!(!LIVE_SCRIPT.contains(forbidden), "{forbidden}");
         }
         assert!(script_integrity().starts_with("sha384-"));
+    }
+
+    #[tokio::test]
+    async fn the_read_all_action_requires_origin_csrf_and_session() {
+        let stub = Arc::new(ActionStub::new(NotificationsActionOutcome::Done));
+        let state = state(None).with_notifications(stub.clone());
+        let app = app_with(RouteFlags::all()).with_state(state);
+
+        let response = app
+            .clone()
+            .oneshot(mutation(
+                "POST",
+                "/api/notifications/read-all",
+                Some(MUTATION_COOKIE),
+                Some("csrf-1"),
+                true,
+            ))
+            .await
+            .expect("read-all");
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert_eq!(
+            header_value(&response, header::CACHE_CONTROL),
+            Some(PRIVATE_CACHE_CONTROL)
+        );
+        assert_eq!(header_value(&response, header::VARY), Some(COOKIE_VARY));
+        assert_eq!(stub.calls(), vec!["mark_all_read".to_string()]);
+
+        let no_origin = app
+            .clone()
+            .oneshot(mutation(
+                "POST",
+                "/api/notifications/read-all",
+                Some(MUTATION_COOKIE),
+                Some("csrf-1"),
+                false,
+            ))
+            .await
+            .expect("read-all");
+        assert_eq!(no_origin.status(), StatusCode::FORBIDDEN);
+
+        let no_csrf_header = app
+            .clone()
+            .oneshot(mutation(
+                "POST",
+                "/api/notifications/read-all",
+                Some(MUTATION_COOKIE),
+                None,
+                true,
+            ))
+            .await
+            .expect("read-all");
+        assert_eq!(no_csrf_header.status(), StatusCode::FORBIDDEN);
+
+        let mismatched = app
+            .clone()
+            .oneshot(mutation(
+                "POST",
+                "/api/notifications/read-all",
+                Some(MUTATION_COOKIE),
+                Some("csrf-2"),
+                true,
+            ))
+            .await
+            .expect("read-all");
+        assert_eq!(mismatched.status(), StatusCode::FORBIDDEN);
+
+        let anonymous = app
+            .oneshot(mutation(
+                "POST",
+                "/api/notifications/read-all",
+                Some("__Host-flora_csrf=csrf-1"),
+                Some("csrf-1"),
+                true,
+            ))
+            .await
+            .expect("read-all");
+        assert_eq!(anonymous.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            stub.calls().len(),
+            1,
+            "rejected mutations never reach the upstream"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_single_mark_read_validates_the_uuid_and_maps_not_found() {
+        let uuid = "44444444-4444-4444-8444-444444444444";
+        let path = format!("/api/notifications/{uuid}/read");
+        let done = Arc::new(ActionStub::new(NotificationsActionOutcome::Done));
+        let app =
+            app_with(RouteFlags::all()).with_state(state(None).with_notifications(done.clone()));
+        let response = app
+            .oneshot(mutation(
+                "POST",
+                &path,
+                Some(MUTATION_COOKIE),
+                Some("csrf-1"),
+                true,
+            ))
+            .await
+            .expect("mark read");
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert_eq!(done.calls(), vec![format!("mark_read:{uuid}")]);
+
+        let missing = Arc::new(ActionStub::new(NotificationsActionOutcome::NotFound));
+        let app =
+            app_with(RouteFlags::all()).with_state(state(None).with_notifications(missing.clone()));
+        let not_found = app
+            .clone()
+            .oneshot(mutation(
+                "POST",
+                &path,
+                Some(MUTATION_COOKIE),
+                Some("csrf-1"),
+                true,
+            ))
+            .await
+            .expect("mark read");
+        assert_eq!(not_found.status(), StatusCode::NOT_FOUND);
+
+        let invalid = app
+            .oneshot(mutation(
+                "POST",
+                "/api/notifications/not-a-uuid/read",
+                Some(MUTATION_COOKIE),
+                Some("csrf-1"),
+                true,
+            ))
+            .await
+            .expect("mark read");
+        assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            missing.calls(),
+            vec![format!("mark_read:{uuid}")],
+            "an invalid uuid never reaches the upstream"
+        );
+    }
+
+    #[tokio::test]
+    async fn deleting_the_inbox_reaches_the_upstream_and_fails_closed() {
+        let done = Arc::new(ActionStub::new(NotificationsActionOutcome::Done));
+        let shell = state(None).with_notifications(done.clone());
+        let app = app_with(RouteFlags::all()).with_state(shell);
+        let response = app
+            .oneshot(mutation(
+                "DELETE",
+                "/api/notifications/all",
+                Some(MUTATION_COOKIE),
+                Some("csrf-1"),
+                true,
+            ))
+            .await
+            .expect("delete all");
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert_eq!(done.calls(), vec!["delete_all".to_string()]);
+
+        let rejected = Arc::new(ActionStub::new(NotificationsActionOutcome::Unauthenticated));
+        let shell = state(None).with_notifications(rejected);
+        let app = app_with(RouteFlags::all()).with_state(shell.clone());
+        let unauthorized = app
+            .oneshot(mutation(
+                "DELETE",
+                "/api/notifications/all",
+                Some(MUTATION_COOKIE),
+                Some("csrf-1"),
+                true,
+            ))
+            .await
+            .expect("delete all");
+        assert_eq!(unauthorized.status(), StatusCode::UNAUTHORIZED);
+        assert!(
+            shell.sessions.tokens("session-1").is_none(),
+            "an upstream 401 drops the shell session"
+        );
+
+        let unavailable = Arc::new(ActionStub::new(NotificationsActionOutcome::Unavailable));
+        let app =
+            app_with(RouteFlags::all()).with_state(state(None).with_notifications(unavailable));
+        let response = app
+            .oneshot(mutation(
+                "DELETE",
+                "/api/notifications/all",
+                Some(MUTATION_COOKIE),
+                Some("csrf-1"),
+                true,
+            ))
+            .await
+            .expect("delete all");
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
+    async fn the_data_plane_accepts_filters_and_rejects_malformed_queries() {
+        let inbox = Arc::new(QueryInbox::new());
+        let app =
+            app_with(RouteFlags::all()).with_state(state(None).with_notifications(inbox.clone()));
+
+        let filtered = app
+            .clone()
+            .oneshot(get(
+                "/api/notifications?category=social&search=%D0%BA%D0%BE%D1%82",
+                Some(SESSION),
+                true,
+            ))
+            .await
+            .expect("filtered");
+        assert_eq!(filtered.status(), StatusCode::OK);
+        assert_eq!(inbox.queries().len(), 1);
+        assert_eq!(
+            inbox.queries()[0].category,
+            Some(NotificationsCategory::Social)
+        );
+        assert_eq!(inbox.queries()[0].search.as_deref(), Some("кот"));
+
+        let all_categories = app
+            .clone()
+            .oneshot(get("/api/notifications?category=all", Some(SESSION), true))
+            .await
+            .expect("all");
+        assert_eq!(all_categories.status(), StatusCode::OK);
+        assert_eq!(inbox.queries()[1].category, None);
+
+        let unknown_category = app
+            .clone()
+            .oneshot(get(
+                "/api/notifications?category=music",
+                Some(SESSION),
+                true,
+            ))
+            .await
+            .expect("unknown category");
+        assert_eq!(unknown_category.status(), StatusCode::BAD_REQUEST);
+
+        let control_search = app
+            .clone()
+            .oneshot(get("/api/notifications?search=a%0Ab", Some(SESSION), true))
+            .await
+            .expect("control search");
+        assert_eq!(control_search.status(), StatusCode::BAD_REQUEST);
+
+        let long = "a".repeat(101);
+        let overlong = app
+            .oneshot(get(
+                &format!("/api/notifications?search={long}"),
+                Some(SESSION),
+                true,
+            ))
+            .await
+            .expect("overlong search");
+        assert_eq!(overlong.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(
+            inbox.queries().len(),
+            2,
+            "rejected queries never reach the upstream"
+        );
     }
 }

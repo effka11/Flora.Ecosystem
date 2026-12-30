@@ -54,7 +54,8 @@ pub use fscp_client::v2::{
     SendRetryActionV2, SenderDeviceStatusV2, SenderInboundStateV2, StateBackupError,
     StoredInboundResultV2, VerifiedDmEnvelopeV2, decode_base64url_strict_v2, encode_base64url_v2,
     open_verified_dm_envelope_v2, recipient_entry_for_device_v2,
-    restore_session_from_ratchet_state_v2, safety_number_v2, verify_dm_envelope_v2,
+    restore_session_from_ratchet_state_v2, restore_session_from_ratchet_state_with_role_v2,
+    safety_number_v2, verify_dm_envelope_v2,
 };
 // D54 account-identity binding surface: hosts compare a sender bundle against
 // cached/registry anchors and act on the verdict. Re-exported so platform
@@ -297,7 +298,10 @@ pub trait FscpV2DeviceStore {
 /// The §10.1 `state` object is the ratchet backup form; the record adds the
 /// owning device (the backup carries it in `conversationSessions[]`) and the
 /// local lifecycle (`status` and the mismatch counter), which the backup format
-/// does not carry.
+/// does not carry. `role` is the live session direction: one browser or
+/// installation can enroll two accounts under the same device id, so
+/// `own_device_uuid == initiator_device_uuid` alone cannot tell an initiator
+/// from a responder and the direction must be stored explicitly.
 ///
 /// A `compromised_local` record is never restored: the caller re-handshakes
 /// instead (D37/§5.4). [`FscpV2SessionRecordV2::into_session`] enforces that.
@@ -305,8 +309,10 @@ pub trait FscpV2DeviceStore {
 pub struct FscpV2SessionRecordV2 {
     /// `sessionId` (base64url, 32 bytes) — the storage key.
     pub session_id: String,
-    /// Device owned by this side; decides the direction on restore.
+    /// Device owned by this side.
     pub own_device_uuid: Uuid,
+    /// Direction of this side in the session.
+    pub role: FscpV2SessionRole,
     /// §10.1 `state` object; re-validated on restore.
     pub state: Value,
     /// Lifecycle at the time of persistence.
@@ -320,15 +326,20 @@ impl FscpV2SessionRecordV2 {
     ///
     /// # Errors
     ///
-    /// [`StateBackupError::Malformed`] when `own_device_uuid` contradicts the
-    /// session role or the ratchet state cannot be exported.
+    /// [`StateBackupError::Malformed`] when the session direction contradicts
+    /// an initiator-owned snapshot (an initiator record must own the initiator
+    /// device id) or the ratchet state cannot be exported.
     pub fn from_session(
         own_device_uuid: Uuid,
         session: &FscpV2SessionState,
     ) -> Result<Self, StateBackupError> {
-        let role_matches = match session.role() {
+        let role = session.role();
+        let role_matches = match role {
             FscpV2SessionRole::Initiator => own_device_uuid == session.initiator_device_uuid(),
-            FscpV2SessionRole::Responder => own_device_uuid != session.initiator_device_uuid(),
+            // A responder may carry the initiator's device id: two accounts of
+            // one browser or installation share the device id, and the live
+            // session's direction, not the id comparison, is authoritative.
+            FscpV2SessionRole::Responder => true,
             _ => false,
         };
         if !role_matches {
@@ -339,6 +350,7 @@ impl FscpV2SessionRecordV2 {
         Ok(Self {
             session_id: session.session_id().to_owned(),
             own_device_uuid,
+            role,
             state: session.ratchet_state_json_v2()?,
             status: session.status(),
             consecutive_key_mismatches: session.consecutive_key_mismatches(),
@@ -385,9 +397,21 @@ impl FscpV2SessionRecordV2 {
             .map_err(|_| StateBackupError::Malformed("ratchetStateBase64Url"))?;
         let state: Value = serde_json::from_slice(&state_bytes)
             .map_err(|_| StateBackupError::Malformed("ratchetStateBase64Url"))?;
+        // The backup format carries no direction: it is inferred from the
+        // initiator device id, as [`restore_session_from_ratchet_state_v2`]
+        // does. A persisted record keeps its own explicit role.
+        let role = match state
+            .get("initiatorDeviceUuid")
+            .and_then(Value::as_str)
+            .and_then(|raw| Uuid::parse_str(raw).ok())
+        {
+            Some(initiator) if initiator == own_device_uuid => FscpV2SessionRole::Initiator,
+            _ => FscpV2SessionRole::Responder,
+        };
         let record = Self {
             session_id: session_id.to_owned(),
             own_device_uuid,
+            role,
             state,
             status: FscpV2SessionStatus::Ready,
             consecutive_key_mismatches: 0,
@@ -414,7 +438,7 @@ impl FscpV2SessionRecordV2 {
                 "the mismatch counter implies a compromised session",
             ));
         }
-        let mut session = restore_session_from_ratchet_state_v2(&self.state, self.own_device_uuid)?;
+        let mut session = restore_session_from_ratchet_state_with_role_v2(&self.state, self.role)?;
         if session.session_id() != self.session_id {
             return Err(StateBackupError::Malformed(
                 "sessionId differs from the ratchet state",
@@ -432,6 +456,7 @@ impl core::fmt::Debug for FscpV2SessionRecordV2 {
         f.debug_struct("FscpV2SessionRecordV2")
             .field("session_id", &self.session_id)
             .field("own_device_uuid", &self.own_device_uuid)
+            .field("role", &self.role)
             .field("status", &self.status)
             .field(
                 "consecutive_key_mismatches",

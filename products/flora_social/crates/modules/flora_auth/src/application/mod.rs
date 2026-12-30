@@ -12,3 +12,4 @@ pub mod security;
 pub mod sessions;
 pub mod step_up;
 pub mod totp_reseal;
+pub mod two_factor;

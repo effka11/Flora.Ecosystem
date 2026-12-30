@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use flora_music_contracts::MusicFlowWaveDto;
+use flora_shared::ttl_cache::bounded_insert;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -24,6 +25,10 @@ struct CacheEntry {
     snapshot: Arc<Snapshot>,
     expires_at: Instant,
 }
+
+/// Upper bound for the per-user/scope flow snapshot cache (snapshots hold up
+/// to `max_candidates` track rows).
+const CACHE_MAX_ENTRIES: usize = 128;
 
 pub struct FlowService {
     repo: Arc<MusicRepo>,
@@ -119,23 +124,20 @@ impl FlowService {
         }
 
         let limit = self.options.max_candidates;
-        let rows = self
-            .repo
-            .list_published_platform_candidates_by_scope(genre_id, subgenre_id, limit)
-            .await?;
+        let (rows, dismissed, weight_pairs) = tokio::join!(
+            self.repo
+                .list_published_platform_candidates_by_scope(genre_id, subgenre_id, limit),
+            self.repo.dismissed_track_ids(user),
+            self.repo.get_user_genre_weights(user),
+        );
+        let rows = rows?;
         // §User Controls: треки «не интересно» исключаются из волны до ранжирования.
-        let dismissed: HashSet<Uuid> = self
-            .repo
-            .dismissed_track_ids(user)
-            .await?
-            .into_iter()
-            .collect();
+        let dismissed: HashSet<Uuid> = dismissed?.into_iter().collect();
         let rows: Vec<TrackListRow> = rows
             .into_iter()
             .filter(|r| !dismissed.contains(&r.track_uuid))
             .collect();
-        let weight_pairs = self.repo.get_user_genre_weights(user).await?;
-        let weights = GenreWeights::from_pairs(weight_pairs);
+        let weights = GenreWeights::from_pairs(weight_pairs?);
         let now = OffsetDateTime::now_utc();
 
         let candidates: Vec<MusicFlowCandidate> = rows
@@ -170,12 +172,17 @@ impl FlowService {
 
         let ttl = Duration::from_secs(self.options.cache_ttl_seconds.max(10) as u64);
         if let Ok(mut guard) = self.cache.lock() {
-            guard.insert(
+            let now = Instant::now();
+            bounded_insert(
+                &mut guard,
                 key,
                 CacheEntry {
                     snapshot: snapshot.clone(),
-                    expires_at: Instant::now() + ttl,
+                    expires_at: now + ttl,
                 },
+                now,
+                CACHE_MAX_ENTRIES,
+                |entry| entry.expires_at,
             );
         }
 

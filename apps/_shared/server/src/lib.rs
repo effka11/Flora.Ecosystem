@@ -45,6 +45,7 @@
 // The build script wraps the checked-in files so rustfmt never rewrites them.
 include!(concat!(env!("OUT_DIR"), "/schema_include.rs"));
 
+pub mod account_password;
 pub mod assets;
 pub mod auth_upstream;
 pub mod bridge_gate;
@@ -56,19 +57,25 @@ pub mod cookies;
 pub mod csp;
 pub mod csrf;
 pub mod data_plane;
+pub mod dev_assets;
 pub mod epoch_check;
+pub mod feed_upstream;
 pub mod form_rate_limit;
 pub mod form_runtime;
 pub mod form_token;
 pub mod front_door;
 pub mod headers;
 mod html;
+pub mod ids;
 pub mod kill_switch;
+pub mod media_proxy;
 pub mod messaging_proxy;
 pub mod music_upstream;
 pub mod no_js_form;
 pub mod notifications_upstream;
+pub mod people_upstream;
 pub mod policy;
+pub mod profile_upstream;
 pub mod render;
 pub mod render_context;
 pub mod replay_store;
@@ -81,10 +88,14 @@ pub mod sse_edge;
 pub mod sse_supervisor;
 pub mod sse_upstream;
 pub mod token_ring;
+pub mod unread_upstream;
 pub mod upstream_context;
 pub mod upstream_html;
 pub mod upstream_response;
 
+pub use account_password::{
+    ACCOUNT_PASSWORD_TTL_SECONDS, AccountPasswordHandoff, MAX_ACCOUNT_PASSWORDS,
+};
 pub use assets::{
     ASSET_PREFIX, AssetError, MANIFEST_FILE, MESSAGING_ROUTE_GROUP, SOCIAL_ROUTE_GROUP, WasmAssets,
     serve_from,
@@ -93,14 +104,17 @@ pub use auth_upstream::{
     AUTH_LOGIN_PATH, AUTH_LOGOUT_PATH, AUTH_ME_PATH, AUTH_REFRESH_PATH,
     AUTH_TWO_FACTOR_ENABLE_PATH, AUTH_TWO_FACTOR_PATH, AUTH_TWO_FACTOR_SETUP_PATH,
     AUTH_UPSTREAM_MAX_BODY_BYTES, AUTH_UPSTREAM_TIMEOUT_SECONDS, AccountOutcome, AuthUpstream,
-    AuthUpstreamError, LoginOutcome, RefreshOutcome, ReqwestAuthUpstream, SetupOutcome,
-    ViewerOutcome,
+    AuthUpstreamError, EmailChangeStartOutcome, LoginOutcome, ProfileUpdate, RefreshOutcome,
+    RegisterOutcome, RegisterVerifyOutcome, ReqwestAuthUpstream, ResetCompleteOutcome,
+    ResetStartOutcome, ResetVerifyOutcome, SetupOutcome, ViewerOutcome, valid_account_email,
+    valid_dev_hint, valid_flow_token,
 };
 pub use bridge_gate::{
     BRIDGE_EXCHANGE_PATH, BRIDGE_PREFLIGHT_MAX_AGE_SECONDS, BRIDGE_PROXY_ALLOW_HEADERS,
-    BRIDGE_TICKET_PATH, MESSAGING_PROXY_ALLOW_HEADERS, MESSAGING_PROXY_ALLOW_METHODS, apply_cors,
-    apply_messaging_cors, bearer_token, epoch_check_preflight, exchange, exchange_preflight,
-    issue_ticket, messaging_origin_of, messaging_preflight,
+    BRIDGE_TICKET_PATH, MESSAGING_PROXY_ALLOW_HEADERS, MESSAGING_PROXY_ALLOW_METHODS,
+    account_password, account_password_preflight, apply_cors, apply_messaging_cors, bearer_token,
+    epoch_check_preflight, exchange, exchange_preflight, issue_ticket, messaging_origin_of,
+    messaging_preflight,
 };
 pub use bridge_ticket::{
     BRIDGE_TICKET_TTL_SECONDS, BridgeTicketError, BridgeTicketRequest,
@@ -108,7 +122,7 @@ pub use bridge_ticket::{
     issue_bridge_ticket,
 };
 pub use bridge_token::{
-    BRIDGE_E2E_MY_PUBLIC_KEY_PATH, BRIDGE_E2E_USER_PUBLIC_KEY_PREFIX,
+    BRIDGE_ACCOUNT_PASSWORD_PATH, BRIDGE_E2E_MY_PUBLIC_KEY_PATH, BRIDGE_E2E_USER_PUBLIC_KEY_PREFIX,
     BRIDGE_E2E_USER_PUBLIC_KEY_SUFFIX, BRIDGE_EPOCH_CHECK_PATH, BRIDGE_MESSAGING_PREFIX,
     BRIDGE_TOKEN_AUDIENCE, BRIDGE_TOKEN_TTL_SECONDS, BridgeTokenBinding, BridgeTokenError,
     BridgeTokenRequest, bridge_e2e_public_key_path, bridge_scope_allows, issue_bridge_token,
@@ -165,7 +179,7 @@ pub use front_door::{
     FrontDoorUpstreamError, FrontDoorUpstreamResponse, ReqwestFrontDoorUpstream, access_log_line,
     document_skeleton,
 };
-pub use headers::{is_same_origin_request, strip_client_identity};
+pub use headers::{client_ip, is_same_origin_request, strip_client_identity};
 pub use kill_switch::{
     GateError, MAINTENANCE_BODY, MAINTENANCE_CONTENT_TYPE, UpstreamDecision, UpstreamGate,
     UpstreamStop, maintenance_response,
@@ -188,10 +202,13 @@ pub use no_js_form::{
     verify_rendered_forms, verify_submission_request, verify_submission_timing,
 };
 pub use notifications_upstream::{
-    NOTIFICATIONS_LIST_PATH, NOTIFICATIONS_UNREAD_MAX_BODY_BYTES, NOTIFICATIONS_UNREAD_PATH,
+    NOTIFICATIONS_ACTION_MAX_BODY_BYTES, NOTIFICATIONS_DELETE_ALL_PATH, NOTIFICATIONS_LIST_PATH,
+    NOTIFICATIONS_MARK_ALL_READ_PATH, NOTIFICATIONS_MARK_READ_SUFFIX,
+    NOTIFICATIONS_SEARCH_MAX_CHARS, NOTIFICATIONS_UNREAD_MAX_BODY_BYTES, NOTIFICATIONS_UNREAD_PATH,
     NOTIFICATIONS_UPSTREAM_MAX_BODY_BYTES, NOTIFICATIONS_UPSTREAM_TIMEOUT_SECONDS,
-    NotificationsOutcome, NotificationsUpstream, NotificationsUpstreamError,
-    ReqwestNotificationsUpstream,
+    NotificationsActionOutcome, NotificationsCategory, NotificationsOutcome, NotificationsQuery,
+    NotificationsUpstream, NotificationsUpstreamError, ReqwestNotificationsUpstream,
+    valid_notification_uuid, valid_notifications_search,
 };
 pub use policy::{AppId, PolicyError, ShellPolicy};
 pub use render::{
@@ -237,6 +254,10 @@ pub use sse_upstream::{
     SseUpstreamError, SseUpstreamFuture, UpstreamFrame, UpstreamParser, Utf8Decoder,
 };
 pub use token_ring::{Ed25519Signer, KeyRing, PublicKeyEntry, RingError, TokenSigner};
+pub use unread_upstream::{
+    MESSAGING_UNREAD_PATH, ReqwestUnreadUpstream, UNREAD_MAX_BODY_BYTES,
+    UNREAD_UPSTREAM_TIMEOUT_SECONDS, UnreadCounts, UnreadUpstream, UnreadUpstreamError,
+};
 pub use upstream_context::{
     ContextError, UPSTREAM_CONTEXT_TTL_SECONDS, UpstreamKeyRing, UpstreamSubject,
 };

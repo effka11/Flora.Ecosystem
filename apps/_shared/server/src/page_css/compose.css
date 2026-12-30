@@ -1,0 +1,932 @@
+/* compose shell overrides (appended after PAGE_CSS) */
+/* Compose page: visual parity with Next /feed/compose and its /compose alias.
+   Appended after PAGE_CSS: equal-specificity selectors override the legacy
+   grid-shell rules by cascade order. */
+.flora-page.flora-trellis-web-feed_compose,
+.flora-page.flora-trellis-web-compose {
+  --flora-white-template-rgb: 221, 226, 232;
+  --flora-green-light: var(--flora-accent);
+  --flora-green-dark: var(--flora-accent-dark);
+  --flora-gray-light: var(--flora-white-template);
+  --flora-gray-divider: color-mix(in srgb, var(--flora-gray) 14%, var(--flora-bg) 86%);
+  --flora-text-primary: var(--flora-white-template);
+  --flora-tracking-15: calc(0.45px * var(--flora-grid-s));
+  --flora-ease-out: cubic-bezier(0.33, 1, 0.2, 1);
+  --flora-ease-in-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --flora-duration-1: 150ms;
+  --flora-duration-2: 300ms;
+  --flora-duration-6: 900ms;
+  --compose-g30: calc(2 * var(--flora-grid-step));
+  --compose-g45: calc(3 * var(--flora-grid-step));
+  --compose-separator-rule-width: calc((90 - 37 + 1) * var(--flora-grid-step));
+  --compose-avatar-size: var(--compose-g45);
+  --compose-post-base-height: calc(5 * var(--flora-grid-step) + var(--flora-grid-step-fine));
+  --compose-post-extra-height: 0px;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  inline-size: min(100%, calc(54 * var(--flora-grid-step)));
+  max-inline-size: none;
+  min-inline-size: 0;
+  block-size: calc(63 * var(--flora-grid-step));
+  min-block-size: 0;
+  margin: 0;
+  padding: 0;
+  overflow: visible;
+  background: var(--flora-bg);
+  color: var(--flora-white-template);
+  font-family: manrope, "manrope Fallback";
+  font-weight: 300;
+  box-sizing: border-box;
+}
+
+/* The drafts sidebar sits outside the 54-step content column, like the Next
+   `contentMessagesOverflow` override for the compose route. chrome.css sets
+   `overflow-x: hidden` on `main#flora-main[data-flora-shell="dashboard"]`, so
+   the override has to match that specificity to unclip the sidebar. */
+@media (min-width: 1000px) {
+  main#flora-main[data-flora-shell="dashboard"]:has(.flora-compose__sidebar),
+  #flora-main:has(.flora-compose__sidebar) {
+    overflow: visible;
+  }
+}
+
+/* The accessible H1, intro and back-link stay in the DOM but not in the visual
+   layout (the Next page has no visible heading block). */
+.flora-trellis-web-feed_compose > .flora-page__title,
+.flora-trellis-web-feed_compose > .flora-page__intro,
+.flora-trellis-web-feed_compose > .flora-profile__links,
+.flora-trellis-web-compose > .flora-page__title,
+.flora-trellis-web-compose > .flora-page__intro,
+.flora-trellis-web-compose > .flora-profile__links {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.flora-trellis-web-feed_compose .flora-trellis-web-feed_compose-form,
+.flora-trellis-web-compose .flora-trellis-web-compose-form {
+  margin: 0;
+  inline-size: 100%;
+  block-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 0;
+  overflow: visible;
+}
+
+.flora-trellis-web-feed_compose .flora-trellis-web-feed_compose-form .flora-ui-form,
+.flora-trellis-web-compose .flora-trellis-web-compose-form .flora-ui-form {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  inline-size: 100%;
+  block-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 0;
+  max-width: none;
+  margin: 0;
+  gap: 0;
+  overflow: visible;
+  background: var(--flora-bg);
+  color: var(--flora-gray-light);
+  box-sizing: border-box;
+}
+
+/* Top block: draft search on rows 1..6, mode tabs above the 9-row rule. */
+.composeTopBlock {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  flex-shrink: 0;
+  background: var(--flora-bg);
+}
+
+.composeTopBlock::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: calc(9 * var(--flora-grid-step));
+  width: 100%;
+  height: 1px;
+  background: rgba(var(--flora-white-template-rgb), 0.08);
+  pointer-events: none;
+}
+
+.composeTopBlockInner {
+  position: relative;
+  padding: 0;
+  height: calc(9 * var(--flora-grid-step));
+}
+
+.composeSearchHeader {
+  position: relative;
+  height: calc(6 * var(--flora-grid-step));
+}
+
+.composeSearchWrap {
+  position: absolute;
+  left: calc(1 * var(--flora-grid-step));
+  top: calc(2 * var(--flora-grid-step));
+  width: calc((89 - 38 + 1) * var(--flora-grid-step));
+  height: calc((5 - 3 + 1) * var(--flora-grid-step));
+  box-sizing: border-box;
+}
+
+.composeSearchBox {
+  display: flex;
+  align-items: center;
+  gap: calc(2 * var(--flora-grid-step-fine));
+  width: 100%;
+  height: 100%;
+  padding: 0 calc(var(--flora-grid-step) - 1px);
+  border-radius: var(--flora-sPx-12);
+  border: 1px solid var(--flora-green-dark);
+  background: transparent;
+  box-sizing: border-box;
+}
+
+.composeSearchIcon {
+  width: var(--flora-sPx-20);
+  height: var(--flora-sPx-20);
+  color: var(--flora-gray);
+  flex-shrink: 0;
+}
+
+.composeSearchInput {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--flora-white-template);
+  font-family: manrope, "manrope Fallback";
+  font-weight: 300;
+  font-size: max(1px, var(--flora-sPx-15));
+  line-height: 1;
+  letter-spacing: var(--flora-tracking-15);
+}
+
+.composeSearchInput::placeholder {
+  color: var(--flora-gray);
+}
+
+.composeTabsBlock {
+  position: absolute;
+  left: calc(1 * var(--flora-grid-step));
+  right: calc(1 * var(--flora-grid-step));
+  top: calc(9 * var(--flora-grid-step) - (2 * var(--flora-grid-step) + 2 * var(--flora-grid-step-fine)));
+  display: flex;
+  align-items: flex-end;
+  gap: var(--flora-grid-step);
+  padding: 0;
+  border-bottom: none;
+}
+
+.composeTabsWrap {
+  position: relative;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  top: var(--flora-grid-step-fine);
+  overflow: visible;
+}
+
+.composeTabs {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0;
+  width: max-content;
+  max-width: 100%;
+  overflow-x: auto;
+  overflow-y: visible;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.composeTabs::-webkit-scrollbar {
+  display: none;
+}
+
+.composeTab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: calc(2 * var(--flora-grid-step) + var(--flora-grid-step-fine));
+  border: none;
+  background: transparent;
+  color: var(--flora-gray);
+  padding: 0 calc(2 * var(--flora-grid-step));
+  border-radius: 999px;
+  cursor: pointer;
+  box-sizing: border-box;
+  transition: color 0.15s ease;
+}
+
+.composeTabLabel {
+  position: relative;
+  top: calc(-1 * var(--flora-grid-step-fine) + var(--flora-sPx-2));
+}
+
+.composeTab:hover {
+  color: rgba(var(--flora-white-template-rgb), 0.85);
+}
+
+.composeTabActive {
+  color: var(--flora-green-light);
+}
+
+.composeTabIndicator {
+  position: absolute;
+  left: 0;
+  bottom: calc(-1 * var(--flora-sPx-2));
+  height: var(--flora-sPx-2);
+  width: 100%;
+  background: var(--flora-green-light);
+  border-radius: 999px;
+  pointer-events: none;
+  z-index: 2;
+}
+
+/* Editor column and scroll area. */
+.composeMainColumn {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.composeScroll {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: var(--compose-g30) var(--flora-grid-step) calc(4 * var(--flora-grid-step));
+  scrollbar-width: none;
+}
+
+.composeScroll::-webkit-scrollbar {
+  display: none;
+}
+
+.flora-compose__editor {
+  display: block;
+  min-height: calc(15 * var(--flora-grid-step));
+  min-inline-size: 0;
+  max-width: 100%;
+  width: min(100%, calc((87 - 38 + 1) * var(--flora-grid-step) + var(--compose-avatar-size)));
+}
+
+.composeDraftScope {
+  display: grid;
+  grid-template-columns: var(--compose-avatar-size) minmax(0, 1fr);
+  grid-template-rows: auto 1fr;
+  grid-template-areas:
+    "post-avatar post-head"
+    ". post-body";
+  column-gap: calc(var(--flora-grid-step) + var(--flora-grid-step-fine));
+  row-gap: var(--flora-grid-step-fine);
+  align-items: start;
+}
+
+.composeDraftScopeIn {
+  transform: translateZ(0);
+  backface-visibility: hidden;
+  animation: composeDraftScopeIn var(--flora-duration-6) 0.02s var(--flora-ease-out) both;
+}
+
+@keyframes composeDraftScopeIn {
+  0%,
+  8% {
+    opacity: 0;
+  }
+
+  100% {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composeDraftScopeIn {
+    animation: none;
+  }
+}
+
+.composeAvatar {
+  grid-area: post-avatar;
+  width: var(--compose-avatar-size);
+  height: var(--compose-avatar-size);
+  min-width: var(--compose-avatar-size);
+  border-radius: 50%;
+  overflow: hidden;
+  background: var(--flora-green-dark);
+  color: var(--flora-green-light);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: manrope, "manrope Fallback";
+  font-weight: 300;
+  font-size: max(1px, var(--flora-sPx-16));
+  letter-spacing: calc(0.48px * var(--flora-grid-s));
+}
+
+.composeAvatarImage {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 50%;
+}
+
+.composeAvatarInitials {
+  line-height: 1;
+}
+
+.composeHeader {
+  grid-area: post-head;
+  display: flex;
+  align-items: flex-start;
+  gap: calc(2 * var(--flora-grid-step-fine));
+  margin: 0;
+  padding-top: calc(2 * var(--flora-grid-step-fine));
+  margin-left: calc(-1 * var(--flora-grid-step-fine));
+  min-width: 0;
+  border: none;
+  background: none;
+}
+
+.composeIdentity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--flora-grid-step-fine) calc(var(--flora-grid-step) - var(--flora-sPx-2));
+}
+
+.composeDisplayName {
+  line-height: 1;
+  color: var(--flora-white-template);
+  position: relative;
+  top: calc(-1 * var(--flora-grid-step-fine));
+}
+
+.composeHandle {
+  line-height: 1;
+  color: var(--flora-gray);
+  position: relative;
+  top: calc(-1 * var(--flora-grid-step-fine));
+}
+
+.composeBody {
+  grid-area: post-body;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  margin-left: calc(-1 * var(--flora-grid-step-fine));
+  margin-top: calc(-1 * var(--flora-grid-step-fine));
+}
+
+.composeBodyStack {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  min-width: 0;
+}
+
+.composeFieldWrap {
+  position: relative;
+  width: 100%;
+  min-height: calc(var(--compose-post-base-height) + var(--compose-post-extra-height));
+  transition: min-height 0.18s var(--flora-ease-out);
+}
+
+/* Shared Textarea component markup, restyled to the Next composer field. */
+.flora-compose__editor .flora-ui-field {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  min-inline-size: 0;
+  min-block-size: 0;
+}
+
+.composeFieldWrap .flora-ui-field__label,
+.composeFieldWrap .flora-ui-field__hint {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.composeFieldWrap .flora-ui-field__error {
+  order: -1;
+  margin: 0 0 var(--flora-grid-step-fine);
+  font-size: max(1px, var(--flora-sPx-14));
+  color: var(--flora-signal);
+}
+
+.composeFieldWrap .flora-ui-textarea {
+  display: block;
+  flex: none;
+  width: 100%;
+  min-height: calc(var(--compose-post-base-height) + var(--compose-post-extra-height));
+  height: calc(var(--compose-post-base-height) + var(--compose-post-extra-height));
+  max-height: calc(var(--compose-post-base-height) + 20 * 5 * var(--flora-grid-step-fine));
+  overflow-y: auto;
+  margin: calc(-1 * var(--flora-grid-step-fine)) 0 0;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: var(--flora-gray-light);
+  font-family: manrope, "manrope Fallback";
+  font-weight: 300;
+  font-size: max(1px, var(--flora-sPx-15));
+  letter-spacing: var(--flora-tracking-15);
+  line-height: calc(5 * var(--flora-grid-step-fine));
+  white-space: pre-wrap;
+  word-break: break-word;
+  cursor: text;
+  box-sizing: border-box;
+  scrollbar-width: none;
+  transition: height 0.18s var(--flora-ease-out), min-height 0.18s var(--flora-ease-out);
+}
+
+.composeFieldWrap .flora-ui-textarea::-webkit-scrollbar {
+  display: none;
+}
+
+.composeFieldWrap .flora-ui-textarea::placeholder {
+  color: var(--flora-gray);
+}
+
+.composeFieldWrap .flora-ui-textarea:focus {
+  outline: none;
+}
+
+.composeFieldWrap .flora-ui-textarea.flora-ui-input--invalid {
+  border: none;
+}
+
+/* Divider and action bar span the feed-width rule like the Next module. */
+.composeFieldDivider {
+  margin: var(--flora-grid-step) 0 calc(2 * var(--flora-grid-step));
+  margin-left: calc(-1 * (var(--compose-g45) + 2 * var(--flora-grid-step) - var(--flora-grid-step-fine)));
+  border: none;
+  border-top: 1px solid var(--flora-gray-divider);
+  width: calc(var(--compose-separator-rule-width) + var(--flora-grid-step));
+  max-width: none;
+  box-sizing: border-box;
+}
+
+.composeActions {
+  margin-top: 0;
+  position: relative;
+  min-height: calc(3 * var(--flora-grid-step));
+  width: calc(var(--compose-separator-rule-width) + var(--flora-grid-step));
+  max-width: none;
+  margin-left: calc(-1 * (var(--compose-g45) + 2 * var(--flora-grid-step) - var(--flora-grid-step-fine)));
+  box-sizing: border-box;
+}
+
+.composeClearAllBtn {
+  position: absolute;
+  left: calc(1 * var(--flora-grid-step));
+  top: 50%;
+  transform: translateY(calc(-50% - var(--flora-grid-step) - var(--flora-sPx-4)));
+  margin: 0;
+  padding: calc(2 * var(--flora-grid-step-fine)) var(--flora-grid-step);
+  font-family: manrope, "manrope Fallback";
+  font-size: max(1px, var(--flora-sPx-15));
+  letter-spacing: var(--flora-tracking-15);
+  font-weight: 300;
+  line-height: 1;
+  color: var(--flora-gray);
+  background: transparent;
+  border: none;
+  border-radius: 9999px;
+  cursor: pointer;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: calc(2 * var(--flora-grid-step-fine));
+  appearance: none;
+  white-space: nowrap;
+  transition: background 0.15s ease, color 0.15s ease, opacity 0.15s ease;
+}
+
+.composeClearAllBtn:hover:not(:disabled) {
+  background: rgba(var(--flora-white-template-rgb), 0.1);
+  color: var(--flora-text-primary);
+}
+
+.composeClearAllBtn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+
+.composeClearAllBtnIcon {
+  width: var(--flora-sPx-16);
+  height: var(--flora-sPx-16);
+  flex-shrink: 0;
+  color: var(--flora-green-light);
+}
+
+.composeActionsTrailing {
+  position: absolute;
+  left: auto;
+  right: calc(2 * var(--flora-grid-step));
+  top: 50%;
+  transform: translateY(calc(-50% - var(--flora-grid-step) - var(--flora-sPx-4)));
+  display: inline-flex;
+  align-items: center;
+  gap: var(--flora-grid-step);
+}
+
+.composeActionsLeading {
+  position: absolute;
+  right: 100%;
+  margin-right: calc(2 * var(--flora-grid-step));
+  display: inline-flex;
+  align-items: center;
+  gap: var(--flora-grid-step);
+}
+
+/* Sticker/emoji and attachment triggers. */
+.composeToolBtn {
+  --compose-tool-hit-size: calc(2 * var(--flora-grid-step));
+  --compose-tool-icon-size: calc(var(--flora-grid-step) + var(--flora-grid-step-fine));
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: var(--compose-tool-hit-size);
+  height: var(--compose-tool-hit-size);
+  transform: translateY(-50%);
+  transform-origin: left center;
+  border: none;
+  background: transparent;
+  color: var(--flora-gray);
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  padding: 0;
+  cursor: pointer;
+  transition: color 0.15s ease, transform 0.15s ease;
+}
+
+.composeToolBtn:hover {
+  color: var(--flora-gray);
+  transform: translateY(-50%) scale(1.06);
+}
+
+.composeActionsTrailing .composeToolBtn {
+  position: static;
+  top: auto;
+  left: auto;
+  transform: none;
+}
+
+.composeActionsTrailing .composeToolBtn:hover {
+  transform: scale(1.06);
+}
+
+.composeToolBtn svg {
+  display: block;
+  flex-shrink: 0;
+  width: var(--compose-tool-icon-size);
+  height: var(--compose-tool-icon-size);
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.composeToolBtn svg.composeEmojiStickerIcon {
+  width: var(--flora-sPx-22);
+  height: var(--flora-sPx-22);
+  stroke-width: 1.55;
+}
+
+.composeToolBtnAttach {
+  color: var(--flora-gray);
+}
+
+.composeActionsTrailing .composeToolBtn.composeToolBtnAttach:hover {
+  color: var(--flora-gray);
+}
+
+.composeAttachWrap {
+  position: relative;
+  display: inline-flex;
+  overflow: visible;
+  z-index: 4;
+}
+
+.composeActionsTrailing .composeAttachWrap {
+  position: static;
+  top: auto;
+  left: auto;
+  transform: none;
+  z-index: 4;
+}
+
+.composeAttachTrigger {
+  width: calc(2 * var(--flora-grid-step));
+  height: calc(2 * var(--flora-grid-step));
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--flora-gray);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.15s, color 0.15s;
+}
+
+.composeAttachTrigger svg {
+  display: block;
+  inline-size: var(--flora-sPx-22);
+  block-size: var(--flora-sPx-22);
+}
+
+.composeAttachTrigger:hover:not(:disabled) {
+  color: var(--flora-gray);
+  background: rgba(var(--flora-white-template-rgb), 0.08);
+}
+
+/* Action buttons (Next globals `.flora-grid-action-btn` + module
+   .saveBtn/.publishBtn). Keep the base at one class so the later
+   `.composeSaveBtn`/`.composePublishBtn` height overrides win, as in Next. */
+.flora-grid-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: calc(3 * var(--flora-grid-step));
+  padding-left: calc(2 * var(--flora-grid-step));
+  padding-right: calc(2 * var(--flora-grid-step));
+  border-radius: calc(2 * var(--flora-grid-step-fine));
+  font-size: max(1px, var(--flora-sPx-15));
+  letter-spacing: var(--flora-tracking-15);
+  font-weight: 300;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.composeSaveBtn {
+  position: static;
+  height: calc(3 * var(--flora-grid-step) - var(--flora-grid-step-fine));
+  flex-shrink: 0;
+  box-sizing: border-box;
+  color: rgba(var(--flora-white-template-rgb), 0.82);
+  background: transparent;
+  border: 1px solid rgba(var(--flora-white-template-rgb), 0.18);
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.composeSaveBtn:hover:not(:disabled) {
+  background: rgba(var(--flora-white-template-rgb), 0.08);
+  color: var(--flora-white-template);
+}
+
+.composeSaveBtn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+  border-color: rgba(var(--flora-white-template-rgb), 0.1);
+}
+
+/* Keep the no-JS clear/save look in sync with the typed draft state. */
+.flora-trellis-web-feed_compose .flora-ui-form:not(:has(.flora-ui-textarea:placeholder-shown)) .composeSaveBtn:disabled,
+.flora-trellis-web-compose .flora-ui-form:not(:has(.flora-ui-textarea:placeholder-shown)) .composeSaveBtn:disabled {
+  opacity: 1;
+  cursor: pointer;
+  border-color: rgba(var(--flora-white-template-rgb), 0.18);
+}
+
+.flora-trellis-web-feed_compose .flora-ui-form:not(:has(.flora-ui-textarea:placeholder-shown)) .composeClearAllBtn:disabled,
+.flora-trellis-web-compose .flora-ui-form:not(:has(.flora-ui-textarea:placeholder-shown)) .composeClearAllBtn:disabled {
+  opacity: 1;
+  cursor: pointer;
+}
+
+.composePublishBtn {
+  position: static;
+  height: calc(3 * var(--flora-grid-step) - var(--flora-grid-step-fine));
+  flex-shrink: 0;
+  box-sizing: border-box;
+  color: var(--flora-green-light);
+  background: transparent;
+  border: 1px solid color-mix(in srgb, var(--flora-green-light) 40%, transparent);
+  cursor: pointer;
+  transition: background 0.15s ease, text-shadow 0.2s ease;
+}
+
+.composePublishBtn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--flora-green-light) 10%, transparent);
+}
+
+/* The real submit stays clickable for the no-JS POST; its empty-field look
+   matches the disabled Next button until text is typed. */
+.flora-trellis-web-feed_compose .flora-ui-form:has(.flora-ui-textarea:placeholder-shown) .composePublishBtn,
+.flora-trellis-web-compose .flora-ui-form:has(.flora-ui-textarea:placeholder-shown) .composePublishBtn {
+  opacity: 0.38;
+  cursor: not-allowed;
+  border-color: color-mix(in srgb, var(--flora-green-light) 20%, transparent);
+}
+
+.flora-trellis-web-feed_compose .flora-ui-form:has(.flora-ui-textarea:placeholder-shown) .composePublishBtn:hover,
+.flora-trellis-web-compose .flora-ui-form:has(.flora-ui-textarea:placeholder-shown) .composePublishBtn:hover {
+  background: transparent;
+}
+
+/* Drafts sidebar: sits to the right of the 54-step content column. */
+.flora-compose__layout {
+  display: contents;
+}
+
+.flora-compose__sidebar {
+  position: absolute;
+  z-index: 12;
+  left: calc((92 - 37) * var(--flora-grid-step));
+  top: 0;
+  inline-size: calc(16 * var(--flora-grid-step));
+  block-size: 100%;
+  min-block-size: 0;
+  box-sizing: border-box;
+  display: block;
+  padding: 0;
+  background: transparent;
+  border: none;
+  overflow: visible;
+  pointer-events: auto;
+}
+
+.composeDraftsSidebarNav {
+  position: sticky;
+  top: 0;
+  padding: calc(2 * var(--flora-grid-step)) calc(2 * var(--flora-grid-step-fine))
+    calc(2 * var(--flora-grid-step)) calc(3 * var(--flora-grid-step));
+  overflow: visible;
+}
+
+.composeDraftsNavList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--flora-grid-step-fine);
+  overflow: visible;
+}
+
+.composeDraftsFooter {
+  margin-top: calc(8 * var(--flora-grid-step-fine));
+  list-style: none;
+  transform: translateZ(0);
+}
+
+.composeDraftsFooterFlush {
+  margin-top: 0;
+}
+
+.composeDraftsFooterList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--flora-grid-step-fine);
+}
+
+.composeDraftNavItem {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  height: calc(8 * var(--flora-grid-step-fine));
+  margin: 0;
+  padding: 0 calc(2 * var(--flora-grid-step-fine));
+  box-sizing: border-box;
+  border: none;
+  border-radius: var(--flora-sPx-8);
+  background: transparent;
+  text-align: left;
+  font-family: manrope, "manrope Fallback";
+  font-weight: 300;
+  font-size: max(1px, var(--flora-sPx-15));
+  letter-spacing: var(--flora-tracking-15);
+  line-height: 1;
+  color: var(--flora-gray);
+  cursor: pointer;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.composeDraftAddNavItem {
+  color: var(--flora-green-light);
+}
+
+.composeDraftAddNavItem:hover {
+  color: color-mix(in srgb, var(--flora-green-light) 88%, #fff 12%);
+  background: color-mix(in srgb, var(--flora-green-light) 12%, transparent);
+}
+
+.composeDraftReturnNavItem {
+  color: var(--flora-gray);
+}
+
+.composeDraftReturnNavItem:hover {
+  color: rgba(var(--flora-white-template-rgb), 0.86);
+  background: rgba(var(--flora-white-template-rgb), 0.06);
+}
+
+/* Narrow screens: stack the drafts sidebar under the editor and drop the
+   fixed 54/63-step canvas. */
+@media (max-width: 999px) {
+  .flora-page.flora-trellis-web-feed_compose,
+  .flora-page.flora-trellis-web-compose {
+    inline-size: 100%;
+    block-size: auto;
+    min-block-size: calc(63 * var(--flora-grid-step));
+  }
+
+  .flora-trellis-web-feed_compose .flora-trellis-web-feed_compose-form,
+  .flora-trellis-web-compose .flora-trellis-web-compose-form {
+    block-size: auto;
+  }
+
+  .flora-trellis-web-feed_compose .flora-trellis-web-feed_compose-form .flora-ui-form,
+  .flora-trellis-web-compose .flora-trellis-web-compose-form .flora-ui-form {
+    block-size: auto;
+    min-block-size: calc(63 * var(--flora-grid-step));
+  }
+
+  .composeSearchWrap {
+    left: var(--flora-grid-step);
+    right: var(--flora-grid-step);
+    width: auto;
+  }
+
+  .composeTabsBlock {
+    left: var(--flora-grid-step);
+    right: var(--flora-grid-step);
+  }
+
+  .composeMainColumn {
+    flex: none;
+    overflow-x: visible;
+  }
+
+  .composeScroll {
+    flex: none;
+    overflow-y: visible;
+    padding-bottom: calc(2 * var(--flora-grid-step));
+  }
+
+  .flora-compose__editor {
+    width: 100%;
+  }
+
+  .composeFieldDivider,
+  .composeActions {
+    width: auto;
+    margin-left: calc(-1 * (var(--compose-g45) + var(--flora-grid-step)));
+    margin-right: calc(-1 * var(--flora-grid-step));
+  }
+
+  .flora-compose__sidebar {
+    position: static;
+    left: auto;
+    top: auto;
+    inline-size: auto;
+    block-size: auto;
+    padding-top: var(--flora-grid-step);
+  }
+
+  .composeDraftsSidebarNav {
+    position: static;
+    padding: 0 var(--flora-grid-step) calc(2 * var(--flora-grid-step));
+  }
+}

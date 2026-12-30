@@ -28,7 +28,7 @@ use crate::upstream_context::UpstreamKeyRing;
 #[must_use]
 pub fn check_summary(policy: &ShellPolicy) -> String {
     format!(
-        "{} ok: origin={} upstream={} form_token_ttl={}s epoch_limit={}/min form_rate={}/min,{}/day form_min_fill={}s service_aud={} bridge={} bridge_limit={}/min messaging_limit={} sse_limit={}/min notifications_limit={}/min",
+        "{} ok: origin={} upstream={} form_token_ttl={}s epoch_limit={}/min form_rate={}/min,{}/day form_min_fill={}s service_aud={} bridge={} bridge_limit={}/min messaging_limit={} sse_limit={}/min notifications_limit={}/min profile_limit={}/min",
         policy.app.as_str(),
         policy.public_origin,
         policy.upstream_api_base,
@@ -45,7 +45,8 @@ pub fn check_summary(policy: &ShellPolicy) -> String {
             |_| format!("{}/min", policy.messaging_proxy_limit_per_minute),
         ),
         policy.sse_connect_limit_per_minute,
-        policy.notifications_limit_per_minute
+        policy.notifications_limit_per_minute,
+        policy.profile_limit_per_minute
     )
 }
 
@@ -84,9 +85,17 @@ pub async fn serve_with_pages(
         return Ok(());
     }
 
-    let sessions = Arc::new(build_sessions());
+    let session_store = if std::env::var("FLORA_SESSION_REDIS_URL").is_ok_and(|v| !v.is_empty()) {
+        "redis"
+    } else {
+        "memory"
+    };
+    let sessions = build_sessions()?;
     let auth = Arc::new(ReqwestAuthUpstream::new(&policy.upstream_api_base)?);
     let content = Arc::new(ReqwestContentUpstream::new(&policy.upstream_api_base)?);
+    let unread = Arc::new(crate::unread_upstream::ReqwestUnreadUpstream::new(
+        &policy.upstream_api_base,
+    )?);
     let notifications = Arc::new(
         crate::notifications_upstream::ReqwestNotificationsUpstream::new(
             &policy.upstream_api_base,
@@ -98,6 +107,15 @@ pub async fn serve_with_pages(
     let music = Arc::new(crate::music_upstream::ReqwestMusicUpstream::new(
         &policy.upstream_api_base,
     )?);
+    let feed = Arc::new(crate::feed_upstream::ReqwestFeedUpstream::new(
+        &policy.upstream_api_base,
+    )?);
+    let profile = Arc::new(crate::profile_upstream::ReqwestProfileUpstream::new(
+        &policy.upstream_api_base,
+    )?);
+    let people = Arc::new(crate::people_upstream::ReqwestPeopleUpstream::new(
+        &policy.upstream_api_base,
+    )?);
     let forms = build_forms(&policy).await?;
     let bridge_replay = build_bridge_replay(&policy).await?;
     let (hub, sse_mode) = build_sse_hub(policy.app).await?;
@@ -107,7 +125,7 @@ pub async fn serve_with_pages(
             &policy.upstream_api_base,
         )?),
         crate::session_guard::TokenResolver::new(
-            Arc::clone(&sessions) as Arc<dyn crate::epoch_check::SessionStore>,
+            Arc::clone(&sessions),
             Some(Arc::clone(&auth) as Arc<dyn crate::auth_upstream::AuthUpstream>),
         ),
     );
@@ -123,9 +141,13 @@ pub async fn serve_with_pages(
     let mut state = ShellState::new(policy.clone(), sessions, upstream, keys)
         .with_auth(auth)
         .with_content(content)
+        .with_unread(unread)
         .with_notifications(notifications)
+        .with_feed(feed)
         .with_communities(communities)
         .with_music(music)
+        .with_profile(profile)
+        .with_people(people)
         .with_forms(forms)
         .with_sse(sse);
     if let Some(front_door) = front_door {
@@ -138,6 +160,12 @@ pub async fn serve_with_pages(
         state = state.with_messaging(Arc::new(crate::messaging_proxy::MessagingProxy::new(
             &policy.upstream_api_base,
         )?));
+    }
+    if let Some(media) = crate::media_proxy::MediaProxy::new(&policy.upstream_api_base) {
+        state = state.with_media(Arc::new(media));
+    }
+    if let Some(dev_web) = crate::dev_assets::DevWebAssets::from_env() {
+        state = state.with_dev_web(Arc::new(dev_web));
     }
     let assets_summary = assets.as_ref().map_or_else(
         || "off".to_string(),
@@ -157,7 +185,7 @@ pub async fn serve_with_pages(
     let public = crate::epoch_check::public_router_with(state.clone(), pages);
     let public_listener = tokio::net::TcpListener::bind(public_addr).await?;
     println!(
-        "{} shell: public http://{public_addr} upstream={} front_door={} assets={} auth=on forms={forms_summary} sse={sse_mode}",
+        "{} shell: public http://{public_addr} upstream={} front_door={} assets={} auth=on sessions={session_store} forms={forms_summary} sse={sse_mode}",
         policy.app.as_str(),
         policy.upstream_api_base,
         if front_door_enabled { "on" } else { "off" },
@@ -228,6 +256,9 @@ fn apply_env_overrides(policy: &mut ShellPolicy) -> anyhow::Result<()> {
     }
     if let Ok(value) = std::env::var("SHELL_NOTIFICATIONS_LIMIT") {
         policy.notifications_limit_per_minute = value.parse()?;
+    }
+    if let Ok(value) = std::env::var("SHELL_PROFILE_LIMIT") {
+        policy.profile_limit_per_minute = value.parse()?;
     }
     Ok(())
 }
@@ -307,29 +338,36 @@ fn service_provider(app: crate::policy::AppId) -> anyhow::Result<ServiceTokenPro
     )?)
 }
 
-/// Session registry; a dev session from `SHELL_DEV_*` is seeded when both
-/// values are set. A shared Redis store remains the auth-edge cutover residual;
-/// rotation and logout are shell-owned.
-fn build_sessions() -> MemorySessions {
-    let sessions = MemorySessions::new();
-    if let (Ok(session_id), Ok(access_token)) = (
-        std::env::var("SHELL_DEV_SESSION_ID"),
-        std::env::var("SHELL_DEV_ACCESS_TOKEN"),
-    ) && !session_id.is_empty()
-        && !access_token.is_empty()
-    {
-        sessions.insert_with_id(
-            &session_id,
-            SessionTokens {
-                access_token,
-                refresh_token: String::new(),
-                // A seeded dev token has no upstream expiry to read; treat it as
-                // live for one session lifetime so guarded routes can use it.
-                expires_at: crate::service_jwt::unix_now() + crate::sessions::SESSION_TTL_SECONDS,
-            },
-        );
+/// Session registry; a shared Redis store when `FLORA_SESSION_REDIS_URL` is set,
+/// otherwise the in-memory single-node registry. A dev session from `SHELL_DEV_*`
+/// is seeded when both values are set (memory mode only); rotation and logout
+/// are shell-owned.
+fn build_sessions() -> anyhow::Result<Arc<dyn crate::epoch_check::SessionStore>> {
+    match std::env::var("FLORA_SESSION_REDIS_URL") {
+        Ok(url) if !url.is_empty() => Ok(Arc::new(crate::sessions::RedisSessions::connect(&url)?)),
+        _ => {
+            let sessions = MemorySessions::new();
+            if let (Ok(session_id), Ok(access_token)) = (
+                std::env::var("SHELL_DEV_SESSION_ID"),
+                std::env::var("SHELL_DEV_ACCESS_TOKEN"),
+            ) && !session_id.is_empty()
+                && !access_token.is_empty()
+            {
+                sessions.insert_with_id(
+                    &session_id,
+                    SessionTokens {
+                        access_token,
+                        refresh_token: String::new(),
+                        // A seeded dev token has no upstream expiry to read; treat it as
+                        // live for one session lifetime so guarded routes can use it.
+                        expires_at: crate::service_jwt::unix_now()
+                            + crate::sessions::SESSION_TTL_SECONDS,
+                    },
+                );
+            }
+            Ok(Arc::new(sessions))
+        }
     }
-    sessions
 }
 
 /// Shared form flow when `FLORA_REPLAY_REDIS_URL` is set; the in-memory store
@@ -412,6 +450,7 @@ mod tests {
         assert!(social.contains("messaging_limit=600/min"));
         assert!(social.contains("sse_limit=60/min"));
         assert!(social.contains("notifications_limit=120/min"));
+        assert!(social.contains("profile_limit=120/min"));
         let gov = check_summary(&ShellPolicy::gov());
         assert!(gov.starts_with("gov ok:"));
         assert!(gov.contains("form_token_ttl=3600s"));
@@ -419,6 +458,7 @@ mod tests {
         assert!(gov.contains("messaging_limit=off"));
         assert!(gov.contains("sse_limit=60/min"));
         assert!(gov.contains("notifications_limit=120/min"));
+        assert!(gov.contains("profile_limit=120/min"));
     }
 
     #[test]

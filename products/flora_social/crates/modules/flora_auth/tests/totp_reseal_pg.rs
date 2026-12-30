@@ -595,6 +595,7 @@ async fn dpop_login_without_binding_capacity_leaves_no_refresh_session() {
         JwtOptions::from_config(&FloraConfig::default()),
         Arc::new(NoProfiles),
         Arc::new(RefreshBindingStore::new(0, 86_400)),
+        Arc::new(TotpAtRest::plain()),
     );
 
     let result = login
@@ -602,6 +603,7 @@ async fn dpop_login_without_binding_capacity_leaves_no_refresh_session() {
             Some(&email_for(user_uuid)),
             None,
             PASSWORD,
+            None,
             c4_hints(),
             Some("jkt-c4-login"),
         )

@@ -78,6 +78,7 @@ pub mod device;
 pub mod envelope;
 pub mod epoch_bootstrap;
 pub mod epoch_rotation;
+pub mod history_backup;
 pub mod identity;
 pub mod organizer;
 pub mod outbound;
@@ -112,6 +113,10 @@ mod epoch_bootstrap_tests;
 #[cfg(test)]
 #[path = "epoch_rotation_tests.rs"]
 mod epoch_rotation_tests;
+
+#[cfg(test)]
+#[path = "history_backup_tests.rs"]
+mod history_backup_tests;
 
 #[cfg(test)]
 #[path = "organizer_tests.rs"]
@@ -194,6 +199,22 @@ pub use fscp_core::v2::{
     EnvelopeRecipientPolicyV2, MessageEnvelopeV2, RecipientV2, canonical_json_v2_bytes,
     decode_base64url_strict_v2, device_key_id_v2, encode_base64url_v2,
 };
+pub use history_backup::{
+    HISTORY_AEAD_NAME_V2, HISTORY_BACKUP_DOMAIN_V2, HISTORY_BACKUP_FORMAT_VERSION_V2,
+    HISTORY_BACKUP_MAX_BYTES_V2, HISTORY_DEFAULT_KDF_DOMAIN_V2, HISTORY_KDF_MAX_ITERATIONS_V2,
+    HISTORY_KDF_MAX_MEMORY_KIB_V2, HISTORY_KDF_MIN_ITERATIONS_V2, HISTORY_KDF_MIN_MEMORY_KIB_V2,
+    HISTORY_KDF_NAME_V2, HISTORY_KDF_PARALLELISM_V2, HISTORY_KEY_BYTES_V2, HISTORY_MAX_ENTRIES_V2,
+    HISTORY_NONCE_BYTES_V2, HISTORY_PLAINTEXT_MAX_BYTES_V2, HISTORY_SALT_BYTES_V2,
+    HistoryAeadParamsV2, HistoryBackupEntryV2, HistoryBackupErrorCodeV2, HistoryBackupErrorV2,
+    HistoryBackupKeyMaterialV2, HistoryBackupPlaintextV2, HistoryBackupRecordV2,
+    HistoryKdfParamsV2, OpenedHistoryBackupV2, SealHistoryBackupInputV2,
+    build_history_backup_aad_v2, build_history_backup_entry_v2, decode_strict_base64url_exact_v2,
+    default_history_backup_kdf_v2, derive_history_backup_key_v2, history_wire_hash_v2,
+    merge_history_backup_plaintext_v2, normalize_fscp_message_plaintext_v2,
+    open_history_backup_record_v2, parse_history_backup_key_material_v2,
+    parse_history_backup_record_v2, seal_history_backup_record_v2,
+    validate_history_backup_plaintext_v2, validate_history_kdf_v2,
+};
 pub use identity::{
     AccountIdentityPublicV2, IdentityBindingVerdictV2, IdentityVerdictActionV2,
     SenderBundleCheckV2, SenderBundleError, SenderBundleVerdictV2, check_sender_device_bundle_v2,
@@ -223,7 +244,10 @@ pub use ratchet::{
     FSCP_V2_MAX_RATCHET_JUMP, FSCP_V2_MAX_SKIPPED_KEYS, RatchetHeader, RatchetMessageClass,
     RatchetState,
 };
-pub use ratchet_backup::{FSCP_V2_MAX_SESSION_STATE_BYTES, restore_session_from_ratchet_state_v2};
+pub use ratchet_backup::{
+    FSCP_V2_MAX_SESSION_STATE_BYTES, restore_session_from_ratchet_state_v2,
+    restore_session_from_ratchet_state_with_role_v2,
+};
 pub use recovery::{
     EpochUnlockSignatureHalvesV2, OpenedRecoveryV2, RECOVERY_WORDLIST_EN, RECOVERY_WORDLIST_ID_V2,
     RECOVERY_WORDLIST_WORDS_V2, RECOVERY_WORDS_COUNT_V2, RecoveryRecordV2, RecoverySealInputV2,

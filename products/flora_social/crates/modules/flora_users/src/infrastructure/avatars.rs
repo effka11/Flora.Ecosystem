@@ -113,6 +113,45 @@ impl UserAvatarMedia for SqlUserAvatarMedia {
         })
     }
 
+    fn owner_user_uuid(&self, avatar_uuid: Uuid) -> BoxFuture<'_, Result<Option<Uuid>, String>> {
+        Box::pin(async move {
+            sqlx::query_scalar(
+                r#"
+                SELECT user_uuid
+                FROM flora_core.user_avatars
+                WHERE uuid = $1
+                "#,
+            )
+            .bind(avatar_uuid)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|error| error.to_string())
+        })
+    }
+
+    fn owner_user_uuids(
+        &self,
+        avatar_uuids: &[Uuid],
+    ) -> BoxFuture<'_, Result<Vec<(Uuid, Uuid)>, String>> {
+        let avatar_uuids = avatar_uuids.to_vec();
+        Box::pin(async move {
+            if avatar_uuids.is_empty() {
+                return Ok(Vec::new());
+            }
+            sqlx::query_as(
+                r#"
+                SELECT uuid, user_uuid
+                FROM flora_core.user_avatars
+                WHERE uuid = ANY($1)
+                "#,
+            )
+            .bind(&avatar_uuids)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| error.to_string())
+        })
+    }
+
     fn existing_uuids(&self, avatar_uuids: &[Uuid]) -> BoxFuture<'_, Result<Vec<Uuid>, String>> {
         let avatar_uuids = avatar_uuids.to_vec();
         Box::pin(async move {

@@ -46,6 +46,8 @@ pub const IMAGE_ASSETS_PATH: &str = "/api/messaging/image-assets";
 pub const VIDEO_ASSETS_PATH: &str = "/api/messaging/video-assets";
 /// Longest page cursor accepted from the server.
 pub const CURSOR_MAX_CHARS: usize = 256;
+/// Longest messaging-origin query accepted for the `/messages?with=` deep link.
+pub const DEEP_LINK_QUERY_MAX_CHARS: usize = 2_048;
 
 /// Chat request failure. Every variant maps onto one visible outcome: lock,
 /// error line or an empty section.
@@ -134,8 +136,32 @@ pub fn messages_url_with_cursor(
     conversation_uuid: &str,
     cursor: Option<&str>,
 ) -> Result<String, ChatError> {
+    messages_url_with_peer(shell_origin, conversation_uuid, None, cursor)
+}
+
+/// `GET /api/messaging/conversations/{uuid}/messages?take=…&cursor=…&otherUserUuid=…`.
+///
+/// A deep-linked 1:1 thread names its peer: a conversation with no messages yet
+/// has no server-side peer row to resolve.
+///
+/// # Errors
+///
+/// [`ChatError::InvalidOrigin`] for a malformed shell origin,
+/// [`ChatError::InvalidConversation`] for a non-UUID conversation or peer id and
+/// [`ChatError::InvalidCursor`] for a cursor that must not be sent.
+pub fn messages_url_with_peer(
+    shell_origin: &str,
+    conversation_uuid: &str,
+    other_user_uuid: Option<&str>,
+    cursor: Option<&str>,
+) -> Result<String, ChatError> {
     let uuid = uuid_segment(conversation_uuid)?;
-    let query = page_query(THREAD_TAKE, cursor)?;
+    let mut query = page_query(THREAD_TAKE, cursor)?;
+    if let Some(other) = other_user_uuid {
+        let other = uuid_segment(other)?;
+        query.push_str("&otherUserUuid=");
+        query.push_str(other);
+    }
     Ok(format!(
         "{}{CONVERSATIONS_PATH}/{uuid}/messages?{query}",
         base(shell_origin)?
@@ -149,11 +175,28 @@ pub fn messages_url_with_cursor(
 /// [`ChatError::InvalidOrigin`] for a malformed shell origin and
 /// [`ChatError::InvalidConversation`] for a non-UUID conversation id.
 pub fn read_url(shell_origin: &str, conversation_uuid: &str) -> Result<String, ChatError> {
+    read_url_with_peer(shell_origin, conversation_uuid, None)
+}
+
+/// `POST /api/messaging/conversations/{uuid}/read?otherUserUuid=…`.
+///
+/// # Errors
+///
+/// [`ChatError::InvalidOrigin`] for a malformed shell origin,
+/// [`ChatError::InvalidConversation`] for a non-UUID conversation or peer id.
+pub fn read_url_with_peer(
+    shell_origin: &str,
+    conversation_uuid: &str,
+    other_user_uuid: Option<&str>,
+) -> Result<String, ChatError> {
     let uuid = uuid_segment(conversation_uuid)?;
-    Ok(format!(
-        "{}{CONVERSATIONS_PATH}/{uuid}/read",
-        base(shell_origin)?
-    ))
+    let mut url = format!("{}{CONVERSATIONS_PATH}/{uuid}/read", base(shell_origin)?);
+    if let Some(other) = other_user_uuid {
+        let other = uuid_segment(other)?;
+        url.push_str("?otherUserUuid=");
+        url.push_str(other);
+    }
+    Ok(url)
 }
 
 /// `POST /api/messaging/conversations/{uuid}/messages` on the shell origin.
@@ -490,7 +533,22 @@ pub fn parse_conversations(status: u16, body: &str) -> Result<ConversationsPageD
     if status != 200 {
         return Err(status_error(status));
     }
-    serde_json::from_str(body).map_err(|_| ChatError::BadResponse)
+    // Messaging appends the additive `otherAccountBlocked` flag per row
+    // (`ConversationListItemWithBlockDto`); the frozen contract DTO stays
+    // closed, so drop exactly that key before strict validation.
+    let mut value: serde_json::Value =
+        serde_json::from_str(body).map_err(|_| ChatError::BadResponse)?;
+    if let Some(items) = value
+        .get_mut("items")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        for item in items {
+            if let Some(object) = item.as_object_mut() {
+                object.remove("otherAccountBlocked");
+            }
+        }
+    }
+    serde_json::from_value(value).map_err(|_| ChatError::BadResponse)
 }
 
 /// Parses one thread page.
@@ -513,8 +571,14 @@ pub struct ConversationRow {
     pub conversation_uuid: String,
     /// Peer user id, the target of a composed message.
     pub peer_uuid: String,
+    /// Peer avatar uuid when the peer has one (SSR chat renders it as an `<img>`).
+    pub avatar_uuid: Option<String>,
     /// Display name, falling back to the username when the name is blank.
     pub name: String,
+    /// Peer username without the leading `@`, shown next to the display name.
+    pub handle: String,
+    /// Peer presence flag from the conversation list (`otherUserIsOnline`).
+    pub online: bool,
     /// Last-message preview: plaintext when the wire carries it, the decrypted
     /// text when the viewer's keys are unlocked, the locked label for an FSCP
     /// envelope, empty when the conversation has neither.
@@ -647,7 +711,14 @@ pub fn conversation_rows(
         .map(|item| ConversationRow {
             conversation_uuid: item.conversation_uuid.clone(),
             peer_uuid: item.other_user_uuid.clone(),
+            avatar_uuid: item.other_avatar_uuid.clone(),
             name: display_name(item).to_string(),
+            handle: item
+                .other_username
+                .trim()
+                .trim_start_matches('@')
+                .to_string(),
+            online: item.other_user_is_online,
             preview: conversation_preview(
                 item,
                 locked_preview,
@@ -777,6 +848,119 @@ pub fn device_fingerprint(signing_public_key: &str) -> String {
         grouped.push('…');
     }
     grouped
+}
+
+/// DNS namespace of the Flora UUIDv5 derivations (`uuid.NAMESPACE_DNS` parity).
+const FLORA_UUID_NAMESPACE_DNS: uuid::Uuid = uuid::uuid!("6ba7b810-9dad-11d1-80b4-00c04fd430c8");
+
+/// `conversationUuid` of a 1:1 DM: `UUIDv5(namespace, "<min>|<max>|fscp-dm-v1")`.
+///
+/// Parity with `flora_shared::uuid_v5::dm_conversation_uuid` and TS
+/// `dmConversationUuid`. Invalid ids return `None`.
+#[must_use]
+pub fn dm_conversation_uuid(owner_user_uuid: &str, peer_user_uuid: &str) -> Option<String> {
+    let owner = uuid::Uuid::parse_str(owner_user_uuid.trim()).ok()?;
+    let peer = uuid::Uuid::parse_str(peer_user_uuid.trim()).ok()?;
+    let a = owner.to_string();
+    let b = peer.to_string();
+    let (low, high) = if a <= b { (a, b) } else { (b, a) };
+    Some(
+        uuid::Uuid::new_v5(
+            &FLORA_UUID_NAMESPACE_DNS,
+            format!("{low}|{high}|fscp-dm-v1").as_bytes(),
+        )
+        .to_string(),
+    )
+}
+
+/// Deep-link target of the opener query (`?with=<uuid>&u=<username>&n=<name>`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeepLinkTarget {
+    /// Peer account UUID (canonical lowercase).
+    pub peer_uuid: String,
+    /// Peer username without `@`; empty when absent.
+    pub username: String,
+    /// Peer display name; empty when absent.
+    pub display_name: String,
+}
+
+/// Parses the messaging-origin query for the `/messages?with=…` deep link.
+///
+/// Mirrors the Next page (`searchParams.get("with")` …): a missing or malformed
+/// `with` uuid is ignored; `u` and `n` are sanitized one-line labels.
+#[must_use]
+pub fn parse_deep_link_query(search: &str) -> Option<DeepLinkTarget> {
+    if search.len() > DEEP_LINK_QUERY_MAX_CHARS {
+        return None;
+    }
+    let query = search.strip_prefix('?').unwrap_or(search);
+    let mut peer_uuid = None;
+    let mut username = String::new();
+    let mut display_name = String::new();
+    for pair in query.split('&') {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        match key {
+            "with" => peer_uuid = Some(percent_decode_query(value)),
+            "u" => username = percent_decode_query(value),
+            "n" => display_name = percent_decode_query(value),
+            _ => {}
+        }
+    }
+    let peer_uuid = peer_uuid?.trim().to_ascii_lowercase();
+    if !is_uuid(&peer_uuid) {
+        return None;
+    }
+    Some(DeepLinkTarget {
+        peer_uuid,
+        username: sanitize_query_label(&username, 64)
+            .trim_start_matches('@')
+            .to_string(),
+        display_name: sanitize_query_label(&display_name, 80),
+    })
+}
+
+fn percent_decode_query(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte == b'%' && index + 2 < bytes.len() {
+            if let (Some(high), Some(low)) = (
+                hex_value_query(bytes[index + 1]),
+                hex_value_query(bytes[index + 2]),
+            ) {
+                out.push((high << 4) | low);
+                index += 3;
+                continue;
+            }
+        }
+        if byte == b'+' {
+            out.push(b' ');
+        } else {
+            out.push(byte);
+        }
+        index += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| raw.to_string())
+}
+
+const fn hex_value_query(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn sanitize_query_label(raw: &str, max_chars: usize) -> String {
+    raw.chars()
+        .filter(|ch| !ch.is_control())
+        .take(max_chars)
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 /// Canonical UUID shape (`8-4-4-4-12` hex) accepted as a path segment.
@@ -1168,9 +1352,77 @@ mod tests {
             )
         );
         assert_eq!(
+            messages_url_with_peer(SHELL, CONVERSATION, Some(CONVERSATION), Some("page:2|next"))
+                .expect("thread with peer"),
+            format!(
+                "https://social.flora-s.net/api/messaging/conversations/{CONVERSATION}/messages?take=50&cursor=page%3A2%7Cnext&otherUserUuid={CONVERSATION}"
+            )
+        );
+        assert_eq!(
+            read_url_with_peer(SHELL, CONVERSATION, Some(CONVERSATION)).expect("read with peer"),
+            format!(
+                "https://social.flora-s.net/api/messaging/conversations/{CONVERSATION}/read?otherUserUuid={CONVERSATION}"
+            )
+        );
+        assert_eq!(
+            messages_url_with_peer(SHELL, CONVERSATION, Some("../other"), None),
+            Err(ChatError::InvalidConversation)
+        );
+        assert_eq!(
             conversations_url_with_cursor(SHELL, Some("safe-._~")).expect("unreserved"),
             "https://social.flora-s.net/api/messaging/conversations?take=20&cursor=safe-._~"
         );
+    }
+
+    #[test]
+    fn deep_link_query_keeps_only_a_valid_peer_and_sanitized_labels() {
+        assert_eq!(
+            parse_deep_link_query(
+                "?with=AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA&u=%40anna_moroz&n=Anna+Moroz&x=1"
+            ),
+            Some(DeepLinkTarget {
+                peer_uuid: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".to_string(),
+                username: "anna_moroz".to_string(),
+                display_name: "Anna Moroz".to_string(),
+            })
+        );
+        assert!(parse_deep_link_query("?with=not-a-uuid").is_none());
+        assert!(parse_deep_link_query("?u=anna").is_none());
+        let long = parse_deep_link_query(&format!(
+            "?with=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa&n={}",
+            "n".repeat(200)
+        ))
+        .expect("long label");
+        assert_eq!(long.display_name.chars().count(), 80);
+    }
+
+    #[test]
+    fn dm_conversation_uuid_matches_the_shared_golden_vectors() {
+        assert_eq!(
+            dm_conversation_uuid(
+                "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+            )
+            .as_deref(),
+            Some("17caed55-ccf4-5fd2-8dc6-286a38ddea14")
+        );
+        assert_eq!(
+            dm_conversation_uuid(
+                "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+                "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+            )
+            .as_deref(),
+            Some("17caed55-ccf4-5fd2-8dc6-286a38ddea14")
+        );
+        assert_eq!(
+            dm_conversation_uuid(
+                "0198c5b6-7e2d-7abc-9def-0123456789ab",
+                "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+            )
+            .as_deref(),
+            Some("39bd6963-f56c-5eb4-b91b-edcac10702b7")
+        );
+        assert!(dm_conversation_uuid("nope", "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb").is_none());
     }
 
     #[test]
@@ -1217,7 +1469,10 @@ mod tests {
         let row = |uuid: &str, name: &str| ConversationRow {
             conversation_uuid: uuid.to_string(),
             peer_uuid: PEER.to_string(),
+            avatar_uuid: None,
             name: name.to_string(),
+            handle: name.to_lowercase(),
+            online: false,
             preview: String::new(),
             at: "2026-11-24T10:00:00Z".to_string(),
             unread: 0,
@@ -1712,6 +1967,17 @@ mod tests {
     }
 
     #[test]
+    fn conversations_accept_the_additive_account_block_flag_only() {
+        let with_block = r#"{"items":[{"conversationUuid":"0191a000-0000-7000-8000-0000000000c1","lastMessageAt":"2026-11-24T10:00:00Z","lastMessageContent":"hi","lastMessageEncryptedForMe":null,"lastMessageIsFromMe":false,"lastMessageIsRead":false,"otherAvatarUuid":null,"otherDisplayName":"Bob","otherUserIsOnline":false,"otherUserLastSeenAt":null,"otherUserUuid":"0191a000-0000-7000-8000-0000000000b1","otherUsername":"bob","unreadCount":0,"otherAccountBlocked":true}],"hasMore":false,"nextCursor":null}"#;
+        assert!(parse_conversations(200, with_block).is_ok());
+        let unknown = with_block.replace("otherAccountBlocked", "someOtherUnknown");
+        assert!(matches!(
+            parse_conversations(200, &unknown),
+            Err(ChatError::BadResponse)
+        ));
+    }
+
+    #[test]
     fn conversation_rows_fall_back_to_the_username_and_the_locked_preview() {
         let page = ConversationsPageDto {
             has_more: false,
@@ -1734,6 +2000,8 @@ mod tests {
         assert_eq!(rows[0].preview, "Encrypted message");
         assert_eq!(rows[0].unread, 3);
         assert_eq!(rows[0].peer_uuid, PEER);
+        assert!(rows[0].online);
+        assert!(rows[1].online);
         assert_eq!(rows[1].name, "Carol");
         assert_eq!(rows[1].preview, "See you soon");
         assert_eq!(rows[1].unread, 0);

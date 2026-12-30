@@ -275,7 +275,7 @@ pub fn compose_with_step_up(
         repo,
         accounts,
         profiles,
-        messages_access,
+        messages_access.clone(),
         e2e.clone(),
         sent_notifier,
     ));
@@ -316,9 +316,11 @@ pub fn compose_with_step_up(
                 epoch_check,
                 franking,
                 upload_limiter: http::rate_limit::default_upload_limiter(),
+                write_limiter: http::rate_limit::default_write_limiter(),
                 #[cfg(feature = "fcs2")]
                 pre_key_lease: Arc::new(crate::application::fscp_v2::PreKeyLeaseService::new(
                     fscp_v2_store.clone(),
+                    messages_access.clone(),
                 )),
                 #[cfg(feature = "fcs2")]
                 fscp_v2_backup: Arc::new(

@@ -541,11 +541,7 @@ impl UserProfileQueries for SqlUsersStore {
                     None => row.birth_date,
                 };
                 let new_status = match status {
-                    Some(s) => Some(if s.len() > 150 {
-                        s[..150].to_string()
-                    } else {
-                        s
-                    }),
+                    Some(s) => Some(truncate_status(s)),
                     None => row.status,
                 };
                 sqlx::query(
@@ -568,7 +564,7 @@ impl UserProfileQueries for SqlUsersStore {
                 let dn = display_name
                     .filter(|s| !s.is_empty())
                     .unwrap_or(fallback_username);
-                let st = status.filter(|s| s.len() <= 150);
+                let st = status.map(truncate_status);
                 let bd = parsed_birth.flatten();
                 sqlx::query(
                     r#"
@@ -772,5 +768,37 @@ impl UserFollowMutations for SqlUsersStore {
             .await
             .map_err(|e| e.to_string())
         })
+    }
+}
+
+/// Статус ограничен 150 символами (как в web/mobile-клиентах), а не байтами:
+/// кириллица в UTF-8 занимает 2 байта, поэтому `s[..150]` ломался на границе
+/// символа; режем по `char`, чтобы не паниковать и не терять многострочный текст.
+fn truncate_status(status: String) -> String {
+    const MAX_CHARS: usize = 150;
+    if status.chars().count() <= MAX_CHARS {
+        return status;
+    }
+    status.chars().take(MAX_CHARS).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::truncate_status;
+
+    #[test]
+    fn status_truncation_is_char_bounded_and_keeps_short_values() {
+        let short = "Привет".to_string();
+        assert_eq!(truncate_status(short.clone()), short);
+
+        let long_cyrillic = "я".repeat(200);
+        let cut = truncate_status(long_cyrillic);
+        assert_eq!(cut.chars().count(), 150);
+        assert!(cut.chars().all(|c| c == 'я'));
+
+        let mixed = format!("{}🙂{}", "a".repeat(149), "b".repeat(10));
+        let cut = truncate_status(mixed);
+        assert_eq!(cut.chars().count(), 150);
+        assert!(cut.ends_with('🙂'));
     }
 }

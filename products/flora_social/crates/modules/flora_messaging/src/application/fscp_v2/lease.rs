@@ -21,6 +21,7 @@ use flora_messaging_contracts::{
     PreKeyLeaseRequestV2Dto, PreKeyLeaseResponseV2Dto, UserDeviceKeyV2Dto,
 };
 use flora_shared::time_fmt::format_utc_millis;
+use flora_users_contracts::MessagesAccess;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -38,11 +39,15 @@ const LEASE_ID_DOMAIN: &str = "flora.fscp.v2.prekey-lease";
 /// Сервис `GET .../pre-key`.
 pub struct PreKeyLeaseService {
     store: Arc<dyn FscpV2Store>,
+    messages_access: Arc<dyn MessagesAccess>,
 }
 
 impl PreKeyLeaseService {
-    pub fn new(store: Arc<dyn FscpV2Store>) -> Self {
-        Self { store }
+    pub fn new(store: Arc<dyn FscpV2Store>, messages_access: Arc<dyn MessagesAccess>) -> Self {
+        Self {
+            store,
+            messages_access,
+        }
     }
 
     /// Валидация запроса (§3.3/D63), атомарный reserve и published bundle snapshot.
@@ -59,6 +64,16 @@ impl PreKeyLeaseService {
             || request.recipient_device_key_id.is_nil()
             || request.idempotency_key.is_nil()
         {
+            return Err(FscpV2LeaseReject::RequestInvalid);
+        }
+        // Продуктовая политика Messaging: блок, приватность входящих или
+        // санкция запрещают арендовать OPK адресата (паритет с send §7.15).
+        let allowed = self
+            .messages_access
+            .can_send_messages(requesting_user_uuid, request.recipient_user_uuid)
+            .await
+            .map_err(FscpV2LeaseReject::Internal)?;
+        if !allowed {
             return Err(FscpV2LeaseReject::RequestInvalid);
         }
         // `reservedByDeviceUuid` — active-устройство той же epoch, что в пути.

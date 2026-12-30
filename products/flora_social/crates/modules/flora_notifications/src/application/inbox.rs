@@ -14,6 +14,17 @@ use crate::application::notifications_search::{NotificationSearchIndex, notifica
 use crate::application::platform::{
     normalize_category, normalize_category_filter, normalize_type, resolve_audience_platform,
 };
+
+/// Largest `skip` accepted by the inbox list (plain and search). Keeps the
+/// FSA-N scan and the SQL OFFSET bounded on untrusted input.
+pub const MAX_NOTIFICATION_SKIP: i32 = 1_000;
+/// Maximum FSA-N search batches scanned for one request (40 × 50 = 2 000 docs).
+const SEARCH_MAX_BATCHES: usize = 40;
+
+/// Clamps the raw `skip` into the accepted range.
+fn bounded_skip(skip: i32) -> i32 {
+    skip.clamp(0, MAX_NOTIFICATION_SKIP)
+}
 use crate::application::time::format_utc;
 use crate::application::{PushTokenService, UserRealtimePublisher};
 use crate::infrastructure::{ClientPlatformRepo, InboxRepo, NotificationIndexRow, NotificationRow};
@@ -59,7 +70,7 @@ impl InboxService {
             return Ok(Vec::new());
         }
         let take = take.min(100);
-        let skip = skip.max(0);
+        let skip = bounded_skip(skip);
         let category = normalize_category_filter(category);
         let q = search.map(str::trim).filter(|s| !s.is_empty());
 
@@ -99,7 +110,9 @@ impl InboxService {
         let need = skip_n + take_n;
         let mut visible: Vec<NotificationRow> = Vec::new();
         let mut fsa_offset = 0i32;
-        loop {
+        let mut batches = 0usize;
+        while batches < SEARCH_MAX_BATCHES {
+            batches += 1;
             let Some(ids) =
                 self.search_index
                     .search_ids(recipient, query, fsa_offset, SEARCH_BATCH)
@@ -140,8 +153,34 @@ impl InboxService {
         tokio::spawn(async move {
             match repo.list_for_index(recipient).await {
                 Ok(rows) => {
-                    let docs = rows.into_iter().map(index_row_to_doc).collect();
-                    search_index.finish_rebuild(recipient, docs);
+                    let docs: Vec<_> = rows.into_iter().map(index_row_to_doc).collect();
+                    let built = tokio::task::spawn_blocking(move || {
+                        let mut fresh = fsa_core::notifications::NotificationsSearch::new();
+                        for doc in docs {
+                            if let Err(error) = fresh.upsert(doc) {
+                                tracing::warn!(
+                                    %error,
+                                    %recipient,
+                                    "notifications FSA-N lazy rebuild upsert failed"
+                                );
+                            }
+                        }
+                        fresh
+                    })
+                    .await;
+                    match built {
+                        Ok(fresh) => {
+                            search_index.finish_rebuild_prepared(recipient, fresh);
+                        }
+                        Err(error) => {
+                            tracing::warn!(
+                                %error,
+                                %recipient,
+                                "notifications FSA-N lazy rebuild task failed"
+                            );
+                            search_index.abandon_rebuild(recipient);
+                        }
+                    }
                 }
                 Err(error) => {
                     tracing::warn!(
@@ -287,25 +326,22 @@ impl InboxService {
             return Ok(0);
         }
 
+        let created_at = OffsetDateTime::now_utc();
+        let notification_uuids: Vec<Uuid> = recipient_uuids.iter().map(|_| new_uuid()).collect();
+        self.repo
+            .insert_broadcast_batch(
+                &notification_uuids,
+                &recipient_uuids,
+                &notification_type,
+                &category,
+                &body,
+                target_platform.as_deref(),
+                created_at,
+            )
+            .await?;
+
         let mut rows = Vec::with_capacity(recipient_uuids.len());
-        for recipient in recipient_uuids {
-            let notification_uuid = new_uuid();
-            let created_at = OffsetDateTime::now_utc();
-            self.repo
-                .insert_with_target(
-                    notification_uuid,
-                    recipient,
-                    None,
-                    &notification_type,
-                    &category,
-                    &body,
-                    None,
-                    None,
-                    None,
-                    target_platform.as_deref(),
-                    created_at,
-                )
-                .await?;
+        for (notification_uuid, recipient) in notification_uuids.into_iter().zip(recipient_uuids) {
             rows.push((notification_uuid, recipient, created_at));
             self.search_index.upsert_if_present(
                 recipient,
@@ -356,15 +392,15 @@ impl InboxService {
             return Ok(active);
         };
 
+        let (by_client, by_tokens) = tokio::join!(
+            self.client_platforms.list_user_uuids(platform),
+            self.push_tokens.list_user_uuids_by_platform(platform),
+        );
         let mut audience = HashSet::new();
-        for uuid in self.client_platforms.list_user_uuids(platform).await? {
+        for uuid in by_client? {
             audience.insert(uuid);
         }
-        for uuid in self
-            .push_tokens
-            .list_user_uuids_by_platform(platform)
-            .await?
-        {
+        for uuid in by_tokens? {
             audience.insert(uuid);
         }
 
@@ -399,4 +435,21 @@ fn index_row_to_doc(row: NotificationIndexRow) -> fsa_core::notifications::Notif
         row.is_read,
         row.created_at,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skip_is_bounded_to_the_accepted_window() {
+        assert_eq!(bounded_skip(-5), 0);
+        assert_eq!(bounded_skip(42), 42);
+        assert_eq!(bounded_skip(MAX_NOTIFICATION_SKIP), MAX_NOTIFICATION_SKIP);
+        assert_eq!(
+            bounded_skip(MAX_NOTIFICATION_SKIP + 1),
+            MAX_NOTIFICATION_SKIP
+        );
+        assert_eq!(bounded_skip(i32::MAX), MAX_NOTIFICATION_SKIP);
+    }
 }

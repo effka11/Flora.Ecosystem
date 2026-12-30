@@ -147,7 +147,7 @@ fn body_carries_leptos_hydration_anchors() {
         "feed body must carry the Leptos dynamic-region anchors"
     );
     assert!(
-        feed.starts_with("<a"),
+        feed.starts_with("<header"),
         "the hydration cursor starts at the first element"
     );
     assert!(!feed.starts_with('\n'));

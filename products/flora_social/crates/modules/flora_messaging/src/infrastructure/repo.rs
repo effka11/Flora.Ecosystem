@@ -88,16 +88,46 @@ impl MessagingRepo {
         .map_err(|e| e.to_string())
     }
 
-    /// Все peer-сводки для пользователя, newest last-message first.
+    /// Peer-сводки для пользователя (newest last-message first).
+    ///
+    /// Агрегация целиком в SQL: наружу уходит одна строка на собеседника,
+    /// а не все сообщения пользователя с шифртекстами.
     pub async fn peer_rows(&self, user_uuid: Uuid) -> Result<Vec<ConversationPeerRow>, String> {
-        let rows: Vec<MessageScanRow> = sqlx::query_as(
+        let rows: Vec<PeerSummaryRow> = sqlx::query_as(
             r#"
-            SELECT message_uuid, sender_user_uuid, receiver_user_uuid,
-                   content, encrypted_for_receiver, encrypted_for_sender,
-                   created_at, is_read
-            FROM flora_core.user_messages
-            WHERE sender_user_uuid = $1 OR receiver_user_uuid = $1
-            ORDER BY created_at DESC
+            WITH peer_messages AS (
+                SELECT message_uuid, sender_user_uuid, receiver_user_uuid, content,
+                       encrypted_for_receiver, encrypted_for_sender, created_at, is_read,
+                       CASE WHEN sender_user_uuid = $1 THEN receiver_user_uuid
+                            ELSE sender_user_uuid END AS other_user_uuid
+                FROM flora_core.user_messages
+                WHERE sender_user_uuid = $1 OR receiver_user_uuid = $1
+            ),
+            last_per_peer AS (
+                SELECT DISTINCT ON (other_user_uuid)
+                       other_user_uuid, message_uuid, sender_user_uuid, content,
+                       encrypted_for_receiver, encrypted_for_sender, created_at, is_read
+                FROM peer_messages
+                ORDER BY other_user_uuid, created_at DESC, message_uuid DESC
+            ),
+            unread AS (
+                SELECT sender_user_uuid AS other_user_uuid, COUNT(*)::bigint AS unread_count
+                FROM flora_core.user_messages
+                WHERE receiver_user_uuid = $1 AND is_read = false
+                GROUP BY sender_user_uuid
+            )
+            SELECT l.other_user_uuid,
+                   l.message_uuid AS last_message_uuid,
+                   CASE WHEN l.sender_user_uuid = $1 THEN l.encrypted_for_sender
+                        ELSE l.encrypted_for_receiver END AS last_encrypted_for_me,
+                   l.content AS last_content,
+                   l.created_at AS last_message_at,
+                   (l.sender_user_uuid = $1) AS last_is_from_me,
+                   l.is_read AS last_is_read,
+                   COALESCE(u.unread_count, 0) AS unread_count
+            FROM last_per_peer l
+            LEFT JOIN unread u ON u.other_user_uuid = l.other_user_uuid
+            ORDER BY l.created_at DESC, l.message_uuid DESC
             "#,
         )
         .bind(user_uuid)
@@ -105,56 +135,23 @@ impl MessagingRepo {
         .await
         .map_err(|e| e.to_string())?;
 
-        let mut last_by_other: HashMap<Uuid, LastPeer> = HashMap::new();
-        let mut unread_by_other: HashMap<Uuid, i32> = HashMap::new();
+        Ok(rows.into_iter().map(PeerSummaryRow::into_peer).collect())
+    }
 
-        for m in rows {
-            let is_from_me = m.sender_user_uuid == user_uuid;
-            let other = if is_from_me {
-                m.receiver_user_uuid
-            } else {
-                m.sender_user_uuid
-            };
-
-            last_by_other.entry(other).or_insert(LastPeer {
-                message_uuid: m.message_uuid,
-                content: m.content,
-                enc_receiver: m.encrypted_for_receiver,
-                enc_sender: m.encrypted_for_sender,
-                at: m.created_at,
-                from_me: is_from_me,
-                is_read: m.is_read,
-            });
-
-            if !is_from_me && !m.is_read {
-                *unread_by_other.entry(other).or_insert(0) += 1;
-            }
-        }
-
-        let mut peers: Vec<ConversationPeerRow> = last_by_other
-            .into_iter()
-            .map(|(other, last)| {
-                let enc_for_me = if last.from_me {
-                    last.enc_sender
-                } else {
-                    last.enc_receiver
-                };
-                let last_content = last.content.filter(|c| !c.is_empty());
-                ConversationPeerRow {
-                    other_user_uuid: other,
-                    last_message_uuid: last.message_uuid,
-                    last_encrypted_for_me: enc_for_me,
-                    last_content,
-                    last_message_at: last.at,
-                    last_is_from_me: last.from_me,
-                    last_is_read: last.is_read,
-                    unread_count: unread_by_other.get(&other).copied().unwrap_or(0),
-                }
-            })
-            .collect();
-
-        peers.sort_by_key(|b| std::cmp::Reverse(b.last_message_at));
-        Ok(peers)
+    /// Только uuid собеседников (лёгкий resolve для legacy-клиентов без `other_user_uuid`).
+    pub async fn peer_user_uuids(&self, user_uuid: Uuid) -> Result<Vec<Uuid>, String> {
+        sqlx::query_scalar(
+            r#"
+            SELECT DISTINCT CASE WHEN sender_user_uuid = $1 THEN receiver_user_uuid
+                                 ELSE sender_user_uuid END AS other_user_uuid
+            FROM flora_core.user_messages
+            WHERE sender_user_uuid = $1 OR receiver_user_uuid = $1
+            "#,
+        )
+        .bind(user_uuid)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| e.to_string())
     }
 
     /// Offset/limit page — паритет legacy `GET /api/auth/conversations/with/{other}` (skip/take).
@@ -728,6 +725,7 @@ impl MessagingRepo {
 struct MessageScanRow {
     message_uuid: Uuid,
     sender_user_uuid: Uuid,
+    #[allow(dead_code)]
     receiver_user_uuid: Uuid,
     content: Option<String>,
     encrypted_for_receiver: Option<String>,
@@ -736,14 +734,31 @@ struct MessageScanRow {
     is_read: bool,
 }
 
-struct LastPeer {
-    message_uuid: Uuid,
-    content: Option<String>,
-    enc_receiver: Option<String>,
-    enc_sender: Option<String>,
-    at: OffsetDateTime,
-    from_me: bool,
-    is_read: bool,
+#[derive(sqlx::FromRow)]
+struct PeerSummaryRow {
+    other_user_uuid: Uuid,
+    last_message_uuid: Uuid,
+    last_encrypted_for_me: Option<String>,
+    last_content: Option<String>,
+    last_message_at: OffsetDateTime,
+    last_is_from_me: bool,
+    last_is_read: bool,
+    unread_count: i64,
+}
+
+impl PeerSummaryRow {
+    fn into_peer(self) -> ConversationPeerRow {
+        ConversationPeerRow {
+            other_user_uuid: self.other_user_uuid,
+            last_message_uuid: self.last_message_uuid,
+            last_encrypted_for_me: self.last_encrypted_for_me,
+            last_content: self.last_content.filter(|content| !content.is_empty()),
+            last_message_at: self.last_message_at,
+            last_is_from_me: self.last_is_from_me,
+            last_is_read: self.last_is_read,
+            unread_count: i32::try_from(self.unread_count).unwrap_or(i32::MAX),
+        }
+    }
 }
 
 #[derive(sqlx::FromRow)]

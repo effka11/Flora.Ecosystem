@@ -2,8 +2,10 @@ package social.flora.platform
 
 import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyInfo
 import android.security.keystore.KeyProperties
 import java.math.BigInteger
+import java.security.KeyFactory
 import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.KeyStore
@@ -38,6 +40,9 @@ internal interface DpopKeyStoreAccess {
     fun deleteEntry(keyStore: KeyStore, alias: String)
 
     fun generateKeyPair(): KeyPair
+
+    /** Whether [entry] lives in StrongBox; `false` for test and TEE-backed entries. */
+    fun isStrongBoxBacked(entry: KeyStore.Entry): Boolean = false
 }
 
 private object AndroidKeyStoreAccess : DpopKeyStoreAccess {
@@ -54,27 +59,31 @@ private object AndroidKeyStoreAccess : DpopKeyStoreAccess {
         keyStore.deleteEntry(alias)
     }
 
-    override fun generateKeyPair(): KeyPair {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            try {
-                return generateKeyPair(strongBox = true)
-            } catch (_: Exception) {
-                // StrongBox is optional: some devices expose the feature and still refuse the key.
-                try {
-                    deleteEntry(loadKeyStore(), KEY_ALIAS)
-                } catch (_: Exception) {
-                    // Nothing to clean up when the failed attempt left no alias.
-                }
-            }
+    override fun isStrongBoxBacked(entry: KeyStore.Entry): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            return false
         }
         return try {
-            generateKeyPair(strongBox = false)
+            val privateKey = (entry as? KeyStore.PrivateKeyEntry)?.privateKey ?: return false
+            val factory = KeyFactory.getInstance(privateKey.algorithm, ANDROID_KEY_STORE)
+            val info = factory.getKeySpec(privateKey, KeyInfo::class.java) as? KeyInfo ?: return false
+            info.securityLevel == KeyProperties.SECURITY_LEVEL_STRONGBOX
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    override fun generateKeyPair(): KeyPair {
+        // TEE-backed AndroidKeyStore: StrongBox `initSign` takes 0.3-4.5 s per signature on
+        // devices with a secure element, and every authenticated request signs one DPoP proof.
+        return try {
+            generateTeeKeyPair()
         } catch (_: Exception) {
             throw DpopException(FloraDpop.ERROR_UNAVAILABLE)
         }
     }
 
-    private fun generateKeyPair(strongBox: Boolean): KeyPair {
+    private fun generateTeeKeyPair(): KeyPair {
         val generator = KeyPairGenerator.getInstance(
             KeyProperties.KEY_ALGORITHM_EC,
             ANDROID_KEY_STORE,
@@ -83,9 +92,6 @@ private object AndroidKeyStoreAccess : DpopKeyStoreAccess {
             .setAlgorithmParameterSpec(ECGenParameterSpec(CURVE_NAME))
             .setDigests(KeyProperties.DIGEST_SHA256)
             .setUserAuthenticationRequired(false)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            builder.setIsStrongBoxBacked(strongBox)
-        }
         generator.initialize(builder.build())
         return generator.generateKeyPair()
     }
@@ -224,10 +230,14 @@ internal class DpopKeyStoreCache(
         }
         if (entry is KeyStore.PrivateKeyEntry) {
             val publicKey = entry.certificate?.publicKey
-            if (entry.privateKey.algorithm == KeyProperties.KEY_ALGORITHM_EC && publicKey is ECPublicKey) {
+            if (entry.privateKey.algorithm == KeyProperties.KEY_ALGORITHM_EC &&
+                publicKey is ECPublicKey &&
+                !access.isStrongBoxBacked(entry)
+            ) {
                 return KeyPair(publicKey, entry.privateKey)
             }
-            // The alias belongs to this module but no longer holds a P-256 signing pair.
+            // The alias holds a non-P-256 pair or a legacy StrongBox pair whose per-request
+            // signature cost blocks the API pool: replace it with a TEE-backed key.
             try {
                 access.deleteEntry(keyStore, KEY_ALIAS)
             } catch (_: Exception) {

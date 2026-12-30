@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use fira_core::communities::{CommunityCandidate, CommunityRecommendationOptions, score};
 use flora_shared::ordinal::cmp_ordinal_ignore_case;
+use flora_shared::ttl_cache::bounded_insert;
 use flora_users_contracts::FollowGraphReader;
 use serde_json::{Value, json};
 use time::OffsetDateTime;
@@ -24,6 +25,9 @@ struct CacheEntry {
     snapshot: CommunitySnapshot,
     expires_at: Instant,
 }
+
+/// Upper bound for the per-user community recommendation snapshot cache.
+const CACHE_MAX_ENTRIES: usize = 512;
 
 pub struct CommunityRecommendationService {
     repo: Arc<ContentRepo>,
@@ -128,12 +132,17 @@ impl CommunityRecommendationService {
         };
 
         if let Ok(mut cache) = self.cache.lock() {
-            cache.insert(
+            let now = Instant::now();
+            bounded_insert(
+                &mut cache,
                 user_uuid,
                 CacheEntry {
                     snapshot: snapshot.clone(),
-                    expires_at: Instant::now() + ttl,
+                    expires_at: now + ttl,
                 },
+                now,
+                CACHE_MAX_ENTRIES,
+                |entry| entry.expires_at,
             );
         }
 

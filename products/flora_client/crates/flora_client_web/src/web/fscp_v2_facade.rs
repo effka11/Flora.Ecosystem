@@ -1358,7 +1358,7 @@ impl WebV2ApplyD2dRequest {
 ///
 /// The local TTL check must use the platform time, never a timestamp the JS caller supplies;
 /// the reading is passed in so a host test exercises the same boundary seam.
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(any(all(target_arch = "wasm32", feature = "bindings"), test))]
 fn stamp_platform_time(request: &mut WebV2ApplyD2dRequest, platform_now_unix_seconds: i64) {
     request.now_unix_seconds = platform_now_unix_seconds;
 }
@@ -3152,9 +3152,9 @@ fn map_checked_receive_error(
 // Wasm boundary
 // ---------------------------------------------------------------------------
 
-/// The wasm entry is compiled only into the browser artifact; the Rust API above is the host
-/// surface.
-#[cfg(all(feature = "fcs2", target_arch = "wasm32"))]
+/// The wasm entry is compiled only into the JS-facing browser artifact (`bindings`); the Rust
+/// API above is the surface `social_web/wasm_entry` links without exporting JS symbols.
+#[cfg(all(feature = "fcs2", feature = "bindings", target_arch = "wasm32"))]
 mod wasm {
     use std::rc::Rc;
 
@@ -3712,7 +3712,7 @@ mod wasm {
     }
 }
 
-#[cfg(all(feature = "fcs2", target_arch = "wasm32"))]
+#[cfg(all(feature = "fcs2", feature = "bindings", target_arch = "wasm32"))]
 pub use wasm::FscpV2Handle;
 
 #[cfg(test)]
@@ -3740,7 +3740,8 @@ mod tests {
     #[test]
     fn the_v2_wasm_exports_are_the_expected_set() {
         let source = include_str!("fscp_v2_facade.rs");
-        let gate = "#[cfg(all(feature = \"fcs2\", target_arch = \"wasm32\"))]";
+        let gate =
+            "#[cfg(all(feature = \"fcs2\", feature = \"bindings\", target_arch = \"wasm32\"))]";
         assert!(source.contains(gate), "the wasm module must carry its gate");
         let start = source.find("mod wasm {").expect("wasm module");
         let end = source.find("#[cfg(test)]").expect("test module");

@@ -12,6 +12,7 @@ use uuid::Uuid;
 
 use crate::application::community_recommendation::CommunityRecommendationService;
 use crate::application::feed::FeedService;
+use crate::application::post_access::PostAccessService;
 use crate::application::time::format_utc;
 use crate::infrastructure::repo::{ContentRepo, FeedSettingsRow};
 
@@ -39,6 +40,7 @@ pub struct FeedControlsService {
     profiles: Arc<dyn FeedAuthorProfiles>,
     feed: Arc<FeedService>,
     recommendations: Arc<CommunityRecommendationService>,
+    access: Arc<PostAccessService>,
 }
 
 impl FeedControlsService {
@@ -48,6 +50,7 @@ impl FeedControlsService {
         profiles: Arc<dyn FeedAuthorProfiles>,
         feed: Arc<FeedService>,
         recommendations: Arc<CommunityRecommendationService>,
+        access: Arc<PostAccessService>,
     ) -> Self {
         Self {
             repo,
@@ -55,6 +58,7 @@ impl FeedControlsService {
             profiles,
             feed,
             recommendations,
+            access,
         }
     }
 
@@ -136,6 +140,12 @@ impl FeedControlsService {
         user_uuid: Uuid,
         post_uuid: Uuid,
     ) -> Result<Result<(), FeedControlsError>, String> {
+        // Не даём оракул на существование/видимость чужого поста: недоступный
+        // или удалённый пост — тот же NotFound, что и несуществующий.
+        let visible = self.access.can_view(post_uuid, Some(user_uuid)).await?;
+        if !visible {
+            return Ok(Err(FeedControlsError::NotFound));
+        }
         let Some(author) = self
             .repo
             .post_author_uuid(post_uuid)
@@ -268,12 +278,14 @@ impl FeedControlsService {
         user_uuid: Uuid,
         community_id: Uuid,
     ) -> Result<Result<(), FeedControlsError>, String> {
-        let known = self
+        // Отклонять можно только видимое сообщество: публичное или своё
+        // (членство). Приватное не раскрывает факт своего существования.
+        let accessible = self
             .repo
-            .communities_by_ids(&[community_id])
+            .accessible_community_ids(&[community_id], Some(user_uuid))
             .await
             .map_err(|e| e.to_string())?;
-        if known.is_empty() {
+        if accessible.is_empty() {
             return Ok(Err(FeedControlsError::NotFound));
         }
         self.repo
@@ -306,6 +318,19 @@ impl FeedControlsService {
             .dismissed_community_ids(user_uuid)
             .await
             .map_err(|e| e.to_string())?;
+        // Метаданные приватных сообществ без членства не отдаём: отклонённая
+        // строка может пережить смену видимости сообщества на приватное.
+        let accessible: std::collections::HashSet<Uuid> = self
+            .repo
+            .accessible_community_ids(&ids, Some(user_uuid))
+            .await
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .collect();
+        let ids: Vec<Uuid> = ids
+            .into_iter()
+            .filter(|id| accessible.contains(id))
+            .collect();
         let metas = self
             .repo
             .communities_by_ids(&ids)

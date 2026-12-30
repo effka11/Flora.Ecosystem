@@ -18,6 +18,7 @@
 //! this module never reads Messaging tables and never reads the legacy
 //! push-token preview capability columns.
 
+use std::collections::HashMap;
 use std::sync::{Arc, RwLock};
 
 use flora_messaging_contracts::{
@@ -416,16 +417,25 @@ impl PreviewV2Service {
             .previews_for(recipient_user_uuid, wire_message_uuid)
             .await?;
         let (_, key_port) = self.ports();
+        let mut installations: Vec<Uuid> = rows
+            .iter()
+            .filter(|row| row.expires_at > now)
+            .map(|row| row.recipient_installation_uuid)
+            .collect();
+        installations.sort_unstable();
+        installations.dedup();
+        let keys: HashMap<Uuid, ActivePreviewKeyV2> = key_port
+            .active_preview_keys(recipient_user_uuid, &installations)
+            .await?
+            .into_iter()
+            .collect();
         let mut items = Vec::new();
         for row in rows {
             if row.expires_at <= now {
                 continue;
             }
-            match key_port
-                .active_preview_key(recipient_user_uuid, row.recipient_installation_uuid)
-                .await?
-            {
-                ActivePreviewKeyV2::Present(active)
+            match keys.get(&row.recipient_installation_uuid) {
+                Some(ActivePreviewKeyV2::Present(active))
                     if active.key_id == row.recipient_preview_key_id =>
                 {
                     items.push(StoredPreviewV2Dto {

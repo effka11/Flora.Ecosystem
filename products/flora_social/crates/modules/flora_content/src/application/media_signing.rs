@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use flora_shared::media_signing::{MediaByte, MediaSignError, MediaSigningHost};
-use flora_users_contracts::{BoxFuture, UserAvatarMedia};
+use flora_users_contracts::{AccountSanctionStatus, BoxFuture, UserAvatarMedia};
 use media_signing_contracts::url::{MediaUrl, MediaUrlError};
 use media_signing_contracts::{
     MediaOwnerModule, MediaSignBatchResponse, MediaSignRequest, MediaSignResponse, MediaSignScope,
@@ -146,6 +146,7 @@ pub struct ContentMediaSigning {
     repo: Arc<dyn ContentMediaSigningRepository>,
     user_avatars: Arc<dyn UserAvatarMedia>,
     post_access: Arc<dyn ContentPostAccess>,
+    account_sanction_status: Arc<dyn AccountSanctionStatus>,
     host: MediaSigningHost,
 }
 
@@ -154,14 +155,55 @@ impl ContentMediaSigning {
         repo: Arc<dyn ContentMediaSigningRepository>,
         user_avatars: Arc<dyn UserAvatarMedia>,
         post_access: Arc<dyn ContentPostAccess>,
+        account_sanction_status: Arc<dyn AccountSanctionStatus>,
         host: MediaSigningHost,
     ) -> Self {
         Self {
             repo,
             user_avatars,
             post_access,
+            account_sanction_status,
             host,
         }
+    }
+
+    /// Avatars of blocked accounts are hidden everywhere (`MediaService::avatar` too).
+    /// Missing owner row is treated as hidden (not signable/loadable).
+    async fn blocked_avatars(
+        &self,
+        avatar_uuids: &[Uuid],
+    ) -> Result<HashSet<Uuid>, MediaSignError> {
+        if avatar_uuids.is_empty() {
+            return Ok(HashSet::new());
+        }
+        let owners: HashMap<Uuid, Uuid> = self
+            .user_avatars
+            .owner_user_uuids(avatar_uuids)
+            .await
+            .map_err(MediaSignError::Internal)?
+            .into_iter()
+            .collect();
+        let mut blocked: HashSet<Uuid> = avatar_uuids
+            .iter()
+            .copied()
+            .filter(|avatar| !owners.contains_key(avatar))
+            .collect();
+        if !owners.is_empty() {
+            let owner_ids: Vec<Uuid> = owners.values().copied().collect();
+            let blocked_owners: HashSet<Uuid> = self
+                .account_sanction_status
+                .blocked_among(&owner_ids)
+                .await
+                .map_err(MediaSignError::Internal)?
+                .into_iter()
+                .collect();
+            for (avatar, owner) in owners {
+                if blocked_owners.contains(&owner) {
+                    blocked.insert(avatar);
+                }
+            }
+        }
+        Ok(blocked)
     }
 
     /// Signs one media id after resolving kind and requester access.
@@ -180,6 +222,11 @@ impl ContentMediaSigning {
             .await?
             .remove(&uuid)
             .ok_or(MediaSignError::NotFound)?;
+        if resolved.kind == ContentMediaKind::UserAvatar
+            && self.blocked_avatars(&[uuid]).await?.contains(&uuid)
+        {
+            return Err(MediaSignError::NotFound);
+        }
 
         let access = self.post_access_for(&resolved, requester).await?;
         let uid = claim_uid(&resolved, request.scope, requester, access)?;
@@ -214,6 +261,12 @@ impl ContentMediaSigning {
         }
 
         let media = self.resolve(&unique).await?;
+        let avatar_uuids: Vec<Uuid> = media
+            .iter()
+            .filter(|(_, resolved)| resolved.kind == ContentMediaKind::UserAvatar)
+            .map(|(uuid, _)| *uuid)
+            .collect();
+        let blocked_avatars = self.blocked_avatars(&avatar_uuids);
         let post_uuids: Vec<Uuid> = unique
             .iter()
             .filter_map(|uuid| media.get(uuid))
@@ -222,15 +275,22 @@ impl ContentMediaSigning {
             .collect::<HashSet<_>>()
             .into_iter()
             .collect();
-        let access = self
-            .post_access
-            .resolve_many(&post_uuids, requester)
-            .await
-            .map_err(MediaSignError::Internal)?;
+        let access = async {
+            self.post_access
+                .resolve_many(&post_uuids, requester)
+                .await
+                .map_err(MediaSignError::Internal)
+        };
+        let (blocked_avatars, access) = tokio::join!(blocked_avatars, access);
+        let blocked_avatars = blocked_avatars?;
+        let access = access?;
 
         let mut items = Vec::with_capacity(requests.len());
         for (request, (uuid, ttl)) in requests.iter().zip(prepared) {
             let resolved = *media.get(&uuid).ok_or(MediaSignError::NotFound)?;
+            if resolved.kind == ContentMediaKind::UserAvatar && blocked_avatars.contains(&uuid) {
+                return Err(MediaSignError::NotFound);
+            }
             let post_access = self.access_from_map(&resolved, &access);
             let uid = claim_uid(&resolved, request.scope, requester, post_access)?;
             let claims = build_claims(&request.media_id, request.scope, now, ttl, &uid)?;
@@ -267,6 +327,9 @@ impl ContentMediaSigning {
             .remove(&uuid)
             .ok_or(MediaSignError::NotFound)?;
         if resolved.kind == ContentMediaKind::UserAvatar {
+            if self.blocked_avatars(&[uuid]).await?.contains(&uuid) {
+                return Ok(None);
+            }
             let blob = self
                 .user_avatars
                 .by_uuid(uuid)

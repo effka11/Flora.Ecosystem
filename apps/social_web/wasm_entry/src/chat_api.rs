@@ -36,6 +36,8 @@ pub const KEY_BACKUP_PATH: &str = "/api/messaging/e2e/key-backup";
 /// `POST /api/fscp/epoch-check` (shell route; the browser never reaches the
 /// internal upstream route).
 pub const EPOCH_CHECK_PATH: &str = "/api/fscp/epoch-check";
+/// `POST /api/fscp/account-password` (shell handoff of the sign-in password).
+pub const ACCOUNT_PASSWORD_PATH: &str = "/api/fscp/account-password";
 /// `PUT /api/auth/me/e2e-public-key` (messaging-owned legacy route).
 pub const MY_PUBLIC_KEY_PATH: &str = "/api/auth/me/e2e-public-key";
 /// `POST /api/messaging/e2e/unlock-complete/challenge`.
@@ -123,6 +125,15 @@ pub fn user_public_key_url(shell_origin: &str, user_uuid: &str) -> Result<String
 /// [`ChatApiError::InvalidOrigin`] for a malformed shell origin.
 pub fn epoch_check_url(shell_origin: &str) -> Result<String, ChatApiError> {
     Ok(format!("{}{EPOCH_CHECK_PATH}", base(shell_origin)?))
+}
+
+/// Shell route that hands the sign-in password to the bridge once.
+///
+/// # Errors
+///
+/// [`ChatApiError::InvalidOrigin`] for a malformed shell origin.
+pub fn account_password_url(shell_origin: &str) -> Result<String, ChatApiError> {
+    Ok(format!("{}{ACCOUNT_PASSWORD_PATH}", base(shell_origin)?))
 }
 
 /// `E2eApi` over the shell bridge: one bridge token, one origin, no cookies.

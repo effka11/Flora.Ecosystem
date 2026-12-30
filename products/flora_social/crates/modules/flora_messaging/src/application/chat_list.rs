@@ -17,6 +17,26 @@ use crate::infrastructure::ChatListRepo;
 /// Совпадает с `CHAT_LIST_MAX_FOLDER_ICONS` в `@flora/client-core/messaging`.
 const CHAT_LIST_MAX_FOLDER_ICONS: i64 = 4;
 
+/// Hard bound on folder membership: `memberPeerUuids` comes straight from the client.
+const CHAT_LIST_MAX_FOLDER_MEMBERS: usize = 200;
+
+fn normalize_folder_members(owner: Uuid, raw: Vec<Uuid>) -> Result<Vec<Uuid>, ChatListError> {
+    let mut seen = std::collections::HashSet::new();
+    let mut members = Vec::new();
+    for peer in raw {
+        if peer.is_nil() || peer == owner || !seen.insert(peer) {
+            continue;
+        }
+        if members.len() >= CHAT_LIST_MAX_FOLDER_MEMBERS {
+            return Err(ChatListError::BadRequest(format!(
+                "В папке может быть не больше {CHAT_LIST_MAX_FOLDER_MEMBERS} участников."
+            )));
+        }
+        members.push(peer);
+    }
+    Ok(members)
+}
+
 /// Wire-имена из `CHAT_LIST_FOLDER_ICON_NAMES` (client-core).
 const CHAT_LIST_FOLDER_ICONS: &[&str] = &[
     "folder-outline",
@@ -97,16 +117,14 @@ impl ChatListService {
     }
 
     pub async fn overlay(&self, owner: Uuid) -> Result<ChatListOverlayDto, ChatListError> {
-        let folders = self
-            .repo
-            .list_folders(owner)
-            .await
-            .map_err(ChatListError::Internal)?;
-        let members = self
-            .repo
-            .list_all_folder_members(owner)
-            .await
-            .map_err(ChatListError::Internal)?;
+        let (folders, members, flags) = tokio::join!(
+            self.repo.list_folders(owner),
+            self.repo.list_all_folder_members(owner),
+            self.repo.list_flags(owner),
+        );
+        let folders = folders.map_err(ChatListError::Internal)?;
+        let members = members.map_err(ChatListError::Internal)?;
+        let flags = flags.map_err(ChatListError::Internal)?;
         let mut members_by_folder: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
         for (folder_id, peer) in members {
             members_by_folder.entry(folder_id).or_default().push(peer);
@@ -130,11 +148,6 @@ impl ChatListService {
             });
         }
 
-        let flags = self
-            .repo
-            .list_flags(owner)
-            .await
-            .map_err(ChatListError::Internal)?;
         let mut archived_peer_uuids = Vec::new();
         let mut muted_peer_uuids = Vec::new();
         for f in flags {
@@ -173,11 +186,7 @@ impl ChatListService {
         };
         let folder_id = Uuid::now_v7();
         let now = OffsetDateTime::now_utc();
-        let members: Vec<Uuid> = req
-            .member_peer_uuids
-            .into_iter()
-            .filter(|u| !u.is_nil() && *u != owner)
-            .collect();
+        let members = normalize_folder_members(owner, req.member_peer_uuids)?;
         let icon = req
             .icon
             .map(|s| s.trim().to_string())
@@ -331,7 +340,29 @@ fn require_peer(
 
 #[cfg(test)]
 mod tests {
-    use super::is_allowed_avatar_uri;
+    use super::{ChatListError, is_allowed_avatar_uri, normalize_folder_members};
+    use uuid::Uuid;
+
+    #[test]
+    fn folder_members_are_deduped_and_bounded() {
+        let owner = Uuid::now_v7();
+        let duplicate = Uuid::now_v7();
+        let members = normalize_folder_members(
+            owner,
+            vec![owner, Uuid::nil(), duplicate, duplicate, Uuid::now_v7()],
+        )
+        .expect("within cap");
+        assert_eq!(members.len(), 2);
+        assert!(members.contains(&duplicate));
+
+        let too_many: Vec<Uuid> = (0..=super::CHAT_LIST_MAX_FOLDER_MEMBERS)
+            .map(|_| Uuid::now_v7())
+            .collect();
+        assert!(matches!(
+            normalize_folder_members(owner, too_many),
+            Err(ChatListError::BadRequest(_))
+        ));
+    }
 
     #[test]
     fn avatar_uri_only_accepts_bounded_https_urls() {

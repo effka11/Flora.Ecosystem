@@ -127,6 +127,11 @@ object PlatformSecurePushKeyGenerator : SecurePushKeyPairGenerator {
 class AndroidKeystoreSecretBox(
     private val keyAlias: String = DEFAULT_KEY_ALIAS,
 ) : SecurePushSecretBox {
+    private val keyLock = Any()
+
+    // Guarded by [keyLock].
+    private var cachedKey: SecretKey? = null
+
     override fun encrypt(plaintext: ByteArray): SealedSecret? = runCatching {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.ENCRYPT_MODE, secretKey())
@@ -135,7 +140,10 @@ class AndroidKeystoreSecretBox(
             ciphertextBase64 = Base64.encodeToString(ciphertext, Base64.NO_WRAP),
             ivBase64 = Base64.encodeToString(cipher.iv, Base64.NO_WRAP),
         )
-    }.getOrNull()
+    }.getOrElse {
+        clearKeyCache()
+        null
+    }
 
     override fun decrypt(ciphertextBase64: String, ivBase64: String): ByteArray? = runCatching {
         val cipher = Cipher.getInstance(TRANSFORMATION)
@@ -145,9 +153,21 @@ class AndroidKeystoreSecretBox(
             GCMParameterSpec(TAG_BITS, Base64.decode(ivBase64, Base64.NO_WRAP)),
         )
         cipher.doFinal(Base64.decode(ciphertextBase64, Base64.NO_WRAP))
-    }.getOrNull()
+    }.getOrElse {
+        clearKeyCache()
+        null
+    }
 
-    private fun secretKey(): SecretKey = androidKeystoreAesKey(keyAlias)
+    private fun secretKey(): SecretKey = synchronized(keyLock) {
+        cachedKey?.let { return@synchronized it }
+        androidKeystoreAesKey(keyAlias).also { cachedKey = it }
+    }
+
+    private fun clearKeyCache() {
+        synchronized(keyLock) {
+            cachedKey = null
+        }
+    }
 
     companion object {
         const val DEFAULT_KEY_ALIAS = "flora_secure_push_aes_v1"

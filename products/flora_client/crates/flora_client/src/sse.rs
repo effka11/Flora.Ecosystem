@@ -21,6 +21,14 @@ pub struct SseEvent {
     pub data: String,
 }
 
+/// Hard ceiling on one buffered, not yet completed SSE block (DoS guard).
+///
+/// A compliant stream never approaches this; a broken or hostile server that
+/// never sends the `\n\n` delimiter would otherwise grow the buffer without
+/// bound. Crossing the ceiling poisons the parser `overflowed` so the stream
+/// treats the response as a protocol failure.
+pub const MAX_BUFFER_BYTES: usize = 1024 * 1024;
+
 /// Incremental SSE frame parser.
 ///
 /// Feed it decoded body text with [`SseParser::push`]; it returns the events that completed in
@@ -28,6 +36,7 @@ pub struct SseEvent {
 #[derive(Debug, Clone, Default)]
 pub struct SseParser {
     buffer: String,
+    overflowed: bool,
 }
 
 impl SseParser {
@@ -36,6 +45,7 @@ impl SseParser {
     pub const fn new() -> Self {
         Self {
             buffer: String::new(),
+            overflowed: false,
         }
     }
 
@@ -45,8 +55,22 @@ impl SseParser {
         self.buffer.len()
     }
 
+    /// `true` once an unfinished block crossed [`MAX_BUFFER_BYTES`].
+    #[must_use]
+    pub fn overflowed(&self) -> bool {
+        self.overflowed
+    }
+
     /// Append `chunk` and return every event that completed, in stream order.
     pub fn push(&mut self, chunk: &str) -> Vec<SseEvent> {
+        if self.overflowed {
+            return Vec::new();
+        }
+        if self.buffer.len().saturating_add(chunk.len()) > MAX_BUFFER_BYTES {
+            self.buffer.clear();
+            self.overflowed = true;
+            return Vec::new();
+        }
         self.buffer.push_str(chunk);
         let mut events = Vec::new();
         let mut consumed = 0;
@@ -165,5 +189,26 @@ mod tests {
         let mut parser = SseParser::new();
         let events = parser.push("event: message\ndata: x\r\n\n");
         assert_eq!(events, vec![event("message", "x")]);
+    }
+
+    #[test]
+    fn an_unterminated_block_over_the_ceiling_poisons_the_parser() {
+        let mut parser = SseParser::new();
+        let huge = "a".repeat(MAX_BUFFER_BYTES + 1);
+        assert!(parser.push(&huge).is_empty());
+        assert!(parser.overflowed());
+        assert_eq!(parser.buffered_len(), 0);
+        // Once poisoned, no later bytes produce events.
+        assert!(parser.push("data: late\n\n").is_empty());
+    }
+
+    #[test]
+    fn a_complete_event_below_the_ceiling_still_parses() {
+        let mut parser = SseParser::new();
+        let payload = "a".repeat(MAX_BUFFER_BYTES - 64);
+        let events = parser.push(&format!("data: {payload}\n\n"));
+        assert_eq!(events.len(), 1);
+        assert!(!parser.overflowed());
+        assert_eq!(parser.buffered_len(), 0);
     }
 }

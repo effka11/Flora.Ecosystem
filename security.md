@@ -36,13 +36,15 @@
   окружения; в репозитории только example-шаблоны с плейсхолдерами.
 - **JWT:** убран дефолтный секрет; **fail-fast** при отсутствии или слабости `Jwt:Secret`
   (минимальная длина/энтропия проверяются при старте).
-- **Аутентификация:** enforcement **2FA (TOTP)** на логине; **per-account login lockout**
-  (блокировка после серии неудачных попыток); **timing-safe** сравнение кодов верификации
-  (`CryptographicOperations.FixedTimeEquals`).
+- **Аутентификация:** enforcement **2FA (TOTP)** на логине и step-up; управление 2FA (`/api/auth/me/2fa/setup|enable`, `DELETE /api/auth/me/2fa`); **per-account login lockout**
+  (блокировка после серии неудачных попыток, включая неверный TOTP); **timing-safe** сравнение кодов верификации
+  (`CryptographicOperations.FixedTimeEquals`). Password reset в той же транзакции сбрасывает `two_factor_secret`/`two_factor_enabled`, поэтому клон TOTP-секрета не переживает сброс пароля.
+  **DPoP-bound access-токен** (`cnf.jkt`) проходит слой аутентификации только с проверенным proof того же ключа (`VerifiedDpopJkt`, его кладёт `enforce_dpop` native listener-а); shell-listener bound-токен отклоняет — украденный native-токен не обходит привязку к ключу устройства.
 - **Rate limiting:** `UseRateLimiter` + политики на login/register/verify/refresh/account-sensitive/
   write/upload; партиционирование по IP (через `X-Forwarded-For`) и по субъекту JWT.
 - **Авторизация:** закрыт IDOR приватных сообществ; повторная аутентификация на удалении аккаунта;
-  ограничен доступ к gRPC auth; `ValidateToken` не возвращает все claims.
+  ограничен доступ к gRPC auth; `ValidateToken` не возвращает все claims; публичная отдача аватара
+  заблокированного аккаунта скрыта (как его `avatarUuid` в профиле).
 - **Загрузки:** аватары проходят magic-byte валидацию, бюджет пикселей (anti-decompression-bomb) и
   переэнкод; сужены MIME-типы музыки; у ffmpeg/ffprobe — wall-clock timeout и лимиты ресурсов.
 - **Web:** security-заголовки (CSP, HSTS, X-Frame-Options, X-Content-Type-Options, Referrer-Policy,

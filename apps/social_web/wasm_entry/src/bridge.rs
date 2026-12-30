@@ -36,8 +36,8 @@ pub const MESSAGE_LOGOUT: &str = "bridge:logout";
 /// Chat → shell: the surface is locked and the token is dropped (ack for
 /// `bridge:lock` and for a self-lock at token expiry).
 pub const MESSAGE_LOCKED: &str = "bridge:locked";
-/// Chat → shell: the session ended and the sealed profile is wiped (ack for
-/// `bridge:logout`).
+/// Chat → shell: the session ended and the local plaintext caches are wiped
+/// (ack for `bridge:logout`); owner-scoped sealed v2 stores survive.
 pub const MESSAGE_LOGGED_OUT: &str = "bridge:logged-out";
 
 /// Renew this many seconds before the bridge token expires (`origin_bridge.md` §3).

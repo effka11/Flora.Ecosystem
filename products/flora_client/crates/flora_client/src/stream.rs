@@ -210,7 +210,11 @@ where
                             let Some(text) = utf8.push(&bytes) else {
                                 break Some(TransportError::Protocol);
                             };
-                            for event in parser.push(&text) {
+                            let events = parser.push(&text);
+                            if parser.overflowed() {
+                                break Some(TransportError::Protocol);
+                            }
+                            for event in events {
                                 deliver(&event);
                             }
                         }

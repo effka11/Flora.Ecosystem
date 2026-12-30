@@ -114,7 +114,20 @@ impl E2eProofTokens {
     }
 
     pub fn verify_recovery_unlock(&self, token: &str, user_uuid: Uuid) -> Result<(), String> {
-        self.verify(token, user_uuid, "recovery-unlock").map(|_| ())
+        self.verify_recovery_unlock_scope(token, user_uuid)
+            .map(|_| ())
+    }
+
+    /// Verifies a `recovery-unlock` token and returns the recovery-key id it is
+    /// bound to (`scope_id`), so the unlock route can match it against the stored
+    /// recovery backup and the backup being unlocked.
+    pub fn verify_recovery_unlock_scope(
+        &self,
+        token: &str,
+        user_uuid: Uuid,
+    ) -> Result<Uuid, String> {
+        let payload = self.verify(token, user_uuid, "recovery-unlock")?;
+        Ok(payload.scope_id)
     }
 
     pub fn verify_device_approval(&self, token: &str, user_uuid: Uuid) -> Result<(), String> {
@@ -222,8 +235,13 @@ mod tests {
     fn recovery_unlock_roundtrip() {
         let t = tokens();
         let user = Uuid::now_v7();
-        let (token, _) = t.issue_recovery_unlock(user, Uuid::now_v7()).unwrap();
+        let recovery_key = Uuid::now_v7();
+        let (token, _) = t.issue_recovery_unlock(user, recovery_key).unwrap();
         assert_eq!(t.verify_recovery_unlock(&token, user), Ok(()));
+        assert_eq!(
+            t.verify_recovery_unlock_scope(&token, user),
+            Ok(recovery_key)
+        );
     }
 
     #[test]

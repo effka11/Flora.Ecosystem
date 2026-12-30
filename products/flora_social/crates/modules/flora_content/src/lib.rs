@@ -38,7 +38,10 @@ use crate::application::post_videos::{
 use crate::application::posts::PostService;
 use crate::application::profile_posts::ProfilePostsService;
 use crate::application::serialize::FeedSerializer;
-use crate::http::{ContentState, default_upload_limiter, default_write_limiter};
+use crate::http::{
+    ContentState, default_action_limiter, default_media_read_limiter, default_read_limiter,
+    default_search_limiter, default_upload_limiter, default_write_limiter,
+};
 use crate::infrastructure::ffmpeg_video::{FfmpegVideoTranscoder, MediaOptions};
 use crate::infrastructure::repo::ContentRepo;
 
@@ -101,12 +104,18 @@ pub fn compose(
         repo.clone(),
         follow.clone(),
     ));
+    let access = Arc::new(PostAccessService::new(
+        repo.clone(),
+        profile_access.clone(),
+        account_sanction_status.clone(),
+    ));
     let feed_controls = Arc::new(FeedControlsService::new(
         repo.clone(),
         accounts.clone(),
         profiles.clone(),
         feed.clone(),
         recommendations.clone(),
+        access.clone(),
     ));
     let serialize = Arc::new(FeedSerializer::new(
         repo.clone(),
@@ -122,17 +131,12 @@ pub fn compose(
         profile_access.clone(),
         serialize.clone(),
     ));
-    let access = Arc::new(PostAccessService::new(
-        repo.clone(),
-        profile_access.clone(),
-        account_sanction_status.clone(),
-    ));
     let comments = Arc::new(CommentsService::new(
         repo.clone(),
         access.clone(),
         accounts.clone(),
         profiles.clone(),
-        profile_access,
+        profile_access.clone(),
         feed.clone(),
         Arc::clone(&notifications),
     ));
@@ -160,10 +164,16 @@ pub fn compose(
             repo.clone(),
             user_avatars.clone(),
             access.clone(),
+            account_sanction_status.clone(),
             host,
         ))
     });
-    let media_svc = Arc::new(MediaService::new(repo.clone(), user_avatars, access));
+    let media_svc = Arc::new(MediaService::new(
+        repo.clone(),
+        user_avatars,
+        access,
+        account_sanction_status.clone(),
+    ));
     let drafts = Arc::new(DraftsService::new(repo.clone()));
     let post_images = Arc::new(PostImagesService::new(repo.clone()));
 
@@ -189,6 +199,7 @@ pub fn compose(
         feed_search.clone(),
         communities_search,
         recommendations,
+        profile_access,
     ));
     let state = ContentState {
         feed,
@@ -205,6 +216,10 @@ pub fn compose(
         post_videos,
         write_limiter: default_write_limiter(),
         upload_limiter: default_upload_limiter(),
+        read_limiter: default_read_limiter(),
+        media_read_limiter: default_media_read_limiter(),
+        search_limiter: default_search_limiter(),
+        action_limiter: default_action_limiter(),
     };
     ContentModule {
         protected_router: http::protected_router(state.clone(), account_sanction_status),

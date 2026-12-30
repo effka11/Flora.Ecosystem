@@ -1,8 +1,7 @@
 //! Fixed-window rate limit — паритет `SocialRateLimitPolicies` (не GCRA).
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Json;
 use axum::extract::Request;
@@ -10,56 +9,7 @@ use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
-pub struct FixedWindowLimiter {
-    permit_limit: u32,
-    window: Duration,
-    state: Mutex<LimiterState>,
-}
-
-struct LimiterState {
-    buckets: HashMap<String, (Instant, u32)>,
-    last_cleanup: Instant,
-}
-
-impl FixedWindowLimiter {
-    const MAX_BUCKETS: usize = 10_000;
-
-    pub fn new(permit_limit: u32, window: Duration) -> Self {
-        Self {
-            permit_limit,
-            window,
-            state: Mutex::new(LimiterState {
-                buckets: HashMap::new(),
-                last_cleanup: Instant::now(),
-            }),
-        }
-    }
-
-    /// `true` если запрос разрешён.
-    pub fn check_and_increment(&self, key: &str) -> bool {
-        let now = Instant::now();
-        let mut state = self.state.lock().expect("rate limiter lock");
-        let cleanup_interval = self.window.min(Duration::from_secs(30));
-        if now.duration_since(state.last_cleanup) >= cleanup_interval {
-            state
-                .buckets
-                .retain(|_, (start, _)| now.duration_since(*start) < self.window);
-            state.last_cleanup = now;
-        }
-        if !state.buckets.contains_key(key) && state.buckets.len() >= Self::MAX_BUCKETS {
-            return false;
-        }
-        let entry = state.buckets.entry(key.to_string()).or_insert((now, 0));
-        if now.duration_since(entry.0) >= self.window {
-            *entry = (now, 0);
-        }
-        if entry.1 >= self.permit_limit {
-            return false;
-        }
-        entry.1 += 1;
-        true
-    }
-}
+pub use flora_shared::rate_limit::FixedWindowLimiter;
 
 #[derive(Clone)]
 pub struct AnonymousAuthLimiters {
@@ -80,17 +30,39 @@ impl AnonymousAuthLimiters {
     }
 }
 
-/// Первый hop `X-Forwarded-For`, иначе `anon`.
-pub fn client_ip_key(req: &Request) -> String {
-    if let Some(forwarded) = req
-        .headers()
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        && let Some(first) = forwarded.split(',').map(str::trim).find(|s| !s.is_empty())
+/// Trusted client IP key: `X-Real-IP` (set by nginx or the shell), else the
+/// rightmost `X-Forwarded-For` hop appended by the nearest proxy, else `anon`.
+/// Values are bounded to 64 visible ASCII chars so an arbitrary header cannot
+/// grow the limiter map keys without limit.
+pub(crate) fn trusted_client_ip(headers: &axum::http::HeaderMap) -> Option<String> {
+    if let Some(real) = headers
+        .get("x-real-ip")
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| valid_client_key(value))
     {
-        return first.to_string();
+        return Some(real.to_string());
     }
-    "anon".into()
+    headers
+        .get("x-forwarded-for")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|forwarded| {
+            forwarded
+                .split(',')
+                .map(str::trim)
+                .filter(|hop| valid_client_key(hop))
+                .next_back()
+        })
+        .map(str::to_string)
+}
+
+fn valid_client_key(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 64 && value.chars().all(|ch| ch.is_ascii_graphic())
+}
+
+/// Trusted client IP key, иначе `anon`.
+pub fn client_ip_key(req: &Request) -> String {
+    trusted_client_ip(req.headers()).unwrap_or_else(|| "anon".into())
 }
 
 pub async fn anonymous_auth_rate_limit(
@@ -213,5 +185,24 @@ mod tests {
                 .get(axum::http::header::CONTENT_TYPE)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn trusted_client_ip_prefers_real_ip_then_rightmost_forwarded_hop() {
+        let mut headers = axum::http::HeaderMap::new();
+        assert_eq!(trusted_client_ip(&headers), None);
+
+        headers.insert(
+            "x-forwarded-for",
+            "192.0.2.1, 198.51.100.7".parse().expect("xff"),
+        );
+        assert_eq!(trusted_client_ip(&headers).as_deref(), Some("198.51.100.7"));
+
+        headers.insert("x-real-ip", "203.0.113.9".parse().expect("real"));
+        assert_eq!(trusted_client_ip(&headers).as_deref(), Some("203.0.113.9"));
+
+        // An overlong header value is ignored instead of becoming a map key.
+        headers.insert("x-real-ip", "x".repeat(65).parse().expect("long"));
+        assert_eq!(trusted_client_ip(&headers).as_deref(), Some("198.51.100.7"));
     }
 }

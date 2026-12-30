@@ -92,6 +92,27 @@ pub trait PreviewKeyRegistryPort: Send + Sync {
         user_uuid: Uuid,
         installation_uuid: Uuid,
     ) -> BoxFuture<'_, Result<ActivePreviewKeyV2, String>>;
+
+    /// Batch form for the stored-preview list: one registry round-trip for
+    /// every requested installation; missing installations map to
+    /// [`ActivePreviewKeyV2::Unknown`].
+    fn active_preview_keys(
+        &self,
+        user_uuid: Uuid,
+        installation_uuids: &[Uuid],
+    ) -> BoxFuture<'_, Result<Vec<(Uuid, ActivePreviewKeyV2)>, String>> {
+        let installation_uuids = installation_uuids.to_vec();
+        Box::pin(async move {
+            let mut result = Vec::with_capacity(installation_uuids.len());
+            for installation_uuid in installation_uuids {
+                let state = self
+                    .active_preview_key(user_uuid, installation_uuid)
+                    .await?;
+                result.push((installation_uuid, state));
+            }
+            Ok(result)
+        })
+    }
 }
 
 /// No registry wired: `Unknown` for every installation (generic push).

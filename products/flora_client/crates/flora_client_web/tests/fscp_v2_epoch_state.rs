@@ -18,9 +18,9 @@ use std::thread::{self, Thread};
 
 use flora_client_fscp::v2::{
     FscpV2DeviceStore, FscpV2OutboxStore, FscpV2ReplayStore, FscpV2SessionRecordV2,
-    FscpV2SessionStatus, FscpV2SessionStore, FscpV2StoredDeviceRecord, FscpV2StoredDeviceStatus,
-    MessageReplayKeyV2, PersistedOutboundSendV2, RatchetPositionV2, SealedAccountIdentityV2,
-    StoredInboundResultV2, encode_base64url_v2,
+    FscpV2SessionRole, FscpV2SessionStatus, FscpV2SessionStore, FscpV2StoredDeviceRecord,
+    FscpV2StoredDeviceStatus, MessageReplayKeyV2, PersistedOutboundSendV2, RatchetPositionV2,
+    SealedAccountIdentityV2, StoredInboundResultV2, encode_base64url_v2,
 };
 use flora_client_fscp::v2_backup::{BackupRevisionPinV2, BackupWatermarkV2};
 use flora_client_fscp::v2_bootstrap::{
@@ -346,6 +346,11 @@ fn session_record(
     FscpV2SessionRecordV2 {
         session_id: session_id.to_owned(),
         own_device_uuid,
+        role: if own_device_uuid == initiator_device_uuid {
+            FscpV2SessionRole::Initiator
+        } else {
+            FscpV2SessionRole::Responder
+        },
         state: json!({
             "initiatorDeviceUuid": initiator_device_uuid,
             "initiatorKeyEpochId": initiator_key_epoch_id,
@@ -360,6 +365,7 @@ fn unknown_epoch_session(session_id: &str) -> FscpV2SessionRecordV2 {
     FscpV2SessionRecordV2 {
         session_id: session_id.to_owned(),
         own_device_uuid: uuid(DEVICE),
+        role: FscpV2SessionRole::Responder,
         state: json!({}),
         status: FscpV2SessionStatus::Ready,
         consecutive_key_mismatches: 0,
@@ -1530,7 +1536,7 @@ fn persisted_payload_records_the_applied_pin_watermark_and_epoch_material() {
 
         let rotation_envelope = vault.slot.borrow().clone().expect("rotation envelope");
         let rotation_payload = open_persisted_payload(&rotation_envelope).await;
-        assert_eq!(rotation_payload["version"].as_u64(), Some(4));
+        assert_eq!(rotation_payload["version"].as_u64(), Some(5));
         assert_persisted_pin_and_watermark(
             &rotation_payload,
             rotation_applied.reset.revision_pin,
@@ -1571,7 +1577,7 @@ fn persisted_payload_records_the_applied_pin_watermark_and_epoch_material() {
 
         let bootstrap_envelope = vault.slot.borrow().clone().expect("bootstrap envelope");
         let bootstrap_payload = open_persisted_payload(&bootstrap_envelope).await;
-        assert_eq!(bootstrap_payload["version"].as_u64(), Some(4));
+        assert_eq!(bootstrap_payload["version"].as_u64(), Some(5));
         assert_persisted_pin_and_watermark(
             &bootstrap_payload,
             bootstrap_pending.revision_pin,

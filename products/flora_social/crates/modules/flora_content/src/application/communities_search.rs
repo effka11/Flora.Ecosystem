@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use fsa_core::communities::{CommunitiesQuery, CommunitiesSearch, CommunityDoc};
 use time::OffsetDateTime;
@@ -81,27 +81,23 @@ pub(crate) fn page_after_visibility_filter(
 }
 
 pub(crate) struct CommunitiesSearchIndex {
-    engine: RwLock<CommunitiesSearch>,
-    ready: AtomicBool,
-    pending: Mutex<Option<Vec<CommunityOp>>>,
+    engine: Arc<RwLock<CommunitiesSearch>>,
+    ready: Arc<AtomicBool>,
+    pending: Arc<Mutex<Option<Vec<CommunityOp>>>>,
 }
 
 impl CommunitiesSearchIndex {
     pub(crate) fn new() -> Self {
         Self {
-            engine: RwLock::new(CommunitiesSearch::new()),
-            ready: AtomicBool::new(false),
-            pending: Mutex::new(Some(Vec::new())),
+            engine: Arc::new(RwLock::new(CommunitiesSearch::new())),
+            ready: Arc::new(AtomicBool::new(false)),
+            pending: Arc::new(Mutex::new(Some(Vec::new()))),
         }
     }
 
-    pub(crate) fn is_ready(&self) -> bool {
-        self.ready.load(Ordering::Acquire)
-    }
-
     fn apply(&self, op: CommunityOp) {
-        let mut pending = self.pending.lock().expect("communities search pending");
-        let mut engine = self.engine.write().expect("communities search engine");
+        let mut pending = lock_recover(&self.pending);
+        let mut engine = write_recover(&self.engine);
         apply_one(&mut engine, &op);
         maybe_compact(&mut engine);
         if let Some(ops) = pending.as_mut() {
@@ -119,6 +115,7 @@ impl CommunitiesSearchIndex {
 
     /// Ranked FSA walk (`offset`/`limit` of the engine). Visibility and HTTP
     /// skip/take are applied in `CommunitiesSearchHost::search` after this.
+    #[cfg(test)]
     pub(crate) fn search_ids(
         &self,
         query: &str,
@@ -126,34 +123,42 @@ impl CommunitiesSearchIndex {
         take: usize,
         now: i64,
     ) -> Vec<String> {
-        if !self.is_ready() {
-            return Vec::new();
+        search_ids_in(&self.engine, &self.ready, query, skip, take, now)
+    }
+
+    /// Та же выдача, но поиск уходит в blocking-пул, не держа tokio-worker.
+    pub(crate) async fn search_ids_offloaded(
+        &self,
+        query: &str,
+        skip: usize,
+        take: usize,
+        now: i64,
+    ) -> Vec<String> {
+        let engine = Arc::clone(&self.engine);
+        let ready = Arc::clone(&self.ready);
+        let query = query.to_string();
+        match tokio::task::spawn_blocking(move || {
+            search_ids_in(&engine, &ready, &query, skip, take, now)
+        })
+        .await
+        {
+            Ok(ids) => ids,
+            Err(error) => {
+                tracing::warn!(%error, "FSA-C search task failed");
+                Vec::new()
+            }
         }
-        let query = query.trim();
-        if query.is_empty() {
-            return Vec::new();
-        }
-        let engine = self.engine.read().expect("communities search engine");
-        let mut communities_query = CommunitiesQuery::new(query, now);
-        communities_query.limit = take;
-        communities_query.offset = skip;
-        engine
-            .search(&communities_query, None)
-            .hits
-            .into_iter()
-            .map(|hit| hit.id)
-            .collect()
     }
 
     fn install_rebuilt(&self, mut built: CommunitiesSearch) {
-        let mut pending = self.pending.lock().expect("communities search pending");
+        let mut pending = lock_recover(&self.pending);
         if let Some(ops) = pending.as_ref() {
             for op in ops {
                 apply_one(&mut built, op);
             }
         }
         maybe_compact(&mut built);
-        let mut engine = self.engine.write().expect("communities search engine");
+        let mut engine = write_recover(&self.engine);
         *engine = built;
         *pending = None;
         self.ready.store(true, Ordering::Release);
@@ -163,6 +168,48 @@ impl CommunitiesSearchIndex {
     fn mark_ready(&self) {
         self.ready.store(true, Ordering::Release);
     }
+}
+
+/// Отравленный lock не должен навсегда выключать поиск и обновление индекса:
+/// состояние — только in-memory индекс и очередь операций.
+fn lock_recover<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
+    lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn read_recover<T>(lock: &RwLock<T>) -> RwLockReadGuard<'_, T> {
+    lock.read().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn write_recover<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
+    lock.write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn search_ids_in(
+    engine: &RwLock<CommunitiesSearch>,
+    ready: &AtomicBool,
+    query: &str,
+    skip: usize,
+    take: usize,
+    now: i64,
+) -> Vec<String> {
+    if !ready.load(Ordering::Acquire) {
+        return Vec::new();
+    }
+    let query = query.trim();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let engine = read_recover(engine);
+    let mut communities_query = CommunitiesQuery::new(query, now);
+    communities_query.limit = take;
+    communities_query.offset = skip;
+    engine
+        .search(&communities_query, None)
+        .hits
+        .into_iter()
+        .map(|hit| hit.id)
+        .collect()
 }
 
 pub struct CommunitiesSearchHost {
@@ -205,7 +252,10 @@ impl CommunitiesSearchHost {
         let mut visible: Vec<CommunityRow> = Vec::new();
         let mut fsa_offset = 0;
         loop {
-            let ids = self.index.search_ids(query, fsa_offset, SEARCH_BATCH, now);
+            let ids = self
+                .index
+                .search_ids_offloaded(query, fsa_offset, SEARCH_BATCH, now)
+                .await;
             if ids.is_empty() {
                 break;
             }
@@ -321,6 +371,32 @@ mod tests {
         let index = CommunitiesSearchIndex::new();
         index.upsert(sample_doc("pub", "Открытый клуб", false));
         assert!(index.search_ids("клуб", 0, 20, 1_700_000_100).is_empty());
+    }
+
+    #[tokio::test]
+    async fn poisoned_locks_do_not_kill_search() {
+        let index = CommunitiesSearchIndex::new();
+        let engine = Arc::clone(&index.engine);
+        let _ = std::thread::spawn(move || {
+            let _guard = engine.write().expect("write lock");
+            panic!("poison communities engine");
+        })
+        .join();
+        let pending = Arc::clone(&index.pending);
+        let _ = std::thread::spawn(move || {
+            let _guard = pending.lock().expect("pending lock");
+            panic!("poison communities pending");
+        })
+        .join();
+
+        index.upsert(sample_doc("pub", "Клуб гитаристов", false));
+        index.mark_ready();
+        let ids = index.search_ids("клуб", 0, 20, 1_700_000_100);
+        assert!(ids.contains(&"pub".to_string()));
+        let offloaded = index
+            .search_ids_offloaded("клуб", 0, 20, 1_700_000_100)
+            .await;
+        assert!(offloaded.contains(&"pub".to_string()));
     }
 
     #[test]

@@ -252,49 +252,22 @@ impl MusicRepo {
         .await
     }
 
-    pub async fn count_platform_by_scope(
+    /// Counts grouped by `genre_id` for the whole platform scope — one query instead of
+    /// per-genre/per-subgenre COUNT loops. Caller applies the exact + `genre-%` semantics.
+    pub async fn platform_scope_counts(
         &self,
-        genre_id: Option<&str>,
-        subgenre_id: Option<&str>,
-    ) -> Result<i64, sqlx::Error> {
-        let (n,): (i64,) = match (subgenre_id, genre_id) {
-            (Some(sub), _) => {
-                sqlx::query_as(
-                    r#"
-                    SELECT COUNT(*)::bigint FROM flora_core.music_tracks
-                    WHERE scope = 1 AND published_at IS NOT NULL AND genre_id = $1
-                    "#,
-                )
-                .bind(sub)
-                .fetch_one(&self.pool)
-                .await?
-            }
-            (None, Some(genre)) => {
-                let prefix = format!("{genre}-%");
-                sqlx::query_as(
-                    r#"
-                    SELECT COUNT(*)::bigint FROM flora_core.music_tracks
-                    WHERE scope = 1 AND published_at IS NOT NULL
-                      AND (genre_id = $1 OR genre_id LIKE $2)
-                    "#,
-                )
-                .bind(genre)
-                .bind(prefix)
-                .fetch_one(&self.pool)
-                .await?
-            }
-            (None, None) => {
-                sqlx::query_as(
-                    r#"
-                    SELECT COUNT(*)::bigint FROM flora_core.music_tracks
-                    WHERE scope = 1 AND published_at IS NOT NULL
-                    "#,
-                )
-                .fetch_one(&self.pool)
-                .await?
-            }
-        };
-        Ok(n)
+    ) -> Result<std::collections::HashMap<String, i64>, sqlx::Error> {
+        let rows: Vec<(String, i64)> = sqlx::query_as(
+            r#"
+            SELECT genre_id, COUNT(*)::bigint
+            FROM flora_core.music_tracks
+            WHERE scope = 1 AND published_at IS NOT NULL AND genre_id IS NOT NULL
+            GROUP BY genre_id
+            "#,
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().collect())
     }
 
     pub async fn list_new_platform_by_scope(
@@ -554,9 +527,9 @@ impl MusicRepo {
         page: i32,
         page_size: i32,
     ) -> Result<Vec<TrackListRow>, sqlx::Error> {
-        let safe_page = page.max(1);
+        let safe_page = page.clamp(1, 1_000);
         let safe_size = page_size.clamp(1, 100);
-        let offset = (safe_page - 1) * safe_size;
+        let offset = i64::from(safe_page - 1) * i64::from(safe_size);
         sqlx::query_as::<_, TrackListRow>(
             r#"
             SELECT t.track_uuid, t.owner_user_uuid, t.scope, t.title, t.artist_display, t.tags,
@@ -581,19 +554,20 @@ impl MusicRepo {
         .await
     }
 
-    /// Owner OR published platform — как FindAudioAccessibleAsync / FindCoverAccessibleAsync.
-    pub async fn find_track_audio_accessible(
+    /// Audio metadata without the bytea payload; `None` when the track does not
+    /// exist, is not accessible or has no audio.
+    pub async fn track_audio_meta_accessible(
         &self,
         requester: Uuid,
         track_uuid: Uuid,
-    ) -> Result<Option<MediaBlobRow>, sqlx::Error> {
-        sqlx::query_as::<_, MediaBlobRow>(
+    ) -> Result<Option<AudioMetaRow>, sqlx::Error> {
+        sqlx::query_as(
             r#"
-            SELECT audio_data AS data, content_type
+            SELECT content_type, octet_length(audio_data)::bigint AS total_len
             FROM flora_core.music_tracks
             WHERE track_uuid = $1
               AND (owner_user_uuid = $2 OR (scope = 1 AND published_at IS NOT NULL))
-              AND length(audio_data) > 0
+              AND octet_length(audio_data) > 0
             "#,
         )
         .bind(track_uuid)
@@ -602,6 +576,36 @@ impl MusicRepo {
         .await
     }
 
+    /// Reads one requested byte window of accessible audio.
+    pub async fn track_audio_slice_accessible(
+        &self,
+        requester: Uuid,
+        track_uuid: Uuid,
+        offset: i64,
+        length: i64,
+    ) -> Result<Option<Vec<u8>>, sqlx::Error> {
+        let Some(bound) = offset.checked_add(1) else {
+            return Ok(None);
+        };
+        // PostgreSQL `substring` is 1-based.
+        sqlx::query_scalar(
+            r#"
+            SELECT substring(audio_data from $3 for $4)
+            FROM flora_core.music_tracks
+            WHERE track_uuid = $1
+              AND (owner_user_uuid = $2 OR (scope = 1 AND published_at IS NOT NULL))
+              AND octet_length(audio_data) > 0
+            "#,
+        )
+        .bind(track_uuid)
+        .bind(requester)
+        .bind(bound)
+        .bind(length)
+        .fetch_optional(&self.pool)
+        .await
+    }
+
+    /// Owner OR published platform — как FindAudioAccessibleAsync / FindCoverAccessibleAsync.
     pub async fn find_track_cover_accessible(
         &self,
         requester: Uuid,
@@ -1116,27 +1120,17 @@ impl MusicRepo {
     pub async fn list_tracks_for_backfill(&self) -> Result<Vec<(Uuid, Uuid, String)>, sqlx::Error> {
         sqlx::query_as::<_, (Uuid, Uuid, String)>(
             r#"
-            SELECT track_uuid, owner_user_uuid, artist_display
-            FROM flora_core.music_tracks
-            WHERE artist_display <> ''
+            SELECT t.track_uuid, t.owner_user_uuid, t.artist_display
+            FROM flora_core.music_tracks t
+            WHERE t.artist_display <> ''
+              AND NOT EXISTS (
+                  SELECT 1 FROM flora_core.music_track_artists ta
+                  WHERE ta.track_uuid = t.track_uuid
+              )
             "#,
         )
         .fetch_all(&self.pool)
         .await
-    }
-
-    pub async fn track_has_artists(&self, track: Uuid) -> Result<bool, sqlx::Error> {
-        let row: Option<(i32,)> = sqlx::query_as(
-            r#"
-            SELECT 1 FROM flora_core.music_track_artists
-            WHERE track_uuid = $1
-            LIMIT 1
-            "#,
-        )
-        .bind(track)
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.is_some())
     }
 
     pub async fn rebuild_tracks_count(&self) -> Result<(), sqlx::Error> {
@@ -1247,6 +1241,13 @@ pub struct ArtistListRow {
 pub struct MediaBlobRow {
     pub data: Vec<u8>,
     pub content_type: String,
+}
+
+/// Audio metadata without the bytea payload (access check + Range planning).
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct AudioMetaRow {
+    pub content_type: String,
+    pub total_len: i64,
 }
 
 pub fn joiner_to_wire(joiner: i32) -> &'static str {

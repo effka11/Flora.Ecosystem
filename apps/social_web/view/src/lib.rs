@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![recursion_limit = "256"]
 //! Shared `social.*` route model for the P5-1 SSR pilot and the P5-3 hydrated
 //! route group (`apps/social_web/view`).
 //!

@@ -199,6 +199,10 @@ fn ensure_wraps_within_cap(len: usize) -> Result<(), FrankingError> {
     Ok(())
 }
 
+fn inactive_device_error() -> FrankingError {
+    FrankingError::BadRequest("deviceUuid не принадлежит активному устройству пользователя.".into())
+}
+
 fn map_wrap_write_err(error: String) -> FrankingError {
     match error.as_str() {
         "cap" => FrankingError::BadRequest("Кап зрителей заявки — 5 аккаунтов.".into()),
@@ -710,12 +714,19 @@ impl FrankingService {
             return Err(FrankingError::Forbidden("Заявка закрыта.".into()));
         }
         let claimer = row.claimed_by;
+        let device_pairs: Vec<(Uuid, Uuid)> = body
+            .wraps
+            .iter()
+            .map(|w| (w.user_uuid, w.device_uuid))
+            .collect();
+        let valid_devices = self.active_device_pairs(&device_pairs).await?;
         let mut prepared = Vec::new();
         for w in &body.wraps {
             let bytes = decode_wrap_key(&w.wrapped_key)?;
             if w.user_uuid == caller {
-                self.require_active_device(w.user_uuid, w.device_uuid)
-                    .await?;
+                if !valid_devices.contains(&(w.user_uuid, w.device_uuid)) {
+                    return Err(inactive_device_error());
+                }
                 prepared.push((w.user_uuid, w.device_uuid, bytes));
                 continue;
             }
@@ -724,8 +735,9 @@ impl FrankingService {
                     FrankingReportStatus::Claimed | FrankingReportStatus::ClaimedAwaitingDisclosure,
                     Some(c),
                 ) if w.user_uuid == c => {
-                    self.require_active_device(w.user_uuid, w.device_uuid)
-                        .await?;
+                    if !valid_devices.contains(&(w.user_uuid, w.device_uuid)) {
+                        return Err(inactive_device_error());
+                    }
                     prepared.push((w.user_uuid, w.device_uuid, bytes));
                 }
                 _ => {
@@ -801,6 +813,26 @@ impl FrankingService {
                 "Переслать может только claimer из статуса claimed.".into(),
             ));
         }
+        let distinct_targets: std::collections::HashSet<Uuid> =
+            body.wraps.iter().map(|w| w.user_uuid).collect();
+        if distinct_targets.len() > MAX_VIEWER_ACCOUNTS as usize {
+            return Err(FrankingError::BadRequest(
+                "Кап зрителей заявки — 5 аккаунтов.".into(),
+            ));
+        }
+        let device_pairs: Vec<(Uuid, Uuid)> = body
+            .wraps
+            .iter()
+            .map(|w| (w.user_uuid, w.device_uuid))
+            .collect();
+        let valid_devices = self.active_device_pairs(&device_pairs).await?;
+        let roster_ready = self.reviewer_roster_ready.load(Ordering::SeqCst);
+        let target_users: Vec<Uuid> = distinct_targets.iter().copied().collect();
+        let valid_targets = if roster_ready {
+            self.active_reviewers_among(&target_users).await?
+        } else {
+            std::collections::HashSet::new()
+        };
         let mut prepared = Vec::new();
         for w in &body.wraps {
             if w.user_uuid == row.reporter_user_uuid
@@ -813,9 +845,19 @@ impl FrankingService {
                     "Forward только на другого ревьюера.".into(),
                 ));
             }
-            self.require_forward_target(w.user_uuid).await?;
-            self.require_active_device(w.user_uuid, w.device_uuid)
-                .await?;
+            if !roster_ready {
+                return Err(FrankingError::Unavailable(
+                    "Список franking-ревьюеров не загружен.".into(),
+                ));
+            }
+            if !valid_targets.contains(&w.user_uuid) {
+                return Err(FrankingError::BadRequest(
+                    "viewer-wrap только на активного ревьюера.".into(),
+                ));
+            }
+            if !valid_devices.contains(&(w.user_uuid, w.device_uuid)) {
+                return Err(inactive_device_error());
+            }
             let bytes = decode_wrap_key(&w.wrapped_key)?;
             prepared.push((w.user_uuid, w.device_uuid, bytes));
         }
@@ -988,6 +1030,9 @@ impl FrankingService {
         roster: &[Uuid],
         wraps: &[FrankingDisclosureWrapDto],
     ) -> Result<Vec<(Uuid, Uuid, Vec<u8>)>, FrankingError> {
+        let device_pairs: Vec<(Uuid, Uuid)> =
+            wraps.iter().map(|w| (w.user_uuid, w.device_uuid)).collect();
+        let valid_devices = self.active_device_pairs(&device_pairs).await?;
         let mut prepared = Vec::new();
         let mut viewers = std::collections::HashSet::new();
         let mut devices = std::collections::HashSet::new();
@@ -998,8 +1043,9 @@ impl FrankingService {
                     "wraps дублируют устройство.".into(),
                 ));
             }
-            self.require_active_device(w.user_uuid, w.device_uuid)
-                .await?;
+            if !valid_devices.contains(&(w.user_uuid, w.device_uuid)) {
+                return Err(inactive_device_error());
+            }
             if w.user_uuid == reporter {
                 prepared.push((w.user_uuid, w.device_uuid, bytes));
                 continue;
@@ -1037,22 +1083,34 @@ impl FrankingService {
             .map_err(FrankingError::Internal)
     }
 
-    async fn require_active_device(
+    async fn active_device_pairs(
         &self,
-        user_uuid: Uuid,
-        device_uuid: Uuid,
-    ) -> Result<(), FrankingError> {
-        let ok = self
+        pairs: &[(Uuid, Uuid)],
+    ) -> Result<std::collections::HashSet<(Uuid, Uuid)>, FrankingError> {
+        if pairs.is_empty() {
+            return Ok(std::collections::HashSet::new());
+        }
+        let found = self
             .repo
-            .has_active_device(user_uuid, device_uuid)
+            .active_device_pairs(pairs)
             .await
             .map_err(FrankingError::Internal)?;
-        if !ok {
-            return Err(FrankingError::BadRequest(
-                "deviceUuid не принадлежит активному устройству пользователя.".into(),
-            ));
+        Ok(found.into_iter().collect())
+    }
+
+    async fn active_reviewers_among(
+        &self,
+        user_uuids: &[Uuid],
+    ) -> Result<std::collections::HashSet<Uuid>, FrankingError> {
+        if user_uuids.is_empty() {
+            return Ok(std::collections::HashSet::new());
         }
-        Ok(())
+        let found = self
+            .repo
+            .active_reviewers_among(user_uuids)
+            .await
+            .map_err(FrankingError::Internal)?;
+        Ok(found.into_iter().collect())
     }
 
     async fn require_reviewer(&self, user_uuid: Uuid) -> Result<(), FrankingError> {
@@ -1069,25 +1127,6 @@ impl FrankingService {
         if !ok {
             return Err(FrankingError::Forbidden(
                 "Нужна роль franking-ревьюера.".into(),
-            ));
-        }
-        Ok(())
-    }
-
-    async fn require_forward_target(&self, user_uuid: Uuid) -> Result<(), FrankingError> {
-        if !self.reviewer_roster_ready.load(Ordering::SeqCst) {
-            return Err(FrankingError::Unavailable(
-                "Список franking-ревьюеров не загружен.".into(),
-            ));
-        }
-        let ok = self
-            .repo
-            .is_active_reviewer(user_uuid)
-            .await
-            .map_err(FrankingError::Internal)?;
-        if !ok {
-            return Err(FrankingError::BadRequest(
-                "viewer-wrap только на активного ревьюера.".into(),
             ));
         }
         Ok(())

@@ -1716,7 +1716,8 @@ mod tests {
     use std::thread::{self, Thread};
 
     use flora_client_fscp::v2::{
-        FscpV2SessionRecordV2, FscpV2SessionStatus, FscpV2StoredDeviceStatus, InboundReplayKeysV2,
+        FscpV2SessionRecordV2, FscpV2SessionRole, FscpV2SessionStatus, FscpV2StoredDeviceStatus,
+        InboundReplayKeysV2,
     };
     use flora_client_fscp::v2_backup::{BackupRevisionPinV2, BackupWatermarkV2};
     use flora_client_fscp::v2_bootstrap::{
@@ -1806,6 +1807,7 @@ mod tests {
         FscpV2SessionRecordV2 {
             session_id: session_id.to_owned(),
             own_device_uuid: uuid(DEVICE),
+            role: FscpV2SessionRole::Initiator,
             state: json!({
                 "initiatorDeviceUuid": DEVICE,
                 "initiatorKeyEpochId": initiator_epoch.to_string(),

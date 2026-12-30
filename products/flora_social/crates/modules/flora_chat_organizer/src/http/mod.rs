@@ -7,13 +7,15 @@
 mod account_block;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::{DefaultBodyLimit, Extension, State};
-use axum::http::StatusCode;
+use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
 use flora_chat_organizer_contracts::PutChatOrganizerRequest;
+use flora_shared::rate_limit::FixedWindowLimiter;
 use flora_users_contracts::AccountSanctionStatus;
 use uuid::Uuid;
 
@@ -26,9 +28,25 @@ const ORGANIZER_BODY_LIMIT: usize = 512 * 1024;
 #[cfg(not(feature = "fcs2"))]
 const ORGANIZER_BODY_LIMIT: usize = 256 * 1024;
 
+/// Organizer writes per user per minute (PUT and POST share the bucket).
+pub const ORGANIZER_WRITE_LIMIT_PER_MINUTE: u32 = 60;
+
 #[derive(Clone)]
 pub struct OrganizerState {
     pub organizer: Arc<OrganizerService>,
+    pub writes: Arc<FixedWindowLimiter>,
+}
+
+impl OrganizerState {
+    pub fn new(organizer: Arc<OrganizerService>) -> Self {
+        Self {
+            organizer,
+            writes: Arc::new(FixedWindowLimiter::new(
+                ORGANIZER_WRITE_LIMIT_PER_MINUTE,
+                Duration::from_secs(60),
+            )),
+        }
+    }
 }
 
 /// User from JWT (injected by the flora-social middleware).
@@ -66,6 +84,20 @@ async fn put_blob(
     Extension(user): Extension<CurrentUser>,
     Json(body): Json<PutChatOrganizerRequest>,
 ) -> Response {
+    if !state
+        .writes
+        .check_and_increment(&format!("organizer-write:{}", user.0))
+    {
+        let mut response = (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(serde_json::json!({ "error": "Rate limit exceeded." })),
+        )
+            .into_response();
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, header::HeaderValue::from_static("60"));
+        return response;
+    }
     match state.organizer.put(user.0, &body.wire).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(PutOrganizerError::BadRequest(msg)) => (
@@ -177,7 +209,7 @@ mod v2_route_tests {
             OrganizerService::new(Arc::new(OrganizerRepo::new(pool)))
                 .with_device_registry(registry),
         );
-        router(OrganizerState { organizer }, Arc::new(UnblockedAccounts))
+        router(OrganizerState::new(organizer), Arc::new(UnblockedAccounts))
     }
 
     async fn post(router: &Router, caller: Uuid, wire: &str) -> (StatusCode, String) {
@@ -396,7 +428,7 @@ mod v2_wire_default_profile_tests {
         let pool =
             PgPool::connect_lazy("postgres://unused:unused@127.0.0.1:1/unused").expect("lazy pool");
         let organizer = Arc::new(OrganizerService::new(Arc::new(OrganizerRepo::new(pool))));
-        router(OrganizerState { organizer }, Arc::new(UnblockedAccounts))
+        router(OrganizerState::new(organizer), Arc::new(UnblockedAccounts))
     }
 
     #[tokio::test]
@@ -426,5 +458,76 @@ mod v2_wire_default_profile_tests {
             body.contains("fscporg1"),
             "v1 prefix rule must answer, got: {body}"
         );
+    }
+}
+
+#[cfg(test)]
+mod rate_tests {
+    use std::sync::Arc;
+
+    use axum::Router;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use flora_users_contracts::{AccountSanctionStatus, BoxFuture};
+    use http_body_util::BodyExt;
+    use sqlx::PgPool;
+    use tower::util::ServiceExt;
+    use uuid::Uuid;
+
+    use super::{CurrentUser, ORGANIZER_WRITE_LIMIT_PER_MINUTE, OrganizerState, router};
+    use crate::application::OrganizerService;
+    use crate::infrastructure::OrganizerRepo;
+
+    struct UnblockedAccounts;
+
+    impl AccountSanctionStatus for UnblockedAccounts {
+        fn is_blocked(&self, _user_uuid: Uuid) -> BoxFuture<'_, Result<bool, String>> {
+            Box::pin(async { Ok(false) })
+        }
+
+        fn blocked_among(&self, _user_uuids: &[Uuid]) -> BoxFuture<'_, Result<Vec<Uuid>, String>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+    }
+
+    fn app() -> Router {
+        let pool =
+            PgPool::connect_lazy("postgres://unused:unused@127.0.0.1:1/unused").expect("lazy pool");
+        let organizer = Arc::new(OrganizerService::new(Arc::new(OrganizerRepo::new(pool))));
+        router(OrganizerState::new(organizer), Arc::new(UnblockedAccounts))
+    }
+
+    async fn post(router: &Router, caller: Uuid) -> (StatusCode, Option<String>) {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri("/api/chat-organizer")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"wire":"fscporg1:AAAA"}"#))
+            .expect("request");
+        request.extensions_mut().insert(CurrentUser(caller));
+        let response = router.clone().oneshot(request).await.expect("response");
+        let status = response.status();
+        let retry = response
+            .headers()
+            .get("retry-after")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_string);
+        let _ = response.into_body().collect().await;
+        (status, retry)
+    }
+
+    #[tokio::test]
+    async fn writes_are_rate_limited_per_user() {
+        let app = app();
+        let owner = Uuid::from_u128(0x01);
+        for _ in 0..ORGANIZER_WRITE_LIMIT_PER_MINUTE {
+            let (status, _) = post(&app, owner).await;
+            assert_ne!(status, StatusCode::TOO_MANY_REQUESTS);
+        }
+        let (status, retry) = post(&app, owner).await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(retry.as_deref(), Some("60"));
+        let (other, _) = post(&app, Uuid::from_u128(0x02)).await;
+        assert_ne!(other, StatusCode::TOO_MANY_REQUESTS);
     }
 }

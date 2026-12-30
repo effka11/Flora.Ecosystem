@@ -41,6 +41,9 @@
   const LOCK = "bridge:lock";
   const CONNECTED = "bridge:connected";
   const FAILED = "bridge:error";
+  // Chat → shell modal visibility: the shell dims its sidebar while the chat
+  // unlock modal covers the frame (Next modal backdrop covers the viewport).
+  const CHAT_MODAL = "chat:modal";
   // Chat → shell acks (`origin_bridge.md` §5): the lock/logout reached the chat.
   const LOCKED = "bridge:locked";
   const LOGGED_OUT = "bridge:logged-out";
@@ -253,6 +256,7 @@
     // Opening a chat surface is an explicit user action: it may start a fresh
     // handshake even after a lock ack sealed the previous one.
     sealed = false;
+    document.body.classList.remove("flora-chat-modal-open");
     const opened = window.open(frameUrl, POPUP_NAME, POPUP_FEATURES);
     if (!opened) {
       popupNote.textContent = blockedLabel;
@@ -286,6 +290,7 @@
     popup = null;
     popupNote.textContent = "";
     popupNote.hidden = true;
+    document.body.classList.remove("flora-chat-modal-open");
     frame.hidden = false;
     sealed = false;
     if (!frame.getAttribute("src")) frame.setAttribute("src", frameUrl);
@@ -316,6 +321,15 @@
     }
     if (message.type === FAILED) {
       setState(ERROR_STATE, errorLabel);
+      return;
+    }
+    if (message.type === CHAT_MODAL) {
+      if (
+        Object.keys(message).length !== 2 ||
+        typeof message.open !== "boolean"
+      )
+        return;
+      document.body.classList.toggle("flora-chat-modal-open", message.open);
       return;
     }
     if (message.type === LOCKED || message.type === LOGGED_OUT) {

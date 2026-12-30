@@ -2,7 +2,7 @@
 //! Coalesces repeated `is_typing: true` to ~1/s per (recipient, conversation, sender).
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use flora_messaging_contracts::{BoxFuture, MessageTypingNotifier};
@@ -13,6 +13,11 @@ use crate::infrastructure::UserRealtimeHub;
 
 const TYPING_TRUE_COALESCE: Duration = Duration::from_secs(1);
 const TYPING_TRUE_TTL: Duration = Duration::from_secs(5 * 60);
+
+/// Отравленный lock не должен навсегда выключать typing-сигналы.
+fn lock_recover<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
+    lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 pub struct HubTypingNotifier {
     hub: Arc<UserRealtimeHub>,
@@ -43,7 +48,7 @@ impl MessageTypingNotifier for HubTypingNotifier {
         Box::pin(async move {
             let key = (recipient_user_uuid, conversation_uuid, sender_user_uuid);
             if is_typing {
-                let mut map = self.last_true.lock().expect("typing coalesce lock");
+                let mut map = lock_recover(&self.last_true);
                 let now = Instant::now();
                 Self::prune_stale(&mut map, now);
                 if let Some(prev) = map.get(&key)
@@ -53,7 +58,7 @@ impl MessageTypingNotifier for HubTypingNotifier {
                 }
                 map.insert(key, now);
             } else {
-                let mut map = self.last_true.lock().expect("typing coalesce lock");
+                let mut map = lock_recover(&self.last_true);
                 map.remove(&key);
                 Self::prune_stale(&mut map, Instant::now());
             }

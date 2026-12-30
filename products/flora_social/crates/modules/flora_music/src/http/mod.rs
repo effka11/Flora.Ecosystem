@@ -25,8 +25,8 @@ use crate::application::upload::UploadService;
 use crate::application::upload_validation::{
     canonical_audio_content_type, canonical_cover_content_type,
 };
-use crate::http::byte_range::parse_single_bytes_range;
-use crate::http::rate_limit::FixedWindowLimiter;
+use crate::http::byte_range::{ByteRange, parse_single_bytes_range};
+use crate::http::rate_limit::{FixedWindowLimiter, client_ip_key};
 use flora_music_contracts::CreateMusicPlaylistBody;
 use flora_users_contracts::AccountSanctionStatus;
 
@@ -42,6 +42,8 @@ pub struct MusicState {
     pub flow: Arc<FlowService>,
     pub uploads: Arc<UploadService>,
     pub upload_limiter: Arc<FixedWindowLimiter>,
+    /// Bounds authenticated music mutations per client IP+user.
+    pub write_limiter: Arc<FixedWindowLimiter>,
 }
 
 /// Пользователь из JWT (внедряет flora-social middleware).
@@ -98,12 +100,24 @@ pub fn router(state: MusicState, account_status: Arc<dyn AccountSanctionStatus>)
     account_block::write_gate(router, account_status)
 }
 
+/// per-IP+user потолок для аутентифицированных мутаций (`write_limiter`).
+fn mutation_limited(state: &MusicState, headers: &HeaderMap, user: Uuid) -> bool {
+    let ip = client_ip_key(headers);
+    !state
+        .write_limiter
+        .check_and_increment(&format!("write:{ip}:{user}"))
+}
+
 /// §User Controls (FIRA-M): «не интересно» — трек больше не попадает в Поток.
 async fn dismiss_track(
     State(state): State<MusicState>,
     Extension(user): Extension<CurrentUser>,
     Path(track_uuid): Path<Uuid>,
+    headers: HeaderMap,
 ) -> Response {
+    if mutation_limited(&state, &headers, user.0) {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
     match state.flow.dismiss_track(user.0, track_uuid).await {
         Ok(true) => Json(serde_json::json!({ "notInterested": true })).into_response(),
         Ok(false) => (
@@ -119,7 +133,11 @@ async fn undismiss_track(
     State(state): State<MusicState>,
     Extension(user): Extension<CurrentUser>,
     Path(track_uuid): Path<Uuid>,
+    headers: HeaderMap,
 ) -> Response {
+    if mutation_limited(&state, &headers, user.0) {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
     match state.flow.undismiss_track(user.0, track_uuid).await {
         Ok(_) => Json(serde_json::json!({ "notInterested": false })).into_response(),
         Err(e) => internal(e),
@@ -379,6 +397,13 @@ async fn get_flow(
     Extension(user): Extension<CurrentUser>,
     Query(q): Query<FlowQuery>,
 ) -> Response {
+    if !valid_flow_scope(q.genre_id.as_deref()) || !valid_flow_scope(q.subgenre_id.as_deref()) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": "Некорректный жанр." })),
+        )
+            .into_response();
+    }
     match state
         .flow
         .get_wave(
@@ -395,11 +420,31 @@ async fn get_flow(
     }
 }
 
+/// Genre scope keys are short ASCII slugs; anything else never matches a
+/// catalog row and would only create junk cache entries.
+fn valid_flow_scope(value: Option<&str>) -> bool {
+    match value {
+        None => true,
+        Some(raw) => {
+            let trimmed = raw.trim();
+            !trimmed.is_empty()
+                && trimmed.len() <= 64
+                && trimmed
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
+        }
+    }
+}
+
 async fn add_favorite(
     State(state): State<MusicState>,
     Extension(user): Extension<CurrentUser>,
     Path(track_uuid): Path<Uuid>,
+    headers: HeaderMap,
 ) -> Response {
+    if mutation_limited(&state, &headers, user.0) {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
     match state.playlists.add_favorite(user.0, track_uuid).await {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => (
@@ -415,7 +460,11 @@ async fn remove_favorite(
     State(state): State<MusicState>,
     Extension(user): Extension<CurrentUser>,
     Path(track_uuid): Path<Uuid>,
+    headers: HeaderMap,
 ) -> Response {
+    if mutation_limited(&state, &headers, user.0) {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
     match state.playlists.remove_favorite(user.0, track_uuid).await {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => (
@@ -430,8 +479,12 @@ async fn remove_favorite(
 async fn create_playlist(
     State(state): State<MusicState>,
     Extension(user): Extension<CurrentUser>,
+    headers: HeaderMap,
     Json(body): Json<CreateMusicPlaylistBody>,
 ) -> Response {
+    if mutation_limited(&state, &headers, user.0) {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
     match state.playlists.create(user.0, body.title.as_deref()).await {
         Ok(dto) => Json(dto).into_response(),
         Err(CreatePlaylistError::Validation(msg)) => (
@@ -447,7 +500,11 @@ async fn delete_playlist(
     State(state): State<MusicState>,
     Extension(user): Extension<CurrentUser>,
     Path(playlist_id): Path<String>,
+    headers: HeaderMap,
 ) -> Response {
+    if mutation_limited(&state, &headers, user.0) {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
     match state.playlists.delete(user.0, &playlist_id).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(DeletePlaylistError::Forbidden) => (
@@ -468,7 +525,11 @@ async fn delete_track(
     State(state): State<MusicState>,
     Extension(user): Extension<CurrentUser>,
     Path(track_uuid): Path<Uuid>,
+    headers: HeaderMap,
 ) -> Response {
+    if mutation_limited(&state, &headers, user.0) {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
     match state.tracks.delete(user.0, track_uuid).await {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => (
@@ -486,19 +547,52 @@ async fn get_track_audio(
     Path(track_uuid): Path<Uuid>,
     headers: HeaderMap,
 ) -> Response {
-    match state.tracks.get_audio(user.0, track_uuid).await {
-        Ok(Some(blob)) => ranged_media_response(
-            blob.data,
-            safe_audio_content_type(&blob.content_type),
-            &headers,
-        ),
-        Ok(None) => (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "Трек не найден." })),
-        )
-            .into_response(),
-        Err(e) => internal(e),
+    let meta = match state.tracks.get_audio_meta(user.0, track_uuid).await {
+        Ok(Some(meta)) => meta,
+        Ok(None) => return track_not_found(),
+        Err(e) => return internal(e),
+    };
+    let content_type = safe_audio_content_type(&meta.content_type);
+    let range_hdr = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+    match parse_single_bytes_range(range_hdr, meta.total_len) {
+        Ok(None) => match state
+            .tracks
+            .get_audio_slice(user.0, track_uuid, 0, meta.total_len)
+            .await
+        {
+            Ok(Some(data)) => {
+                let mut res = media_response(data, content_type);
+                res.headers_mut()
+                    .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+                res
+            }
+            Ok(None) => track_not_found(),
+            Err(e) => internal(e),
+        },
+        Ok(Some(range)) => {
+            let length = range.end - range.start + 1;
+            match state
+                .tracks
+                .get_audio_slice(user.0, track_uuid, range.start, length)
+                .await
+            {
+                Ok(Some(slice)) => {
+                    partial_audio_response(slice, range, meta.total_len, content_type)
+                }
+                Ok(None) => track_not_found(),
+                Err(e) => internal(e),
+            }
+        }
+        Err(()) => range_not_satisfiable_audio_response(meta.total_len),
     }
+}
+
+fn track_not_found() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        Json(serde_json::json!({ "error": "Трек не найден." })),
+    )
+        .into_response()
 }
 
 async fn get_track_cover(
@@ -538,51 +632,41 @@ fn safe_audio_content_type(raw: &str) -> &'static str {
     canonical_audio_content_type(raw).unwrap_or("application/octet-stream")
 }
 
-/// Паритет с `File(..., enableRangeProcessing: true)`.
-fn ranged_media_response(data: Vec<u8>, content_type: &str, headers: &HeaderMap) -> Response {
-    let total = data.len() as u64;
-    let range_hdr = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
-
-    match parse_single_bytes_range(range_hdr, total) {
-        Ok(None) => {
-            let mut res = media_response(data, content_type);
-            res.headers_mut()
-                .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-            res
-        }
-        Ok(Some(r)) => {
-            let start = r.start as usize;
-            let end_excl = (r.end as usize) + 1;
-            let slice = data[start..end_excl].to_vec();
-            let mut res = Response::new(Body::from(slice));
-            *res.status_mut() = StatusCode::PARTIAL_CONTENT;
-            if let Ok(v) = HeaderValue::from_str(content_type) {
-                res.headers_mut().insert(header::CONTENT_TYPE, v);
-            }
-            res.headers_mut()
-                .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-            res.headers_mut().insert(
-                header::X_CONTENT_TYPE_OPTIONS,
-                HeaderValue::from_static("nosniff"),
-            );
-            let content_range = format!("bytes {}-{}/{}", r.start, r.end, total);
-            if let Ok(v) = HeaderValue::from_str(&content_range) {
-                res.headers_mut().insert(header::CONTENT_RANGE, v);
-            }
-            res
-        }
-        Err(()) => {
-            let mut res = Response::new(Body::empty());
-            *res.status_mut() = StatusCode::RANGE_NOT_SATISFIABLE;
-            res.headers_mut()
-                .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
-            let content_range = format!("bytes */{total}");
-            if let Ok(v) = HeaderValue::from_str(&content_range) {
-                res.headers_mut().insert(header::CONTENT_RANGE, v);
-            }
-            res
-        }
+/// Builds a `206 Partial Content` response for one already-sliced audio window.
+fn partial_audio_response(
+    slice: Vec<u8>,
+    range: ByteRange,
+    total: u64,
+    content_type: &str,
+) -> Response {
+    let mut res = Response::new(Body::from(slice));
+    *res.status_mut() = StatusCode::PARTIAL_CONTENT;
+    if let Ok(v) = HeaderValue::from_str(content_type) {
+        res.headers_mut().insert(header::CONTENT_TYPE, v);
     }
+    res.headers_mut()
+        .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    res.headers_mut().insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    let content_range = format!("bytes {}-{}/{}", range.start, range.end, total);
+    if let Ok(v) = HeaderValue::from_str(&content_range) {
+        res.headers_mut().insert(header::CONTENT_RANGE, v);
+    }
+    res
+}
+
+fn range_not_satisfiable_audio_response(total: u64) -> Response {
+    let mut res = Response::new(Body::empty());
+    *res.status_mut() = StatusCode::RANGE_NOT_SATISFIABLE;
+    res.headers_mut()
+        .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    let content_range = format!("bytes */{total}");
+    if let Ok(v) = HeaderValue::from_str(&content_range) {
+        res.headers_mut().insert(header::CONTENT_RANGE, v);
+    }
+    res
 }
 
 fn internal(err: impl std::fmt::Display) -> Response {
@@ -636,6 +720,7 @@ mod tests {
             flow,
             uploads,
             upload_limiter: Arc::new(FixedWindowLimiter::new(limit, Duration::from_secs(60))),
+            write_limiter: crate::http::rate_limit::default_write_limiter(),
         }
     }
 
@@ -686,8 +771,16 @@ mod tests {
         );
         let mut headers = HeaderMap::new();
         headers.insert(header::RANGE, HeaderValue::from_static("bytes=0-1"));
-        let res = ranged_media_response(vec![1, 2, 3], "audio/mpeg", &headers);
+        let range_hdr = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+        let range = parse_single_bytes_range(range_hdr, 3)
+            .expect("valid range")
+            .expect("partial range");
+        let res = partial_audio_response(vec![1, 2], range, 3, "audio/mpeg");
         assert_eq!(res.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(
+            res.headers().get(header::CONTENT_RANGE).unwrap(),
+            "bytes 0-1/3"
+        );
         assert_eq!(
             res.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(),
             "nosniff"
@@ -737,5 +830,16 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(other_user.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[test]
+    fn flow_scope_accepts_only_short_slug_shapes() {
+        assert!(valid_flow_scope(None));
+        assert!(valid_flow_scope(Some("pop-indie")));
+        assert!(valid_flow_scope(Some("rock_2026")));
+        assert!(!valid_flow_scope(Some("")));
+        assert!(!valid_flow_scope(Some("  ")));
+        assert!(!valid_flow_scope(Some("pop/../../x")));
+        assert!(!valid_flow_scope(Some(&"a".repeat(65))));
     }
 }

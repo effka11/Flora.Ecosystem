@@ -1,0 +1,23 @@
+- main [ref=f15e2]:
+  - generic "FLORA ID" [ref=f15e3]:
+    - generic [ref=f15e4]: F
+    - generic [ref=f15e5]: L
+    - generic [ref=f15e6]: O
+    - generic [ref=f15e7]: R
+    - generic [ref=f15e8]: A
+    - generic [ref=f15e9]: I
+    - generic [ref=f15e10]: D
+  - generic [ref=f15e11]:
+    - form "Вход" [ref=f15e12]:
+      - textbox "Почта или телефон" [required] [ref=f15e19]:
+        - /placeholder: Email
+      - generic [ref=f15e27]:
+        - textbox "Пароль" [required] [ref=f15e28]
+        - button "Показать пароль"
+      - button "Войти" [ref=f15e31] [cursor=pointer]
+    - generic [ref=f15e32]:
+      - link "Создать аккаунт" [ref=f15e33] [cursor=pointer]:
+        - /url: "?mode=register"
+      - generic [aria-hidden] [ref=f15e34] [cursor=pointer]: ·
+      - link "Восстановить пароль" [ref=f15e35] [cursor=pointer]:
+        - /url: "?mode=reset"

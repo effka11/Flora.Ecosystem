@@ -219,7 +219,7 @@ private suspend fun joinNativeDownload(
         if (isCancelled()) return NativeJoin.NONE
         delay(500)
         val current = UpdateCoordinator.getState(context)
-        if ((current["versionCode"] as? Int) != versionCode) return@repeat
+        if ((current["versionCode"] as? Int) != versionCode) return NativeJoin.NONE
         val currentPhase = (current["phase"] as? String)?.let { raw ->
             runCatching { UpdatePhase.valueOf(raw) }.getOrNull()
         } ?: UpdatePhase.IDLE

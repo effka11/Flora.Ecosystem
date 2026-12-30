@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Extension, Path, Query, State};
-use axum::http::{HeaderMap, Method, Request, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post};
@@ -44,10 +44,17 @@ use crate::application::posts::{
 use crate::application::profile_posts::{ProfilePostsOutcome, ProfilePostsService};
 use crate::application::serialize::FeedSerializer;
 use crate::application::time::format_utc;
-use crate::http::media::{MediaCache, cached_media_response, cached_ranged_media_response};
+use crate::http::byte_range::parse_single_bytes_range;
+use crate::http::media::{
+    MediaCache, cached_media_response, partial_media_response, range_not_satisfiable_response,
+};
 use crate::http::rate_limit::{FixedWindowLimiter, client_ip_key};
+use crate::infrastructure::repo::MediaBlob;
 
-pub use crate::http::rate_limit::default_upload_limiter;
+pub use crate::http::rate_limit::{
+    default_action_limiter, default_media_read_limiter, default_read_limiter,
+    default_search_limiter, default_upload_limiter,
+};
 
 /// 5 MiB × 10 images + 4 MiB buffer — паритет C# RequestSizeLimit.
 const POST_IMAGES_BODY_LIMIT: usize = 5 * 1024 * 1024 * 10 + 4 * 1024 * 1024;
@@ -70,6 +77,12 @@ pub struct ContentState {
     pub post_videos: Arc<PostVideosService>,
     pub write_limiter: Arc<FixedWindowLimiter>,
     pub upload_limiter: Arc<FixedWindowLimiter>,
+    pub read_limiter: Arc<FixedWindowLimiter>,
+    pub media_read_limiter: Arc<FixedWindowLimiter>,
+    /// Bounds authenticated feed search per client IP+user.
+    pub search_limiter: Arc<FixedWindowLimiter>,
+    /// Bounds authenticated social actions (likes/reposts/views/joins) per IP+user.
+    pub action_limiter: Arc<FixedWindowLimiter>,
 }
 
 /// Пользователь из JWT (внедряет flora-social middleware).
@@ -80,6 +93,7 @@ pub fn protected_router(
     state: ContentState,
     account_sanction_status: Arc<dyn AccountSanctionStatus>,
 ) -> Router {
+    let read_limiter = state.read_limiter.clone();
     let router = Router::new()
         .route("/api/auth/feed", get(get_feed))
         .route("/api/auth/feed/search", get(search_feed))
@@ -192,10 +206,15 @@ pub fn protected_router(
                 .layer(DefaultBodyLimit::max(POST_IMAGES_BODY_LIMIT)),
         )
         .with_state(state);
+    let router = router.layer(axum::middleware::from_fn_with_state(
+        read_limiter,
+        protected_read_limit,
+    ));
     write_gate(router, account_sanction_status)
 }
 
 pub fn public_router(state: ContentState) -> Router {
+    let limiters = (state.read_limiter.clone(), state.media_read_limiter.clone());
     Router::new()
         .route("/api/auth/posts/{post_uuid}/comments", get(get_comments))
         .route(
@@ -233,6 +252,46 @@ pub fn public_router(state: ContentState) -> Router {
             get(get_post_video_status),
         )
         .with_state(state)
+        .layer(axum::middleware::from_fn_with_state(
+            limiters,
+            public_read_limit,
+        ))
+}
+
+fn is_media_read_path(path: &str) -> bool {
+    path.starts_with("/api/auth/posts/images/")
+        || path.starts_with("/api/auth/avatar/")
+        || path.starts_with("/api/auth/posts/videos/")
+}
+
+/// Per-IP fixed-window limit for the anonymous/public read surface.
+async fn public_read_limit(
+    axum::extract::State((read, media)): axum::extract::State<(
+        Arc<FixedWindowLimiter>,
+        Arc<FixedWindowLimiter>,
+    )>,
+    request: Request<Body>,
+    next: axum::middleware::Next,
+) -> Response {
+    let key = client_ip_key(request.headers());
+    let media_request = is_media_read_path(request.uri().path());
+    let (limiter, bucket) = if media_request {
+        (&media, format!("media:{key}"))
+    } else {
+        (&read, format!("read:{key}"))
+    };
+    if !limiter.check_and_increment(&bucket) {
+        let mut response = (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(serde_json::json!({ "error": "Слишком много запросов." })),
+        )
+            .into_response();
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+        return response;
+    }
+    next.run(request).await
 }
 
 fn write_gate(router: Router, status: Arc<dyn AccountSanctionStatus>) -> Router {
@@ -240,6 +299,39 @@ fn write_gate(router: Router, status: Arc<dyn AccountSanctionStatus>) -> Router 
         status,
         deny_blocked_writes,
     ))
+}
+
+/// Per-IP+user fixed-window limit for authenticated content reads (feed,
+/// settings, hidden/dismissed lists); only GET/HEAD are counted here —
+/// mutations have their own limiters.
+async fn protected_read_limit(
+    State(limiter): State<Arc<FixedWindowLimiter>>,
+    request: Request<Body>,
+    next: Next,
+) -> Response {
+    let method = request.method();
+    if *method != Method::GET && *method != Method::HEAD {
+        return next.run(request).await;
+    }
+    let Some(user_uuid) = request.extensions().get::<CurrentUser>().map(|user| user.0) else {
+        return next.run(request).await;
+    };
+    let key = format!(
+        "protected-read:{}:{user_uuid}",
+        client_ip_key(request.headers())
+    );
+    if !limiter.check_and_increment(&key) {
+        let mut response = (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(serde_json::json!({ "error": "Слишком много запросов." })),
+        )
+            .into_response();
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+        return response;
+    }
+    next.run(request).await
 }
 
 /// GET/HEAD/OPTIONS проходят всегда. Без `CurrentUser` проверять некого.
@@ -312,8 +404,20 @@ struct FeedSearchQuery {
 async fn search_feed(
     State(state): State<ContentState>,
     Extension(user): Extension<CurrentUser>,
+    headers: HeaderMap,
     Query(q): Query<FeedSearchQuery>,
 ) -> Response {
+    if !state.search_limiter.check_and_increment(&format!(
+        "search:{}:{}",
+        client_ip_key(&headers),
+        user.0
+    )) {
+        let mut response = StatusCode::TOO_MANY_REQUESTS.into_response();
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+        return response;
+    }
     match state
         .feed_search
         .search(
@@ -587,7 +691,11 @@ async fn like_post(
     State(state): State<ContentState>,
     Extension(user): Extension<CurrentUser>,
     Path(post_uuid): Path<Uuid>,
+    headers: HeaderMap,
 ) -> Response {
+    if action_limited(&state, &headers, user.0) {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
     match state.posts.like(user.0, post_uuid).await {
         Ok(Ok(body)) => Json(body).into_response(),
         Ok(Err(PostActionError::NotFound)) => (
@@ -603,7 +711,11 @@ async fn unlike_post(
     State(state): State<ContentState>,
     Extension(user): Extension<CurrentUser>,
     Path(post_uuid): Path<Uuid>,
+    headers: HeaderMap,
 ) -> Response {
+    if action_limited(&state, &headers, user.0) {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
     match state.posts.unlike(user.0, post_uuid).await {
         Ok(body) => Json(body).into_response(),
         Err(e) => internal(e),
@@ -614,7 +726,11 @@ async fn repost_post(
     State(state): State<ContentState>,
     Extension(user): Extension<CurrentUser>,
     Path(post_uuid): Path<Uuid>,
+    headers: HeaderMap,
 ) -> Response {
+    if action_limited(&state, &headers, user.0) {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
     match state.posts.repost(user.0, post_uuid).await {
         Ok(Ok(body)) => Json(body).into_response(),
         Ok(Err(PostActionError::NotFound)) => (
@@ -630,7 +746,11 @@ async fn unrepost_post(
     State(state): State<ContentState>,
     Extension(user): Extension<CurrentUser>,
     Path(post_uuid): Path<Uuid>,
+    headers: HeaderMap,
 ) -> Response {
+    if action_limited(&state, &headers, user.0) {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
     match state.posts.unrepost(user.0, post_uuid).await {
         Ok(body) => Json(body).into_response(),
         Err(e) => internal(e),
@@ -641,7 +761,11 @@ async fn record_view(
     State(state): State<ContentState>,
     Extension(user): Extension<CurrentUser>,
     Path(post_uuid): Path<Uuid>,
+    headers: HeaderMap,
 ) -> Response {
+    if action_limited(&state, &headers, user.0) {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
     match state.posts.record_view(user.0, post_uuid).await {
         Ok(Ok(body)) => Json(body).into_response(),
         Ok(Err(PostActionError::NotFound)) => (
@@ -719,7 +843,11 @@ async fn delete_post(
     State(state): State<ContentState>,
     Extension(user): Extension<CurrentUser>,
     Path(post_uuid): Path<Uuid>,
+    headers: HeaderMap,
 ) -> Response {
+    if action_limited(&state, &headers, user.0) {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
     match state.posts.delete(user.0, post_uuid).await {
         Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
         Ok(Err(DeletePostError::NotFound)) => (
@@ -810,8 +938,12 @@ async fn update_post_draft(
     State(state): State<ContentState>,
     Extension(user): Extension<CurrentUser>,
     Path(draft_uuid): Path<Uuid>,
+    headers: HeaderMap,
     Json(body): Json<UpdatePostDraftBody>,
 ) -> Response {
+    if action_limited(&state, &headers, user.0) {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
     match state
         .drafts
         .update(
@@ -851,7 +983,11 @@ async fn delete_post_draft(
     State(state): State<ContentState>,
     Extension(user): Extension<CurrentUser>,
     Path(draft_uuid): Path<Uuid>,
+    headers: HeaderMap,
 ) -> Response {
+    if action_limited(&state, &headers, user.0) {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
     match state.drafts.delete(user.0, draft_uuid).await {
         Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
         Ok(Err(DeleteDraftError::NotFound)) => (
@@ -948,7 +1084,11 @@ async fn delete_comment(
     State(state): State<ContentState>,
     Extension(user): Extension<CurrentUser>,
     Path((post_uuid, comment_uuid)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
 ) -> Response {
+    if action_limited(&state, &headers, user.0) {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
     match state.comments.delete(user.0, post_uuid, comment_uuid).await {
         Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
         Ok(Err(DeleteCommentError::NotFound)) => (
@@ -980,7 +1120,11 @@ async fn like_comment(
     State(state): State<ContentState>,
     Extension(user): Extension<CurrentUser>,
     Path((post_uuid, comment_uuid)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
 ) -> Response {
+    if action_limited(&state, &headers, user.0) {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
     match state.comments.like(user.0, post_uuid, comment_uuid).await {
         Ok(Ok(body)) => Json(body).into_response(),
         Ok(Err(err)) => comment_like_error(err),
@@ -992,7 +1136,11 @@ async fn unlike_comment(
     State(state): State<ContentState>,
     Extension(user): Extension<CurrentUser>,
     Path((post_uuid, comment_uuid)): Path<(Uuid, Uuid)>,
+    headers: HeaderMap,
 ) -> Response {
+    if action_limited(&state, &headers, user.0) {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
     match state.comments.unlike(user.0, post_uuid, comment_uuid).await {
         Ok(Ok(body)) => Json(body).into_response(),
         Ok(Err(err)) => comment_like_error(err),
@@ -1003,6 +1151,7 @@ async fn unlike_comment(
 async fn get_post_image(
     State(state): State<ContentState>,
     Path(uuid): Path<Uuid>,
+    Query(q): Query<MediaFormatQuery>,
     viewer: Option<Extension<CurrentUser>>,
 ) -> Response {
     match state
@@ -1010,42 +1159,147 @@ async fn get_post_image(
         .post_image(uuid, viewer.map(|Extension(user)| user.0))
         .await
     {
-        Ok(Some(media)) => cached_media_response(
-            media.blob.data,
-            &media.blob.content_type,
-            media_cache(media.publicly_cacheable),
-        ),
+        Ok(Some(media)) => {
+            let cache = media_cache(media.publicly_cacheable);
+            if q.wants_png() {
+                png_media_response((uuid, "post_image"), media.blob, cache, "post image").await
+            } else {
+                cached_media_response(media.blob.data, &media.blob.content_type, cache)
+            }
+        }
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(e) => internal(e),
     }
 }
 
 #[derive(Debug, Deserialize)]
-struct AvatarQuery {
-    /// `fri` (default / stored) or `png` for interoperable clients (FCM/Android BitmapFactory).
+struct MediaFormatQuery {
+    /// `fri` (default / stored) or `png` for browser `<img>` and interoperable clients
+    /// (FCM/Android BitmapFactory).
     fmt: Option<String>,
+}
+
+impl MediaFormatQuery {
+    fn wants_png(&self) -> bool {
+        self.fmt
+            .as_deref()
+            .is_some_and(|v| v.eq_ignore_ascii_case("png"))
+    }
+}
+
+async fn png_media_response(
+    key: (Uuid, &'static str),
+    blob: MediaBlob,
+    cache: MediaCache,
+    kind: &str,
+) -> Response {
+    if let Some(png) = png_cache_get(key) {
+        return cached_media_response(png, "image/png", cache);
+    }
+    let bytes = blob.data;
+    let Ok(permit) = png_convert_semaphore().clone().acquire_owned().await else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    match tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        media_as_png(&bytes)
+    })
+    .await
+    {
+        Ok(Ok(png)) => {
+            let png = axum::body::Bytes::from(png);
+            png_cache_put(key, png.clone());
+            cached_media_response(png, "image/png", cache)
+        }
+        Ok(Err(e)) => {
+            tracing::warn!(error = %e, kind, "media png export failed");
+            StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response()
+        }
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// Bounded FIFO cache for `?fmt=png` exports: immutable media content makes a hit
+/// skip FRI decode + PNG re-encode, while capacity caps memory.
+const PNG_CACHE_MAX_ENTRIES: usize = 256;
+const PNG_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
+
+/// Concurrent PNG conversions are queued through this semaphore so a burst of
+/// cache misses cannot saturate the blocking pool.
+const PNG_CONVERT_CONCURRENCY: usize = 8;
+static PNG_CONVERT_SEMAPHORE: std::sync::OnceLock<Arc<tokio::sync::Semaphore>> =
+    std::sync::OnceLock::new();
+
+fn png_convert_semaphore() -> &'static Arc<tokio::sync::Semaphore> {
+    PNG_CONVERT_SEMAPHORE
+        .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(PNG_CONVERT_CONCURRENCY)))
+}
+
+struct PngCache {
+    entries: std::collections::HashMap<(Uuid, &'static str), axum::body::Bytes>,
+    order: std::collections::VecDeque<(Uuid, &'static str)>,
+    bytes: usize,
+}
+
+static PNG_CACHE: std::sync::OnceLock<std::sync::Mutex<PngCache>> = std::sync::OnceLock::new();
+
+fn png_cache() -> &'static std::sync::Mutex<PngCache> {
+    PNG_CACHE.get_or_init(|| {
+        std::sync::Mutex::new(PngCache {
+            entries: std::collections::HashMap::new(),
+            order: std::collections::VecDeque::new(),
+            bytes: 0,
+        })
+    })
+}
+
+fn png_cache_get(key: (Uuid, &'static str)) -> Option<axum::body::Bytes> {
+    let cache = png_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    cache.entries.get(&key).cloned()
+}
+
+fn png_cache_put(key: (Uuid, &'static str), png: axum::body::Bytes) {
+    if png.len() > PNG_CACHE_MAX_BYTES {
+        return;
+    }
+    let mut cache = png_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if cache.entries.contains_key(&key) {
+        return;
+    }
+    while !cache.entries.is_empty()
+        && (cache.entries.len() >= PNG_CACHE_MAX_ENTRIES
+            || cache.bytes + png.len() > PNG_CACHE_MAX_BYTES)
+    {
+        if let Some(oldest) = cache.order.pop_front()
+            && let Some(removed) = cache.entries.remove(&oldest)
+        {
+            cache.bytes = cache.bytes.saturating_sub(removed.len());
+        }
+    }
+    cache.bytes += png.len();
+    cache.order.push_back(key);
+    cache.entries.insert(key, png);
 }
 
 async fn get_avatar(
     State(state): State<ContentState>,
     Path(uuid): Path<Uuid>,
-    Query(q): Query<AvatarQuery>,
+    Query(q): Query<MediaFormatQuery>,
 ) -> Response {
     match state.media.avatar(uuid).await {
         Ok(Some(blob)) => {
-            let want_png = q
-                .fmt
-                .as_deref()
-                .map(|v| v.eq_ignore_ascii_case("png"))
-                .unwrap_or(false);
-            if want_png {
-                match avatar_as_png(&blob.data) {
-                    Ok(png) => cached_media_response(png, "image/png", MediaCache::PublicImmutable),
-                    Err(e) => {
-                        tracing::warn!(error = %e, %uuid, "avatar png export failed");
-                        StatusCode::UNSUPPORTED_MEDIA_TYPE.into_response()
-                    }
-                }
+            if q.wants_png() {
+                png_media_response(
+                    (uuid, "avatar"),
+                    blob,
+                    MediaCache::PublicImmutable,
+                    "avatar",
+                )
+                .await
             } else {
                 cached_media_response(blob.data, &blob.content_type, MediaCache::PublicImmutable)
             }
@@ -1055,14 +1309,27 @@ async fn get_avatar(
     }
 }
 
-fn avatar_as_png(bytes: &[u8]) -> Result<Vec<u8>, String> {
+/// Legacy (pre-FRI) on-demand PNG export bounds: header dimensions are capped
+/// before decode so a hostile legacy blob cannot allocate an unbounded image.
+const LEGACY_PNG_MAX_DIMENSION: u32 = 4096;
+const LEGACY_PNG_MAX_ALLOC_BYTES: u64 = 128 * 1024 * 1024;
+
+fn media_as_png(bytes: &[u8]) -> Result<Vec<u8>, String> {
     use frc_i::DecodeLimits;
     use frc_i_integration::{decode_frc_i_to_png, is_frc_i};
     if is_frc_i(bytes) {
         return decode_frc_i_to_png(bytes, DecodeLimits::default()).map_err(|e| e.to_string());
     }
     // Legacy JPEG/PNG/WebP still stored for some rows — re-encode to PNG for a stable wire type.
-    let image = image::load_from_memory(bytes).map_err(|e| e.to_string())?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(LEGACY_PNG_MAX_DIMENSION);
+    limits.max_image_height = Some(LEGACY_PNG_MAX_DIMENSION);
+    limits.max_alloc = Some(LEGACY_PNG_MAX_ALLOC_BYTES);
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| e.to_string())?;
+    reader.limits(limits);
+    let image = reader.decode().map_err(|e| e.to_string())?;
     let mut png = Vec::new();
     image
         .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
@@ -1076,25 +1343,48 @@ async fn get_post_video(
     headers: HeaderMap,
     viewer: Option<Extension<CurrentUser>>,
 ) -> Response {
-    match state
-        .media
-        .post_video(uuid, viewer.map(|Extension(user)| user.0))
-        .await
-    {
-        Ok(Some(media)) => cached_ranged_media_response(
-            media.blob.data,
-            &media.blob.content_type,
-            &headers,
-            media_cache(media.publicly_cacheable),
-        ),
-        Ok(None) => StatusCode::NOT_FOUND.into_response(),
-        Err(e) => internal(e),
+    let viewer = viewer.map(|Extension(user)| user.0);
+    let meta = match state.media.post_video_meta(uuid, viewer).await {
+        Ok(Some(meta)) => meta,
+        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+        Err(e) => return internal(e),
+    };
+    let cache = media_cache(meta.publicly_cacheable);
+    let range_hdr = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+    match parse_single_bytes_range(range_hdr, meta.total_len) {
+        Ok(None) => match state.media.post_video_slice(uuid, 0, meta.total_len).await {
+            Ok(Some(data)) => {
+                let mut response = cached_media_response(data, &meta.content_type, cache);
+                response
+                    .headers_mut()
+                    .insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+                response
+            }
+            Ok(None) => StatusCode::NOT_FOUND.into_response(),
+            Err(e) => internal(e),
+        },
+        Ok(Some(range)) => {
+            let length = range.end - range.start + 1;
+            match state
+                .media
+                .post_video_slice(uuid, range.start, length)
+                .await
+            {
+                Ok(Some(slice)) => {
+                    partial_media_response(slice, range, meta.total_len, &meta.content_type, cache)
+                }
+                Ok(None) => StatusCode::NOT_FOUND.into_response(),
+                Err(e) => internal(e),
+            }
+        }
+        Err(()) => range_not_satisfiable_response(meta.total_len),
     }
 }
 
 async fn get_post_video_poster(
     State(state): State<ContentState>,
     Path(uuid): Path<Uuid>,
+    Query(q): Query<MediaFormatQuery>,
     viewer: Option<Extension<CurrentUser>>,
 ) -> Response {
     match state
@@ -1102,11 +1392,14 @@ async fn get_post_video_poster(
         .post_video_poster(uuid, viewer.map(|Extension(user)| user.0))
         .await
     {
-        Ok(Some(media)) => cached_media_response(
-            media.blob.data,
-            &media.blob.content_type,
-            media_cache(media.publicly_cacheable),
-        ),
+        Ok(Some(media)) => {
+            let cache = media_cache(media.publicly_cacheable);
+            if q.wants_png() {
+                png_media_response((uuid, "poster"), media.blob, cache, "post video poster").await
+            } else {
+                cached_media_response(media.blob.data, &media.blob.content_type, cache)
+            }
+        }
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
         Err(e) => internal(e),
     }
@@ -1144,6 +1437,12 @@ struct CommentsQuery {
     take: Option<i32>,
     #[serde(rename = "includeReplies", default = "default_include_replies")]
     include_replies: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct RepliesQuery {
+    skip: Option<i32>,
+    take: Option<i32>,
 }
 
 fn default_include_replies() -> bool {
@@ -1288,12 +1587,20 @@ async fn get_comments(
 async fn get_comment_replies(
     State(state): State<ContentState>,
     Path((post_uuid, comment_uuid)): Path<(Uuid, Uuid)>,
+    Query(q): Query<RepliesQuery>,
     viewer: Option<Extension<CurrentUser>>,
 ) -> Response {
     let viewer_uuid = viewer.map(|Extension(u)| u.0);
     match state
         .comments
-        .list_replies(post_uuid, comment_uuid, viewer_uuid)
+        .list_replies(
+            post_uuid,
+            comment_uuid,
+            viewer_uuid,
+            q.skip.unwrap_or(0),
+            q.take
+                .unwrap_or(crate::application::comments::MAX_COMMENT_REPLIES_TAKE),
+        )
         .await
     {
         Ok(Ok(list)) => Json(list).into_response(),
@@ -1309,6 +1616,14 @@ async fn get_comment_replies(
             .into_response(),
         Err(e) => internal(e),
     }
+}
+
+/// per-IP+user потолок для социальных действий (`action_limiter`).
+fn action_limited(state: &ContentState, headers: &HeaderMap, user: Uuid) -> bool {
+    let ip = client_ip_key(headers);
+    !state
+        .action_limiter
+        .check_and_increment(&format!("action:{ip}:{user}"))
 }
 
 fn internal(e: String) -> Response {
@@ -1434,8 +1749,14 @@ async fn get_community_by_slug(
 async fn get_profile_communities(
     State(state): State<ContentState>,
     Path(username): Path<String>,
+    viewer: Option<Extension<CurrentUser>>,
 ) -> Response {
-    match state.communities.profile_communities(&username).await {
+    let viewer_uuid = viewer.map(|Extension(user)| user.0);
+    match state
+        .communities
+        .profile_communities(viewer_uuid, &username)
+        .await
+    {
         Ok(Ok(list)) => Json(list).into_response(),
         Ok(Err(CommunityError::BadRequest(msg))) => (
             StatusCode::BAD_REQUEST,
@@ -1451,7 +1772,11 @@ async fn join_community(
     State(state): State<ContentState>,
     Extension(user): Extension<CurrentUser>,
     Path(community_id): Path<Uuid>,
+    headers: HeaderMap,
 ) -> Response {
+    if action_limited(&state, &headers, user.0) {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
     match state.communities.join(user.0, community_id).await {
         Ok(Ok(body)) => Json(body).into_response(),
         Ok(Err(err)) => community_error(err),
@@ -1463,7 +1788,11 @@ async fn leave_community(
     State(state): State<ContentState>,
     Extension(user): Extension<CurrentUser>,
     Path(community_id): Path<Uuid>,
+    headers: HeaderMap,
 ) -> Response {
+    if action_limited(&state, &headers, user.0) {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
     match state.communities.leave(user.0, community_id).await {
         Ok(Ok(Some(body))) => Json(body).into_response(),
         Ok(Ok(None)) => StatusCode::NO_CONTENT.into_response(),
@@ -1548,8 +1877,12 @@ async fn update_community(
     State(state): State<ContentState>,
     Extension(user): Extension<CurrentUser>,
     Path(community_id): Path<Uuid>,
+    headers: HeaderMap,
     Json(body): Json<UpdateCommunityBody>,
 ) -> Response {
+    if action_limited(&state, &headers, user.0) {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
     match state
         .communities
         .update(
@@ -1571,7 +1904,11 @@ async fn delete_community(
     State(state): State<ContentState>,
     Extension(user): Extension<CurrentUser>,
     Path(community_id): Path<Uuid>,
+    headers: HeaderMap,
 ) -> Response {
+    if action_limited(&state, &headers, user.0) {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
     match state.communities.delete(user.0, community_id).await {
         Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
         Ok(Err(err)) => community_error(err),
@@ -1647,11 +1984,12 @@ mod write_gate_tests {
 }
 
 #[cfg(test)]
-mod avatar_png_tests {
-    use super::avatar_as_png;
+mod media_png_tests {
+    use super::{PNG_CACHE_MAX_ENTRIES, media_as_png, png_cache_get, png_cache_put};
     use frc_i_integration::{IngestOptions, ingest, is_frc_i};
     use image::codecs::png::PngEncoder;
     use image::{ExtendedColorType, ImageEncoder};
+    use uuid::Uuid;
 
     fn tiny_png() -> Vec<u8> {
         let mut png = Vec::new();
@@ -1662,7 +2000,7 @@ mod avatar_png_tests {
     }
 
     #[test]
-    fn avatar_as_png_roundtrips_fri() {
+    fn media_as_png_roundtrips_fri() {
         let fri = ingest(
             &tiny_png(),
             IngestOptions {
@@ -1674,15 +2012,50 @@ mod avatar_png_tests {
         .unwrap()
         .bytes;
         assert!(is_frc_i(&fri));
-        let png = avatar_as_png(&fri).unwrap();
+        let png = media_as_png(&fri).unwrap();
         let decoded = image::load_from_memory(&png).unwrap();
         assert!(decoded.width() >= 1 && decoded.height() >= 1);
     }
 
     #[test]
-    fn avatar_as_png_accepts_legacy_png() {
+    fn media_as_png_accepts_legacy_png() {
         let png = tiny_png();
-        let out = avatar_as_png(&png).unwrap();
+        let out = media_as_png(&png).unwrap();
         assert!(image::load_from_memory(&out).is_ok());
+    }
+
+    #[test]
+    fn media_as_png_rejects_oversized_legacy_dimensions() {
+        let width = super::LEGACY_PNG_MAX_DIMENSION + 1;
+        let mut pixels = vec![0_u8; (width as usize) * 4];
+        for pixel in pixels.chunks_exact_mut(4) {
+            pixel[3] = 255;
+        }
+        let mut png = Vec::new();
+        PngEncoder::new(&mut png)
+            .write_image(&pixels, width, 1, ExtendedColorType::Rgba8)
+            .unwrap();
+        assert!(
+            media_as_png(&png).is_err(),
+            "legacy decode must reject dimensions above the cap"
+        );
+    }
+
+    #[test]
+    fn png_cache_evicts_beyond_capacity() {
+        let first = Uuid::from_u128(0xca00_0000);
+        let mut last = first;
+        for index in 0..(PNG_CACHE_MAX_ENTRIES as u128 + 8) {
+            last = Uuid::from_u128(0xca00_0000 + index);
+            png_cache_put((last, "test"), axum::body::Bytes::from_static(b"png"));
+        }
+        assert!(
+            png_cache_get((last, "test")).is_some(),
+            "newest entry is kept"
+        );
+        assert!(
+            png_cache_get((first, "test")).is_none(),
+            "oldest entry was evicted"
+        );
     }
 }

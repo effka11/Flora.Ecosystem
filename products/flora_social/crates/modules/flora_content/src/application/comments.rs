@@ -1,6 +1,6 @@
 //! Комментарии к посту — паритет `GetComments` / `GetCommentReplies` / `CreateComment` / `DeleteComment`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use flora_auth_contracts::AccountDirectory;
@@ -18,6 +18,10 @@ use crate::application::time::format_utc;
 use crate::infrastructure::repo::{CommentRow, ContentRepo};
 
 pub const MAX_COMMENT_CONTENT_LENGTH: usize = 1000;
+/// Максимум ответов на один корень во вложенном списке комментариев.
+pub const MAX_INCLUDED_REPLIES_PER_ROOT: i64 = 50;
+/// Потолок страницы прямых ответов (`GET .../replies`).
+pub const MAX_COMMENT_REPLIES_TAKE: i32 = 100;
 
 pub struct CommentsService {
     repo: Arc<ContentRepo>,
@@ -203,23 +207,16 @@ impl CommentsService {
             return Ok(Err(CommentsError::PostNotFound));
         }
 
-        let take = take.clamp(1, 100);
-        let skip = skip.max(0);
-        let all = self
+        let take = i64::from(take.clamp(1, 100));
+        let skip = i64::from(flora_shared::list_window::bounded_skip(skip));
+        let roots = self
             .repo
-            .comments_by_post(post_uuid)
+            .comment_roots_page(post_uuid, skip, take)
             .await
             .map_err(|e| e.to_string())?;
 
-        let roots: Vec<&CommentRow> = all
-            .iter()
-            .filter(|c| c.parent_comment_uuid.is_none())
-            .skip(skip as usize)
-            .take(take as usize)
-            .collect();
-
         let list = self
-            .map_nodes(&all, &roots, include_replies, viewer)
+            .map_nodes(post_uuid, &roots, include_replies, viewer)
             .await?;
         Ok(Ok(list))
     }
@@ -229,6 +226,8 @@ impl CommentsService {
         post_uuid: Uuid,
         comment_uuid: Uuid,
         viewer: Option<Uuid>,
+        skip: i32,
+        take: i32,
     ) -> Result<Result<Vec<Value>, CommentsError>, String> {
         if !self.access.can_view(post_uuid, viewer).await? {
             return Ok(Err(CommentsError::PostNotFound));
@@ -243,18 +242,15 @@ impl CommentsService {
             return Ok(Err(CommentsError::CommentNotFound));
         }
 
-        let all = self
+        let take = i64::from(take.clamp(1, MAX_COMMENT_REPLIES_TAKE));
+        let skip = i64::from(flora_shared::list_window::bounded_skip(skip));
+        let direct = self
             .repo
-            .comments_by_post(post_uuid)
+            .comment_replies_page(post_uuid, comment_uuid, skip, take)
             .await
             .map_err(|e| e.to_string())?;
 
-        let direct: Vec<&CommentRow> = all
-            .iter()
-            .filter(|c| c.parent_comment_uuid == Some(comment_uuid))
-            .collect();
-
-        let list = self.map_nodes(&all, &direct, false, viewer).await?;
+        let list = self.map_nodes(post_uuid, &direct, false, viewer).await?;
         Ok(Ok(list))
     }
 
@@ -343,17 +339,39 @@ impl CommentsService {
 
     async fn map_nodes(
         &self,
-        all: &[CommentRow],
-        nodes: &[&CommentRow],
+        post_uuid: Uuid,
+        nodes: &[CommentRow],
         include_replies: bool,
         viewer: Option<Uuid>,
     ) -> Result<Vec<Value>, String> {
-        let author_ids: Vec<Uuid> = all
-            .iter()
-            .map(|c| c.author_user_uuid)
-            .collect::<std::collections::HashSet<_>>()
-            .into_iter()
-            .collect();
+        if nodes.is_empty() {
+            return Ok(Vec::new());
+        }
+        let node_ids: Vec<Uuid> = nodes.iter().map(|c| c.comment_uuid).collect();
+        let replies = if include_replies {
+            self.repo
+                .comment_replies_by_parents(post_uuid, &node_ids, MAX_INCLUDED_REPLIES_PER_ROOT)
+                .await
+                .map_err(|e| e.to_string())?
+        } else {
+            Vec::new()
+        };
+        // Счётчик всегда из полного агрегата, даже если вложенные ответы
+        // усечены окном на каждый корень.
+        let reply_counts: HashMap<Uuid, i64> = self
+            .repo
+            .comment_reply_counts(post_uuid, &node_ids)
+            .await
+            .map_err(|e| e.to_string())?;
+
+        let mut author_set = HashSet::new();
+        for c in nodes {
+            author_set.insert(c.author_user_uuid);
+        }
+        for r in &replies {
+            author_set.insert(r.author_user_uuid);
+        }
+        let author_ids: Vec<Uuid> = author_set.into_iter().collect();
 
         let usernames = self
             .accounts
@@ -370,18 +388,8 @@ impl CommentsService {
             .map(|p| (p.user_uuid, p))
             .collect::<HashMap<_, _>>();
 
-        let mut like_ids = Vec::new();
-        for c in nodes {
-            like_ids.push(c.comment_uuid);
-            if include_replies {
-                for reply in all
-                    .iter()
-                    .filter(|r| r.parent_comment_uuid == Some(c.comment_uuid))
-                {
-                    like_ids.push(reply.comment_uuid);
-                }
-            }
-        }
+        let mut like_ids = node_ids;
+        like_ids.extend(replies.iter().map(|r| r.comment_uuid));
         let like_counts = self
             .repo
             .comment_like_counts(&like_ids)
@@ -393,10 +401,17 @@ impl CommentsService {
                 .comment_liked_by_viewer(user_uuid, &like_ids)
                 .await
                 .map_err(|e| e.to_string())?,
-            None => std::collections::HashSet::new(),
+            None => HashSet::new(),
         };
 
-        let map_reply = |c: &CommentRow| -> Value {
+        let mut replies_by_parent: HashMap<Uuid, Vec<&CommentRow>> = HashMap::new();
+        for reply in &replies {
+            if let Some(parent) = reply.parent_comment_uuid {
+                replies_by_parent.entry(parent).or_default().push(reply);
+            }
+        }
+
+        let map_comment = |c: &CommentRow, replies_count: usize, replies: Vec<Value>| -> Value {
             let username = usernames
                 .get(&c.author_user_uuid)
                 .cloned()
@@ -420,54 +435,31 @@ impl CommentsService {
                 author_account_blocked,
                 &c.content,
                 c.created_at,
-                0,
+                replies_count,
                 like_counts.get(&c.comment_uuid).copied().unwrap_or(0),
                 liked_by_viewer.contains(&c.comment_uuid),
-                Vec::new(),
+                replies,
             )
         };
 
         let mut out = Vec::with_capacity(nodes.len());
         for c in nodes {
-            let direct_replies: Vec<&CommentRow> = all
-                .iter()
-                .filter(|r| r.parent_comment_uuid == Some(c.comment_uuid))
-                .collect();
-
-            let username = usernames
-                .get(&c.author_user_uuid)
-                .cloned()
-                .unwrap_or_default();
-            let profile = profiles.get(&c.author_user_uuid);
-            let display = profile
-                .map(|pr| {
-                    if pr.display_name.is_empty() {
-                        username.clone()
-                    } else {
-                        pr.display_name.clone()
-                    }
-                })
-                .unwrap_or_else(|| username.clone());
-            let author_account_blocked = profile.map(|pr| pr.account_blocked).unwrap_or(false);
-
+            let direct_replies = replies_by_parent
+                .get(&c.comment_uuid)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
             let replies: Vec<Value> = if include_replies {
-                direct_replies.iter().map(|r| map_reply(r)).collect()
+                direct_replies
+                    .iter()
+                    .map(|r| map_comment(r, 0, Vec::new()))
+                    .collect()
             } else {
                 Vec::new()
             };
-
-            out.push(comment_json(
-                c.comment_uuid,
-                username,
-                display,
-                author_account_blocked,
-                &c.content,
-                c.created_at,
-                direct_replies.len(),
-                like_counts.get(&c.comment_uuid).copied().unwrap_or(0),
-                liked_by_viewer.contains(&c.comment_uuid),
-                replies,
-            ));
+            let replies_count =
+                usize::try_from(reply_counts.get(&c.comment_uuid).copied().unwrap_or(0))
+                    .unwrap_or(0);
+            out.push(map_comment(c, replies_count, replies));
         }
 
         Ok(out)

@@ -1,0 +1,241 @@
+/* /login overrides (appended after PAGE_CSS).
+   The grid geometry, colours and type scale of the source screen live in the
+   shared /login block of PAGE_CSS. These rules complete the SSR port:
+   - placeholder/error rendering details that do not depend on React state;
+   - dynamic viewport height on mobile, where Next positions the frame from
+     visualViewport instead of the large viewport `vh` unit;
+   - a scrollable flow fallback when the 28-column auth block cannot fit
+     (very narrow windows or an on-screen keyboard). */
+
+.flora-page.flora-trellis-web-login {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+.flora-trellis-web-login .flora-login__field-input::placeholder {
+  opacity: 1;
+}
+
+.flora-trellis-web-login .flora-form__error {
+  overflow-wrap: anywhere;
+}
+
+/* Next .passwordToggle: the toggle fades in with a typed password and stays
+   hidden on the empty SSR form, which is also its reference initial state. */
+.flora-trellis-web-login .flora-login__password-toggle {
+  position: absolute;
+  right: var(--flora-grid-step-fine);
+  top: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(var(--flora-grid-step) + var(--flora-grid-step-fine));
+  height: calc(var(--flora-grid-step) + var(--flora-grid-step-fine));
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  color: var(--flora-white-template);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.16s ease;
+}
+
+.flora-trellis-web-login .flora-login__password-toggle svg {
+  width: var(--flora-sPx-18);
+  height: var(--flora-sPx-18);
+  flex-shrink: 0;
+}
+
+.flora-trellis-web-login .flora-login__password-toggle.visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.flora-trellis-web-login .flora-login__password-toggle:focus-visible {
+  outline: 1px solid var(--flora-green-dark);
+  outline-offset: var(--flora-sPx-2);
+}
+
+/* Next keeps the UA focus ring on the submit and link buttons (no custom
+   focus-visible rule in login.module.css); only the password toggle has one. */
+.flora-trellis-web-login .flora-login__submit:focus-visible,
+.flora-trellis-web-login .flora-login__link-muted:focus-visible,
+.flora-trellis-web-login .flora-login__link-accent:focus-visible {
+  outline: revert;
+  outline-offset: revert;
+}
+
+/* Next .fieldInput sets `outline: none` and keeps the default offset; the
+   shell's global :focus-visible ring must not leak its offset onto the field. */
+.flora-trellis-web-login .flora-login__field-input:focus-visible {
+  outline: none;
+  outline-offset: 0;
+}
+
+/* Next globals.css gives every form control the long Manrope fallback stack
+   while the login frame itself inherits the short body stack. */
+.flora-trellis-web-login button {
+  font-family: manrope, "manrope Fallback", system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif !important;
+}
+
+/* Next positions the login frame from window.visualViewport (JS). On mobile
+   browsers the layout `vh` is the large viewport while the visible area is
+   `dvh`, so the fixed frame must track dvh to land on the same pixels. */
+@supports (height: 100dvh) {
+  .flora-page.flora-trellis-web-login { min-height: 100dvh; }
+
+  .flora-trellis-web-login .flora-login__logo-row { top: calc(50dvh - 11.5 * var(--flora-grid-step)); }
+  .flora-page.flora-trellis-web-login:has([data-two-factor]) .flora-login__logo-row { top: calc(50dvh - 13.5 * var(--flora-grid-step)); }
+
+  .flora-trellis-web-login .flora-login__email-icon-cell,
+  .flora-trellis-web-login .flora-login__email-icon-cell + .flora-login__field-input-wrap { top: calc(50dvh - 4.5 * var(--flora-grid-step)); }
+  .flora-trellis-web-login .flora-login__password-icon-cell,
+  .flora-trellis-web-login .flora-login__password-icon-cell + .flora-login__field-input-wrap { top: calc(50dvh - 0.5 * var(--flora-grid-step)); }
+  .flora-trellis-web-login .flora-login__code-icon-cell,
+  .flora-trellis-web-login .flora-login__code-icon-cell + .flora-login__field-input-wrap { top: calc(50dvh + 1.5 * var(--flora-grid-step)); }
+
+  .flora-trellis-web-login .flora-trellis-web-login-form[data-two-factor] .flora-login__email-icon-cell,
+  .flora-trellis-web-login .flora-trellis-web-login-form[data-two-factor] .flora-login__email-icon-cell + .flora-login__field-input-wrap { top: calc(50dvh - 6.5 * var(--flora-grid-step)); }
+  .flora-trellis-web-login .flora-trellis-web-login-form[data-two-factor] .flora-login__password-icon-cell,
+  .flora-trellis-web-login .flora-trellis-web-login-form[data-two-factor] .flora-login__password-icon-cell + .flora-login__field-input-wrap { top: calc(50dvh - 2.5 * var(--flora-grid-step)); }
+
+  .flora-trellis-web-login .flora-login__email-underline-track { top: calc(50dvh - 2.5 * var(--flora-grid-step)); }
+  .flora-trellis-web-login .flora-login__password-underline-track { top: calc(50dvh + 1.5 * var(--flora-grid-step)); }
+  .flora-trellis-web-login .flora-login__code-underline-track { top: calc(50dvh + 3.5 * var(--flora-grid-step)); }
+  .flora-trellis-web-login .flora-trellis-web-login-form[data-two-factor] .flora-login__email-underline-track { top: calc(50dvh - 4.5 * var(--flora-grid-step)); }
+  .flora-trellis-web-login .flora-trellis-web-login-form[data-two-factor] .flora-login__password-underline-track { top: calc(50dvh - 0.5 * var(--flora-grid-step)); }
+
+  .flora-trellis-web-login .flora-login__submit { top: calc(50dvh + 4.5 * var(--flora-grid-step)); }
+  .flora-trellis-web-login .flora-trellis-web-login-form[data-two-factor] .flora-login__submit { top: calc(50dvh + 6.5 * var(--flora-grid-step)); }
+  .flora-trellis-web-login .flora-login__links { top: calc(50dvh + 10.5 * var(--flora-grid-step)); }
+  .flora-trellis-web-login .flora-trellis-web-login-form[data-two-factor] .flora-login__links { top: calc(50dvh + 12.5 * var(--flora-grid-step)); }
+}
+
+/* Smallest web template is s=0.6: the 28-column block is 252px wide and the
+   fixed stack needs ~210px of height. Below that, fixed positioning would clip
+   the logo/links, so switch to a scrollable flow layout with 16px controls. */
+@media (max-width: 280px), (max-height: 230px) {
+  .flora-page.flora-trellis-web-login {
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-start;
+    align-items: stretch;
+    gap: calc(2 * var(--flora-grid-step));
+    min-height: 100vh;
+    min-height: 100dvh;
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+
+  .flora-trellis-web-login .flora-login__logo-row {
+    position: static;
+    left: auto;
+    top: auto;
+    align-self: center;
+    justify-content: center;
+    width: 100%;
+    min-height: 0;
+    margin-block: auto 0;
+    margin-inline: 0;
+    z-index: auto;
+  }
+
+  .flora-trellis-web-login .flora-trellis-web-login-form {
+    width: 100%;
+    max-width: min(100%, calc(28 * var(--flora-grid-step)));
+    margin-block: 0 auto;
+    margin-inline: auto;
+  }
+
+  .flora-trellis-web-login .flora-login__form-stack {
+    gap: var(--flora-sPx-12);
+  }
+
+  .flora-trellis-web-login .flora-login__field-row {
+    grid-template-columns: var(--flora-sPx-24) minmax(0, 1fr);
+    min-height: calc(2 * var(--flora-grid-step));
+  }
+
+  .flora-trellis-web-login .flora-login__email-icon-cell,
+  .flora-trellis-web-login .flora-login__password-icon-cell,
+  .flora-trellis-web-login .flora-login__code-icon-cell {
+    position: static;
+    left: auto;
+    top: auto;
+    width: var(--flora-sPx-24);
+    height: auto;
+    z-index: auto;
+  }
+
+  .flora-trellis-web-login .flora-login__field-input-wrap,
+  .flora-trellis-web-login .flora-login__email-icon-cell + .flora-login__field-input-wrap,
+  .flora-trellis-web-login .flora-login__password-icon-cell + .flora-login__field-input-wrap,
+  .flora-trellis-web-login .flora-login__code-icon-cell + .flora-login__field-input-wrap,
+  .flora-trellis-web-login .flora-trellis-web-login-form[data-two-factor] .flora-login__email-icon-cell + .flora-login__field-input-wrap,
+  .flora-trellis-web-login .flora-trellis-web-login-form[data-two-factor] .flora-login__password-icon-cell + .flora-login__field-input-wrap {
+    position: static;
+    left: auto;
+    top: auto;
+    width: 100%;
+    min-width: 0;
+    min-height: calc(2 * var(--flora-grid-step));
+    z-index: auto;
+  }
+
+  .flora-trellis-web-login .flora-login__field-input {
+    min-height: calc(2 * var(--flora-grid-step));
+    padding-right: 0;
+    font-size: max(16px, var(--flora-sPx-15)) !important;
+  }
+
+  .flora-trellis-web-login .flora-login__underline-track,
+  .flora-trellis-web-login .flora-login__email-underline-track,
+  .flora-trellis-web-login .flora-login__password-underline-track,
+  .flora-trellis-web-login .flora-login__code-underline-track,
+  .flora-trellis-web-login .flora-trellis-web-login-form[data-two-factor] .flora-login__email-underline-track,
+  .flora-trellis-web-login .flora-trellis-web-login-form[data-two-factor] .flora-login__password-underline-track {
+    position: relative;
+    left: auto;
+    top: auto;
+    width: 100%;
+    margin-top: var(--flora-sPx-2);
+    z-index: auto;
+  }
+
+  .flora-trellis-web-login .flora-login__submit {
+    position: static;
+    left: auto;
+    top: auto;
+    width: 100%;
+    height: auto;
+    min-height: calc(4 * var(--flora-grid-step));
+    margin-top: 0;
+    padding-block: var(--flora-sPx-8);
+    z-index: auto;
+    font-size: max(16px, var(--flora-sPx-15)) !important;
+  }
+
+  .flora-trellis-web-login .flora-login__links {
+    position: static;
+    left: auto;
+    top: auto;
+    width: 100%;
+    margin-top: var(--flora-sPx-12);
+    z-index: auto;
+  }
+
+  .flora-trellis-web-login .flora-login__link-muted,
+  .flora-trellis-web-login .flora-login__link-accent {
+    padding-block: var(--flora-sPx-4);
+    font-size: max(16px, var(--flora-sPx-15));
+    line-height: 1.2;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flora-trellis-web-login .flora-login__underline-active,
+  .flora-trellis-web-login .flora-login__password-toggle {
+    transition: none;
+  }
+}

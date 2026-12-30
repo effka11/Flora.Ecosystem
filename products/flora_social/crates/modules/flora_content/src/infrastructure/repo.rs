@@ -156,6 +156,14 @@ pub struct PostMediaBlob {
     pub blob: MediaBlob,
 }
 
+/// Video metadata without the bytea payload (access check + Range planning).
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub struct PostVideoMetaRow {
+    pub post_uuid: Uuid,
+    pub content_type: String,
+    pub total_len: i64,
+}
+
 #[derive(Debug, Clone, sqlx::FromRow)]
 struct MediaRow {
     data: Vec<u8>,
@@ -1675,19 +1683,123 @@ impl ContentRepo {
         .await
     }
 
-    pub async fn comments_by_post(&self, post_uuid: Uuid) -> Result<Vec<CommentRow>, sqlx::Error> {
+    /// Корни комментариев поста страницей (`skip`/`take` в SQL) — без загрузки всего треда.
+    pub async fn comment_roots_page(
+        &self,
+        post_uuid: Uuid,
+        skip: i64,
+        take: i64,
+    ) -> Result<Vec<CommentRow>, sqlx::Error> {
         sqlx::query_as(
             r#"
             SELECT comment_uuid, parent_comment_uuid, author_user_uuid, content, created_at
             FROM flora_core.post_comments
             WHERE post_uuid = $1
               AND is_deleted = false
-            ORDER BY created_at ASC
+              AND parent_comment_uuid IS NULL
+            ORDER BY created_at ASC, comment_uuid ASC
+            OFFSET $2
+            LIMIT $3
             "#,
         )
         .bind(post_uuid)
+        .bind(skip)
+        .bind(take)
         .fetch_all(&self.pool)
         .await
+    }
+
+    /// Прямые ответы на выбранные корни (тренд комментариев и `GetCommentReplies`).
+    /// Прямые ответы на набор родителей, не более `limit_per_parent` на каждого
+    /// (окно по `created_at, comment_uuid`) — ветка не может раздуть ответ.
+    pub async fn comment_replies_by_parents(
+        &self,
+        post_uuid: Uuid,
+        parent_comment_uuids: &[Uuid],
+        limit_per_parent: i64,
+    ) -> Result<Vec<CommentRow>, sqlx::Error> {
+        if parent_comment_uuids.is_empty() {
+            return Ok(Vec::new());
+        }
+        sqlx::query_as(
+            r#"
+            SELECT comment_uuid, parent_comment_uuid, author_user_uuid, content, created_at
+            FROM (
+                SELECT comment_uuid, parent_comment_uuid, author_user_uuid, content, created_at,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY parent_comment_uuid
+                           ORDER BY created_at ASC, comment_uuid ASC
+                       ) AS rn
+                FROM flora_core.post_comments
+                WHERE post_uuid = $1
+                  AND is_deleted = false
+                  AND parent_comment_uuid = ANY($2)
+            ) ranked
+            WHERE rn <= $3
+            ORDER BY created_at ASC, comment_uuid ASC
+            "#,
+        )
+        .bind(post_uuid)
+        .bind(parent_comment_uuids)
+        .bind(limit_per_parent)
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    /// Страница прямых ответов одного комментария (skip/take).
+    pub async fn comment_replies_page(
+        &self,
+        post_uuid: Uuid,
+        parent_comment_uuid: Uuid,
+        skip: i64,
+        take: i64,
+    ) -> Result<Vec<CommentRow>, sqlx::Error> {
+        sqlx::query_as(
+            r#"
+            SELECT comment_uuid, parent_comment_uuid, author_user_uuid, content, created_at
+            FROM flora_core.post_comments
+            WHERE post_uuid = $1
+              AND is_deleted = false
+              AND parent_comment_uuid = $2
+            ORDER BY created_at ASC, comment_uuid ASC
+            OFFSET $3 LIMIT $4
+            "#,
+        )
+        .bind(post_uuid)
+        .bind(parent_comment_uuid)
+        .bind(skip)
+        .bind(take)
+        .fetch_all(&self.pool)
+        .await
+    }
+
+    /// Число прямых ответов на каждый корень (когда сами ответы не запрашиваются).
+    pub async fn comment_reply_counts(
+        &self,
+        post_uuid: Uuid,
+        parent_comment_uuids: &[Uuid],
+    ) -> Result<HashMap<Uuid, i64>, sqlx::Error> {
+        if parent_comment_uuids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let rows = sqlx::query_as::<_, CommentLikeCountRow>(
+            r#"
+            SELECT parent_comment_uuid AS comment_uuid, COUNT(*)::bigint AS count
+            FROM flora_core.post_comments
+            WHERE post_uuid = $1
+              AND is_deleted = false
+              AND parent_comment_uuid = ANY($2)
+            GROUP BY parent_comment_uuid
+            "#,
+        )
+        .bind(post_uuid)
+        .bind(parent_comment_uuids)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|row| (row.comment_uuid, row.count))
+            .collect())
     }
 
     pub async fn comment_exists(
@@ -1967,6 +2079,7 @@ impl ContentRepo {
             SELECT post_uuid, data, content_type
             FROM flora_core.post_images
             WHERE uuid = $1
+              AND is_current
             "#,
         )
         .bind(uuid)
@@ -2347,6 +2460,47 @@ impl ContentRepo {
         }))
     }
 
+    pub async fn post_video_meta_by_uuid(
+        &self,
+        uuid: Uuid,
+    ) -> Result<Option<PostVideoMetaRow>, sqlx::Error> {
+        sqlx::query_as(
+            r#"
+            SELECT post_uuid, content_type, octet_length(data)::bigint AS total_len
+            FROM flora_core.post_videos
+            WHERE uuid = $1 AND is_current AND status = 1 AND octet_length(data) > 0
+            "#,
+        )
+        .bind(uuid)
+        .fetch_optional(&self.pool)
+        .await
+    }
+
+    /// Reads only `[offset, offset + length)` of a ready video blob.
+    pub async fn post_video_slice_by_uuid(
+        &self,
+        uuid: Uuid,
+        offset: i64,
+        length: i64,
+    ) -> Result<Option<Vec<u8>>, sqlx::Error> {
+        let Some(bound) = offset.checked_add(1) else {
+            return Ok(None);
+        };
+        // PostgreSQL `substring` is 1-based.
+        sqlx::query_scalar(
+            r#"
+            SELECT substring(data from $2 for $3)
+            FROM flora_core.post_videos
+            WHERE uuid = $1 AND is_current AND status = 1 AND octet_length(data) > 0
+            "#,
+        )
+        .bind(uuid)
+        .bind(bound)
+        .bind(length)
+        .fetch_optional(&self.pool)
+        .await
+    }
+
     pub async fn post_video_by_uuid(
         &self,
         uuid: Uuid,
@@ -2356,6 +2510,7 @@ impl ContentRepo {
             SELECT post_uuid, data, content_type, status
             FROM flora_core.post_videos
             WHERE uuid = $1
+              AND is_current
             "#,
         )
         .bind(uuid)
@@ -2381,6 +2536,7 @@ impl ContentRepo {
             SELECT post_uuid, poster_data, poster_content_type
             FROM flora_core.post_videos
             WHERE uuid = $1
+              AND is_current
             "#,
         )
         .bind(uuid)
@@ -2414,7 +2570,7 @@ impl ContentRepo {
             r#"
             SELECT uuid, 'post_image' AS kind, post_uuid
             FROM flora_core.post_images
-            WHERE uuid = ANY($1) AND data <> ''::bytea
+            WHERE uuid = ANY($1) AND is_current AND data <> ''::bytea
             UNION ALL
             SELECT uuid,
                    CASE
@@ -2424,6 +2580,7 @@ impl ContentRepo {
                    post_uuid
             FROM flora_core.post_videos
             WHERE uuid = ANY($1)
+              AND is_current
               AND ((status = 1 AND data <> ''::bytea) OR poster_data <> ''::bytea)
             UNION ALL
             SELECT uuid, 'community_avatar' AS kind, NULL::uuid AS post_uuid
@@ -2506,6 +2663,7 @@ impl ContentRepo {
             FROM flora_core.communities
             WHERE is_private = false
             ORDER BY name
+            LIMIT 500
             "#,
         )
         .fetch_all(&self.pool)

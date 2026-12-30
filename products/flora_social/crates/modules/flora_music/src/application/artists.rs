@@ -78,7 +78,7 @@ impl ArtistService {
         if self.repo.find_artist(artist_uuid).await?.is_none() {
             return Ok(None);
         }
-        let safe_page = page.max(1);
+        let safe_page = page.clamp(1, 1_000);
         let safe_size = page_size.clamp(1, 100);
         let total = self
             .repo

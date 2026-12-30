@@ -13,8 +13,10 @@ use axum::http::{HeaderMap, Request, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use flora_auth::http::AuthUser;
-use flora_auth::infrastructure::jwt::{JwtOptions, validate_access_token};
-use flora_auth_contracts::AccessSessionValidator;
+use flora_auth::infrastructure::jwt::{
+    JwtOptions, validate_access_token, validate_access_token_binding,
+};
+use flora_auth_contracts::{AccessSessionValidator, AccessTokenDpopBinding, VerifiedDpopJkt};
 use flora_music::http::CurrentUser;
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -43,6 +45,12 @@ pub async fn require_bearer_jwt(
     let Ok(claims) = validate_access_token(&auth.options, token, now) else {
         return unauthorized();
     };
+    let Ok(binding) = validate_access_token_binding(&auth.options, token, now) else {
+        return unauthorized();
+    };
+    if !token_binding_is_honored(&binding, &req) {
+        return unauthorized();
+    }
     let Ok(user_uuid) = Uuid::parse_str(&claims.sub) else {
         return unauthorized();
     };
@@ -92,6 +100,8 @@ pub async fn optional_bearer_jwt(
     if let Some(token) = token {
         let now = OffsetDateTime::now_utc().unix_timestamp();
         if let Ok(claims) = validate_access_token(&auth.options, token, now)
+            && let Ok(binding) = validate_access_token_binding(&auth.options, token, now)
+            && token_binding_is_honored(&binding, &req)
             && let Ok(user_uuid) = Uuid::parse_str(&claims.sub)
             && let Some(sessions) = auth.sessions.as_ref()
             && matches!(
@@ -108,6 +118,23 @@ pub async fn optional_bearer_jwt(
         }
     }
     next.run(req).await
+}
+
+/// DPoP-bound access-токен действителен только с проверенным proof того же ключа.
+///
+/// `enforce_dpop` (native listener) кладёт `VerifiedDpopJkt` в extensions до этого слоя.
+/// На shell listener-е proof не проверяется, поэтому bound-токен там отклоняется:
+/// иначе украденный native-токен обходил бы привязку к ключу устройства.
+fn token_binding_is_honored(binding: &AccessTokenDpopBinding, req: &Request<Body>) -> bool {
+    match binding {
+        AccessTokenDpopBinding::Unbound => true,
+        AccessTokenDpopBinding::Bound { jkt } => req
+            .extensions()
+            .get::<VerifiedDpopJkt>()
+            .is_some_and(|verified| verified.as_str() == jkt),
+        // Неизвестный вариант привязки на будущее — fail closed.
+        _ => false,
+    }
 }
 
 /// Access-токен из `Authorization` для схем `Bearer` и `DPoP` (без учёта регистра).
@@ -237,6 +264,18 @@ mod tests {
             ))
     }
 
+    /// Внешний слой, изображающий `enforce_dpop`: кладёт принятый `jkt` до `jwt_layer`.
+    fn with_verified_jkt(router: axum::Router, verified_jkt: &'static str) -> axum::Router {
+        router.layer(axum::middleware::from_fn(
+            move |mut request: Request<Body>, next: Next| async move {
+                request
+                    .extensions_mut()
+                    .insert(VerifiedDpopJkt(verified_jkt.to_string()));
+                next.run(request).await
+            },
+        ))
+    }
+
     async fn get_with(
         app: axum::Router,
         authorization: Option<&str>,
@@ -295,13 +334,47 @@ mod tests {
     async fn dpop_bound_token_reaches_a_protected_route_through_the_real_layer() {
         let token = issue_access_token_with_cnf(&options(), &claims(), Some("jkt-device"));
         let (status, body) = get_with(
-            protected_router(state()),
+            with_verified_jkt(protected_router(state()), "jkt-device"),
             Some(&format!("DPoP {token}")),
             "/protected",
         )
         .await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body, USER);
+    }
+
+    #[tokio::test]
+    async fn bound_token_without_verified_proof_is_rejected() {
+        let token = issue_access_token_with_cnf(&options(), &claims(), Some("jkt-device"));
+        for authorization in [format!("DPoP {token}"), format!("Bearer {token}")] {
+            let (status, _) = get_with(
+                protected_router(state()),
+                Some(&authorization),
+                "/protected",
+            )
+            .await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{authorization}");
+        }
+        let (status, body) = get_with(
+            optional_router(state()),
+            Some(&format!("DPoP {token}")),
+            "/media",
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(body, "anonymous");
+    }
+
+    #[tokio::test]
+    async fn bound_token_with_a_foreign_verified_jkt_is_rejected() {
+        let token = issue_access_token_with_cnf(&options(), &claims(), Some("jkt-device"));
+        let (status, _) = get_with(
+            with_verified_jkt(protected_router(state()), "jkt-other-device"),
+            Some(&format!("DPoP {token}")),
+            "/protected",
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]
@@ -341,7 +414,7 @@ mod tests {
     async fn optional_layer_accepts_dpop_for_media_requests() {
         let token = issue_access_token_with_cnf(&options(), &claims(), Some("jkt-device"));
         let (status, body) = get_with(
-            optional_router(state()),
+            with_verified_jkt(optional_router(state()), "jkt-device"),
             Some(&format!("DPoP {token}")),
             "/media",
         )

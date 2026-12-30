@@ -216,6 +216,7 @@ pub fn compose_with_replay(
             jwt.clone(),
             profiles.clone(),
             binding_store.clone(),
+            totp_at_rest.clone(),
         )
         .with_device_access(Some(device_access.clone())),
     );
@@ -237,7 +238,13 @@ pub fn compose_with_replay(
     );
     // Step-up issuance shares the Auth-owned secret source with the verifier
     // Messaging consumes; when unconfigured the route fails closed (503).
-    let step_up = step_up_issuer.map(|issuer| Arc::new(StepUpService::new(repo.clone(), issuer)));
+    let step_up = step_up_issuer.map(|issuer| {
+        Arc::new(StepUpService::new(
+            repo.clone(),
+            issuer,
+            totp_at_rest.clone(),
+        ))
+    });
     let account_directory = infrastructure::account_directory::as_directory(repo);
     AuthModule {
         protected_router: http::protected_router(AuthState {

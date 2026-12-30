@@ -385,14 +385,18 @@ async fn encode_poster_fri(
     let bytes = tokio::fs::read(poster_png_path)
         .await
         .map_err(|e| VideoTranscodeError::Transcode(format!("Не удалось прочитать постер: {e}")))?;
-    let encoded = ingest(
-        &bytes,
-        IngestOptions {
-            max_dimension: POSTER_MAX_DIMENSION,
-            max_pixels: 50_000_000,
-            quality: 85,
-        },
-    )
+    let encoded = tokio::task::spawn_blocking(move || {
+        ingest(
+            &bytes,
+            IngestOptions {
+                max_dimension: POSTER_MAX_DIMENSION,
+                max_pixels: 50_000_000,
+                quality: 85,
+            },
+        )
+    })
+    .await
+    .map_err(|e| VideoTranscodeError::Transcode(format!("постер FRC-I: {e}")))?
     .map_err(|error| VideoTranscodeError::Transcode(format!("постер FRC-I: {error}")))?;
     Ok((encoded.bytes, FRC_I_MIME.into()))
 }
@@ -459,10 +463,13 @@ fn temp_path(file_name: &str) -> PathBuf {
 fn tail(text: &str) -> String {
     let trimmed = text.trim();
     if trimmed.len() <= STDERR_TAIL_MAX {
-        trimmed.to_string()
-    } else {
-        trimmed[trimmed.len() - STDERR_TAIL_MAX..].to_string()
+        return trimmed.to_string();
     }
+    let mut start = trimmed.len() - STDERR_TAIL_MAX;
+    while start < trimmed.len() && !trimmed.is_char_boundary(start) {
+        start += 1;
+    }
+    trimmed[start..].to_string()
 }
 
 async fn try_delete(path: &Path) {
@@ -567,5 +574,26 @@ mod tests {
         let o = MediaOptions::default();
         assert_eq!(o.ffmpeg_path, "ffmpeg");
         assert_eq!(o.ffprobe_path, "");
+    }
+
+    #[test]
+    fn tail_never_splits_a_multibyte_character() {
+        // 300 two-byte characters + one ASCII byte: the byte window starts
+        // inside the first Cyrillic character.
+        let text = format!("{}a", "я".repeat(300));
+        assert_eq!(text.len(), STDERR_TAIL_MAX + 1);
+        let out = tail(&text);
+        assert!(out.is_char_boundary(0));
+        assert!(out.len() <= STDERR_TAIL_MAX);
+        assert!(out.starts_with('я'));
+        assert!(out.ends_with('a'));
+    }
+
+    #[test]
+    fn tail_keeps_the_last_window_for_long_output() {
+        let text = format!(" {}end ", "a".repeat(STDERR_TAIL_MAX * 2));
+        let out = tail(&text);
+        assert_eq!(out.len(), STDERR_TAIL_MAX);
+        assert!(out.ends_with("end"));
     }
 }

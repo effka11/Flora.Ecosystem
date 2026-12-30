@@ -55,7 +55,7 @@ pub fn compose_with_registry(
     let repo = Arc::new(OrganizerRepo::new(pool));
     let organizer = Arc::new(OrganizerService::new(repo).with_device_registry(registry));
     ChatOrganizerModule {
-        router: http::router(OrganizerState { organizer }, account_status),
+        router: http::router(OrganizerState::new(organizer), account_status),
     }
 }
 
@@ -68,6 +68,6 @@ pub fn compose(
     let repo = Arc::new(OrganizerRepo::new(pool));
     let organizer = Arc::new(OrganizerService::new(repo));
     ChatOrganizerModule {
-        router: http::router(OrganizerState { organizer }, account_status),
+        router: http::router(OrganizerState::new(organizer), account_status),
     }
 }

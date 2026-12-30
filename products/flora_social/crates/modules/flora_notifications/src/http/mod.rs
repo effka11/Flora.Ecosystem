@@ -3,6 +3,7 @@
 mod account_block;
 #[cfg(feature = "fcs2")]
 mod preview_v2;
+pub(crate) mod rate_limit;
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -27,6 +28,7 @@ use flora_notifications_contracts::AppUpdatePayload;
 use crate::application::{
     InboxService, PushTokenService, SecurePreviewRegistration, client_platform_from_header,
 };
+use crate::http::rate_limit::{FixedWindowLimiter, client_ip_key};
 use crate::infrastructure::UserRealtimeHub;
 
 /// JWT user (тот же тип, что внедряет flora-social).
@@ -38,6 +40,10 @@ pub struct NotificationsState {
     pub inbox: Arc<InboxService>,
     pub push_tokens: Arc<PushTokenService>,
     pub hub: Arc<UserRealtimeHub>,
+    /// Bounds authenticated inbox list/search per client IP+user.
+    pub list_limiter: Arc<FixedWindowLimiter>,
+    /// Bounds authenticated notification mutations per client IP+user.
+    pub write_limiter: Arc<FixedWindowLimiter>,
 }
 
 #[derive(Clone)]
@@ -68,7 +74,10 @@ impl AdminBroadcastRateLimiter {
 
     fn check_and_increment(&self, key: &str) -> bool {
         let now = Instant::now();
-        let mut state = self.state.lock().expect("admin rate limiter lock");
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if now.duration_since(state.last_cleanup) >= Duration::from_secs(30) {
             state
                 .buckets
@@ -179,16 +188,9 @@ async fn broadcast_notification(
             .into_response();
     };
 
-    let client_key = headers
-        .get("x-forwarded-for")
-        .and_then(|value| value.to_str().ok())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .unwrap_or("anon");
-    if !state.rate_limiter.check_and_increment(client_key) {
-        return StatusCode::TOO_MANY_REQUESTS.into_response();
-    }
-
+    // The admin token is checked before the rate limiter so an unauthenticated caller
+    // can neither probe nor exhaust the bucket; the bucket key is global because the
+    // endpoint is admin-only and `X-Forwarded-For` is not trustworthy at this layer.
     let provided = headers
         .get(ADMIN_TOKEN_HEADER)
         .and_then(|v| v.to_str().ok())
@@ -200,6 +202,10 @@ async fn broadcast_notification(
             Json(serde_json::json!({ "error": "Неверный токен администратора." })),
         )
             .into_response();
+    }
+
+    if !state.rate_limiter.check_and_increment("admin") {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
     }
 
     let text = body.text.as_deref().map(str::trim).unwrap_or("");
@@ -311,6 +317,17 @@ async fn list_notifications(
     headers: HeaderMap,
     Query(q): Query<ListQuery>,
 ) -> Response {
+    if !state.list_limiter.check_and_increment(&format!(
+        "inbox:{}:{}",
+        client_ip_key(&headers),
+        user.0
+    )) {
+        let mut response = StatusCode::TOO_MANY_REQUESTS.into_response();
+        response
+            .headers_mut()
+            .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+        return response;
+    }
     let platform = platform_from_headers(&headers);
     match state
         .inbox
@@ -341,11 +358,28 @@ async fn unread_count(
     }
 }
 
+/// per-IP+user потолок для аутентифицированных мутаций уведомлений.
+fn mutation_limited(state: &NotificationsState, headers: &HeaderMap, user: Uuid) -> bool {
+    let ip = client_ip_key(headers);
+    !state
+        .write_limiter
+        .check_and_increment(&format!("write:{ip}:{user}"))
+}
+
 async fn mark_read(
     State(state): State<NotificationsState>,
     Extension(user): Extension<CurrentUser>,
     Path(notification_uuid): Path<Uuid>,
+    headers: HeaderMap,
 ) -> Response {
+    if mutation_limited(&state, &headers, user.0) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, "60")],
+            Json(serde_json::json!({ "error": "Слишком много запросов. Попробуйте позже." })),
+        )
+            .into_response();
+    }
     match state.inbox.mark_read(user.0, notification_uuid).await {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => (
@@ -362,6 +396,14 @@ async fn mark_all_read(
     Extension(user): Extension<CurrentUser>,
     headers: HeaderMap,
 ) -> Response {
+    if mutation_limited(&state, &headers, user.0) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, "60")],
+            Json(serde_json::json!({ "error": "Слишком много запросов. Попробуйте позже." })),
+        )
+            .into_response();
+    }
     let platform = platform_from_headers(&headers);
     match state.inbox.mark_all_read(user.0, platform.as_deref()).await {
         Ok(marked) => Json(serde_json::json!({ "marked": marked })).into_response(),
@@ -374,6 +416,14 @@ async fn delete_all(
     Extension(user): Extension<CurrentUser>,
     headers: HeaderMap,
 ) -> Response {
+    if mutation_limited(&state, &headers, user.0) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, "60")],
+            Json(serde_json::json!({ "error": "Слишком много запросов. Попробуйте позже." })),
+        )
+            .into_response();
+    }
     let platform = platform_from_headers(&headers);
     match state.inbox.delete_all(user.0, platform.as_deref()).await {
         Ok(deleted) => Json(serde_json::json!({ "deleted": deleted })).into_response(),
@@ -387,16 +437,38 @@ struct DeleteNotificationsRequest {
     notification_uuids: Option<Vec<Uuid>>,
 }
 
+/// Cap for a single `DELETE /api/auth/notifications` batch: bounded work in
+/// `= ANY($2)` and the search-index removal loop.
+const MAX_DELETE_NOTIFICATION_UUIDS: usize = 500;
+
 async fn delete_notifications(
     State(state): State<NotificationsState>,
     Extension(user): Extension<CurrentUser>,
+    headers: HeaderMap,
     Json(body): Json<DeleteNotificationsRequest>,
 ) -> Response {
+    if mutation_limited(&state, &headers, user.0) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, "60")],
+            Json(serde_json::json!({ "error": "Слишком много запросов. Попробуйте позже." })),
+        )
+            .into_response();
+    }
     let uuids = body.notification_uuids.unwrap_or_default();
     if uuids.is_empty() {
         return (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": "Укажите уведомления для удаления." })),
+        )
+            .into_response();
+    }
+    if uuids.len() > MAX_DELETE_NOTIFICATION_UUIDS {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": format!("Не более {MAX_DELETE_NOTIFICATION_UUIDS} уведомлений за запрос.")
+            })),
         )
             .into_response();
     }
@@ -421,8 +493,17 @@ struct PushTokenRequest {
 async fn register_push_token(
     State(state): State<NotificationsState>,
     Extension(user): Extension<CurrentUser>,
+    headers: HeaderMap,
     Json(body): Json<PushTokenRequest>,
 ) -> Response {
+    if mutation_limited(&state, &headers, user.0) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, "60")],
+            Json(serde_json::json!({ "error": "Слишком много запросов. Попробуйте позже." })),
+        )
+            .into_response();
+    }
     let token = body.token.as_deref().map(str::trim).unwrap_or("");
     if token.is_empty() {
         return (
@@ -487,8 +568,17 @@ async fn register_push_token(
 async fn unregister_push_token(
     State(state): State<NotificationsState>,
     Extension(user): Extension<CurrentUser>,
+    headers: HeaderMap,
     Json(body): Json<PushTokenRequest>,
 ) -> Response {
+    if mutation_limited(&state, &headers, user.0) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, "60")],
+            Json(serde_json::json!({ "error": "Слишком много запросов. Попробуйте позже." })),
+        )
+            .into_response();
+    }
     let token = body.token.as_deref().map(str::trim).unwrap_or("");
     if token.is_empty() {
         return (
@@ -506,8 +596,15 @@ async fn unregister_push_token(
 async fn signals_stream(
     State(state): State<NotificationsState>,
     Extension(user): Extension<CurrentUser>,
-) -> impl IntoResponse {
-    let frames = state.hub.subscribe(user.0);
+) -> Response {
+    let Some(frames) = state.hub.try_subscribe(user.0) else {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, HeaderValue::from_static("60"))],
+            Json(serde_json::json!({ "error": "Слишком много активных подключений." })),
+        )
+            .into_response();
+    };
     let stream = frames
         .map(|frame| Ok::<Event, Infallible>(Event::default().event(frame.event).data(frame.data)));
 
@@ -525,6 +622,7 @@ async fn signals_stream(
         ],
         sse,
     )
+        .into_response()
 }
 
 fn internal(e: String) -> Response {
@@ -539,6 +637,22 @@ fn internal(e: String) -> Response {
 #[cfg(test)]
 mod tests {
     use super::is_valid_admin_token;
+
+    #[test]
+    fn admin_limiter_is_global_and_bounded() {
+        let limiter = super::AdminBroadcastRateLimiter::new();
+        for _ in 0..super::AdminBroadcastRateLimiter::PERMIT_LIMIT {
+            assert!(limiter.check_and_increment("admin"));
+        }
+        assert!(!limiter.check_and_increment("admin"));
+        // An arbitrary key cannot flood or exhaust the admin bucket: only the
+        // fixed "admin" key is ever used by the handler. The map cap still
+        // fails closed once saturated (one slot is taken by "admin").
+        for index in 0..(super::AdminBroadcastRateLimiter::MAX_BUCKETS - 1) {
+            assert!(limiter.check_and_increment(&format!("flood-{index}")));
+        }
+        assert!(!limiter.check_and_increment("one-more"));
+    }
 
     #[test]
     fn admin_token_rejects_empty_and_mismatch() {

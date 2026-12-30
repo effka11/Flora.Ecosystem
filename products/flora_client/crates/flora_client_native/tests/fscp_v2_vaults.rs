@@ -19,8 +19,8 @@ use std::thread::{self, Thread};
 
 use flora_client_fscp::v2::{
     FscpV2DeviceStore, FscpV2OutboxStore, FscpV2ReplayStore, FscpV2SessionRecordV2,
-    FscpV2SessionStatus, FscpV2SessionStore, FscpV2StoredDeviceRecord, FscpV2StoredDeviceStatus,
-    SealedAccountIdentityV2, StoredInboundResultV2,
+    FscpV2SessionRole, FscpV2SessionStatus, FscpV2SessionStore, FscpV2StoredDeviceRecord,
+    FscpV2StoredDeviceStatus, SealedAccountIdentityV2, StoredInboundResultV2,
 };
 use flora_client_fscp::v2_backup::{BackupRevisionPinV2, BackupWatermarkV2, FscpV2BackupVault};
 use flora_client_fscp::v2_bootstrap::{
@@ -949,6 +949,7 @@ fn apply_bootstrap_installs_a_fresh_history_and_purges_every_v2_memory() {
     let session = FscpV2SessionRecordV2 {
         session_id: "session-bootstrap".to_owned(),
         own_device_uuid: uuid(PREVIOUS_DEVICE),
+        role: FscpV2SessionRole::Responder,
         state: json!({}),
         status: FscpV2SessionStatus::Ready,
         consecutive_key_mismatches: 0,

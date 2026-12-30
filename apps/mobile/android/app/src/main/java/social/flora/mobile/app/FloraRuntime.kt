@@ -188,7 +188,15 @@ class FloraRuntime(
         FloraI18nLoader.fromAssets(applicationContext)
     }.getOrNull()
 
-    private val _theme = MutableStateFlow(FloraThemeId.DEFAULT)
+    private val themePreferences = applicationContext.getSharedPreferences(
+        THEME_PREFS_NAME,
+        Context.MODE_PRIVATE,
+    )
+    private val _theme = MutableStateFlow(
+        themePreferences.getString(KEY_THEME, null)
+            ?.let(FloraThemeId::fromId)
+            ?: FloraThemeId.DEFAULT,
+    )
     val theme: StateFlow<FloraThemeId> = _theme.asStateFlow()
 
     private val _locale = MutableStateFlow(defaultLocale())
@@ -204,6 +212,14 @@ class FloraRuntime(
 
     fun setTheme(themeId: FloraThemeId) {
         _theme.value = themeId
+    }
+
+    /** Applies a user-selected theme and persists it across process restarts. */
+    fun persistTheme(themeId: FloraThemeId) {
+        _theme.value = themeId
+        if (themePreferences.getString(KEY_THEME, null) != themeId.id) {
+            themePreferences.edit().putString(KEY_THEME, themeId.id).apply()
+        }
     }
 
     /** Directory holding D1 preload snapshots (wiped with the transient caches). */
@@ -452,6 +468,8 @@ class FloraRuntime(
     }
 
     companion object {
+        private const val THEME_PREFS_NAME = "flora_shell_theme_prefs"
+        private const val KEY_THEME = "theme"
         private const val PENDING_PASSWORD_POLL_MS = 400L
         private const val PENDING_PASSWORD_FAST_POLLS = 10
         private const val PENDING_PASSWORD_RETRY_MS = 2_000L

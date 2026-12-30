@@ -17,6 +17,7 @@ use crate::application::post_image_processor::{PostImageProcessError, process_av
 use crate::application::reserved_slugs::{is_reserved, normalize_for_compare};
 use crate::application::serialize::FeedSerializer;
 use crate::infrastructure::repo::{CommunityRow, ContentRepo};
+use flora_users_contracts::{ProfileAccess, ProfileAccessField};
 
 pub const ALLOWED_COMMUNITY_AVATAR_TYPES: &[&str] = &["image/jpeg", "image/png", "image/webp"];
 pub const MAX_COMMUNITY_AVATAR_BYTES: usize = 2 * 1024 * 1024;
@@ -29,6 +30,7 @@ pub struct CommunitiesService {
     feed_search: Arc<FeedSearchHost>,
     search_index: Arc<CommunitiesSearchHost>,
     recommendations: Arc<CommunityRecommendationService>,
+    profile_access: Arc<dyn ProfileAccess>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +71,7 @@ impl CommunitiesService {
         feed_search: Arc<FeedSearchHost>,
         search_index: Arc<CommunitiesSearchHost>,
         recommendations: Arc<CommunityRecommendationService>,
+        profile_access: Arc<dyn ProfileAccess>,
     ) -> Self {
         Self {
             repo,
@@ -78,6 +81,7 @@ impl CommunitiesService {
             feed_search,
             search_index,
             recommendations,
+            profile_access,
         }
     }
 
@@ -138,7 +142,12 @@ impl CommunitiesService {
 
         let communities = self
             .search_index
-            .search(user_uuid, query, skip, take)
+            .search(
+                user_uuid,
+                query,
+                flora_shared::list_window::bounded_skip(skip),
+                take,
+            )
             .await?;
         if communities.is_empty() {
             return Ok(Vec::new());
@@ -246,6 +255,7 @@ impl CommunitiesService {
 
     pub async fn profile_communities(
         &self,
+        viewer: Option<Uuid>,
         username: &str,
     ) -> Result<Result<Vec<Value>, CommunityError>, String> {
         let normalized = normalize_slug(Some(username), 50);
@@ -255,6 +265,16 @@ impl CommunitiesService {
         let Some(user_uuid) = self.accounts.find_uuid_by_username(&normalized).await? else {
             return Ok(Err(CommunityError::UserNotFound));
         };
+        // The subscription list is a profile section: respect the owner's
+        // `subscriptionsVisibility` (and a blocklist edge to the viewer).
+        let visible = self
+            .profile_access
+            .can_access(viewer, user_uuid, ProfileAccessField::Subscriptions)
+            .await
+            .map_err(|e| e.to_string())?;
+        if !visible {
+            return Ok(Ok(Vec::new()));
+        }
 
         let list = self
             .repo
@@ -376,7 +396,7 @@ impl CommunitiesService {
         }
 
         let take = take.clamp(1, 50);
-        let skip = skip.max(0);
+        let skip = flora_shared::list_window::bounded_skip(skip);
         let posts = self
             .repo
             .community_posts(community_id, skip, take)
@@ -623,13 +643,15 @@ impl CommunitiesService {
         {
             return Ok(Err(UploadCommunityAvatarError::NotFound));
         }
-        let (data, stored_content_type) = match process_avatar_image(&file.bytes) {
-            Ok(v) => v,
-            Err(PostImageProcessError::TooManyPixels)
-            | Err(PostImageProcessError::InvalidFormat) => {
-                return Ok(Err(UploadCommunityAvatarError::Unreadable));
-            }
-        };
+        let bytes = file.bytes;
+        let (data, stored_content_type) =
+            match tokio::task::spawn_blocking(move || process_avatar_image(&bytes)).await {
+                Ok(Ok(v)) => v,
+                Ok(Err(
+                    PostImageProcessError::TooManyPixels | PostImageProcessError::InvalidFormat,
+                ))
+                | Err(_) => return Ok(Err(UploadCommunityAvatarError::Unreadable)),
+            };
         let avatar_uuid = new_uuid();
         let now = OffsetDateTime::now_utc();
         self.repo

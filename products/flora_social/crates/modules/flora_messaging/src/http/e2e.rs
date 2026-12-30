@@ -445,14 +445,14 @@ pub async fn set_my_e2e_public_key(
             Json(serde_json::json!({ "error": error })),
         )
             .into_response(),
-        Err(SetE2ePublicKeyError::Internal { detail }) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({
-                "error": "Ошибка сохранения ключа.",
-                "detail": detail
-            })),
-        )
-            .into_response(),
+        Err(SetE2ePublicKeyError::Internal { detail }) => {
+            tracing::error!(error = %detail, "failed to save e2e public key");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "Ошибка сохранения ключа." })),
+            )
+                .into_response()
+        }
     }
 }
 
@@ -470,13 +470,13 @@ pub async fn get_user_e2e_public_key(
             })),
         )
             .into_response(),
-        Err(GetE2ePublicKeyError::Internal { detail }) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(serde_json::json!({
-                "error": "Ошибка получения ключа.",
-                "detail": detail
-            })),
-        )
-            .into_response(),
+        Err(GetE2ePublicKeyError::Internal { detail }) => {
+            tracing::error!(error = %detail, "failed to load e2e public key");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(serde_json::json!({ "error": "Ошибка получения ключа." })),
+            )
+                .into_response()
+        }
     }
 }

@@ -17,7 +17,8 @@ use serde::{Deserialize, Serialize};
 /// Same-origin coordination channel, versioned.
 pub const CHANNEL_NAME: &str = "flora.messaging.lifecycle.v1";
 
-/// Sender completed the logout wipe: the sealed profile is gone.
+/// Sender completed the logout wipe: the legacy sealed profile and the plaintext
+/// caches are gone.
 pub const PROFILE_WIPED: &str = "profile-wiped";
 
 /// Sender saw a definitive session rejection (`401`/`403` on the exchange or the proxy).

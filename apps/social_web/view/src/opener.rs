@@ -12,6 +12,7 @@
 //! source identity check and repaints the status node from the closed bridge
 //! messages. CSP `frame-src` names exactly that origin.
 
+use crate::content::{AccountChrome, AccountRender, Active, Chrome};
 use crate::i18n::{self, I18nError, Locale};
 
 /// Route key used in `data-flora-route` and browser evidence.
@@ -72,6 +73,10 @@ pub struct OpenerContent {
     pub skip_label: String,
     /// Site name (header brand link and footer).
     pub site_name: String,
+    /// Shared dashboard chrome labels (the opener renders the signed-in sidebar).
+    pub chrome: Chrome,
+    /// Signed-in sidebar block (name, handle, avatar).
+    pub account: AccountChrome,
     /// Primary-navigation accessible name.
     pub nav_aria: String,
     /// Feed navigation label.
@@ -124,16 +129,25 @@ impl OpenerContent {
     ) -> Result<Self, I18nError> {
         let message = |key: &str| i18n::message(locale, key, &[]);
         let origin = messaging_origin.trim_end_matches('/').to_string();
+        let chrome = crate::content::chrome(locale)?;
+        let account = crate::content::account_chrome_for(
+            locale,
+            &AccountRender {
+                csrf_token: csrf_token.to_string(),
+                ..AccountRender::default()
+            },
+        );
         Ok(Self {
             locale,
-            title: format!(
-                "{} – {}",
-                message("messaging.opener.title")?,
-                message("site.name")?
+            title: crate::content::flora_document_title(
+                &message("site.name")?,
+                &message("messaging.opener.title")?,
             ),
             description: message("messaging.opener.description")?,
             skip_label: message("messaging.opener.skip")?,
             site_name: message("site.name")?,
+            chrome,
+            account,
             nav_aria: message("nav.primary")?,
             feed_label: message("nav.feed")?,
             frame_title: message("messaging.opener.frame_title")?,
@@ -152,6 +166,24 @@ impl OpenerContent {
             user_uuid: user_uuid.map(str::to_string),
         })
     }
+
+    /// Replaces the fallback sidebar identity with the signed-in account.
+    #[must_use]
+    pub fn with_account(mut self, account: &AccountRender) -> Self {
+        self.account = crate::content::account_chrome_for(self.locale, account);
+        self
+    }
+}
+
+/// SSR body with the blocked-account wall only (the framed chat is not rendered).
+#[cfg(feature = "leptos-ssr")]
+#[must_use]
+pub fn blocked_wall_html(
+    locale: crate::i18n::Locale,
+    account: &crate::content::AccountRender,
+) -> String {
+    let chrome = crate::content::account_chrome_for(locale, account);
+    crate::leptos_view::blocked_wall_html(&chrome)
 }
 
 /// SSR body: skip link, chrome, status node and the framed messaging origin.
@@ -165,10 +197,10 @@ pub fn body_html(content: OpenerContent) -> String {
 
     let title = content.title.clone();
     let description = content.description.clone();
-    let skip_label = content.skip_label.clone();
-    let site_name = content.site_name.clone();
-    let nav_aria = content.nav_aria.clone();
-    let feed_label = content.feed_label.clone();
+    let chrome = content.chrome.clone();
+    let account = content.account.clone();
+    let header =
+        crate::leptos_view::dashboard_header_ssr(&chrome, Active::None, &account, "messages");
     let frame_title = content.frame_title.clone();
     let waiting_label = content.waiting_label.clone();
     let connected_label = content.connected_label.clone();
@@ -185,25 +217,13 @@ pub fn body_html(content: OpenerContent) -> String {
     let user_uuid = content.user_uuid.clone();
 
     view! {
-        <a class="flora-skip-link" href="#flora-main">{skip_label}</a>
-        <header class="flora-site-header">
-            <a class="flora-brand" href="/feed">
-                {site_name.clone()}
-            </a>
-            <nav aria-label=nav_aria>
-                <ul class="flora-nav-list">
-                    <li>
-                        <a class="flora-nav-link" href="/feed">
-                            {feed_label}
-                        </a>
-                    </li>
-                </ul>
-            </nav>
-        </header>
+        {header}
         <main
             id="flora-main"
-            class="flora-page"
+            class="flora-page flora-page--opener"
             tabindex="-1"
+            data-flora-theme="dark"
+            data-flora-shell="dashboard"
             data-flora-route=OPENER_ROUTE_KEY
             data-flora-messaging-origin=messaging_origin
             data-flora-ticket-path=ticket_path
@@ -214,33 +234,35 @@ pub fn body_html(content: OpenerContent) -> String {
             data-flora-label-connected=connected_label
             data-flora-label-error=error_label
         >
-            <h1 class="flora-page__title">{title}</h1>
-            <p class="flora-page__intro">{description}</p>
-            <p
-                id=OPENER_STATUS_ID
-                class="flora-messaging__status"
-                role="status"
-                aria-live="polite"
-            >
-                {waiting_label}
-            </p>
-            <button
-                id=POPUP_CONTROL_ID
-                class="flora-messaging__popup"
-                type="button"
-                hidden=true
-            >
-                {popup_label}
-            </button>
-            <p
-                id=POPUP_NOTE_ID
-                class="flora-messaging__note"
-                role="status"
-                aria-live="polite"
-                data-flora-label-popup-note=popup_note
-                data-flora-label-popup-blocked=popup_blocked
-                hidden=true
-            ></p>
+            <div class="flora-opener__bar">
+                <h1 class="flora-opener__title">{title}</h1>
+                <p class="flora-opener__intro">{description}</p>
+                <p
+                    id=OPENER_STATUS_ID
+                    class="flora-messaging__status"
+                    role="status"
+                    aria-live="polite"
+                >
+                    {waiting_label}
+                </p>
+                <button
+                    id=POPUP_CONTROL_ID
+                    class="flora-messaging__popup"
+                    type="button"
+                    hidden=true
+                >
+                    {popup_label}
+                </button>
+                <p
+                    id=POPUP_NOTE_ID
+                    class="flora-messaging__note"
+                    role="status"
+                    aria-live="polite"
+                    data-flora-label-popup-note=popup_note
+                    data-flora-label-popup-blocked=popup_blocked
+                    hidden=true
+                ></p>
+            </div>
             <iframe
                 id=MESSAGING_FRAME_ID
                 class="flora-messaging-frame"
@@ -251,12 +273,10 @@ pub fn body_html(content: OpenerContent) -> String {
                 sandbox="allow-scripts allow-same-origin allow-forms allow-downloads"
             ></iframe>
             <noscript>
-                <p>{noscript_label}</p>
+                <p class="flora-opener__noscript">{noscript_label}</p>
             </noscript>
         </main>
-        <footer class="flora-site-footer">
-            <p>{site_name}</p>
-        </footer>
+        <div class="flora-flow-mini-dock" aria-hidden="true"></div>
     }
     .into_view()
     .to_html()
@@ -283,9 +303,12 @@ mod tests {
     #[test]
     fn every_locale_resolves_with_the_messaging_origin() {
         for (locale, title) in [
-            (Locale::En, "Messages – Flora"),
-            (Locale::Ru, "Сообщения – Flora"),
-            (Locale::Ar, "الرسائل – Flora"),
+            (Locale::En, "Flora\u{00A0}\u{00A0}–\u{00A0}\u{00A0}Messages"),
+            (
+                Locale::Ru,
+                "Flora\u{00A0}\u{00A0}–\u{00A0}\u{00A0}Сообщения",
+            ),
+            (Locale::Ar, "Flora\u{00A0}\u{00A0}–\u{00A0}\u{00A0}الرسائل"),
         ] {
             let content = content(locale);
             assert_eq!(content.title, title);
@@ -307,6 +330,8 @@ mod tests {
     fn the_body_carries_the_opener_contract_and_no_executable_markup() {
         let body = body_html(content(Locale::En));
         assert!(body.contains("id=\"flora-main\""));
+        assert!(body.contains("class=\"flora-page flora-page--opener\""));
+        assert!(body.contains("class=\"flora-opener__bar\""));
         assert!(body.contains("data-flora-route=\"messages-opener\""));
         assert!(body.contains("data-flora-messaging-origin=\"https://messaging.flora-s.net\""));
         assert!(body.contains("data-flora-ticket-path=\"/api/bridge/ticket\""));
@@ -333,10 +358,13 @@ mod tests {
             )
         );
         assert!(body.contains("<noscript>"));
-        assert!(body.contains("<header class=\"flora-site-header\">"));
+        assert!(
+            body.contains("<header data-flora-shell=\"dashboard\" class=\"flora-site-header\">")
+        );
+        assert!(body.contains("flora-dash-nav"));
         assert!(body.contains("<nav aria-label="));
         assert!(body.contains("href=\"/feed\""));
-        assert!(body.contains("<footer class=\"flora-site-footer\">"));
+        assert!(!body.contains("flora-site-footer"));
         assert!(!body.contains("data-flora-payload"));
         assert!(!body.contains("<script"));
         assert!(!body.contains("<style"));

@@ -1,0 +1,657 @@
+/* music_detail shell overrides (appended after PAGE_CSS) */
+
+/* /music/artist/{artistUuid} and /music/playlist/{playlistId}: the detail
+   layouts ported from the Next dashboard music view (music_artist_view.tsx,
+   music_playlist_view.tsx, my_music_tracks_list.tsx and music.module.css).
+   Rules stay scoped to the two detail surfaces and to the shared myMusic*
+   row classes that only these pages render. */
+
+.flora-page.flora-trellis-web-music_artist,
+.flora-page.flora-trellis-web-music_playlist {
+  min-block-size: calc(55 * var(--flora-grid-step));
+}
+
+/* Close control: centre of the page's last column cell, mirroring the source
+   .playlistCloseBtn placed at (88 - 37 + 0.5) inside the 54-step content. */
+.flora-trellis-web-music_artist .flora-music__close,
+.flora-trellis-web-music_playlist .flora-music__close {
+  position: absolute;
+  left: calc(50.5 * var(--flora-grid-step));
+  top: calc(2.5 * var(--flora-grid-step));
+  inset-inline-end: auto;
+  z-index: 6;
+  inline-size: calc(2 * var(--flora-grid-step) + 2 * var(--flora-grid-step-fine));
+  block-size: calc(2 * var(--flora-grid-step) + 2 * var(--flora-grid-step-fine));
+  margin: 0;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 0;
+  color: var(--flora-gray);
+  text-decoration: none;
+  transform: translate(-50%, -50%);
+  transition: color 0.12s ease;
+}
+
+.flora-trellis-web-music_artist .flora-music__close:hover,
+.flora-trellis-web-music_artist .flora-music__close:focus-visible,
+.flora-trellis-web-music_playlist .flora-music__close:hover,
+.flora-trellis-web-music_playlist .flora-music__close:focus-visible {
+  color: var(--flora-signal);
+  background: transparent;
+}
+
+/* Hero text: the source kicker/meta/author use the page line height. */
+.flora-trellis-web-music_artist .flora-music-artist__kicker,
+.flora-trellis-web-music_artist .flora-music-artist__meta,
+.flora-trellis-web-music_playlist .flora-music-playlist__kicker,
+.flora-trellis-web-music_playlist .flora-music-playlist__meta,
+.flora-trellis-web-music_playlist .flora-music-playlist__author {
+  line-height: normal;
+}
+
+.flora-trellis-web-music_playlist .flora-music-playlist__author {
+  margin: 0;
+  color: var(--flora-gray);
+}
+
+/* Owner actions above the hero, mirroring the source playlist header. */
+.flora-trellis-web-music_playlist .flora-music-playlist__header {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--flora-grid-step);
+  margin-bottom: calc(3 * var(--flora-grid-step));
+}
+
+.flora-trellis-web-music_playlist .flora-music-playlist__delete {
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font-family: manrope, "manrope Fallback", system-ui, sans-serif;
+  font-size: max(1px, var(--flora-sPx-15));
+  font-weight: 300;
+  letter-spacing: var(--flora-tracking-15);
+  color: var(--flora-signal);
+  cursor: pointer;
+}
+
+.flora-trellis-web-music_playlist .flora-music-playlist__delete:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+/* Hero actions: source transitions and focus ring; the empty-state listen
+   button keeps its source colours (no extra dimming). */
+.flora-trellis-web-music_artist .flora-music-artist__listen,
+.flora-trellis-web-music_playlist .flora-music-playlist__listen {
+  transition:
+    border-color 0.15s var(--flora-ease-out),
+    background 0.15s var(--flora-ease-out),
+    color 0.15s var(--flora-ease-out);
+}
+
+.flora-trellis-web-music_artist .flora-music-artist__listen:disabled,
+.flora-trellis-web-music_playlist .flora-music-playlist__listen:disabled {
+  opacity: 1;
+  cursor: default;
+}
+
+.flora-trellis-web-music_artist .flora-music-artist__listen:focus-visible,
+.flora-trellis-web-music_playlist .flora-music-playlist__listen:focus-visible {
+  outline: var(--flora-sPx-2) solid color-mix(in srgb, var(--flora-accent) 55%, transparent);
+  outline-offset: var(--flora-sPx-2);
+}
+
+.flora-trellis-web-music_playlist .flora-music-playlist__action {
+  transition:
+    transform 0.3s var(--flora-ease-out),
+    background 0.3s var(--flora-ease-out),
+    color 0.3s var(--flora-ease-out);
+}
+
+/* Playlist cover highlight matches the source .playlistCardBg radial. */
+.flora-trellis-web-music_playlist .flora-music-playlist__cover-bg::after {
+  background: radial-gradient(
+    circle at 82% 18%,
+    color-mix(in srgb, var(--playlist-color) 18%, transparent) 0%,
+    transparent 58%
+  );
+}
+
+/* Divider between the hero and the track list: 2 steps below the 16-step
+   hero and 1 step wider than the page on each side. */
+.flora-trellis-web-music_artist .flora-music-artist__divider,
+.flora-trellis-web-music_playlist .flora-music-playlist__divider {
+  margin: calc(2 * var(--flora-grid-step)) calc(-1 * var(--flora-grid-step)) 0;
+  padding: 0;
+  border: 0;
+  block-size: 1px;
+  background: rgba(var(--flora-white-template-rgb), 0.08);
+  flex-shrink: 0;
+}
+
+/* Track container: sits directly under the hairline; the rows own their
+   vertical padding, like .myMusicTracksSection in the source. */
+.flora-trellis-web-music_artist .flora-music-artist__tracks,
+.flora-trellis-web-music_playlist .flora-music-playlist__tracks {
+  margin: 0 0 calc(2 * var(--flora-grid-step));
+  padding: 0;
+}
+
+/* Empty state: the source .hint + .playlistEmptyHint box below the divider. */
+.flora-trellis-web-music_artist .flora-music-artist__empty,
+.flora-trellis-web-music_playlist .flora-music-playlist__empty {
+  margin: calc(2 * var(--flora-grid-step) - 1px) 0 0;
+  padding: calc(2 * var(--flora-grid-step)) calc(4 * var(--flora-grid-step-fine));
+  flex-shrink: 0;
+  text-align: center;
+  color: var(--flora-gray);
+  font-family: manrope, "manrope Fallback", system-ui, sans-serif;
+  font-size: max(1px, var(--flora-sPx-15));
+  font-weight: 300;
+  line-height: 1.45;
+  letter-spacing: var(--flora-tracking-15);
+}
+
+/* Shared track rows (source .myMusicTracksList / .myMusicTrackRow). */
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTracksSection {
+  inline-size: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTracksList {
+  display: flex;
+  flex-direction: column;
+  inline-size: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackRow {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--flora-grid-step);
+  inline-size: 100%;
+  min-inline-size: 0;
+  box-sizing: border-box;
+  margin: 0;
+  padding: calc(2 * var(--flora-grid-step) - 1px) 0;
+}
+
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackRow:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  left: calc(-1 * var(--flora-grid-step));
+  right: auto;
+  bottom: 0;
+  inline-size: calc(100% + 2 * var(--flora-grid-step));
+  block-size: 1px;
+  background: rgba(var(--flora-white-template-rgb), 0.06);
+  pointer-events: none;
+}
+
+/* Track cover button and default cover art. */
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackCoverBtn {
+  position: relative;
+  display: block;
+  flex: 0 0 calc(3 * var(--flora-grid-step));
+  inline-size: calc(3 * var(--flora-grid-step));
+  block-size: calc(3 * var(--flora-grid-step));
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: var(--flora-sPx-10);
+  overflow: hidden;
+  background: transparent;
+  cursor: pointer;
+  box-shadow: inset 0 0 0 1px rgba(var(--flora-white-template-rgb), 0.08);
+  transition: box-shadow 0.15s var(--flora-ease-out);
+}
+
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackCoverBtn:focus-visible {
+  outline: none;
+  box-shadow:
+    inset 0 0 0 1px rgba(var(--flora-white-template-rgb), 0.12),
+    0 0 0 var(--flora-sPx-2) color-mix(in srgb, var(--flora-white-template) 32%, transparent);
+}
+
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackCoverArt {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: inherit;
+  background-color: var(--cover-color, var(--flora-accent-dark));
+  transition: filter 0.3s var(--flora-ease-out);
+}
+
+/* Hover/focus overlay: darkening layer plus the glassy play circle. */
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackCoverOverlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: inherit;
+  background: transparent;
+  opacity: 1;
+  transition: none;
+  pointer-events: none;
+}
+
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackCoverOverlay::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: color-mix(in srgb, #000 58%, transparent);
+  opacity: 0;
+  transition: opacity 0.15s var(--flora-ease-out);
+}
+
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackRow:hover .myMusicTrackCoverOverlay::before,
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackCoverBtn:focus-visible .myMusicTrackCoverOverlay::before {
+  opacity: 1;
+}
+
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackCoverTransport {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transform: translateY(1px) scale(0.9);
+  transition:
+    opacity 180ms ease,
+    transform 180ms var(--flora-ease-out);
+}
+
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackCoverTransport::before {
+  content: "";
+  position: absolute;
+  inline-size: calc(1.9 * var(--flora-grid-step));
+  block-size: calc(1.9 * var(--flora-grid-step));
+  border: 1px solid rgba(var(--flora-white-template-rgb), 0.08);
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.42);
+  box-shadow: 0 var(--flora-sPx-6) var(--flora-sPx-18) rgba(0, 0, 0, 0.24);
+  -webkit-backdrop-filter: blur(var(--flora-sPx-8));
+  backdrop-filter: blur(var(--flora-sPx-8));
+  transform: scale(0.92);
+  transition: transform 180ms var(--flora-ease-out);
+}
+
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackRow:hover .myMusicTrackCoverTransport,
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackCoverBtn:focus-visible .myMusicTrackCoverTransport {
+  opacity: 1;
+  transform: scale(1);
+}
+
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackRow:hover .myMusicTrackCoverTransport::before,
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackCoverBtn:focus-visible .myMusicTrackCoverTransport::before {
+  transform: scale(1);
+}
+
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackCoverIcon {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  inline-size: calc(1.4 * var(--flora-grid-step));
+  block-size: calc(1.4 * var(--flora-grid-step));
+  color: color-mix(in srgb, var(--flora-gray) 58%, var(--flora-white-template) 42%);
+  filter: drop-shadow(0 1px var(--flora-sPx-3) rgba(0, 0, 0, 0.32));
+}
+
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackCoverPlayMark {
+  inline-size: 0;
+  block-size: 0;
+  border-top: calc(0.4 * var(--flora-grid-step)) solid transparent;
+  border-bottom: calc(0.4 * var(--flora-grid-step)) solid transparent;
+  border-left: calc(0.62 * var(--flora-grid-step)) solid currentColor;
+  transform: translateX(var(--flora-sPx-2));
+}
+
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackCoverPauseMark {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  gap: var(--flora-sPx-4);
+}
+
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackCoverPauseMark span {
+  inline-size: var(--flora-sPx-3);
+  block-size: calc(0.85 * var(--flora-grid-step));
+  border-radius: calc(64 * var(--flora-grid-step));
+  background: currentColor;
+}
+
+/* Equalizer: rendered for the playing state; hidden on the static row. */
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackCoverEqualizer {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: var(--flora-sPx-3);
+  block-size: calc(1.35 * var(--flora-grid-step));
+  box-sizing: border-box;
+  opacity: 0;
+  transform: translateY(1px) scale(0.9);
+  transition:
+    opacity 180ms ease,
+    transform 180ms var(--flora-ease-out);
+}
+
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackCoverEqualizer span {
+  display: block;
+  inline-size: var(--flora-sPx-3);
+  block-size: 100%;
+  border-radius: calc(64 * var(--flora-grid-step));
+  background: color-mix(in srgb, var(--flora-gray) 72%, var(--flora-white-template) 28%);
+  opacity: 0.92;
+  box-shadow: 0 0 var(--flora-sPx-8) rgba(var(--flora-white-template-rgb), 0.06);
+}
+
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackCoverEqualizer span:nth-child(1) { block-size: 78%; }
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackCoverEqualizer span:nth-child(2) { block-size: 100%; }
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackCoverEqualizer span:nth-child(3) { block-size: 64%; }
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackCoverEqualizer span:nth-child(4) { block-size: 90%; }
+
+/* Row body, title, artist and the absolutely placed duration/actions. */
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackBody {
+  flex: 1;
+  min-inline-size: 0;
+  padding-right: calc((88 - 81 + 1 + 4) * var(--flora-grid-step));
+  display: flex;
+  flex-direction: column;
+  gap: var(--flora-grid-step-fine);
+}
+
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackTitleRow {
+  display: inline-flex;
+  align-items: center;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+}
+
+/* Own platform upload badge and its hover/focus tooltip, mirroring the source
+   TrackOwnPlatformBadge inside MusicTrackTitleRow. */
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackRow:has(.myMusicTrackOwnBadgeWrap:hover),
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackRow:has(.myMusicTrackOwnBadgeWrap:focus-visible) {
+  z-index: 2;
+}
+
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackOwnBadgeWrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  margin-left: var(--flora-grid-step);
+  transform: translateY(var(--flora-sPx-2));
+  outline: none;
+}
+
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackOwnBadgeTooltip {
+  position: absolute;
+  left: calc(100% + var(--flora-grid-step-fine));
+  top: 50%;
+  transform: translateY(-50%);
+  width: calc(56 * var(--flora-grid-step-fine));
+  padding: calc(1.5 * var(--flora-grid-step-fine)) calc(2 * var(--flora-grid-step-fine));
+  border-radius: var(--flora-sPx-8);
+  background: var(--flora-bg);
+  border: 1px solid rgba(var(--flora-white-template-rgb), 0.1);
+  box-shadow: 0 var(--flora-sPx-4) var(--flora-sPx-24) rgba(0, 0, 0, 0.4);
+  font-family: manrope, "manrope Fallback", system-ui, sans-serif;
+  font-size: max(1px, var(--flora-sPx-13));
+  font-weight: 300;
+  line-height: 1.35;
+  letter-spacing: 0.02em;
+  color: rgba(var(--flora-white-template-rgb), 0.9);
+  text-align: left;
+  white-space: normal;
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  z-index: 30;
+  transition:
+    opacity 0.15s ease,
+    visibility 0.15s ease;
+}
+
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackOwnBadgeWrap:hover .myMusicTrackOwnBadgeTooltip,
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackOwnBadgeWrap:focus-visible .myMusicTrackOwnBadgeTooltip {
+  opacity: 1;
+  visibility: visible;
+}
+
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackOwnBadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--flora-sPx-20);
+  height: var(--flora-sPx-20);
+  color: var(--flora-gray);
+  cursor: default;
+}
+
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackOwnBadgeWrap:hover .myMusicTrackOwnBadge,
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackOwnBadgeWrap:focus-within .myMusicTrackOwnBadge {
+  color: rgba(var(--flora-white-template-rgb), 0.78);
+}
+
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackOwnBadgeIcon {
+  width: var(--flora-sPx-18);
+  height: var(--flora-sPx-18);
+  display: block;
+  overflow: visible;
+}
+
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackOwnBadgeCheck {
+  color: var(--flora-green-light);
+}
+
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackTitle {
+  display: block;
+  flex: 0 1 auto;
+  min-inline-size: 0;
+  margin: 0;
+  font-family: manrope, "manrope Fallback", system-ui, sans-serif;
+  font-weight: 300;
+  font-size: max(1px, var(--flora-sPx-15));
+  letter-spacing: var(--flora-tracking-15);
+  line-height: normal;
+  color: var(--flora-white-template);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transform: translateY(1px);
+}
+
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackArtist {
+  display: block;
+  margin: 0;
+  font-family: manrope, "manrope Fallback", system-ui, sans-serif;
+  font-weight: 300;
+  font-size: max(1px, var(--flora-sPx-15));
+  letter-spacing: var(--flora-tracking-15);
+  line-height: normal;
+  color: var(--flora-gray);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackDuration {
+  position: absolute;
+  top: 50%;
+  right: calc((88 - 81 + 1) * var(--flora-grid-step));
+  margin: 0;
+  min-inline-size: calc(4 * var(--flora-grid-step));
+  text-align: right;
+  transform: translateY(-50%);
+  font-family: manrope, "manrope Fallback", system-ui, sans-serif;
+  font-weight: 300;
+  font-size: max(1px, var(--flora-sPx-15));
+  font-variant-numeric: tabular-nums;
+  letter-spacing: var(--flora-tracking-15);
+  line-height: normal;
+  color: var(--flora-gray);
+  white-space: nowrap;
+}
+
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackActionBtn {
+  position: absolute;
+  top: 50%;
+  inline-size: calc(2 * var(--flora-grid-step) + 2 * var(--flora-grid-step-fine));
+  block-size: calc(2 * var(--flora-grid-step) + 2 * var(--flora-grid-step-fine));
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: calc(2 * var(--flora-grid-step-fine));
+  background: transparent;
+  color: var(--flora-gray);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transform: translateY(-50%);
+  z-index: 1;
+  transition:
+    background 0.12s ease,
+    color 0.12s ease;
+}
+
+/* Remove action: centre of the source column 85, measured from the row end. */
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackRemoveBtn {
+  right: calc(3.5 * var(--flora-grid-step) - var(--flora-grid-step-fine));
+}
+
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackRemoveBtn:hover {
+  background: rgba(248, 113, 113, 0.1);
+  color: var(--flora-signal);
+}
+
+/* More trigger: centre of the source column 88, measured from the row end. */
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackMoreWrap {
+  position: absolute;
+  top: 50%;
+  right: calc(1.5 * var(--flora-grid-step) - var(--flora-grid-step-fine) - var(--flora-sPx-18) * 0.5);
+  transform: translateY(-50%);
+  z-index: 1;
+}
+
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackMoreBtn {
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  margin: 0;
+  padding: var(--flora-grid-step-fine);
+  border: none;
+  border-radius: var(--flora-sPx-6);
+  background: none;
+  color: var(--flora-gray);
+  cursor: pointer;
+  line-height: 0;
+  transition:
+    color 0.2s ease,
+    background-color 0.2s ease,
+    transform 0.15s ease;
+}
+
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackMoreBtn:hover:not(:disabled) {
+  color: rgba(var(--flora-white-template-rgb), 0.78);
+  background: none;
+  box-shadow: none;
+}
+
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackMoreBtn:active:not(:disabled) {
+  transform: scale(0.92);
+}
+
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackMoreGlyph {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  inline-size: var(--flora-sPx-18);
+  block-size: var(--flora-sPx-18);
+  flex-shrink: 0;
+}
+
+:is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackMoreGlyph svg {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+}
+
+/* Artist load-more action below the first track page. */
+.flora-trellis-web-music_artist .artistTracksMoreBtn {
+  display: block;
+  block-size: calc(3 * var(--flora-grid-step));
+  margin: calc(2 * var(--flora-grid-step)) auto 0;
+  padding: 0 calc(2 * var(--flora-grid-step));
+  border: 1px solid color-mix(in srgb, var(--flora-accent) 45%, transparent);
+  border-radius: calc(2 * var(--flora-grid-step-fine));
+  background: transparent;
+  color: var(--flora-accent);
+  font-family: manrope, "manrope Fallback", system-ui, sans-serif;
+  font-weight: 300;
+  letter-spacing: var(--flora-tracking-15);
+  cursor: pointer;
+  transition:
+    border-color 0.15s var(--flora-ease-out),
+    background 0.15s var(--flora-ease-out);
+}
+
+.flora-trellis-web-music_artist .artistTracksMoreBtn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--flora-accent) 12%, transparent);
+  border-color: color-mix(in srgb, var(--flora-accent) 60%, transparent);
+}
+
+.flora-trellis-web-music_artist .artistTracksMoreBtn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+@media (max-width: 720px) {
+  .flora-page.flora-trellis-web-music_artist,
+  .flora-page.flora-trellis-web-music_playlist {
+    inline-size: 100%;
+    padding-inline: var(--flora-grid-step);
+  }
+
+  .flora-trellis-web-music_artist .flora-music__close,
+  .flora-trellis-web-music_playlist .flora-music__close {
+    left: auto;
+    inset-inline-end: var(--flora-grid-step);
+    top: calc(1.5 * var(--flora-grid-step));
+    transform: none;
+  }
+
+  .flora-trellis-web-music_artist .flora-music-artist__actions,
+  .flora-trellis-web-music_playlist .flora-music-playlist__actions {
+    margin-top: calc(1 * var(--flora-grid-step));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackCoverBtn,
+  :is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackCoverArt,
+  :is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackCoverOverlay::before,
+  :is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackCoverTransport,
+  :is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackCoverTransport::before,
+  :is(.flora-trellis-web-music_artist, .flora-trellis-web-music_playlist) .myMusicTrackCoverEqualizer {
+    transition: none;
+  }
+}

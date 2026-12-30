@@ -517,6 +517,13 @@ impl GroupService {
             ));
         }
         reject_group_video_assets(&request.video_asset_uuids)?;
+        if request.voice_asset_uuids.len() > MAX_MESSAGE_ASSET_UUIDS
+            || request.image_asset_uuids.len() > MAX_MESSAGE_ASSET_UUIDS
+        {
+            return Err(GroupSendError::BadRequest(format!(
+                "Слишком много вложений в сообщении: допустимо не более {MAX_MESSAGE_ASSET_UUIDS} каждого типа."
+            )));
+        }
         let voice_uuids = dedupe_uuids(&request.voice_asset_uuids);
         let image_uuids = dedupe_uuids(&request.image_asset_uuids);
 
@@ -721,7 +728,10 @@ impl GroupService {
                 SendMessageError::BadRequest("У участника нет опубликованного E2E-ключа.".into()),
             ),
             Err(crate::application::GetE2ePublicKeyError::Internal { detail }) => {
-                Err(SendMessageError::BadRequest(detail))
+                tracing::error!(error = %detail, "e2e public key lookup failed");
+                Err(SendMessageError::Internal(
+                    "Ошибка проверки E2E-ключа.".into(),
+                ))
             }
         }
     }
@@ -776,6 +786,10 @@ fn normalize_title_for_patch(raw: &str) -> Result<String, SendMessageError> {
     }
     Ok(trimmed.to_string())
 }
+
+/// Maximum number of attachment asset uuids per kind on one group message.
+/// The bound is checked before any membership/DB work.
+pub const MAX_MESSAGE_ASSET_UUIDS: usize = 20;
 
 /// Group media v1: voice/image opaque assets only; video lists stay rejected.
 fn reject_group_video_assets(video: &[Uuid]) -> Result<(), GroupSendError> {
@@ -979,6 +993,19 @@ mod tests {
         let a = Uuid::from_u128(1);
         let b = Uuid::from_u128(2);
         assert_eq!(dedupe_uuids(&[a, b, a]), vec![a, b]);
+    }
+
+    #[tokio::test]
+    async fn group_send_rejects_oversized_asset_lists_before_any_port_or_db_call() {
+        let too_many: Vec<Uuid> = (0..=MAX_MESSAGE_ASSET_UUIDS as u128)
+            .map(Uuid::from_u128)
+            .collect();
+        let mut request = group_message("fscp1:x");
+        request.image_asset_uuids = too_many;
+        let sent = service(true)
+            .send_message(Uuid::from_u128(1), Uuid::from_u128(2), request)
+            .await;
+        assert!(matches!(sent, Err(GroupSendError::BadRequest(_))));
     }
 
     #[test]

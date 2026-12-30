@@ -249,6 +249,14 @@ class FloraShellRoutingTest {
     }
 
     @Test
+    fun `theme override resolves only when the debug extra is present`() {
+        assertNull(floraShellThemeOverride(null))
+        assertNull(floraShellThemeOverride(floraShellDebugExtra("light", debugBuild = false)))
+        assertEquals(FloraThemeId.DARK, floraShellThemeOverride(""))
+        assertEquals(FloraThemeId.LIGHT, floraShellThemeOverride("light"))
+    }
+
+    @Test
     fun `release builds ignore debug-only shell extras`() {
         assertNull(floraShellDebugExtra("feed", debugBuild = false))
         assertEquals("feed", floraShellDebugExtra("feed", debugBuild = true))

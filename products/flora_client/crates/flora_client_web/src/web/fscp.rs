@@ -427,10 +427,13 @@ async fn acquire(name: &str) -> Option<LockGate> {
     // The callback runs at acquisition; it resolves `acquired` and hands the
     // platform the promise that keeps the lock until `release()`.
     let mut acquired_resolver = None;
-    let acquired = js_sys::Promise::new(&mut |resolve, _reject| {
+    let mut acquired_rejecter = None;
+    let acquired = js_sys::Promise::new(&mut |resolve, reject| {
         acquired_resolver = Some(resolve);
+        acquired_rejecter = Some(reject);
     });
     let acquired_resolver = acquired_resolver?;
+    let acquired_rejecter = acquired_rejecter?;
     let mut release_resolver = None;
     let release = js_sys::Promise::new(&mut |resolve, _reject| {
         release_resolver = Some(resolve);
@@ -447,9 +450,11 @@ async fn acquire(name: &str) -> Option<LockGate> {
         .call2(&locks, &JsValue::from_str(name), &callback)
         .ok()?;
 
-    let reject_signal = acquired_resolver;
-    let on_rejected = Closure::once_into_js(move |_error: JsValue| -> JsValue {
-        let _ = reject_signal.call0(&JsValue::UNDEFINED);
+    let reject_signal = acquired_rejecter;
+    let on_rejected = Closure::once_into_js(move |error: JsValue| -> JsValue {
+        // Отказ в локе — это «no gate» (caller идёт в in-realm fallback),
+        // а не выданный LockGate: реджектим ожидание, а не резолвим его.
+        let _ = reject_signal.call1(&JsValue::undefined(), &error);
         JsValue::UNDEFINED
     });
     if let Ok(catch) = js_sys::Reflect::get(&pending, &JsValue::from_str("catch"))

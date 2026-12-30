@@ -73,9 +73,7 @@ impl SecurityService {
     ) -> Result<crate::http::SecurityStatusResponse, sqlx::Error> {
         Ok(match self.repo.get_security_status(user_uuid).await? {
             Some(row) => crate::http::SecurityStatusResponse {
-                // Two-factor authentication is disabled until the feature is reworked;
-                // a stale stored flag must not advertise it.
-                two_factor_enabled: false,
+                two_factor_enabled: row.two_factor_enabled,
                 email_verified: row.email_verified,
                 phone_verified: row.phone_verified,
                 // History/chat protection against untrusted devices is disabled until

@@ -407,6 +407,47 @@ impl InboxRepo {
         Ok(())
     }
 
+    /// Batch insert of broadcast rows — one statement instead of one round trip per recipient.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn insert_broadcast_batch(
+        &self,
+        notification_uuids: &[Uuid],
+        recipient_user_uuids: &[Uuid],
+        notification_type: &str,
+        category: &str,
+        text: &str,
+        target_platform: Option<&str>,
+        created_at: OffsetDateTime,
+    ) -> Result<(), String> {
+        if recipient_user_uuids.is_empty() {
+            return Ok(());
+        }
+        if notification_uuids.len() != recipient_user_uuids.len() {
+            return Err("broadcast batch arrays must have the same length".into());
+        }
+        sqlx::query(
+            r#"
+            INSERT INTO flora_core.user_notifications
+                (notification_uuid, recipient_user_uuid, actor_user_uuid, type, category, text,
+                 post_uuid, comment_uuid, payload_json, target_platform, is_read, created_at)
+            SELECT batch.notification_uuid, batch.recipient_user_uuid, NULL, $3, $4, $5,
+                   NULL, NULL, NULL, $6, false, $7
+            FROM UNNEST($1::uuid[], $2::uuid[]) AS batch(notification_uuid, recipient_user_uuid)
+            "#,
+        )
+        .bind(notification_uuids)
+        .bind(recipient_user_uuids)
+        .bind(notification_type)
+        .bind(category)
+        .bind(text)
+        .bind(target_platform)
+        .bind(created_at)
+        .execute(&self.pool)
+        .await
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     pub async fn list(
         &self,
         recipient: Uuid,

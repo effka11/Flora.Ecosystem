@@ -62,7 +62,7 @@ mod tests {
     use super::*;
     use social_web_view::content::{
         AccountRender, ComposeErrorKind, ComposeRender, ComposeSurface, EnrollmentRender,
-        ErrorKind, LoginErrorKind, LoginRender, PageData, Route, SettingsErrorKind,
+        ErrorKind, LoginErrorKind, LoginMode, LoginRender, PageData, Route, SettingsErrorKind,
         SettingsFormRender, SettingsNotice, SettingsRender, Theme, resolve,
     };
     use social_web_view::hydration;
@@ -92,7 +92,10 @@ mod tests {
     #[test]
     fn feed_page_has_spine_head_and_hydration_body() {
         let (page, body) = build(Route::Feed { page: 2 });
-        assert_eq!(page.title(), "Feed – page 2 – Flora");
+        assert_eq!(
+            page.title(),
+            "Flora\u{00A0}\u{00A0}\u{2013}\u{00A0}\u{00A0}Feed"
+        );
         assert_eq!(page.head().len(), 8);
         assert!(
             page.body().is_empty(),
@@ -153,8 +156,8 @@ mod tests {
         assert!(!body.contains("flora-trellis-web-feed"));
         assert_eq!(
             body.matches("<li").count(),
-            8,
-            "three nav items + five rules"
+            17,
+            "seventeen rules; the Next public header has no nav list"
         );
     }
 
@@ -163,7 +166,10 @@ mod tests {
         let data = data(Route::Download);
         let content = resolve(&data).expect("download");
         let page = page(&content).expect("page");
-        assert_eq!(page.title(), "Скачать – Flora");
+        assert_eq!(
+            page.title(),
+            "Flora\u{00A0}\u{00A0}\u{2013}\u{00A0}\u{00A0}Download"
+        );
         assert_eq!(page.head().len(), 8);
         assert!(
             page.body().is_empty(),
@@ -204,7 +210,7 @@ mod tests {
     fn communities_own_page_is_an_empty_noindex_surface() {
         let data = data(Route::CommunitiesOwn);
         let content = resolve(&data).expect("communities own");
-        assert_eq!(content.title, "Ваши сообщества – Flora");
+        assert_eq!(content.title, "My communities");
         assert!(content.canonical.is_none());
         let page = page(&content).expect("page");
         // No canonical/og:url pair: the protected source page is not indexable.
@@ -219,11 +225,11 @@ mod tests {
             &social_web_view::hydration::HydrationAttributes::ssr_only(),
         );
         assert!(body.contains("class=\"flora-page flora-trellis-web-communities_own\""));
-        assert!(body.contains("flora-trellis-web-communities_own-title"));
+        assert!(!body.contains("flora-trellis-web-communities_own-title"));
         assert!(
             body.contains("class=\"flora-page__empty flora-trellis-web-communities_own-empty\"")
         );
-        assert!(body.contains("Ваши сообщества"));
+        assert!(!body.contains("Ваши сообщества"));
         assert!(body.contains("Сообщество не найдено."));
         assert!(body.contains("href=\"/communities\""));
         assert!(body.contains(">К списку</a>"));
@@ -235,19 +241,22 @@ mod tests {
     #[test]
     fn people_page_has_spine_head_and_people_trellis_body() {
         let (page, body) = build(Route::People { query: None });
-        assert_eq!(page.title(), "People – Flora");
+        assert_eq!(
+            page.title(),
+            "Flora\u{00A0}\u{00A0}\u{2013}\u{00A0}\u{00A0}People"
+        );
         assert!(
             page.body().is_empty(),
             "the body comes from the Leptos view"
         );
         assert!(body.contains("id=\"flora-main\""));
         assert!(body.contains("class=\"flora-page flora-trellis-web-people\""));
-        assert!(body.contains("flora-trellis-web-people-title"));
-        assert!(body.contains("flora-trellis-web-people-intro"));
         assert!(body.contains("class=\"flora-trellis-web-people-search\""));
-        assert!(body.contains("class=\"flora-trellis-web-people-summary\""));
         assert!(body.contains("flora-people__list flora-trellis-web-people-list"));
         assert!(body.contains("class=\"flora-trellis-web-people-person\""));
+        assert!(!body.contains("flora-trellis-web-people-title"));
+        assert!(!body.contains("flora-trellis-web-people-intro"));
+        assert!(!body.contains("flora-trellis-web-people-summary"));
         assert!(!body.contains("flora-trellis-web-feed"));
         assert!(!body.contains(" style=\""));
     }
@@ -262,23 +271,31 @@ mod tests {
             csrf_token: "csrf-1".to_string(),
             error: Some(LoginErrorKind::InvalidCredentials),
             two_factor: false,
+            mode: LoginMode::Login,
+            flow_token: None,
+            dev_code: None,
+            notice: None,
         });
         let content = resolve(&data).expect("content");
         let hydration = hydration::attributes(&data).expect("hydration");
         let page = page(&content).expect("page");
         let body = body(&content, &hydration);
-        assert_eq!(page.title(), "Log in – Flora");
+        assert_eq!(
+            page.title(),
+            "Flora\u{00A0}\u{00A0}\u{2013}\u{00A0}\u{00A0}Log in"
+        );
         assert!(
             page.body().is_empty(),
             "the body comes from the Leptos view"
         );
         assert!(body.contains("id=\"flora-main\""));
         assert!(body.contains("class=\"flora-page flora-trellis-web-login\""));
-        assert!(body.contains("flora-trellis-web-login-title"));
-        assert!(body.contains("flora-trellis-web-login-intro"));
+        assert!(body.contains("aria-label=\"Log in\""));
+        assert!(!body.contains("flora-login__sr-only"));
+        assert!(body.contains("class=\"flora-login__logo-row\""));
         assert!(body.contains("class=\"flora-trellis-web-login-form\""));
         assert!(
-            body.contains("role=\"alert\" class=\"flora-form__error\""),
+            body.contains("flora-form__error") && body.contains("role=\"alert\""),
             "the failure message keeps its class and role inside the form box"
         );
         assert!(body.contains("action=\"/login\""));
@@ -297,6 +314,7 @@ mod tests {
             csrf_token: "csrf-1".to_string(),
             error: None,
             value: String::new(),
+            mode: String::new(),
         });
         let quiet = resolve(&data).expect("compose");
         let quiet_body = body(
@@ -310,7 +328,7 @@ mod tests {
             &social_web_view::hydration::HydrationAttributes::ssr_only(),
         );
 
-        assert!(failing_body.contains("class=\"flora-ui-field__error\""));
+        assert!(failing_body.contains("class=\"composePublishError\""));
         assert_eq!(
             main_direct_children(&quiet_body),
             main_direct_children(&failing_body),
@@ -318,8 +336,8 @@ mod tests {
         );
         assert_eq!(
             main_direct_children(&quiet_body),
-            ["h1", "p", "div", "p"],
-            "title, intro, form box and cancel paragraph are the four grid items"
+            ["div"],
+            "the form box is the single direct child of main"
         );
 
         let box_start = failing_body
@@ -328,7 +346,7 @@ mod tests {
         let form_start = box_start + failing_body[box_start..].find("<form").expect("form tag");
         let error_at = box_start
             + failing_body[box_start..]
-                .find("flora-ui-field__error")
+                .find("composePublishError")
                 .expect("field error");
         let form_end = box_start
             + failing_body[box_start..]
@@ -431,6 +449,28 @@ mod tests {
                 form_id: "settings-2fa-disable".to_string(),
                 form_token: "disable.token".to_string(),
             },
+            password: SettingsFormRender {
+                form_id: "settings-password".to_string(),
+                form_token: "password.token".to_string(),
+            },
+            email: SettingsFormRender {
+                form_id: "settings-email".to_string(),
+                form_token: "email.token".to_string(),
+            },
+            email_change: None,
+            phone: SettingsFormRender {
+                form_id: "settings-phone".to_string(),
+                form_token: "phone.token".to_string(),
+            },
+            delete: SettingsFormRender {
+                form_id: "settings-delete".to_string(),
+                form_token: "delete.token".to_string(),
+            },
+            profile_form: SettingsFormRender {
+                form_id: "settings-profile".to_string(),
+                form_token: "profile.token".to_string(),
+            },
+            security: None,
         }
     }
 
@@ -439,6 +479,7 @@ mod tests {
         let mut data = data(Route::Settings);
         data.account = Some(AccountRender {
             csrf_token: "csrf-1".to_string(),
+            ..AccountRender::default()
         });
         data.settings = Some(render);
         let content = resolve(&data).expect("settings");
@@ -453,19 +494,26 @@ mod tests {
         let clean = settings_body(settings_render());
         assert!(clean.contains("class=\"flora-page flora-trellis-web-settings\""));
         for class in [
-            "flora-page__title flora-trellis-web-settings-title",
-            "flora-page__intro flora-trellis-web-settings-intro",
             "class=\"flora-trellis-web-settings-alerts\"",
-            "flora-trellis-web-settings-security_heading",
-            "flora-page__intro flora-trellis-web-settings-security_intro",
             "flora-settings__section flora-trellis-web-settings-setup",
             "flora-settings__section flora-trellis-web-settings-disable",
-            "flora-profile__back flora-trellis-web-settings-back",
         ] {
             assert!(clean.contains(class), "missing settings class {class}");
         }
-        // The declared boxes are the only direct grid children of `<main>`.
-        let boxes = ["h1", "p", "div", "h2", "p", "section", "section", "p"];
+        for removed in [
+            "flora-trellis-web-settings-title",
+            "flora-trellis-web-settings-intro",
+            "flora-trellis-web-settings-security_heading",
+            "flora-trellis-web-settings-security_intro",
+            "flora-trellis-web-settings-back",
+        ] {
+            assert!(
+                !clean.contains(removed),
+                "removed settings markup {removed}"
+            );
+        }
+        // The alerts box and the two sections are the only direct children of `<main>`.
+        let boxes = ["div", "section", "section"];
         assert_eq!(main_direct_children(&clean), boxes);
         assert!(
             !alerts_div(&clean).contains("role="),
@@ -506,7 +554,7 @@ mod tests {
         let html = settings_body(rendered);
         assert_eq!(
             main_direct_children(&html),
-            ["h1", "p", "div", "h2", "p", "section", "section", "p"],
+            ["div", "section", "section"],
             "the enrolment adds no grid child of main"
         );
         assert_eq!(

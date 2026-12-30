@@ -12,7 +12,7 @@ workspace = true
 
 [dependencies]
 anyhow = { workspace = true }
-axum = { workspace = true }
+axum = { workspace = true, features = ["multipart"] }
 data-encoding = { workspace = true }
 flora-client-api-contracts = { path = "../../../products/flora_client/crates/flora_client_api_contracts" }
 flora-shell = { path = "../../_shared/server" }
@@ -23,6 +23,7 @@ sha2 = { workspace = true }
 social-web-view = { path = "../view", features = ["leptos-ssr"] }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }
+time = { workspace = true }
 
 [dev-dependencies]
 ed25519-dalek = { workspace = true }

@@ -50,15 +50,15 @@ Messaging origin — отдельный route group/deployment entry. Он уч�
 ## 5. Logout / account switch
 
 - Shell отправляет `bridge:lock`/`bridge:logout` в messaging origin.
-- Messaging origin блокирует/очищает keys/state, отклоняет bridge token с чужим `account_id`/`session_id`.
+- Messaging origin блокирует keys/state в памяти и очищает plaintext-кэши, отклоняет bridge token с чужим `account_id`/`session_id`. Sealed v2 store владельца (`social.web.v2:<owner>`) переживает logout, как на Android: другой аккаунт открывает свой namespace и не может прочитать чужой конверт (AAD владельца), а тот же аккаунт открывает свой store без пароля.
 - Bridge token привязан к `session_id`/epoch; shell отзывает при logout; lock/logout — `bridge:locked`/`bridge:logged-out` ack + retry; messaging origin locks on 401/renew failure.
-- После нового unlock старый namespace недоступен.
+- После нового unlock чужой namespace недоступен. Если на сервере у владельца осталась строка устройства (`active`/`pending`), а локальный material потерян (очищенное хранилище или legacy single-slot store), браузер регистрирует новый device id этого владельца и восстанавливает key backup паролем аккаунта.
 - `Clear-Site-Data` на shell дополняется bridge-lock, не заменяется.
 
 ## 6. Тесты
 
 - wrong origin/source, replay, expired, cross-tab, missing ticket, renewal, rate limit; opener mint failure → lock; token expiry без renewal → lock и очистка token/state; lock/logout ack + retry; idle lease закрывает ключи при живом bridge token.
-- multi-tab: две вкладки messaging origin — Web Lock виден (`navigator.locks.query`), второй resolve ждёт и не создаёт второй identity; logout в одной вкладке (`profile-wiped`) закрывает plaintext/keys/token/opener в другой, а reload видит `needs-password` без новой identity; отклонённый renewal (`session-ended`) блокирует обе вкладки без wipe профиля; после reload профиль восстанавливается локально.
+- multi-tab: две вкладки messaging origin — Web Lock виден (`navigator.locks.query`), второй resolve ждёт и не создаёт второй identity; logout в одной вкладке (`profile-wiped`) закрывает plaintext/keys/token/opener в другой; reload того же аккаунта открывает его owner-scoped sealed store без пароля и без новой identity, другой аккаунт открывает свой namespace (чужие store/device id не затрагиваются); отклонённый renewal (`session-ended`) блокирует обе вкладки без wipe профиля; после reload профиль восстанавливается локально.
 - ReplayStore unavailable/restart/multi-instance; ticket not accepted on store failure.
 - ticket-in-URL absence, wrong audience/scope, epoch-check allowed under `aud=messaging`, denied under other scope.
 - pagination: cursor уходит только escaped query value (`%2B`, `%2F`, `%3D`); вторая страница списка/треда — один запрос; refresh списка после read-marker не сбрасывает уже открытую страницу; старые сообщения вставляются выше без скачка scroll; `hasMore=false` убирает control.

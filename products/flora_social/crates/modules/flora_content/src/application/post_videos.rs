@@ -32,21 +32,32 @@ pub struct PostVideoTranscodeJob {
 }
 
 /// In-memory очередь (паритет `PostVideoTranscodeQueue`: SingleReader, multi-writer).
+/// Bounded: один воркер и 200 MiB файлы на джобу — флуд не должен копить очередь без предела.
 #[derive(Clone)]
 pub struct PostVideoTranscodeQueue {
-    tx: mpsc::UnboundedSender<PostVideoTranscodeJob>,
+    tx: mpsc::Sender<PostVideoTranscodeJob>,
+}
+
+pub const VIDEO_QUEUE_CAPACITY: usize = 16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnqueueError {
+    Full,
+    Closed,
 }
 
 impl PostVideoTranscodeQueue {
-    pub fn new() -> (Self, mpsc::UnboundedReceiver<PostVideoTranscodeJob>) {
-        let (tx, rx) = mpsc::unbounded_channel();
+    pub fn new() -> (Self, mpsc::Receiver<PostVideoTranscodeJob>) {
+        let (tx, rx) = mpsc::channel(VIDEO_QUEUE_CAPACITY);
         (Self { tx }, rx)
     }
 
-    pub fn enqueue(&self, job: PostVideoTranscodeJob) -> Result<(), String> {
-        self.tx
-            .send(job)
-            .map_err(|_| "Очередь транскодирования закрыта.".to_string())
+    pub fn enqueue(&self, job: PostVideoTranscodeJob) -> Result<(), EnqueueError> {
+        match self.tx.try_send(job) {
+            Ok(()) => Ok(()),
+            Err(mpsc::error::TrySendError::Full(_)) => Err(EnqueueError::Full),
+            Err(mpsc::error::TrySendError::Closed(_)) => Err(EnqueueError::Closed),
+        }
     }
 }
 
@@ -64,6 +75,7 @@ pub enum UploadPostVideoError {
     BadType,
     AlreadyHasVideo,
     Unavailable,
+    QueueFull,
     Unreadable,
     TooLong,
 }
@@ -187,7 +199,10 @@ impl PostVideosService {
         }) {
             let _ = tokio::fs::remove_file(&temp_path).await;
             let _ = self.repo.update_video_failed(video_uuid).await;
-            return Err(e);
+            return match e {
+                EnqueueError::Full => Ok(Err(UploadPostVideoError::QueueFull)),
+                EnqueueError::Closed => Err("Очередь транскодирования закрыта.".to_string()),
+            };
         }
 
         Ok(Ok(json!({
@@ -201,7 +216,7 @@ impl PostVideosService {
 pub struct ContentVideoWorker {
     pub repo: Arc<ContentRepo>,
     pub transcoder: Arc<FfmpegVideoTranscoder>,
-    pub rx: mpsc::UnboundedReceiver<PostVideoTranscodeJob>,
+    pub rx: mpsc::Receiver<PostVideoTranscodeJob>,
 }
 
 pub fn spawn_video_worker(worker: ContentVideoWorker) -> JoinHandle<()> {
@@ -300,4 +315,22 @@ async fn process_job(
 
 async fn try_delete(path: &Path) {
     let _ = tokio::fs::remove_file(path).await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn queue_rejects_jobs_beyond_capacity() {
+        let (queue, _rx) = PostVideoTranscodeQueue::new();
+        let job = || PostVideoTranscodeJob {
+            video_uuid: Uuid::now_v7(),
+            temp_input_path: PathBuf::from("temp-input"),
+        };
+        for _ in 0..VIDEO_QUEUE_CAPACITY {
+            assert_eq!(queue.enqueue(job()), Ok(()));
+        }
+        assert_eq!(queue.enqueue(job()), Err(EnqueueError::Full));
+    }
 }

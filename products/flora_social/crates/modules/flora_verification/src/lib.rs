@@ -58,7 +58,9 @@ pub fn compose(cfg: &FloraConfig, pool: PgPool) -> Option<VerificationBundle> {
             .get_non_empty("Verification:GrpcListen")
             .unwrap_or("127.0.0.1:50051");
         match listen.parse::<SocketAddr>() {
-            Ok(addr) if !development && !addr.ip().is_loopback() => {
+            // Без transport-аутентификации gRPC слушает только loopback в любом окружении:
+            // dev_code в ответе не должен утекать в сеть.
+            Ok(addr) if !addr.ip().is_loopback() => {
                 tracing::error!(
                     %addr,
                     "Verification gRPC без transport-аутентификации разрешён только на loopback"

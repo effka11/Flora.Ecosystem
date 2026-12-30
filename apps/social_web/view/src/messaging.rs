@@ -66,7 +66,7 @@ pub const UNLOCK_WORKING: &str = "working";
 pub const UNLOCK_READY: &str = "ready";
 /// Keys are open, but the server is unreachable: reading only.
 pub const UNLOCK_DEGRADED: &str = "degraded";
-/// The account has E2E state and this device needs the password.
+/// The unlock form asks for the account password (idle unlock or retry).
 pub const UNLOCK_NEEDS_PASSWORD: &str = "needs-password";
 /// This browser is registered pending and waits for a trusted device.
 pub const UNLOCK_PENDING: &str = "pending-approval";
@@ -74,13 +74,15 @@ pub const UNLOCK_PENDING: &str = "pending-approval";
 pub const UNLOCK_RECOVERY: &str = "recovery";
 /// The account is in the `recovering` FSM; only trusted-device recovery proceeds.
 pub const UNLOCK_RECOVERING: &str = "recovering";
-/// The password did not open the key backup.
-pub const UNLOCK_WRONG_PASSWORD: &str = "wrong-password";
+/// The key backup did not open with the password (changed password or a
+/// legacy passphrase; Android `backup_unreadable`).
+pub const UNLOCK_BACKUP_UNREADABLE: &str = "backup-unreadable";
 /// The account has E2E state but no password backup to restore.
 pub const UNLOCK_NO_BACKUP: &str = "no-backup";
 /// The idle lease closed the keys; the bridge token itself is still alive.
 pub const UNLOCK_IDLE: &str = "idle";
-/// The shell did not name the account, so keys cannot be namespaced.
+/// Keys are unavailable in this browser (no account hint, no sign-in password
+/// handoff or a stale password); the chat stays readable without a dialog.
 pub const UNLOCK_UNAVAILABLE: &str = "unavailable";
 /// Unlock failed; a retry may help.
 pub const UNLOCK_ERROR: &str = "error";
@@ -99,6 +101,10 @@ pub const LABEL_ATTACHMENT_ATTR: &str = "data-flora-label-attachment";
 pub const LABEL_SENDER_ME_ATTR: &str = "data-flora-label-sender-me";
 /// Visually-hidden sender prefix of the peer's message.
 pub const LABEL_SENDER_THEM_ATTR: &str = "data-flora-label-sender-them";
+/// Conversation header status while the peer is online.
+pub const LABEL_STATUS_ONLINE_ATTR: &str = "data-flora-label-status-online";
+/// Conversation header status while the peer is offline.
+pub const LABEL_STATUS_OFFLINE_ATTR: &str = "data-flora-label-status-offline";
 /// Accessible name of one unread badge in the conversation list.
 pub const LABEL_UNREAD_ATTR: &str = "data-flora-label-unread";
 /// Unlock panel status while the resolve runs.
@@ -111,8 +117,8 @@ pub const LABEL_UNLOCK_READY_ATTR: &str = "data-flora-label-unlock-ready";
 pub const LABEL_UNLOCK_DEGRADED_ATTR: &str = "data-flora-label-unlock-degraded";
 /// Unlock panel status when the password is required.
 pub const LABEL_UNLOCK_NEEDS_ATTR: &str = "data-flora-label-unlock-needs";
-/// Unlock panel error when the password did not open the backup.
-pub const LABEL_UNLOCK_WRONG_ATTR: &str = "data-flora-label-unlock-wrong";
+/// Unlock panel error when the key backup did not open.
+pub const LABEL_UNLOCK_BACKUP_UNREADABLE_ATTR: &str = "data-flora-label-unlock-backup-unreadable";
 /// Unlock panel status when no backup exists to restore.
 pub const LABEL_UNLOCK_NO_BACKUP_ATTR: &str = "data-flora-label-unlock-no-backup";
 /// Unlock panel status after the idle lease closed the keys.
@@ -133,6 +139,8 @@ pub const LABEL_COMPOSER_SEND_ATTR: &str = "data-flora-label-composer-send";
 pub const LABEL_COMPOSER_EMPTY_ATTR: &str = "data-flora-label-composer-empty";
 /// Send failure error.
 pub const LABEL_COMPOSER_ERROR_ATTR: &str = "data-flora-label-composer-error";
+/// The recipient has no encryption key yet.
+pub const LABEL_COMPOSER_PEER_NO_KEYS_ATTR: &str = "data-flora-label-composer-peer-no-keys";
 /// Voice-message preview in the conversation list and the thread fallback.
 pub const LABEL_VOICE_PREVIEW_ATTR: &str = "data-flora-label-voice-preview";
 /// Composer control that starts a voice recording.
@@ -306,10 +314,20 @@ pub const CONVERSATIONS_MORE_ID: &str = "flora-chat-conversations-more";
 pub const THREAD_ID: &str = "flora-chat-thread";
 /// Older thread-page control above the thread.
 pub const THREAD_MORE_ID: &str = "flora-chat-thread-more";
+/// Back-to-list control of the chat header (Next `messagesChatHeaderBackBtn`).
+pub const THREAD_BACK_ID: &str = "flora-chat-thread-back";
 /// Thread empty state (`select a conversation`).
 pub const THREAD_EMPTY_ID: &str = "flora-chat-thread-empty";
-/// Selected peer name above the thread.
+/// Selected peer header (avatar, name/handle, online status) above the thread.
+pub const PEER_HEADER_ID: &str = "flora-chat-peer-header";
+/// Avatar of the selected peer.
+pub const PEER_AVATAR_ID: &str = "flora-chat-peer-avatar";
+/// Display name of the selected peer.
 pub const PEER_NAME_ID: &str = "flora-chat-peer-name";
+/// Selected peer username without the leading `@`.
+pub const PEER_HANDLE_ID: &str = "flora-chat-peer-handle";
+/// Selected peer online status line.
+pub const PEER_STATUS_ID: &str = "flora-chat-peer-status";
 /// Data-loading failure line.
 pub const CHAT_ERROR_ID: &str = "flora-chat-error";
 /// Retry button revealed with the failure line.
@@ -435,6 +453,16 @@ pub const SHARE_STATUS_ID: &str = "flora-chat-share-status";
 /// split between `<main>` (chrome/bridge) and this node.
 pub const LABELS_ID: &str = "flora-chat-labels";
 
+/// Conversation search field.
+pub const SEARCH_ID: &str = "flora-chat-search";
+/// Document attribute carrying the active layout phase (`list` or `chat`).
+pub const CHAT_VIEW_ATTR: &str = "data-flora-chat-view";
+/// Full-width conversation list without a selected thread.
+pub const CHAT_VIEW_LIST: &str = "list";
+/// Thread pane with the conversation list hidden (Next swaps the list out).
+pub const CHAT_VIEW_CHAT: &str = "chat";
+pub const SEARCH_PLACEHOLDER: &str = "Поиск чатов и сообщений";
+
 /// Everything the SSR page needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MessagingContent {
@@ -458,6 +486,8 @@ pub struct MessagingContent {
     pub unread_label: String,
     /// Conversation list heading.
     pub list_title: String,
+    /// Chat-folders group label.
+    pub folders_title: String,
     /// Thread heading.
     pub thread_title: String,
     /// Empty conversation list.
@@ -486,8 +516,8 @@ pub struct MessagingContent {
     pub unlock_degraded: String,
     /// Unlock status when the password is required.
     pub unlock_needs: String,
-    /// Unlock error when the password did not open the backup.
-    pub unlock_wrong: String,
+    /// Unlock error when the key backup did not open.
+    pub unlock_backup_unreadable: String,
     /// Unlock status when no backup exists to restore.
     pub unlock_no_backup: String,
     /// Unlock status after the idle lease closed the keys.
@@ -504,6 +534,8 @@ pub struct MessagingContent {
     pub composer_empty: String,
     /// Send failure error.
     pub composer_error: String,
+    /// The recipient has no encryption key yet.
+    pub composer_peer_no_keys: String,
     /// Voice-message preview and thread fallback label.
     pub voice_preview: String,
     /// Start-recording control label.
@@ -680,6 +712,10 @@ pub struct MessagingContent {
     pub sender_me: String,
     /// Sender prefix of the peer's message.
     pub sender_them: String,
+    /// Conversation header status while the peer is online.
+    pub status_online: String,
+    /// Conversation header status while the peer is offline.
+    pub status_offline: String,
     /// Attachment-only message text.
     pub attachment_label: String,
     /// No-JavaScript note.
@@ -707,6 +743,7 @@ impl MessagingContent {
             error_label: message("messaging.status.error")?,
             unread_label: message("messaging.unread.label")?,
             list_title: message("messaging.chat.list_title")?,
+            folders_title: message("chat.folders.title")?,
             thread_title: message("messaging.chat.thread_title")?,
             list_empty: message("messaging.chat.list_empty")?,
             select_conversation: message("messaging.chat.select")?,
@@ -721,7 +758,7 @@ impl MessagingContent {
             unlock_ready: message("messaging.chat.unlock.ready")?,
             unlock_degraded: message("messaging.chat.unlock.degraded")?,
             unlock_needs: message("messaging.chat.unlock.needs_password")?,
-            unlock_wrong: message("messaging.chat.unlock.wrong_password")?,
+            unlock_backup_unreadable: message("messaging.chat.unlock.backup_unreadable")?,
             unlock_no_backup: message("messaging.chat.unlock.no_backup")?,
             unlock_idle: message("messaging.chat.unlock.idle")?,
             unlock_unavailable: message("messaging.chat.unlock.unavailable")?,
@@ -730,6 +767,7 @@ impl MessagingContent {
             composer_send: message("messaging.chat.composer.send")?,
             composer_empty: message("messaging.chat.composer.empty")?,
             composer_error: message("messaging.chat.composer.error")?,
+            composer_peer_no_keys: message("messaging.chat.composer.peer_no_keys")?,
             voice_preview: message("messaging.chat.voice.preview")?,
             voice_record: message("messaging.chat.voice.record")?,
             voice_stop: message("messaging.chat.voice.stop")?,
@@ -824,6 +862,8 @@ impl MessagingContent {
             retry: message("messaging.chat.retry")?,
             sender_me: message("messaging.chat.sender_me")?,
             sender_them: message("messaging.chat.sender_them")?,
+            status_online: message("messaging.chat.status.online")?,
+            status_offline: message("messaging.chat.status.offline")?,
             attachment_label: message("messaging.chat.attachment")?,
             noscript: message("messaging.chat.noscript")?,
             shell_origin: shell_origin.to_string(),
@@ -843,9 +883,6 @@ impl MessagingContent {
 pub fn body_html(content: MessagingContent) -> String {
     use leptos::prelude::*;
 
-    let title = content.title.clone();
-    let description = content.description.clone();
-    let skip_label = content.skip_label.clone();
     let waiting_label = content.waiting_label.clone();
     let unread_label = content.unread_label.clone();
     let list_title = content.list_title.clone();
@@ -854,24 +891,25 @@ pub fn body_html(content: MessagingContent) -> String {
     let select_conversation = content.select_conversation.clone();
     let locked_title = content.locked_title.clone();
     let locked_body = content.locked_body.clone();
-    let unlock_title = content.unlock_title.clone();
-    let unlock_body = content.unlock_body.clone();
     let password_label = content.password_label.clone();
     let unlock_submit = content.unlock_submit.clone();
+    let unlock_title = content.unlock_title.clone();
     let unlock_waiting = content.unlock_waiting.clone();
     let unlocking = content.unlocking.clone();
     let unlock_ready = content.unlock_ready.clone();
     let unlock_degraded = content.unlock_degraded.clone();
     let unlock_needs = content.unlock_needs.clone();
-    let unlock_wrong = content.unlock_wrong.clone();
+    let unlock_backup_unreadable = content.unlock_backup_unreadable.clone();
     let unlock_no_backup = content.unlock_no_backup.clone();
     let unlock_idle = content.unlock_idle.clone();
     let unlock_unavailable = content.unlock_unavailable.clone();
     let unlock_error = content.unlock_error.clone();
     let composer_label = content.composer_label.clone();
+    let composer_placeholder = content.composer_label.clone();
     let composer_send = content.composer_send.clone();
     let composer_empty = content.composer_empty.clone();
     let composer_error = content.composer_error.clone();
+    let composer_peer_no_keys = content.composer_peer_no_keys.clone();
     let voice_preview = content.voice_preview.clone();
     let voice_record = content.voice_record.clone();
     let voice_stop = content.voice_stop.clone();
@@ -970,14 +1008,12 @@ pub fn body_html(content: MessagingContent) -> String {
     let locked_preview = content.locked_preview.clone();
     let sender_me = content.sender_me.clone();
     let sender_them = content.sender_them.clone();
+    let status_online = content.status_online.clone();
+    let status_offline = content.status_offline.clone();
     let attachment_label = content.attachment_label.clone();
     let unread_label_attr = content.unread_label.clone();
 
     view! {
-        <a class="flora-skip-link" href="#flora-main">{skip_label}</a>
-        <header class="flora-site-header">
-            <span class="flora-brand">{title.clone()}</span>
-        </header>
         <main
             id="flora-main"
             class="flora-page flora-page--chat"
@@ -995,6 +1031,8 @@ pub fn body_html(content: MessagingContent) -> String {
             data-flora-label-attachment=attachment_label
             data-flora-label-sender-me=sender_me
             data-flora-label-sender-them=sender_them
+            data-flora-label-status-online=status_online
+            data-flora-label-status-offline=status_offline
             data-flora-label-unread=unread_label_attr
         >
             <div id=LABELS_ID hidden=true
@@ -1003,7 +1041,7 @@ pub fn body_html(content: MessagingContent) -> String {
                 data-flora-label-unlock-ready=unlock_ready
                 data-flora-label-unlock-degraded=unlock_degraded
                 data-flora-label-unlock-needs=unlock_needs
-                data-flora-label-unlock-wrong=unlock_wrong
+                data-flora-label-unlock-backup-unreadable=unlock_backup_unreadable
                 data-flora-label-unlock-no-backup=unlock_no_backup
                 data-flora-label-unlock-idle=unlock_idle
                 data-flora-label-unlock-unavailable=unlock_unavailable
@@ -1014,6 +1052,7 @@ pub fn body_html(content: MessagingContent) -> String {
                 data-flora-label-composer-send=composer_send.clone()
                 data-flora-label-composer-empty=composer_empty
                 data-flora-label-composer-error=composer_error
+                data-flora-label-composer-peer-no-keys=composer_peer_no_keys
                 data-flora-label-more-conversations=more_conversations.clone()
                 data-flora-label-more-messages=more_messages.clone()
             ></div>
@@ -1110,113 +1149,188 @@ pub fn body_html(content: MessagingContent) -> String {
                 data-flora-label-recovery-recovering=recovery_recovering
                 data-flora-label-recovery-device-name=recovery_device_name
             ></div>
-            <h1 class="flora-page__title">{title}</h1>
-            <p class="flora-page__intro">{description}</p>
-            <p id=BRIDGE_STATUS_ID role="status" aria-live="polite">{waiting_label}</p>
-            <p id=BRIDGE_UNREAD_ID aria-label=unread_label hidden=true></p>
-            <section
-                id=UNLOCK_ID
-                class="flora-chat__unlock"
-                aria-labelledby="flora-chat-unlock-title"
-            >
-                <h2 id="flora-chat-unlock-title" class="flora-chat__heading">
-                    {unlock_title}
-                </h2>
-                <p>{unlock_body}</p>
-                <p id=UNLOCK_STATUS_ID role="status" aria-live="polite">
-                    {unlock_waiting}
-                </p>
-                <form id=UNLOCK_FORM_ID hidden=true>
-                    <label for=UNLOCK_PASSWORD_ID>{password_label}</label>
-                    <input
-                        id=UNLOCK_PASSWORD_ID
-                        type="password"
-                        autocomplete="current-password"
-                    />
-                    <button id=UNLOCK_SUBMIT_ID type="submit">{unlock_submit}</button>
-                </form>
-                <p id=UNLOCK_ERROR_ID role="alert" hidden=true></p>
-                <div id=RECOVERY_ID class="flora-chat__recovery" hidden=true>
-                    <p id=RECOVERY_STATUS_ID role="status" aria-live="polite"></p>
-                    <button
-                        id=RECOVERY_START_ID
-                        type="button"
-                        data-recovery-action=RECOVERY_ACTION_START
-                    >
-                        {recovery_action}
-                    </button>
-                    <button
-                        id=RECOVERY_CHECK_ID
-                        type="button"
-                        data-recovery-action=RECOVERY_ACTION_CHECK
-                        hidden=true
-                    >
-                        {recovery_check}
-                    </button>
-                    <p id=RECOVERY_ERROR_ID role="alert" hidden=true></p>
-                </div>
-            </section>
-            <section
-                id=DEVICES_ID
-                class="flora-chat__devices"
-                aria-labelledby="flora-chat-devices-title"
-                data-flora-devices=DEVICE_OFF
-                hidden=true
-            >
-                <h2 id="flora-chat-devices-title" class="flora-chat__heading">
-                    {devices_title}
-                </h2>
-                <p class="flora-chat__devices-intro">{devices_intro}</p>
-                <p id=DEVICES_STATUS_ID role="status" aria-live="polite">
-                    {devices_empty}
-                </p>
-                <ul id=DEVICES_LIST_ID class="flora-chat__devices-list"></ul>
-                <p id=DEVICES_CONVERT_HINT_ID class="flora-chat__devices-hint" hidden=true>
-                    {devices_convert_hint}
-                </p>
-                <button
-                    id=DEVICES_CONVERT_ID
-                    type="button"
-                    class="flora-chat__devices-convert"
-                    hidden=true
-                >
-                    {devices_convert}
-                </button>
-                <button
-                    id=DEVICES_REFRESH_ID
-                    type="button"
-                    class="flora-chat__devices-refresh"
-                >
-                    {devices_refresh}
-                </button>
-                <p id=DEVICES_ERROR_ID role="alert" hidden=true>{devices_error}</p>
-            </section>
             <div class="flora-chat">
-                <section class="flora-chat__panel" aria-labelledby="flora-chat-list-title">
-                    <h2 id="flora-chat-list-title" class="flora-chat__heading">{list_title}</h2>
-                    <p id=LIST_EMPTY_ID class="flora-chat__empty">{list_empty}</p>
-                    <ul id=CONVERSATIONS_ID class="flora-chat__conversations"></ul>
-                    <button
-                        id=CONVERSATIONS_MORE_ID
-                        type="button"
-                        class="flora-chat__more"
+                <aside class="flora-chat__sidebar" aria-label=list_title>
+                    <header class="flora-chat__sidebar-header">
+                        <div class="flora-chat__search-wrap">
+                            <div class="flora-chat__search">
+                                <svg
+                                    class="flora-chat__search-icon"
+                                    viewBox="0 0 24 24"
+                                    fill="currentColor"
+                                    aria-hidden="true"
+                                >
+                                    <path d="M15.5 14h-.79l-.28-.27C15.41 12.59 16 11.11 16 9.5 16 5.91 13.09 3 9.5 3S3 5.91 3 9.5 5.91 16 9.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"></path>
+                                </svg>
+                                <input
+                                    id=SEARCH_ID
+                                    class="flora-chat__search-input"
+                                    type="text"
+                                    placeholder=SEARCH_PLACEHOLDER
+                                    aria-label=SEARCH_PLACEHOLDER
+                                    autocomplete="off"
+                                />
+                            </div>
+                        </div>
+                        <div class="flora-chat__dropdowns">
+                            <div class="flora-chat__dropdown">
+                                <button type="button" class="flora-chat__dropdown-btn">
+                                    <span class="flora-chat__dropdown-left" aria-hidden="true"></span>
+                                    <span class="flora-chat__dropdown-text">Последние</span>
+                                    <span class="flora-chat__dropdown-right">
+                                        <svg
+                                            class="flora-chat__dropdown-icon"
+                                            width="16"
+                                            height="16"
+                                            viewBox="0 0 24 24"
+                                            fill="currentColor"
+                                            aria-hidden="true"
+                                        >
+                                            <path d="M7 10l5 5 5-5z"></path>
+                                        </svg>
+                                    </span>
+                                </button>
+                            </div>
+                            <div class="flora-chat__dropdown">
+                                <button type="button" class="flora-chat__dropdown-btn">
+                                    <span class="flora-chat__dropdown-left" aria-hidden="true"></span>
+                                    <span class="flora-chat__dropdown-text">От всех</span>
+                                    <span class="flora-chat__dropdown-right">
+                                        <svg
+                                            class="flora-chat__dropdown-icon"
+                                            width="16"
+                                            height="16"
+                                            viewBox="0 0 24 24"
+                                            fill="currentColor"
+                                            aria-hidden="true"
+                                        >
+                                            <path d="M7 10l5 5 5-5z"></path>
+                                        </svg>
+                                    </span>
+                                </button>
+                            </div>
+                        </div>
+                        <div class="flora-chat__create-wrap">
+                            <button
+                                type="button"
+                                class="flora-chat__create"
+                                aria-label="Создать папку или группу"
+                                aria-expanded="false"
+                            >
+                                <svg
+                                    width="22"
+                                    height="22"
+                                    viewBox="0 0 24 24"
+                                    fill="none"
+                                    stroke="currentColor"
+                                    stroke-width="1.5"
+                                    aria-hidden="true"
+                                >
+                                    <path d="M12 5v14M5 12h14" stroke-linecap="round"></path>
+                                </svg>
+                            </button>
+                        </div>
+                        <p id=BRIDGE_STATUS_ID class="flora-chat__bridge" role="status" aria-live="polite">
+                            {waiting_label}
+                        </p>
+                        <p id=BRIDGE_UNREAD_ID class="flora-chat__unread" aria-label=unread_label hidden=true></p>
+                    </header>
+                    <div class="flora-chat__list-scroll">
+                        <p id=LIST_EMPTY_ID class="flora-chat__empty">{list_empty}</p>
+                        <ul id=CONVERSATIONS_ID class="flora-chat__conversations"></ul>
+                        <button
+                            id=CONVERSATIONS_MORE_ID
+                            type="button"
+                            class="flora-chat__more"
+                            hidden=true
+                        >
+                            {more_conversations}
+                        </button>
+                    </div>
+                    <section
+                        id=DEVICES_ID
+                        class="flora-chat__devices"
+                        aria-labelledby="flora-chat-devices-title"
+                        data-flora-devices=DEVICE_OFF
                         hidden=true
                     >
-                        {more_conversations}
-                    </button>
-                </section>
-                <section class="flora-chat__panel" aria-labelledby="flora-chat-thread-title">
-                    <h2 id="flora-chat-thread-title" class="flora-chat__heading">{thread_title}</h2>
-                    <p id=PEER_NAME_ID class="flora-chat__peer" hidden=true></p>
-                    <button
-                        id=THREAD_MORE_ID
-                        type="button"
-                        class="flora-chat__more"
-                        hidden=true
-                    >
-                        {more_messages}
-                    </button>
-                    <p id=THREAD_EMPTY_ID class="flora-chat__empty">{select_conversation}</p>
+                        <h2 id="flora-chat-devices-title" class="flora-chat__heading">
+                            {devices_title}
+                        </h2>
+                        <p class="flora-chat__devices-intro">{devices_intro}</p>
+                        <p id=DEVICES_STATUS_ID role="status" aria-live="polite">
+                            {devices_empty}
+                        </p>
+                        <ul id=DEVICES_LIST_ID class="flora-chat__devices-list"></ul>
+                        <p id=DEVICES_CONVERT_HINT_ID class="flora-chat__devices-hint" hidden=true>
+                            {devices_convert_hint}
+                        </p>
+                        <button
+                            id=DEVICES_CONVERT_ID
+                            type="button"
+                            class="flora-chat__devices-convert"
+                            hidden=true
+                        >
+                            {devices_convert}
+                        </button>
+                        <button
+                            id=DEVICES_REFRESH_ID
+                            type="button"
+                            class="flora-chat__devices-refresh"
+                        >
+                            {devices_refresh}
+                        </button>
+                        <p id=DEVICES_ERROR_ID role="alert" hidden=true>{devices_error}</p>
+                    </section>
+                </aside>
+                <section class="flora-chat__main" aria-labelledby="flora-chat-thread-title">
+                    <header class="flora-chat__topbar">
+                        <button
+                            id=THREAD_BACK_ID
+                            type="button"
+                            class="flora-chat__back"
+                            aria-label="Назад к списку чатов"
+                            title="Назад"
+                        >
+                            <svg
+                                width="18"
+                                height="18"
+                                viewBox="0 0 24 24"
+                                fill="none"
+                                stroke="currentColor"
+                                stroke-width="1.5"
+                                stroke-linecap="round"
+                                stroke-linejoin="round"
+                                aria-hidden="true"
+                            >
+                                <path d="M15 18l-6-6 6-6"></path>
+                            </svg>
+                        </button>
+                        <h2 id="flora-chat-thread-title" class="flora-chat__heading flora-chat__thread-title">
+                            {thread_title}
+                        </h2>
+                        <div id=PEER_HEADER_ID class="flora-chat__peer" hidden=true>
+                            <span id=PEER_AVATAR_ID class="flora-chat__peer-avatar" aria-hidden="true"></span>
+                            <span class="flora-chat__peer-info">
+                                <span class="flora-chat__peer-name-row">
+                                    <span id=PEER_NAME_ID class="flora-chat__peer-name"></span>
+                                    <span id=PEER_HANDLE_ID class="flora-chat__peer-handle" hidden=true></span>
+                                </span>
+                                <span id=PEER_STATUS_ID class="flora-chat__peer-status" role="status" hidden=true></span>
+                            </span>
+                        </div>
+                        <button
+                            id=THREAD_MORE_ID
+                            type="button"
+                            class="flora-chat__more"
+                            hidden=true
+                        >
+                            {more_messages}
+                        </button>
+                    </header>
+                    <p id=THREAD_EMPTY_ID class="flora-chat__empty flora-chat__thread-empty">
+                        {select_conversation}
+                    </p>
                     <ol id=THREAD_ID class="flora-chat__messages" tabindex="0"></ol>
                     <p
                         id=SHARE_STATUS_ID
@@ -1225,104 +1339,229 @@ pub fn body_html(content: MessagingContent) -> String {
                         aria-live="polite"
                         hidden=true
                     ></p>
-                    <p id=CHAT_ERROR_ID class="flora-chat__error" role="alert" hidden=true>
-                        {load_error.clone()}
-                    </p>
-                    <button id=CHAT_RETRY_ID type="button" class="flora-chat__retry" hidden=true>
-                        {retry}
-                    </button>
-                    <section class="flora-chat__locked" id=LOCKED_ID aria-labelledby="flora-chat-locked-title">
-                        <h3 id="flora-chat-locked-title" class="flora-chat__heading">
-                            {locked_title}
-                        </h3>
-                        <p>{locked_body}</p>
-                    </section>
-                    <form id=COMPOSER_ID class="flora-chat__composer" hidden=true>
-                        <label for=COMPOSER_TEXT_ID>{composer_label}</label>
-                        <textarea
-                            id=COMPOSER_TEXT_ID
-                            rows="2"
-                            maxlength="4000"
-                            required=true
-                        ></textarea>
-                        <section
-                            id=PHOTO_STAGE_ID
-                            class="flora-chat__photo-stage"
-                            aria-labelledby="flora-chat-photo-stage-title"
-                            hidden=true
-                        >
-                            <h3 id="flora-chat-photo-stage-title" class="flora-chat__heading">
-                                {photo_stage_title}
+                    <div class="flora-chat__dock">
+                        <p id=CHAT_ERROR_ID class="flora-chat__error" role="alert" hidden=true>
+                            {load_error.clone()}
+                        </p>
+                        <button id=CHAT_RETRY_ID type="button" class="flora-chat__retry" hidden=true>
+                            {retry}
+                        </button>
+                        <section class="flora-chat__locked" id=LOCKED_ID aria-labelledby="flora-chat-locked-title">
+                            <h3 id="flora-chat-locked-title" class="flora-chat__heading flora-chat__locked-title">
+                                {locked_title}
                             </h3>
-                            <ul id=PHOTO_STAGE_LIST_ID class="flora-chat__photo-stage-list"></ul>
-                            <div class="flora-chat__photo-stage-actions">
-                                <button id=PHOTO_STAGE_SEND_ID type="button">
-                                    {photo_send}
-                                </button>
-                                <button id=PHOTO_STAGE_CLEAR_ID type="button">
-                                    {photo_clear}
-                                </button>
-                            </div>
+                            <p>{locked_body}</p>
                         </section>
-                        <div class="flora-chat__composer-actions">
-                            <button
-                                id=COMPOSER_PHOTO_ID
-                                class="flora-chat__photo-pick"
-                                type="button"
+                        <form id=COMPOSER_ID class="flora-chat__composer" hidden=true>
+                            <section
+                                id=PHOTO_STAGE_ID
+                                class="flora-chat__photo-stage"
+                                aria-labelledby="flora-chat-photo-stage-title"
                                 hidden=true
                             >
-                                {photo_pick_control}
-                            </button>
-                            <button
-                                id=COMPOSER_VIDEO_ID
-                                class="flora-chat__video-pick"
-                                type="button"
-                                hidden=true
-                            >
-                                {video_pick_control}
-                            </button>
-                            <button
-                                id=COMPOSER_VOICE_ID
-                                class="flora-chat__voice-record"
-                                type="button"
-                                hidden=true
-                            >
-                                {voice_record_control}
-                            </button>
-                            <button id=COMPOSER_SEND_ID type="submit">
-                                {composer_send}
-                            </button>
-                        </div>
-                        <div id=VOICE_PANEL_ID class="flora-chat__recorder" hidden=true>
-                            <div
-                                id=VOICE_METER_ID
-                                class="flora-chat__wave flora-chat__recorder-wave"
-                                hidden=true
-                                aria-hidden="true"
-                            ></div>
-                            <p id=VOICE_STATUS_ID class="flora-chat__recorder-status" role="status" aria-live="polite"></p>
-                            <div class="flora-chat__recorder-actions">
-                                <button id=VOICE_STOP_ID type="button">{voice_stop_control}</button>
-                                <button id=VOICE_CANCEL_ID type="button">{voice_cancel_control}</button>
+                                <h3 id="flora-chat-photo-stage-title" class="flora-chat__heading flora-chat__photo-stage-title">
+                                    {photo_stage_title}
+                                </h3>
+                                <ul id=PHOTO_STAGE_LIST_ID class="flora-chat__photo-stage-list"></ul>
+                                <div class="flora-chat__photo-stage-actions">
+                                    <button id=PHOTO_STAGE_SEND_ID type="button">
+                                        {photo_send}
+                                    </button>
+                                    <button id=PHOTO_STAGE_CLEAR_ID type="button">
+                                        {photo_clear}
+                                    </button>
+                                </div>
+                            </section>
+                            <div class="flora-chat__field">
+                                <button
+                                    id=COMPOSER_PHOTO_ID
+                                    class="flora-chat__photo-pick"
+                                    type="button"
+                                    hidden=true
+                                >
+                                    <svg
+                                        class="flora-chat__icon"
+                                        viewBox="0 0 24 24"
+                                        fill="currentColor"
+                                        aria-hidden="true"
+                                    >
+                                        <path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"></path>
+                                    </svg>
+                                    <span class="flora-chat__sr">{photo_pick_control}</span>
+                                </button>
+                                <button
+                                    id=COMPOSER_VIDEO_ID
+                                    class="flora-chat__video-pick"
+                                    type="button"
+                                    hidden=true
+                                >
+                                    <svg
+                                        class="flora-chat__icon"
+                                        viewBox="0 0 24 24"
+                                        fill="none"
+                                        stroke="currentColor"
+                                        stroke-width="1.5"
+                                        stroke-linecap="round"
+                                        stroke-linejoin="round"
+                                        aria-hidden="true"
+                                    >
+                                        <rect x="3" y="6" width="13" height="12" rx="2"></rect>
+                                        <path d="M16 10l5-3v10l-5-3v-4z"></path>
+                                    </svg>
+                                    <span class="flora-chat__sr">{video_pick_control}</span>
+                                </button>
+                                <label for=COMPOSER_TEXT_ID class="flora-chat__sr">{composer_label}</label>
+                                <textarea
+                                    id=COMPOSER_TEXT_ID
+                                    class="flora-chat__input"
+                                    rows="2"
+                                    maxlength="4000"
+                                    placeholder=composer_placeholder
+                                    required=true
+                                ></textarea>
+                                <span class="flora-chat__sticker" aria-hidden="true">
+                                    <svg
+                                        viewBox="0 0 24 24"
+                                        fill="none"
+                                        stroke="currentColor"
+                                        stroke-width="1.55"
+                                        stroke-linecap="round"
+                                        stroke-linejoin="round"
+                                    >
+                                        <path d="M12 20.2a8.2 8.2 0 1 0 0-16.4 8.2 8.2 0 0 0 0 16.4Z"></path>
+                                        <path d="M16.65 17.25c1.04-.24 1.98-.82 2.72-1.65-.42 2.02-1.85 3.46-3.92 3.9.63-.57 1.04-1.35 1.2-2.25Z"></path>
+                                        <path d="M9.25 11.15h.01M15.1 11.15h.01" stroke-width="2.1"></path>
+                                        <path d="M9.4 14.6c1.28 1.1 3.62 1.1 4.9 0" stroke-width="1.45"></path>
+                                    </svg>
+                                </span>
+                                <div class="flora-chat__composer-actions">
+                                    <button
+                                        id=COMPOSER_VOICE_ID
+                                        class="flora-chat__voice-record"
+                                        type="button"
+                                        hidden=true
+                                    >
+                                        <svg
+                                            class="flora-chat__icon"
+                                            viewBox="0 0 24 24"
+                                            fill="none"
+                                            stroke="currentColor"
+                                            stroke-width="1.6"
+                                            stroke-linecap="round"
+                                            stroke-linejoin="round"
+                                            aria-hidden="true"
+                                        >
+                                            <rect x="9" y="3" width="6" height="11" rx="3"></rect>
+                                            <path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6"></path>
+                                        </svg>
+                                        <span class="flora-chat__sr">{voice_record_control}</span>
+                                    </button>
+                                    <button id=COMPOSER_SEND_ID class="flora-chat__send" type="submit">
+                                        <svg
+                                            class="flora-chat__icon"
+                                            viewBox="0 0 24 24"
+                                            fill="none"
+                                            stroke="currentColor"
+                                            stroke-width="1.6"
+                                            stroke-linecap="round"
+                                            stroke-linejoin="round"
+                                            aria-hidden="true"
+                                        >
+                                            <path d="M4 20 20 12 4 4l3 8-3 8Z"></path>
+                                            <path d="M7 12h13"></path>
+                                        </svg>
+                                        <span class="flora-chat__sr">{composer_send}</span>
+                                    </button>
+                                </div>
                             </div>
-                        </div>
-                        <input
-                            id=COMPOSER_PHOTO_INPUT_ID
-                            type="file"
-                            accept="image/jpeg,image/png,image/webp"
-                            multiple=true
-                            hidden=true
-                        />
-                        <input
-                            id=COMPOSER_VIDEO_INPUT_ID
-                            type="file"
-                            accept="video/mp4,video/quicktime,video/webm"
-                            hidden=true
-                        />
-                        <p id=COMPOSER_ERROR_ID class="flora-chat__error" role="alert" hidden=true></p>
-                    </form>
+                            <div id=VOICE_PANEL_ID class="flora-chat__recorder" hidden=true>
+                                <div
+                                    id=VOICE_METER_ID
+                                    class="flora-chat__wave flora-chat__recorder-wave"
+                                    hidden=true
+                                    aria-hidden="true"
+                                ></div>
+                                <p id=VOICE_STATUS_ID class="flora-chat__recorder-status" role="status" aria-live="polite"></p>
+                                <div class="flora-chat__recorder-actions">
+                                    <button id=VOICE_STOP_ID type="button">{voice_stop_control}</button>
+                                    <button id=VOICE_CANCEL_ID type="button">{voice_cancel_control}</button>
+                                </div>
+                            </div>
+                            <input
+                                id=COMPOSER_PHOTO_INPUT_ID
+                                type="file"
+                                accept="image/jpeg,image/png,image/webp"
+                                multiple=true
+                                hidden=true
+                            />
+                            <input
+                                id=COMPOSER_VIDEO_INPUT_ID
+                                type="file"
+                                accept="video/mp4,video/quicktime,video/webm"
+                                hidden=true
+                            />
+                            <p id=COMPOSER_ERROR_ID class="flora-chat__error" role="alert" hidden=true></p>
+                        </form>
+                    </div>
                 </section>
             </div>
+            <section
+                id=UNLOCK_ID
+                class="flora-chat__unlock"
+                aria-labelledby="flora-chat-unlock-title"
+            >
+                <div
+                    class="flora-chat__unlock-card"
+                    role="dialog"
+                    aria-modal="true"
+                    aria-labelledby="flora-chat-unlock-title"
+                >
+                    <div class="flora-chat__unlock-header">
+                        <h2 id="flora-chat-unlock-title" class="flora-chat__unlock-title">
+                            {unlock_title}
+                        </h2>
+                    </div>
+                    <div class="flora-chat__unlock-body">
+                        <p
+                            id=UNLOCK_STATUS_ID
+                            class="flora-chat__unlock-status"
+                            role="status"
+                            aria-live="polite"
+                        >
+                            {unlock_waiting}
+                        </p>
+                        <form id=UNLOCK_FORM_ID class="flora-chat__unlock-form" hidden=true>
+                            <label for=UNLOCK_PASSWORD_ID>{password_label}</label>
+                            <input
+                                id=UNLOCK_PASSWORD_ID
+                                type="password"
+                                autocomplete="current-password"
+                            />
+                            <button id=UNLOCK_SUBMIT_ID type="submit">{unlock_submit}</button>
+                        </form>
+                        <p id=UNLOCK_ERROR_ID class="flora-chat__error" role="alert" hidden=true></p>
+                        <div id=RECOVERY_ID class="flora-chat__recovery" hidden=true>
+                            <p id=RECOVERY_STATUS_ID class="flora-chat__recovery-status" role="status" aria-live="polite"></p>
+                            <button
+                                id=RECOVERY_START_ID
+                                type="button"
+                                data-recovery-action=RECOVERY_ACTION_START
+                            >
+                                {recovery_action}
+                            </button>
+                            <button
+                                id=RECOVERY_CHECK_ID
+                                type="button"
+                                data-recovery-action=RECOVERY_ACTION_CHECK
+                                hidden=true
+                            >
+                                {recovery_check}
+                            </button>
+                            <p id=RECOVERY_ERROR_ID class="flora-chat__error" role="alert" hidden=true></p>
+                        </div>
+                    </div>
+                </div>
+            </section>
             <noscript>
                 <p class="flora-chat__empty">{noscript}</p>
             </noscript>
@@ -1351,6 +1590,8 @@ mod tests {
             assert!(!content.list_empty.is_empty());
             assert!(!content.locked_body.is_empty());
             assert!(!content.sender_me.is_empty());
+            assert!(!content.status_online.is_empty());
+            assert!(!content.status_offline.is_empty());
             assert!(!content.noscript.is_empty());
         }
     }
@@ -1377,23 +1618,48 @@ mod tests {
         assert!(body.contains("id=\"flora-chat-conversations\""));
         assert!(body.contains("id=\"flora-chat-thread\""));
         assert!(body.contains("class=\"flora-chat__messages\""));
+        assert!(body.contains("class=\"flora-chat__sidebar\""));
+        assert!(body.contains("class=\"flora-chat__main\""));
+        assert!(body.contains("class=\"flora-chat__dock\""));
+        assert!(body.contains("class=\"flora-chat__unlock-card\""));
+        assert!(body.contains("placeholder=\"Message\""));
         assert!(body.contains("tabindex=\"0\""));
         assert!(body.contains("id=\"flora-chat-list-empty\""));
         assert!(body.contains("id=\"flora-chat-conversations-more\""));
         assert!(body.contains("id=\"flora-chat-thread-more\""));
+        assert!(body.contains("id=\"flora-chat-thread-back\""));
+        assert!(body.contains("class=\"flora-chat__back\""));
+        assert!(body.contains("aria-label=\"Назад к списку чатов\""));
         assert!(body.contains("class=\"flora-chat__more\""));
         assert!(body.contains("data-flora-label-more-conversations="));
         assert!(body.contains("data-flora-label-more-messages="));
+        assert!(body.contains("id=\"flora-chat-peer-header\""));
+        assert!(body.contains("id=\"flora-chat-peer-avatar\""));
         assert!(body.contains("id=\"flora-chat-peer-name\""));
+        assert!(body.contains("id=\"flora-chat-peer-handle\""));
+        assert!(body.contains("id=\"flora-chat-peer-status\""));
+        assert!(body.contains("data-flora-label-status-online="));
+        assert!(body.contains("data-flora-label-status-offline="));
         assert!(body.contains("id=\"flora-chat-error\""));
         assert!(body.contains("id=\"flora-chat-retry\""));
         assert!(body.contains("id=\"flora-chat-labels\""));
+        assert!(!body.contains("data-flora-label-unlock-no-keys="));
+        assert!(body.contains("id=\"flora-chat-search\""));
+        assert!(body.contains("placeholder=\"Поиск чатов и сообщений\""));
+        assert!(body.contains("flora-chat__dropdown-text"));
+        assert!(body.contains("Последние"));
+        assert!(body.contains("От всех"));
+        assert!(body.contains("aria-label=\"Создать папку или группу\""));
         assert!(body.contains("data-flora-label-unlock-needs="));
+        assert!(body.contains("data-flora-label-unlock-backup-unreadable="));
         assert!(body.contains("data-flora-label-unlock-idle="));
         assert!(body.contains("data-flora-label-composer="));
-        assert!(body.contains("id=\"flora-chat-unlock\""));
+        assert!(body.contains("id=\"flora-chat-unlock"));
         assert!(body.contains("id=\"flora-chat-unlock-status\""));
         assert!(body.contains("id=\"flora-chat-unlock-form\""));
+        assert!(body.contains("End-to-end encryption"));
+        assert!(!body.contains("Обновление шифрования сообщений"));
+        assert!(!body.contains("id=\"flora-chat-unlock-actions\""));
         assert!(body.contains("id=\"flora-chat-unlock-password\""));
         assert!(body.contains("autocomplete=\"current-password\""));
         assert!(body.contains("id=\"flora-chat-locked\""));

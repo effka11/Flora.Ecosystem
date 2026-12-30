@@ -30,7 +30,7 @@ object FloraPushRuntime {
     @Volatile private var activeConversationUuid: String? = null
 
     private val copyLock = Any()
-    private var cachedCopy: Pair<String, PushCopy>? = null
+    @Volatile private var cachedCopy: Pair<String, PushCopy>? = null
 
     fun attach(context: Context) {
         val app = context.applicationContext ?: context

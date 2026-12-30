@@ -7,8 +7,10 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::Router;
+use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, Extension, Multipart, Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, Method, Request, StatusCode};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use flora_auth_contracts::AccountDirectory;
@@ -18,9 +20,9 @@ use flora_shared::latin_identifiers::{
     USERNAME_FORMAT_MESSAGE, has_only_username_chars, normalize_username,
 };
 use flora_users_contracts::{
-    AccountSanctionStatus, FollowGraphReader, MessagesAccess, PrivacySettingsDto,
-    PrivacySettingsPatch, ProfileAccess, ProfileAccessField, UserBlocklist, UserFollowMutations,
-    UserPresence, UserPrivacySettings, UserProfileQueries,
+    AccountSanctionStatus, BidirectionalBlocklist, FollowGraphReader, MessagesAccess,
+    PrivacySettingsDto, PrivacySettingsPatch, ProfileAccess, ProfileAccessField, UserBlocklist,
+    UserFollowMutations, UserPresence, UserPrivacySettings, UserProfileQueries,
 };
 use serde::{Deserialize, Serialize};
 use time::macros::format_description;
@@ -51,6 +53,9 @@ pub struct UsersState {
     pub profiles: Arc<dyn UserProfileQueries>,
     pub privacy: Arc<dyn UserPrivacySettings>,
     pub blocklist: Arc<dyn UserBlocklist>,
+    /// Двунаправленный блоклист: прямые поверхности (профиль, by-username,
+    /// подписки, рекомендации) скрывают пару «заблокировал/заблокирован».
+    pub blocks: Arc<dyn BidirectionalBlocklist>,
     pub presence: Arc<dyn UserPresence>,
     pub presence_service: Arc<PresenceService>,
     pub accounts: Arc<dyn AccountDirectory>,
@@ -69,6 +74,12 @@ pub struct UsersState {
     pub notifications: Arc<dyn UserNotificationDispatcher>,
     pub people_search: Arc<PeopleSearchHost>,
     pub upload_limiter: Arc<FixedWindowLimiter>,
+    /// Bounds authenticated people search / recommendations per client IP+user.
+    pub search_limiter: Arc<FixedWindowLimiter>,
+    /// Bounds authenticated profile/follow/block/dismiss mutations per IP+user.
+    pub write_limiter: Arc<FixedWindowLimiter>,
+    /// Bounds anonymous public profile/follow-list reads per IP.
+    pub read_limiter: Arc<FixedWindowLimiter>,
 }
 
 const AVATAR_BODY_LIMIT: usize = MAX_AVATAR_SIZE_BYTES + 64 * 1024;
@@ -120,6 +131,7 @@ pub fn protected_router(state: UsersState) -> Router {
 
 pub fn public_router(state: UsersState) -> Router {
     let gate = state.account_status.clone();
+    let read_limiter = state.read_limiter.clone();
     let router = Router::new()
         .route("/api/auth/profile/{username}", get(get_profile_by_username))
         .route(
@@ -131,9 +143,39 @@ pub fn public_router(state: UsersState) -> Router {
             get(get_profile_following),
         )
         .with_state(state);
+    let router = router.layer(axum::middleware::from_fn_with_state(
+        read_limiter,
+        public_read_limit,
+    ));
     // Публичных не-GET маршрутов сейчас нет; слой стоит, чтобы будущая мутация
     // не появилась мимо gate.
     account_block::write_gate(router, gate)
+}
+
+/// Per-IP fixed-window limit for public profile/follow-list reads (GET/HEAD).
+async fn public_read_limit(
+    State(limiter): State<Arc<FixedWindowLimiter>>,
+    request: Request<Body>,
+    next: Next,
+) -> Response {
+    let method = request.method();
+    if *method != Method::GET && *method != Method::HEAD {
+        return next.run(request).await;
+    }
+    let key = format!("read:{}", client_ip_key(request.headers()));
+    if !limiter.check_and_increment(&key) {
+        let mut response = (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(serde_json::json!({ "error": "Слишком много запросов." })),
+        )
+            .into_response();
+        response.headers_mut().insert(
+            axum::http::header::RETRY_AFTER,
+            axum::http::HeaderValue::from_static("60"),
+        );
+        return response;
+    }
+    next.run(request).await
 }
 
 async fn get_profile_by_username(
@@ -157,8 +199,28 @@ async fn get_profile_by_username(
     }) else {
         return not_found("Пользователь не найден.");
     };
+    if let Some(viewer_uuid) = viewer.as_ref().map(|Extension(u)| u.user_uuid) {
+        match blocked_between(state.blocks.as_ref(), viewer_uuid, account.user_uuid).await {
+            Ok(true) => return not_found("Пользователь не найден."),
+            Ok(false) => {}
+            Err(e) => return internal(e),
+        }
+    }
 
-    let profile = match state.profiles.get_profile(account.user_uuid).await {
+    let (
+        profile,
+        account_blocked,
+        followers_count,
+        following_people_count,
+        following_communities_count,
+    ) = tokio::join!(
+        state.profiles.get_profile(account.user_uuid),
+        state.account_status.is_blocked(account.user_uuid),
+        state.profiles.followers_count(account.user_uuid),
+        state.profiles.following_people_count(account.user_uuid),
+        state.communities.count_public_following(account.user_uuid),
+    );
+    let profile = match profile {
         Ok(p) => p,
         Err(e) => return internal(e),
     };
@@ -170,37 +232,56 @@ async fn get_profile_by_username(
         ),
         None => (String::new(), String::new(), None),
     };
-    let account_blocked = match state.account_status.is_blocked(account.user_uuid).await {
+    let account_blocked = match account_blocked {
         Ok(v) => v,
         Err(e) => return internal(e),
     };
     let avatar_uuid = if account_blocked { None } else { avatar_uuid };
 
-    let followers_count = match state.profiles.followers_count(account.user_uuid).await {
+    let followers_count = match followers_count {
         Ok(n) => n,
         Err(e) => return internal(e),
     };
-    let following_people_count = match state
-        .profiles
-        .following_people_count(account.user_uuid)
-        .await
-    {
+    let following_people_count = match following_people_count {
         Ok(n) => n,
         Err(e) => return internal(e),
     };
-    let following_communities_count = match state
-        .communities
-        .count_public_following(account.user_uuid)
-        .await
-    {
+    let following_communities_count = match following_communities_count {
         Ok(n) => n,
         Err(e) => return internal(e),
     };
 
     let mut is_online = false;
     let mut last_seen_at: Option<String> = None;
-    if let Some(Extension(viewer)) = viewer.as_ref() {
-        match presence_fields_for(&state, Some(viewer.user_uuid), &[account.user_uuid]).await {
+    let mut is_following_by_me = false;
+    let mut can_message_by_me = false;
+    if let Some(Extension(viewer)) = viewer {
+        let other_viewer = viewer.user_uuid != account.user_uuid;
+        let target_ids = [account.user_uuid];
+        let (presence, following, messaging) = tokio::join!(
+            presence_fields_for(&state, Some(viewer.user_uuid), &target_ids),
+            async {
+                if other_viewer {
+                    state
+                        .follows
+                        .following_among(viewer.user_uuid, &target_ids)
+                        .await
+                } else {
+                    Ok(Vec::new())
+                }
+            },
+            async {
+                if other_viewer {
+                    state
+                        .messages_access
+                        .can_send_messages(viewer.user_uuid, account.user_uuid)
+                        .await
+                } else {
+                    Ok(false)
+                }
+            },
+        );
+        match presence {
             Ok(map) => {
                 if let Some((online, seen)) = map.get(&account.user_uuid) {
                     is_online = *online;
@@ -209,30 +290,17 @@ async fn get_profile_by_username(
             }
             Err(e) => return internal(e),
         }
-    }
-
-    let mut is_following_by_me = false;
-    let mut can_message_by_me = false;
-    if let Some(Extension(viewer)) = viewer
-        && viewer.user_uuid != account.user_uuid
-    {
-        let following = match state
-            .follows
-            .following_among(viewer.user_uuid, &[account.user_uuid])
-            .await
-        {
-            Ok(v) => v,
-            Err(e) => return internal(e),
-        };
-        is_following_by_me = following.contains(&account.user_uuid);
-        can_message_by_me = match state
-            .messages_access
-            .can_send_messages(viewer.user_uuid, account.user_uuid)
-            .await
-        {
-            Ok(v) => v,
-            Err(e) => return internal(e),
-        };
+        if other_viewer {
+            let following = match following {
+                Ok(v) => v,
+                Err(e) => return internal(e),
+            };
+            is_following_by_me = following.contains(&account.user_uuid);
+            can_message_by_me = match messaging {
+                Ok(v) => v,
+                Err(e) => return internal(e),
+            };
+        }
     }
 
     let resolved_display_name = if display_name.is_empty() {
@@ -337,7 +405,7 @@ async fn get_follow_list(
     }
 
     let take = params.take.clamp(1, 100);
-    let skip = params.skip.max(0);
+    let skip = flora_shared::list_window::bounded_skip(params.skip);
     let ids = match if followers {
         state
             .profiles
@@ -351,6 +419,22 @@ async fn get_follow_list(
     } {
         Ok(v) => v,
         Err(e) => return internal(e),
+    };
+    if ids.is_empty() {
+        return Json(serde_json::json!([])).into_response();
+    }
+    let ids: Vec<Uuid> = if let Some(viewer_uuid) = viewer_uuid {
+        let blocked: std::collections::HashSet<Uuid> = match state
+            .blocks
+            .blocked_user_ids_bidirectional(viewer_uuid)
+            .await
+        {
+            Ok(v) => v.into_iter().collect(),
+            Err(e) => return internal(e),
+        };
+        ids.into_iter().filter(|id| !blocked.contains(id)).collect()
+    } else {
+        ids
     };
     if ids.is_empty() {
         return Json(serde_json::json!([])).into_response();
@@ -537,6 +621,31 @@ fn hidden_when_blocked(avatar_uuid: Option<Uuid>, account_blocked: bool) -> Opti
     avatar_uuid.map(|u| u.to_string())
 }
 
+/// per-IP+user потолок для аутентифицированных мутаций (`write_limiter`).
+fn mutation_limited(state: &UsersState, headers: &HeaderMap, user: Uuid) -> bool {
+    let ip = client_ip_key(headers);
+    !state
+        .write_limiter
+        .check_and_increment(&format!("write:{ip}:{user}"))
+}
+
+/// Пользовательская блокировка в любом направлении между viewer и target.
+/// Прямые поверхности трактуют такую пару как «не найдено», чтобы не давать
+/// оракула на факт блокировки.
+async fn blocked_between(
+    blocks: &dyn BidirectionalBlocklist,
+    viewer: Uuid,
+    target: Uuid,
+) -> Result<bool, String> {
+    if viewer == target {
+        return Ok(false);
+    }
+    Ok(blocks
+        .blocked_user_ids_bidirectional(viewer)
+        .await?
+        .contains(&target))
+}
+
 /// `accountBlocked` + `accountBlockedUntil` для `/me`: `null` при активной
 /// санкции означает «навсегда», ISO-строка — срок.
 fn account_block_fields(state: AccountBlockState) -> (bool, Option<String>) {
@@ -630,8 +739,12 @@ async fn get_privacy(
 async fn update_privacy(
     State(state): State<UsersState>,
     Extension(user): Extension<CurrentUser>,
+    headers: HeaderMap,
     Json(body): Json<UpdatePrivacyRequest>,
 ) -> Response {
+    if mutation_limited(&state, &headers, user.user_uuid) {
+        return too_many_requests();
+    }
     let online_visibility_changed =
         body.online_friends.is_some() || body.online_strangers.is_some();
     let patch = PrivacySettingsPatch {
@@ -710,7 +823,11 @@ async fn block_user(
     State(state): State<UsersState>,
     Extension(user): Extension<CurrentUser>,
     Path(username): Path<String>,
+    headers: HeaderMap,
 ) -> Response {
+    if mutation_limited(&state, &headers, user.user_uuid) {
+        return too_many_requests();
+    }
     let normalized = normalize_username(Some(&username), 50);
     if normalized.is_empty() {
         return bad_request("Укажите юзернейм.".into());
@@ -723,6 +840,7 @@ async fn block_user(
     };
     match state.blocklist.block(user.user_uuid, target).await {
         Ok(()) => {
+            state.recommendations.invalidate(user.user_uuid);
             // Blocker is subject: blocked viewer must drop online badge immediately.
             state
                 .presence_service
@@ -739,7 +857,11 @@ async fn unblock_user(
     State(state): State<UsersState>,
     Extension(user): Extension<CurrentUser>,
     Path(username): Path<String>,
+    headers: HeaderMap,
 ) -> Response {
+    if mutation_limited(&state, &headers, user.user_uuid) {
+        return too_many_requests();
+    }
     let normalized = normalize_username(Some(&username), 50);
     if normalized.is_empty() {
         return bad_request("Укажите юзернейм.".into());
@@ -752,6 +874,7 @@ async fn unblock_user(
     };
     match state.blocklist.unblock(user.user_uuid, target).await {
         Ok(()) => {
+            state.recommendations.invalidate(user.user_uuid);
             state
                 .presence_service
                 .republish_for_subject(user.user_uuid)
@@ -765,8 +888,12 @@ async fn unblock_user(
 async fn update_profile(
     State(state): State<UsersState>,
     Extension(user): Extension<CurrentUser>,
+    headers: HeaderMap,
     Json(body): Json<UpdateProfileRequest>,
 ) -> Response {
+    if mutation_limited(&state, &headers, user.user_uuid) {
+        return too_many_requests();
+    }
     let username = normalize_username(body.username.as_deref(), 50);
     let display_name = body
         .display_name
@@ -804,7 +931,7 @@ async fn update_profile(
         return bad_request("Пол: укажите 0 (мужской) или 1 (женский).".into());
     }
     if let Some(ref st) = body.status
-        && st.len() > 150
+        && st.chars().count() > 150
     {
         return bad_request("Статус не более 150 символов.".into());
     }
@@ -855,7 +982,11 @@ async fn follow_user(
     State(state): State<UsersState>,
     Extension(user): Extension<CurrentUser>,
     Path(username): Path<String>,
+    headers: HeaderMap,
 ) -> Response {
+    if mutation_limited(&state, &headers, user.user_uuid) {
+        return too_many_requests();
+    }
     let normalized = normalize_username(Some(&username), 50);
     if normalized.is_empty() {
         return bad_request("Укажите юзернейм.".into());
@@ -868,6 +999,11 @@ async fn follow_user(
     };
     if user.user_uuid == target {
         return bad_request("Нельзя подписаться на себя.".into());
+    }
+    match blocked_between(state.blocks.as_ref(), user.user_uuid, target).await {
+        Ok(true) => return not_found("Пользователь не найден."),
+        Ok(false) => {}
+        Err(e) => return internal(e),
     }
     match state.follows.follow(user.user_uuid, target).await {
         Ok(true) => {
@@ -892,7 +1028,11 @@ async fn unfollow_user(
     State(state): State<UsersState>,
     Extension(user): Extension<CurrentUser>,
     Path(username): Path<String>,
+    headers: HeaderMap,
 ) -> Response {
+    if mutation_limited(&state, &headers, user.user_uuid) {
+        return too_many_requests();
+    }
     let normalized = normalize_username(Some(&username), 50);
     if normalized.is_empty() {
         return bad_request("Укажите юзернейм.".into());
@@ -938,14 +1078,22 @@ fn default_search_take() -> i32 {
 async fn search_users(
     State(state): State<UsersState>,
     Extension(user): Extension<CurrentUser>,
+    headers: HeaderMap,
     Query(params): Query<SearchUsersQuery>,
 ) -> Response {
+    if !state.search_limiter.check_and_increment(&format!(
+        "search:{}:{}",
+        client_ip_key(&headers),
+        user.user_uuid
+    )) {
+        return too_many_requests();
+    }
     let query = params.q.unwrap_or_default().trim().to_string();
     if query.is_empty() {
         return Json(serde_json::json!([])).into_response();
     }
     let take = params.take.clamp(1, 50);
-    let skip = params.skip.max(0);
+    let skip = flora_shared::list_window::bounded_skip(params.skip);
 
     let ids = match state
         .people_search
@@ -1034,6 +1182,15 @@ async fn search_users(
     Json(list).into_response()
 }
 
+fn too_many_requests() -> Response {
+    let mut response = StatusCode::TOO_MANY_REQUESTS.into_response();
+    response.headers_mut().insert(
+        axum::http::header::RETRY_AFTER,
+        axum::http::HeaderValue::from_static("60"),
+    );
+    response
+}
+
 async fn upload_avatar(
     State(state): State<UsersState>,
     Extension(user): Extension<CurrentUser>,
@@ -1076,7 +1233,11 @@ async fn upload_avatar(
 async fn delete_avatar(
     State(state): State<UsersState>,
     Extension(user): Extension<CurrentUser>,
+    headers: HeaderMap,
 ) -> Response {
+    if mutation_limited(&state, &headers, user.user_uuid) {
+        return too_many_requests();
+    }
     match state.avatars.delete(user.user_uuid).await {
         Ok(()) => Json(serde_json::json!({ "message": "Аватар удалён." })).into_response(),
         Err(e) => internal(e),
@@ -1117,7 +1278,11 @@ async fn dismiss_recommended_user(
     State(state): State<UsersState>,
     Extension(user): Extension<CurrentUser>,
     Path(target_uuid): Path<Uuid>,
+    headers: HeaderMap,
 ) -> Response {
+    if mutation_limited(&state, &headers, user.user_uuid) {
+        return too_many_requests();
+    }
     if target_uuid == user.user_uuid {
         return bad_request("Нельзя отклонить рекомендацию самого себя.".into());
     }
@@ -1142,7 +1307,11 @@ async fn undismiss_recommended_user(
     State(state): State<UsersState>,
     Extension(user): Extension<CurrentUser>,
     Path(target_uuid): Path<Uuid>,
+    headers: HeaderMap,
 ) -> Response {
+    if mutation_limited(&state, &headers, user.user_uuid) {
+        return too_many_requests();
+    }
     match state
         .recommendations
         .undismiss(user.user_uuid, target_uuid)
@@ -1166,8 +1335,16 @@ fn default_recommended_take() -> i32 {
 async fn get_recommended_users(
     State(state): State<UsersState>,
     Extension(user): Extension<CurrentUser>,
+    headers: HeaderMap,
     Query(params): Query<RecommendedUsersQuery>,
 ) -> Response {
+    if !state.search_limiter.check_and_increment(&format!(
+        "recommended:{}:{}",
+        client_ip_key(&headers),
+        user.user_uuid
+    )) {
+        return too_many_requests();
+    }
     let (list, generated_at, expires_at) = match state
         .recommendations
         .get_recommended(user.user_uuid, params.take)
@@ -1185,6 +1362,14 @@ async fn get_recommended_users(
         .into_response();
     }
 
+    let blocked_ids: std::collections::HashSet<Uuid> = match state
+        .blocks
+        .blocked_user_ids_bidirectional(user.user_uuid)
+        .await
+    {
+        Ok(v) => v.into_iter().collect(),
+        Err(e) => return internal(e),
+    };
     let user_ids: Vec<Uuid> = list.iter().map(|x| x.user_uuid).collect();
     let usernames = match state.accounts.usernames_by_uuids(&user_ids).await {
         Ok(v) => v,
@@ -1214,6 +1399,9 @@ async fn get_recommended_users(
     let items: Vec<RecommendedUserItem> = list
         .into_iter()
         .filter_map(|x| {
+            if blocked_ids.contains(&x.user_uuid) {
+                return None;
+            }
             let username = username_by.get(&x.user_uuid)?.clone();
             if username.is_empty() {
                 return None;
@@ -1267,6 +1455,11 @@ async fn get_user_by_username(
     };
     if target_uuid == user.user_uuid {
         return bad_request("Нельзя начать переписку с собой.".into());
+    }
+    match blocked_between(state.blocks.as_ref(), user.user_uuid, target_uuid).await {
+        Ok(true) => return not_found("Пользователь не найден."),
+        Ok(false) => {}
+        Err(e) => return internal(e),
     }
     let Some(account) = (match state.accounts.get_public(target_uuid).await {
         Ok(v) => v,
@@ -1512,5 +1705,65 @@ mod tests {
             Some(avatar.to_string())
         );
         assert_eq!(hidden_when_blocked(None, false), None);
+    }
+
+    struct FakeBlocks {
+        blocked: Vec<(Uuid, Uuid)>,
+    }
+
+    impl BidirectionalBlocklist for FakeBlocks {
+        fn blocked_user_ids_bidirectional(
+            &self,
+            user_uuid: Uuid,
+        ) -> flora_users_contracts::BoxFuture<'_, Result<Vec<Uuid>, String>> {
+            let ids: Vec<Uuid> = self
+                .blocked
+                .iter()
+                .filter_map(|(owner, blocked)| {
+                    if *owner == user_uuid {
+                        Some(*blocked)
+                    } else if *blocked == user_uuid {
+                        Some(*owner)
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            Box::pin(async move { Ok(ids) })
+        }
+    }
+
+    #[tokio::test]
+    async fn blocked_between_matches_both_block_directions() {
+        let viewer = Uuid::now_v7();
+        let target = Uuid::now_v7();
+        let stranger = Uuid::now_v7();
+        let blocks = FakeBlocks {
+            blocked: vec![(target, viewer)],
+        };
+
+        assert!(
+            blocked_between(&blocks, viewer, target)
+                .await
+                .expect("query")
+        );
+        assert!(
+            !blocked_between(&blocks, viewer, stranger)
+                .await
+                .expect("query")
+        );
+        assert!(
+            !blocked_between(&blocks, viewer, viewer)
+                .await
+                .expect("query")
+        );
+        let reverse = FakeBlocks {
+            blocked: vec![(viewer, target)],
+        };
+        assert!(
+            blocked_between(&reverse, viewer, target)
+                .await
+                .expect("query")
+        );
     }
 }

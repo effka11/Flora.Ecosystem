@@ -102,7 +102,8 @@ impl TokenResolver {
         let request = RefreshRequest {
             refresh_token: Some(tokens.refresh_token.clone()),
         };
-        match auth.refresh(&request).await {
+        let client_key = session_rate_key(session_id);
+        match auth.refresh_scoped(&request, &client_key).await {
             Ok(RefreshOutcome::Success(response)) => {
                 let Some(expires_at) = parse_expires_at(&response.expires_at) else {
                     // A closed-contract pair without a usable expiry cannot be
@@ -166,6 +167,17 @@ pub async fn access_token(state: &ShellState, session_id: &str) -> AccessTokenOu
     TokenResolver::from_state(state)
         .access_token(session_id)
         .await
+}
+
+/// Stable rate-limit key for the background refresh of a shell session.
+///
+/// It is not PII: a truncated SHA-256 of the opaque session id, so each
+/// session gets its own `flora-api` anonymous-refresh bucket instead of one
+/// shared `anon` bucket across every viewer of the shell.
+fn session_rate_key(session_id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(session_id.as_bytes());
+    format!("session:{}", data_encoding::HEXLOWER.encode(&digest[..8]))
 }
 
 /// Parses the generated `LoginResponse.expiresAt` (RFC 3339, UTC).

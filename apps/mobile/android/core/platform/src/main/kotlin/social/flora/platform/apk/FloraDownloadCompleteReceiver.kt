@@ -12,7 +12,13 @@ class FloraDownloadCompleteReceiver : BroadcastReceiver() {
         val id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
         if (id < 0) return
         Log.d(TAG, "DOWNLOAD_COMPLETE id=$id")
-        UpdateCoordinator.onDownloadComplete(context, id)
+        val pendingResult = goAsync()
+        try {
+            UpdateCoordinator.onDownloadComplete(context, id) { pendingResult.finish() }
+        } catch (e: Exception) {
+            pendingResult.finish()
+            Log.w(TAG, "DOWNLOAD_COMPLETE scheduling failed", e)
+        }
     }
 
     companion object {

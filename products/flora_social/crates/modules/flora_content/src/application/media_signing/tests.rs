@@ -4,7 +4,9 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flora_shared::media_signing::InMemoryMediaSigningKeyRing;
-use flora_users_contracts::{BoxFuture, UserAvatarMedia, UserAvatarMediaBlob};
+use flora_users_contracts::{
+    AccountSanctionStatus, BoxFuture, UserAvatarMedia, UserAvatarMediaBlob,
+};
 use media_signing_contracts::url::MediaUrl;
 use media_signing_contracts::{MediaOwnerModule, MediaSignRequest, MediaSignScope};
 
@@ -16,6 +18,7 @@ const NOW: i64 = 1_800_000_000;
 const AUTHOR: Uuid = Uuid::from_u128(0xa11c_e001);
 const VIEWER: Uuid = Uuid::from_u128(0xa11c_e002);
 const POST: Uuid = Uuid::from_u128(0xa11c_e003);
+const AVATAR_OWNER: Uuid = Uuid::from_u128(0xa11c_e0a1);
 
 fn uuid(n: u128) -> Uuid {
     Uuid::from_u128(n)
@@ -89,14 +92,20 @@ impl ContentMediaSigningRepository for StubRepo {
 
 struct StubAvatars {
     existing: Vec<Uuid>,
+    owners: HashMap<Uuid, Uuid>,
     blobs: HashMap<Uuid, UserAvatarMediaBlob>,
     calls: AtomicUsize,
 }
 
 impl StubAvatars {
     fn new(existing: Vec<Uuid>) -> Self {
+        let owners = existing
+            .iter()
+            .map(|avatar| (*avatar, AVATAR_OWNER))
+            .collect();
         Self {
             existing,
+            owners,
             blobs: HashMap::new(),
             calls: AtomicUsize::new(0),
         }
@@ -110,6 +119,11 @@ impl UserAvatarMedia for StubAvatars {
     ) -> BoxFuture<'_, Result<Option<UserAvatarMediaBlob>, String>> {
         let blob = self.blobs.get(&avatar_uuid).cloned();
         Box::pin(async move { Ok(blob) })
+    }
+
+    fn owner_user_uuid(&self, avatar_uuid: Uuid) -> BoxFuture<'_, Result<Option<Uuid>, String>> {
+        let owner = self.owners.get(&avatar_uuid).copied();
+        Box::pin(async move { Ok(owner) })
     }
 
     fn existing_uuids(&self, avatar_uuids: &[Uuid]) -> BoxFuture<'_, Result<Vec<Uuid>, String>> {
@@ -126,6 +140,38 @@ impl UserAvatarMedia for StubAvatars {
 struct StubAccess {
     access: HashMap<Uuid, PostMediaAccess>,
     calls: AtomicUsize,
+}
+
+struct StubSanctions {
+    blocked: Vec<Uuid>,
+}
+
+impl StubSanctions {
+    fn none() -> Self {
+        Self {
+            blocked: Vec::new(),
+        }
+    }
+
+    fn blocking(blocked: Vec<Uuid>) -> Self {
+        Self { blocked }
+    }
+}
+
+impl AccountSanctionStatus for StubSanctions {
+    fn is_blocked(&self, user_uuid: Uuid) -> BoxFuture<'_, Result<bool, String>> {
+        let blocked = self.blocked.contains(&user_uuid);
+        Box::pin(async move { Ok(blocked) })
+    }
+
+    fn blocked_among(&self, user_uuids: &[Uuid]) -> BoxFuture<'_, Result<Vec<Uuid>, String>> {
+        let blocked: Vec<Uuid> = user_uuids
+            .iter()
+            .copied()
+            .filter(|uuid| self.blocked.contains(uuid))
+            .collect();
+        Box::pin(async move { Ok(blocked) })
+    }
 }
 
 impl StubAccess {
@@ -177,6 +223,7 @@ fn service(
         }),
         Arc::new(StubAvatars::new(avatars)),
         Arc::new(StubAccess::new(access)),
+        Arc::new(StubSanctions::none()),
         host(),
     )
 }
@@ -568,8 +615,13 @@ async fn batch_is_positional_bounded_and_fails_whole_response() {
     let repo = Arc::new(StubRepo::new(rows).with_bytes(POST, "image/webp"));
     let avatars = Arc::new(StubAvatars::new(vec![avatar]));
     let access_stub = Arc::new(StubAccess::new(access));
-    let signing =
-        ContentMediaSigning::new(repo.clone(), avatars.clone(), access_stub.clone(), host());
+    let signing = ContentMediaSigning::new(
+        repo.clone(),
+        avatars.clone(),
+        access_stub.clone(),
+        Arc::new(StubSanctions::none()),
+        host(),
+    );
 
     let requests = vec![
         request(media_id(poster), MediaSignScope::Public, 60),
@@ -634,6 +686,7 @@ async fn user_avatar_bytes_come_from_the_users_port() {
         repo,
         Arc::new(avatars),
         Arc::new(StubAccess::new(HashMap::new())),
+        Arc::new(StubSanctions::none()),
         host(),
     );
     let response = signing
@@ -648,6 +701,80 @@ async fn user_avatar_bytes_come_from_the_users_port() {
     let byte = signing.load(&url, NOW).await.expect("load").expect("bytes");
     assert_eq!(byte.content_type, "image/png");
     assert_eq!(byte.data, vec![9, 9]);
+}
+
+#[tokio::test]
+async fn blocked_avatar_owner_is_neither_signable_nor_loadable() {
+    let avatar = uuid(15);
+    let repo = Arc::new(StubRepo::new(Vec::new()));
+    let access = Arc::new(StubAccess::new(HashMap::new()));
+    let open = ContentMediaSigning::new(
+        repo.clone(),
+        Arc::new(StubAvatars::new(vec![avatar])),
+        access.clone(),
+        Arc::new(StubSanctions::none()),
+        host(),
+    );
+    let response = open
+        .sign(
+            None,
+            &request(media_id(avatar), MediaSignScope::Public, 60),
+            NOW,
+        )
+        .await
+        .expect("sign before block");
+    let url = MediaUrl::parse(&response.url).expect("url");
+
+    let blocked = ContentMediaSigning::new(
+        repo,
+        Arc::new(StubAvatars::new(vec![avatar])),
+        access,
+        Arc::new(StubSanctions::blocking(vec![AVATAR_OWNER])),
+        host(),
+    );
+    assert_eq!(
+        blocked
+            .sign(
+                None,
+                &request(media_id(avatar), MediaSignScope::Public, 60),
+                NOW,
+            )
+            .await,
+        Err(MediaSignError::NotFound)
+    );
+    let batch = blocked
+        .sign_batch(
+            None,
+            &[request(media_id(avatar), MediaSignScope::Public, 60)],
+            NOW,
+        )
+        .await;
+    assert!(matches!(batch, Err(MediaSignError::NotFound)));
+    assert_eq!(blocked.load(&url, NOW).await, Ok(None));
+}
+
+#[tokio::test]
+async fn avatar_without_owner_row_is_hidden() {
+    let avatar = uuid(16);
+    let mut avatars = StubAvatars::new(vec![avatar]);
+    avatars.owners.clear();
+    let signing = ContentMediaSigning::new(
+        Arc::new(StubRepo::new(Vec::new())),
+        Arc::new(avatars),
+        Arc::new(StubAccess::new(HashMap::new())),
+        Arc::new(StubSanctions::none()),
+        host(),
+    );
+    assert_eq!(
+        signing
+            .sign(
+                None,
+                &request(media_id(avatar), MediaSignScope::Public, 60),
+                NOW,
+            )
+            .await,
+        Err(MediaSignError::NotFound)
+    );
 }
 
 #[test]

@@ -12,6 +12,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Build
+import android.util.LruCache
 import androidx.annotation.RequiresApi
 import androidx.core.app.NotificationCompat
 import androidx.core.app.Person
@@ -19,6 +20,11 @@ import androidx.core.net.toUri
 import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import social.flora.mobile.BuildConfig
 import social.flora.mobile.R
 import social.flora.mobile.shell.FloraShellActivity
 import social.flora.platform.DeepLinkRouter
@@ -42,6 +48,22 @@ object FloraPushNotifications {
     private const val AVATAR_READ_TIMEOUT_MS = 2_500
     private const val AVATAR_MAX_DIMENSION = 256
     private const val MAX_AVATAR_BYTES = 2L * 1024 * 1024
+    private const val AVATAR_CACHE_KB = 8 * 1024
+    private const val MAX_TRACKED_POSTS = 64
+
+    private val avatarScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val avatarCache = object : LruCache<String, Bitmap>(AVATAR_CACHE_KB) {
+        override fun sizeOf(key: String, value: Bitmap): Int =
+            (value.byteCount / 1024).coerceAtLeast(1)
+    }
+
+    private data class NotificationSlot(val key: String, val id: Int)
+
+    private val postLock = Any()
+    private var postCounter = 0L
+
+    // Guarded by [postLock].
+    private val latestPostBySlot = LinkedHashMap<NotificationSlot, Long>()
 
     fun ensureChannels(context: Context, copy: PushCopy = FloraPushRuntime.pushCopy(context)) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -95,15 +117,38 @@ object FloraPushNotifications {
 
     @SuppressLint("MissingPermission")
     fun post(context: Context, request: PushNotificationRequest) {
-        ensureChannels(context)
-        if (!notificationsAllowed(context)) return
-        val copy = FloraPushRuntime.pushCopy(context)
-        val avatar = loadAvatar(request.avatarUrl)
+        val appContext = context.applicationContext ?: context
+        ensureChannels(appContext)
+        if (!notificationsAllowed(appContext)) return
+        val copy = FloraPushRuntime.pushCopy(appContext)
+        val postToken = beginPost(request)
+        val avatarUrl = request.avatarUrl?.takeIf { PushDisplayFields.isTrustedAvatarUrl(it) }
+        val cachedAvatar = avatarUrl?.let { avatarCache.get(it) }
+        notify(appContext, request, copy, cachedAvatar)
+        if (avatarUrl == null || cachedAvatar != null) return
+        avatarScope.launch {
+            val loaded = loadAvatar(avatarUrl) ?: return@launch
+            avatarCache.put(avatarUrl, loaded)
+            if (!isLatestPost(request, postToken)) return@launch
+            if (!notificationsAllowed(appContext)) return@launch
+            notify(appContext, request, copy, loaded, onlyAlertOnce = true)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun notify(
+        context: Context,
+        request: PushNotificationRequest,
+        copy: PushCopy,
+        avatar: Bitmap?,
+        onlyAlertOnce: Boolean = false,
+    ) {
         val builder = NotificationCompat.Builder(context, request.channelId)
             .setSmallIcon(R.drawable.notification_icon)
             .setContentTitle(request.title)
             .setContentText(request.body)
             .setAutoCancel(true)
+            .setOnlyAlertOnce(onlyAlertOnce)
             .setWhen(request.timestampMs)
             .setShowWhen(true)
             .setPriority(
@@ -156,8 +201,34 @@ object FloraPushNotifications {
         val manager = notificationManager(context)
         for (key in keys) {
             if (key.isBlank()) continue
+            invalidatePost(NotificationSlot(key, key.hashCode()))
             manager.cancel(key, key.hashCode())
         }
+    }
+
+    private fun beginPost(request: PushNotificationRequest): Long = synchronized(postLock) {
+        postCounter += 1L
+        val slot = NotificationSlot(request.notificationKey, request.notificationId)
+        latestPostBySlot.remove(slot)
+        latestPostBySlot[slot] = postCounter
+        while (latestPostBySlot.size > MAX_TRACKED_POSTS) {
+            val iterator = latestPostBySlot.entries.iterator()
+            if (!iterator.hasNext()) break
+            iterator.next()
+            iterator.remove()
+        }
+        postCounter
+    }
+
+    private fun isLatestPost(request: PushNotificationRequest, token: Long): Boolean =
+        synchronized(postLock) {
+            latestPostBySlot[
+                NotificationSlot(request.notificationKey, request.notificationId),
+            ] == token
+        }
+
+    private fun invalidatePost(slot: NotificationSlot) {
+        synchronized(postLock) { latestPostBySlot.remove(slot) }
     }
 
     private fun contentIntent(
@@ -165,7 +236,8 @@ object FloraPushNotifications {
         request: PushNotificationRequest,
     ): PendingIntent? {
         val deepLink = request.deepLink ?: return null
-        if (DeepLinkRouter.resolve(deepLink) == null) return null
+        // `flora-dev://` — debug-схема: в release пуш-ссылка с ней отклоняется.
+        if (DeepLinkRouter.resolve(deepLink, allowDevScheme = BuildConfig.DEBUG) == null) return null
         val intent = Intent(Intent.ACTION_VIEW, deepLink.toUri()).apply {
             setClass(context, FloraShellActivity::class.java)
             addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)

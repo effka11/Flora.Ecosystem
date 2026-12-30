@@ -26,6 +26,11 @@ pub const INTERNAL_EPOCH_CHECK_PATH: &str = "/_internal/fscp/epoch-check";
 pub const EPOCH_CHECK_LIMIT_PER_MINUTE: u32 = 60;
 pub const EPOCH_CHECK_WINDOW: Duration = Duration::from_secs(60);
 const ANONYMOUS_KEY: &str = "anon";
+/// Жёсткий предел числа одновременно живых бакетов (anti-DoS): при переполнении
+/// новые ключи отклоняются, пока окно не освободит место.
+const MAX_BUCKETS: usize = 10_000;
+/// Периодичность проходки по просроченным окнам.
+const CLEANUP_INTERVAL: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy)]
 struct Window {
@@ -33,11 +38,16 @@ struct Window {
     used: u32,
 }
 
+struct LimiterState {
+    buckets: HashMap<String, Window>,
+    last_cleanup: Instant,
+}
+
 /// Fixed window (не GCRA): счётчик на ключ сбрасывается по истечении окна.
 struct FixedWindowLimiter {
     limit: u32,
     window: Duration,
-    buckets: Mutex<HashMap<String, Window>>,
+    buckets: Mutex<LimiterState>,
 }
 
 impl FixedWindowLimiter {
@@ -45,32 +55,59 @@ impl FixedWindowLimiter {
         Self {
             limit,
             window,
-            buckets: Mutex::new(HashMap::new()),
+            buckets: Mutex::new(LimiterState {
+                buckets: HashMap::new(),
+                last_cleanup: Instant::now(),
+            }),
         }
     }
 
     fn check_at(&self, key: &str, now: Instant) -> bool {
-        let mut buckets = self.lock();
-        buckets.retain(|_, window| now.duration_since(window.started_at) < self.window);
-
-        let window = buckets.entry(key.to_string()).or_insert(Window {
-            started_at: now,
-            used: 0,
-        });
-        if now.duration_since(window.started_at) >= self.window {
-            *window = Window {
-                started_at: now,
-                used: 0,
-            };
-        }
-        if window.used >= self.limit {
+        if self.limit == 0 {
             return false;
         }
-        window.used += 1;
+        let mut state = self.lock();
+        if now.duration_since(state.last_cleanup) >= CLEANUP_INTERVAL {
+            state
+                .buckets
+                .retain(|_, window| now.duration_since(window.started_at) < self.window);
+            state.last_cleanup = now;
+        }
+
+        if let Some(window) = state.buckets.get_mut(key) {
+            if now.duration_since(window.started_at) >= self.window {
+                *window = Window {
+                    started_at: now,
+                    used: 0,
+                };
+            }
+            if window.used >= self.limit {
+                return false;
+            }
+            window.used += 1;
+            return true;
+        }
+
+        if state.buckets.len() >= MAX_BUCKETS {
+            state
+                .buckets
+                .retain(|_, window| now.duration_since(window.started_at) < self.window);
+            state.last_cleanup = now;
+            if state.buckets.len() >= MAX_BUCKETS {
+                return false;
+            }
+        }
+        state.buckets.insert(
+            key.to_string(),
+            Window {
+                started_at: now,
+                used: 1,
+            },
+        );
         true
     }
 
-    fn lock(&self) -> MutexGuard<'_, HashMap<String, Window>> {
+    fn lock(&self) -> MutexGuard<'_, LimiterState> {
         // Отравленный mutex не должен выключать abuse control: состояние — только счётчики.
         match self.buckets.lock() {
             Ok(guard) => guard,
@@ -205,6 +242,45 @@ mod tests {
         assert!(limiter.check_at("203.0.113.9", now));
         assert!(!limiter.check_at("203.0.113.9", now));
         assert!(limiter.check_at("203.0.113.9", now + Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn zero_limit_denies_every_request() {
+        let limiter = FixedWindowLimiter::new(0, Duration::from_secs(60));
+        let now = Instant::now();
+        assert!(!limiter.check_at("203.0.113.9", now));
+        assert!(!limiter.check_at("203.0.113.9", now));
+    }
+
+    #[test]
+    fn expired_buckets_are_reclaimed_on_schedule() {
+        let limiter = FixedWindowLimiter::new(5, Duration::from_secs(20));
+        let now = Instant::now();
+        assert!(limiter.check_at("203.0.113.9", now));
+        assert_eq!(limiter.lock().buckets.len(), 1);
+        let later = now + CLEANUP_INTERVAL + Duration::from_secs(1);
+        assert!(limiter.check_at("198.51.100.7", later));
+        let state = limiter.lock();
+        assert_eq!(state.buckets.len(), 1, "expired window is dropped");
+        assert!(state.buckets.contains_key("198.51.100.7"));
+    }
+
+    #[test]
+    fn bucket_map_is_bounded_and_fails_closed() {
+        let limiter = FixedWindowLimiter::new(5, Duration::from_secs(60));
+        let now = Instant::now();
+        for index in 0..MAX_BUCKETS {
+            assert!(limiter.check_at(&format!("198.51.{}.{}", index / 250, index % 250), now));
+        }
+        assert!(
+            !limiter.check_at("203.0.113.250", now),
+            "new key over cap is denied"
+        );
+        assert!(
+            limiter.check_at("198.51.0.0", now),
+            "existing bucket keeps working"
+        );
+        assert_eq!(limiter.lock().buckets.len(), MAX_BUCKETS);
     }
 
     #[tokio::test]

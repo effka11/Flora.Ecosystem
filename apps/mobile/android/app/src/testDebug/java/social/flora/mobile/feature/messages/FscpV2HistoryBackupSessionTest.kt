@@ -312,6 +312,32 @@ class FscpV2HistoryBackupSessionTest {
     }
 
     @Test
+    fun `lookupOrSync anchors the throttle at sync completion`() = runBlocking {
+        val transport = FakeTransport()
+        val keyStore = MemoryKeyStore().also { it.save(owner, material) }
+        val stored = record(listOf(entry("from history")))
+        var clock = 10_000L
+        var slow = true
+        transport.responder = { request ->
+            if (request.method == BridgeHttpMethod.GET && slow) {
+                slow = false
+                clock += V2_HISTORY_LOOKUP_SYNC_THROTTLE_MS
+            }
+            jsonRecordResponse(stored)
+        }
+        val session = session(transport, keyStore = keyStore, nowMs = { clock })
+        assertNull(session.lookupOrSync(owner, wireTwo))
+        assertEquals(1, transport.requests.size)
+        // The slow pass outlasted a throttle window; the next miss still waits a full window
+        // measured from completion instead of fetching again immediately.
+        assertNull(session.lookupOrSync(owner, wireTwo))
+        assertEquals(1, transport.requests.size)
+        clock += V2_HISTORY_LOOKUP_SYNC_THROTTLE_MS
+        assertNull(session.lookupOrSync(owner, wireTwo))
+        assertEquals(2, transport.requests.size)
+    }
+
+    @Test
     fun `rememberContext supplies the epoch for a flush without a resolver`() = runBlocking {
         val transport = FakeTransport()
         val keyStore = MemoryKeyStore().also { it.save(owner, material) }

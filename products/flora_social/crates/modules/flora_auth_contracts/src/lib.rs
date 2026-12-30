@@ -20,7 +20,9 @@ pub struct AccountPublicInfo {
 ///
 /// Wire-форма зафиксирована serde-атрибутами и тестами `flora-auth`; DTO живёт здесь,
 /// потому что форма — часть межмодульного контракта (`architecture.md` §2.2, W2a1s).
-#[derive(Debug, Deserialize)]
+/// The password, the TOTP code and the identifiers are redacted in `Debug` so
+/// an accidental trace can never print credentials or account PII.
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LoginRequest {
     #[serde(alias = "Email")]
@@ -42,10 +44,28 @@ pub struct LoginRequest {
     pub platform: Option<String>,
 }
 
+impl std::fmt::Debug for LoginRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("LoginRequest")
+            .field("email", &self.email.as_ref().map(|_| REDACTED))
+            .field("phone", &self.phone.as_ref().map(|_| REDACTED))
+            .field("password", &self.password.as_ref().map(|_| REDACTED))
+            .field(
+                "two_factor_code",
+                &self.two_factor_code.as_ref().map(|_| REDACTED),
+            )
+            .field("device_uuid", &self.device_uuid)
+            .field("device_name", &self.device_name)
+            .field("platform", &self.platform)
+            .finish()
+    }
+}
+
 /// Ответ login/refresh/verify: access + refresh пара и время истечения access-токена.
 ///
 /// Имена полей сохранены при переносе DTO — wire-форма не меняется.
-#[derive(Debug, Serialize)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LoginResponse {
     pub access_token: String,
@@ -53,6 +73,22 @@ pub struct LoginResponse {
     pub expires_at: String,
     pub token_type: String,
     pub requires_profile_completion: bool,
+}
+
+impl std::fmt::Debug for LoginResponse {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("LoginResponse")
+            .field("access_token", &REDACTED)
+            .field("refresh_token", &REDACTED)
+            .field("expires_at", &self.expires_at)
+            .field("token_type", &self.token_type)
+            .field(
+                "requires_profile_completion",
+                &self.requires_profile_completion,
+            )
+            .finish()
+    }
 }
 
 /// Тело `POST /api/auth/refresh`.
@@ -119,29 +155,57 @@ pub struct TwoFactorChallengeResponse {
 }
 
 /// Тело `POST /api/auth/me/2fa/setup` (подтверждение паролем).
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TwoFactorPasswordRequest {
     #[serde(alias = "Password")]
     pub password: Option<String>,
 }
 
+impl std::fmt::Debug for TwoFactorPasswordRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("TwoFactorPasswordRequest")
+            .field("password", &self.password.as_ref().map(|_| REDACTED))
+            .finish()
+    }
+}
+
 /// Тело `POST /api/auth/me/2fa/enable` (подтверждение кодом TOTP).
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TwoFactorCodeRequest {
     #[serde(alias = "Code")]
     pub code: Option<String>,
 }
 
+impl std::fmt::Debug for TwoFactorCodeRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("TwoFactorCodeRequest")
+            .field("code", &self.code.as_ref().map(|_| REDACTED))
+            .finish()
+    }
+}
+
 /// Тело `DELETE /api/auth/me/2fa`.
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DisableTwoFactorRequest {
     #[serde(alias = "Password")]
     pub password: Option<String>,
     #[serde(alias = "Code")]
     pub code: Option<String>,
+}
+
+impl std::fmt::Debug for DisableTwoFactorRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("DisableTwoFactorRequest")
+            .field("password", &self.password.as_ref().map(|_| REDACTED))
+            .field("code", &self.code.as_ref().map(|_| REDACTED))
+            .finish()
+    }
 }
 
 /// Ответ `POST /api/auth/me/2fa/setup`: секрет TOTP и `otpauth://`-URI для приложения.

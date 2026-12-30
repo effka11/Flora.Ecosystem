@@ -18,9 +18,9 @@ use std::thread::{self, Thread};
 
 use flora_client_fscp::v2::{
     FscpV2DeviceStore, FscpV2OutboxStore, FscpV2ReplayStore, FscpV2SessionRecordV2,
-    FscpV2SessionStatus, FscpV2SessionStore, FscpV2StoredDeviceRecord, FscpV2StoredDeviceStatus,
-    MessageReplayKeyV2, PersistedOutboundSendV2, RatchetPositionV2, SealedAccountIdentityV2,
-    StoredInboundResultV2,
+    FscpV2SessionRole, FscpV2SessionStatus, FscpV2SessionStore, FscpV2StoredDeviceRecord,
+    FscpV2StoredDeviceStatus, MessageReplayKeyV2, PersistedOutboundSendV2, RatchetPositionV2,
+    SealedAccountIdentityV2, StoredInboundResultV2,
 };
 use flora_client_fscp::v2_material::{
     FscpV2DeviceMaterialPartsV2, FscpV2DeviceMaterialSpecV2, FscpV2DeviceMaterialV2,
@@ -192,6 +192,7 @@ fn session_record(status: FscpV2SessionStatus) -> FscpV2SessionRecordV2 {
     FscpV2SessionRecordV2 {
         session_id: SESSION_ID.to_owned(),
         own_device_uuid: uuid(DEVICE),
+        role: FscpV2SessionRole::Responder,
         state: json!({"sessionId": SESSION_ID}),
         status,
         consecutive_key_mismatches: 0,

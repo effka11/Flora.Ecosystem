@@ -14,8 +14,9 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
 
 use flora_client_fscp::v2::{
-    AccountIdentityPublicV2, FscpV2ReplayStore, FscpV2SessionRecordV2, FscpV2SessionStatus,
-    FscpV2SessionStore, MessageReplayKeyV2, RatchetPositionV2, StoredInboundResultV2,
+    AccountIdentityPublicV2, FscpV2ReplayStore, FscpV2SessionRecordV2, FscpV2SessionRole,
+    FscpV2SessionStatus, FscpV2SessionStore, MessageReplayKeyV2, RatchetPositionV2,
+    StoredInboundResultV2,
 };
 use flora_client_native::NativeV2Stores;
 use fscp_client::v2::InboundReplayKeysV2;
@@ -215,6 +216,7 @@ fn anchors_are_independent_of_replay_and_session_storage() {
     let session = FscpV2SessionRecordV2 {
         session_id: SESSION_ID.to_owned(),
         own_device_uuid: uuid(SENDER_DEVICE),
+        role: FscpV2SessionRole::Responder,
         state: json!({"sessionId": SESSION_ID}),
         status: FscpV2SessionStatus::Ready,
         consecutive_key_mismatches: 0,

@@ -18,7 +18,7 @@ use crate::routes::{page_data, page_session, redirect_to_login, respond_content}
 /// GET `/messages`: the read-only conversation list shell for a signed-in
 /// browser.
 pub async fn show(State(state): State<ShellState>, headers: HeaderMap) -> Response {
-    let Ok(session) = page_session(&state, &headers) else {
+    let Ok(session) = page_session(&state, &headers).await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     if !session.signed_in {

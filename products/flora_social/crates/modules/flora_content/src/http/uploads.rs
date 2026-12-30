@@ -175,6 +175,13 @@ pub async fn upload_post_video(
             })),
         )
             .into_response(),
+        Ok(Err(UploadPostVideoError::QueueFull)) => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(serde_json::json!({
+                "error": "Очередь обработки видео заполнена. Попробуйте позже."
+            })),
+        )
+            .into_response(),
         Ok(Err(UploadPostVideoError::Unreadable)) => (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({

@@ -65,6 +65,19 @@ class FloraShellDeepLinkTest {
     }
 
     @Test
+    fun `dev scheme is honored only in debug builds`() {
+        assertEquals(
+            FloraRoute(FloraSurface.NOTIFICATIONS),
+            resolveValidShellDeepLink("flora-dev://notifications", debugBuild = true),
+        )
+        assertNull(resolveValidShellDeepLink("flora-dev://notifications", debugBuild = false))
+        assertEquals(
+            FloraRoute(FloraSurface.NOTIFICATIONS),
+            resolveValidShellDeepLink("flora://notifications", debugBuild = false),
+        )
+    }
+
+    @Test
     fun `invalid foreign and native-shell links are rejected`() {
         val rejected = listOf(
             null,

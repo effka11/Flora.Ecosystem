@@ -26,7 +26,7 @@ use crate::cookies::read_cookie;
 use crate::csrf;
 use crate::form_runtime::FormFlowPort;
 use crate::front_door::FrontDoor;
-use crate::headers::{is_same_origin_request, strip_client_identity};
+use crate::headers::{client_ip, is_same_origin_request, strip_client_identity};
 use crate::policy::ShellPolicy;
 use crate::replay_store::ReplayStore;
 use crate::service_jwt::{ServiceTokenProvider, unix_now};
@@ -36,6 +36,10 @@ use crate::upstream_context::UpstreamKeyRing;
 
 /// Maximum accepted epoch-check body.
 pub const EPOCH_CHECK_BODY_LIMIT: usize = 64 * 1024;
+
+/// Maximum accepted response body read from the upstream epoch check; a
+/// compromised or wedged upstream cannot grow shell memory without bound.
+pub const EPOCH_CHECK_UPSTREAM_MAX_BODY_BYTES: usize = 256 * 1024;
 
 /// Boxed upstream future.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -142,26 +146,50 @@ pub struct ShellState {
     pub forms: Option<Arc<dyn FormFlowPort>>,
     /// Shared replay store for the origin bridge; `None` disables bridge routes.
     pub replay: Option<Arc<dyn ReplayStore>>,
+    /// Sign-in password handoff the messaging origin reads once to restore the
+    /// account key backup on a fresh browser.
+    pub account_passwords: Arc<crate::account_password::AccountPasswordHandoff>,
     /// Fixed-window limit for the bridge endpoints.
     pub bridge_rate: Arc<RateLimiter>,
     /// Fixed-window limit for the messaging proxy (`/api/messaging/*`).
     pub messaging_rate: Arc<RateLimiter>,
     /// Messaging-origin proxy; `None` keeps `/api/messaging/*` unmounted.
     pub messaging: Option<Arc<crate::messaging_proxy::MessagingProxy>>,
+    /// Public media proxy (`flora-api` images); `None` keeps `/api/auth/*`
+    /// public media reads unmounted.
+    pub media: Option<Arc<crate::media_proxy::MediaProxy>>,
     /// Fixed-window limit for opening `/api/events` SSE connections.
     pub sse_rate: Arc<RateLimiter>,
     /// SSE edge; `None` keeps `/api/events` unmounted.
     pub sse: Option<Arc<crate::sse_supervisor::SseSupervisor>>,
+    /// Unread counter upstream for the dashboard sidebar badges; `None` renders
+    /// both counters as 0.
+    pub unread: Option<Arc<dyn crate::unread_upstream::UnreadUpstream>>,
     /// Notification inbox upstream; `None` keeps `/notifications` unmounted.
     pub notifications: Option<Arc<dyn crate::notifications_upstream::NotificationsUpstream>>,
     /// Fixed-window limit for the `/api/notifications` refresh route.
     pub notifications_rate: Arc<RateLimiter>,
+    /// Fixed-window limit for user action mutations (`/api/people/*`).
+    pub actions_rate: Arc<RateLimiter>,
+    /// Fixed-window limit for anonymous `/profile/{username}` page reads.
+    pub profile_rate: Arc<RateLimiter>,
+    /// Feed upstream; `None` keeps `/feed` unmounted (fail closed).
+    pub feed: Option<Arc<dyn crate::feed_upstream::FeedUpstream>>,
     /// Community recommendation upstream; `None` keeps the recommendations read
     /// unmounted (fail closed).
     pub communities: Option<Arc<dyn crate::communities_upstream::CommunitiesUpstream>>,
     /// Music catalog/genre-page upstream; `None` keeps the music reads unmounted
     /// (fail closed).
     pub music: Option<Arc<dyn crate::music_upstream::MusicUpstream>>,
+    /// Public profile and profile-wall upstream; `None` keeps the profile routes
+    /// unmounted (fail closed).
+    pub profile: Option<Arc<dyn crate::profile_upstream::ProfileUpstream>>,
+    /// People search/recommended upstream; `None` keeps `/people` unmounted
+    /// (fail closed).
+    pub people: Option<Arc<dyn crate::people_upstream::PeopleUpstream>>,
+    /// Dev-only Next asset tree (`SHELL_DEV_WEB_DIR`); `None` in production
+    /// where nginx owns `/_next/static/*` and the public logo.
+    pub dev_web: Option<Arc<crate::dev_assets::DevWebAssets>>,
 }
 
 impl ShellState {
@@ -178,6 +206,8 @@ impl ShellState {
         let messaging_rate = Arc::new(RateLimiter::new(policy.messaging_proxy_limit_per_minute));
         let sse_rate = Arc::new(RateLimiter::new(policy.sse_connect_limit_per_minute));
         let notifications_rate = Arc::new(RateLimiter::new(policy.notifications_limit_per_minute));
+        let actions_rate = Arc::new(RateLimiter::new(120));
+        let profile_rate = Arc::new(RateLimiter::new(policy.profile_limit_per_minute));
         Self {
             policy: Arc::new(policy),
             sessions,
@@ -190,15 +220,24 @@ impl ShellState {
             content: None,
             forms: None,
             replay: None,
+            account_passwords: Arc::new(crate::account_password::AccountPasswordHandoff::new()),
             bridge_rate,
             messaging_rate,
             messaging: None,
+            media: None,
             sse_rate,
             sse: None,
+            unread: None,
             notifications: None,
             notifications_rate,
+            actions_rate,
+            profile_rate,
+            feed: None,
             communities: None,
             music: None,
+            profile: None,
+            people: None,
+            dev_web: None,
         }
     }
 
@@ -240,6 +279,20 @@ impl ShellState {
         self
     }
 
+    /// Mounts the dev-only Next asset tree served beside the shell.
+    #[must_use]
+    pub fn with_dev_web(mut self, dev_web: Arc<crate::dev_assets::DevWebAssets>) -> Self {
+        self.dev_web = Some(dev_web);
+        self
+    }
+
+    /// Mounts the public read-only media proxy.
+    #[must_use]
+    pub fn with_media(mut self, media: Arc<crate::media_proxy::MediaProxy>) -> Self {
+        self.media = Some(media);
+        self
+    }
+
     /// Mounts the origin-bridge replay store (tickets and bridge tokens).
     #[must_use]
     pub fn with_replay(mut self, replay: Arc<dyn ReplayStore>) -> Self {
@@ -264,6 +317,13 @@ impl ShellState {
         self
     }
 
+    /// Mounts the unread counter upstream used by the dashboard sidebar badges.
+    #[must_use]
+    pub fn with_unread(mut self, unread: Arc<dyn crate::unread_upstream::UnreadUpstream>) -> Self {
+        self.unread = Some(unread);
+        self
+    }
+
     /// Mounts the notification inbox upstream used by `/notifications` and
     /// `/api/notifications`.
     #[must_use]
@@ -272,6 +332,13 @@ impl ShellState {
         notifications: Arc<dyn crate::notifications_upstream::NotificationsUpstream>,
     ) -> Self {
         self.notifications = Some(notifications);
+        self
+    }
+
+    /// Mounts the feed upstream used by `/feed`.
+    #[must_use]
+    pub fn with_feed(mut self, feed: Arc<dyn crate::feed_upstream::FeedUpstream>) -> Self {
+        self.feed = Some(feed);
         self
     }
 
@@ -289,6 +356,24 @@ impl ShellState {
     #[must_use]
     pub fn with_music(mut self, music: Arc<dyn crate::music_upstream::MusicUpstream>) -> Self {
         self.music = Some(music);
+        self
+    }
+
+    /// Mounts the public profile and profile-wall upstream used by
+    /// `/profile/{username}` and `/profile`.
+    #[must_use]
+    pub fn with_profile(
+        mut self,
+        profile: Arc<dyn crate::profile_upstream::ProfileUpstream>,
+    ) -> Self {
+        self.profile = Some(profile);
+        self
+    }
+
+    /// Mounts the people search/recommended upstream used by `/people`.
+    #[must_use]
+    pub fn with_people(mut self, people: Arc<dyn crate::people_upstream::PeopleUpstream>) -> Self {
+        self.people = Some(people);
         self
     }
 }
@@ -327,6 +412,11 @@ pub fn public_router_with(state: ShellState, pages: Router<ShellState>) -> Route
             .route(
                 crate::bridge_gate::BRIDGE_EXCHANGE_PATH,
                 post(crate::bridge_gate::exchange).options(crate::bridge_gate::exchange_preflight),
+            )
+            .route(
+                crate::bridge_token::BRIDGE_ACCOUNT_PASSWORD_PATH,
+                post(crate::bridge_gate::account_password)
+                    .options(crate::bridge_gate::account_password_preflight),
             );
     }
     if messaging {
@@ -346,6 +436,14 @@ pub fn public_router_with(state: ShellState, pages: Router<ShellState>) -> Route
                 "/api/auth/users/{user_uuid}/e2e-public-key",
                 any(crate::messaging_proxy::forward),
             );
+    }
+    if state.media.is_some() {
+        router = router.route("/api/auth/{*path}", get(crate::media_proxy::forward));
+    }
+    if state.dev_web.is_some() {
+        router = router
+            .route("/_next/static/{*path}", get(crate::dev_assets::next_static))
+            .route("/logo-mark.svg", get(crate::dev_assets::public_logo_mark));
     }
     if has_assets {
         router = router.route("/flora-assets/{*path}", get(crate::assets::serve));
@@ -403,8 +501,9 @@ async fn epoch_check(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    let ip = client_ip(&headers, addr.ip());
     if let Some(origin) = crate::bridge_gate::messaging_origin_of(&state, &headers) {
-        let mut response = bridge_epoch_check(&state, addr, &headers, body, &origin).await;
+        let mut response = bridge_epoch_check(&state, ip, &headers, body, &origin).await;
         crate::bridge_gate::apply_cors(
             &mut response,
             &origin,
@@ -422,7 +521,7 @@ async fn epoch_check(
         return error_response(StatusCode::FORBIDDEN, &format!("csrf: {error}"));
     }
 
-    if !state.rate.allow(addr.ip()) {
+    if !state.rate.allow(ip) {
         let mut response = error_response(StatusCode::TOO_MANY_REQUESTS, "epoch-check rate limit");
         response
             .headers_mut()
@@ -451,12 +550,12 @@ async fn epoch_check(
 /// of the shell cookie (`origin_bridge.md` §2 item 4).
 async fn bridge_epoch_check(
     state: &ShellState,
-    addr: SocketAddr,
+    client_ip: IpAddr,
     headers: &HeaderMap,
     body: Bytes,
     origin: &str,
 ) -> Response {
-    if !state.bridge_rate.allow(addr.ip()) {
+    if !state.bridge_rate.allow(client_ip) {
         let mut response = error_response(StatusCode::TOO_MANY_REQUESTS, "epoch-check rate limit");
         response
             .headers_mut()
@@ -532,8 +631,18 @@ fn error_response(status: StatusCode, message: &str) -> Response {
 pub struct RateLimiter {
     limit: u32,
     window: Duration,
-    buckets: Mutex<HashMap<IpAddr, (Instant, u32)>>,
+    state: Mutex<RateLimiterState>,
 }
+
+#[derive(Debug)]
+struct RateLimiterState {
+    buckets: HashMap<IpAddr, (Instant, u32)>,
+    last_cleanup: Instant,
+}
+
+/// Hard ceiling of distinct IP buckets per limiter; new keys fail closed once
+/// the map is full so a rotating-IP flood cannot grow memory without bound.
+pub const RATE_LIMITER_MAX_BUCKETS: usize = 10_000;
 
 impl RateLimiter {
     /// Limiter with a 60-second window.
@@ -542,19 +651,32 @@ impl RateLimiter {
         Self {
             limit,
             window: Duration::from_secs(60),
-            buckets: Mutex::new(HashMap::new()),
+            state: Mutex::new(RateLimiterState {
+                buckets: HashMap::new(),
+                last_cleanup: Instant::now(),
+            }),
         }
     }
 
-    /// Counts one request; returns `false` when the limit is exceeded.
+    /// Counts one request; returns `false` when the limit is exceeded or the
+    /// bucket table is saturated by distinct keys.
     #[must_use]
     pub fn allow(&self, ip: IpAddr) -> bool {
         let now = Instant::now();
-        let mut buckets = self
-            .buckets
+        let mut state = self
+            .state
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        let entry = buckets.entry(ip).or_insert((now, 0));
+        if now.duration_since(state.last_cleanup) >= self.window {
+            state
+                .buckets
+                .retain(|_, (start, _)| now.duration_since(*start) < self.window);
+            state.last_cleanup = now;
+        }
+        if !state.buckets.contains_key(&ip) && state.buckets.len() >= RATE_LIMITER_MAX_BUCKETS {
+            return false;
+        }
+        let entry = state.buckets.entry(ip).or_insert((now, 0));
         if now.duration_since(entry.0) >= self.window {
             *entry = (now, 0);
         }
@@ -624,7 +746,7 @@ impl EpochCheckUpstream for ReqwestEpochUpstream {
             for (name, value) in &request.headers {
                 builder = builder.header(name, value);
             }
-            let response = builder
+            let mut response = builder
                 .body(request.body)
                 .send()
                 .await
@@ -640,11 +762,17 @@ impl EpochCheckUpstream for ReqwestEpochUpstream {
                 .get(http::header::RETRY_AFTER)
                 .and_then(|value| value.to_str().ok())
                 .map(str::to_string);
-            let body = response
-                .bytes()
+            let mut body = Vec::new();
+            while let Some(chunk) = response
+                .chunk()
                 .await
                 .map_err(|_| UpstreamError::Unavailable)?
-                .to_vec();
+            {
+                if body.len().saturating_add(chunk.len()) > EPOCH_CHECK_UPSTREAM_MAX_BODY_BYTES {
+                    return Err(UpstreamError::Unavailable);
+                }
+                body.extend_from_slice(&chunk);
+            }
             Ok(EpochCheckResponse {
                 status,
                 body,
@@ -739,12 +867,21 @@ mod tests {
                 content: None,
                 forms: None,
                 replay: None,
+                account_passwords: Arc::new(crate::account_password::AccountPasswordHandoff::new()),
                 messaging: None,
+                media: None,
                 sse: None,
+                unread: None,
                 notifications: None,
                 notifications_rate: Arc::new(RateLimiter::new(120)),
+                actions_rate: Arc::new(RateLimiter::new(120)),
+                profile_rate: Arc::new(RateLimiter::new(120)),
+                feed: None,
                 communities: None,
                 music: None,
+                profile: None,
+                people: None,
+                dev_web: None,
             },
             upstream,
         )

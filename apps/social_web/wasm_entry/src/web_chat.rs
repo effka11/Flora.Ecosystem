@@ -37,19 +37,15 @@
 //! shell (`origin_bridge.md` §3/§5).
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use flora_client_api_contracts::{
     BridgeExchangeRequest, ConversationsPageDto, MessagesPageDto, UploadImageAssetResultDto,
     UploadVideoAssetResultDto, UploadVoiceAssetResultDto,
 };
-use flora_client_web::fscp_profile::{
-    FscpBootstrapStatus, FscpLocalMaterial, FscpResolveOptions, FscpResolvePorts, FscpRetryOptions,
-    KeyStorage, OwnerSerializer, resolve_fscp_material_on_device,
-};
-use flora_client_web::web::{
-    WebClock, WebFscpKeyStorage, WebLocksExecutor, WebRng, WebSecureRandom, WebSleeper,
-};
+use flora_client_web::fscp_profile::{FscpLocalMaterial, KeyStorage, OwnerSerializer};
+use flora_client_web::web::{WebFscpKeyStorage, WebLocksExecutor, WebSecureRandom};
 use uuid::Uuid;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
@@ -63,15 +59,17 @@ use web_sys::{
     MediaStreamTrack, MessageEvent, ReadableStreamDefaultReader, ReadableStreamReadResult,
     RecordingState, Request, RequestInit, Response, TextDecodeOptions, TextDecoder, Url, Window,
 };
+use zeroize::Zeroize;
 
 use social_web_view::hydration::MAIN_ELEMENT_ID;
 use social_web_view::messaging as view;
 
 use crate::bridge;
 use crate::chat::{self, ChatError, MessageDecryptor};
-use crate::chat_api::{self, JsonHttp};
+use crate::chat_api;
 use crate::chat_crypto;
 use crate::chat_media;
+use crate::chat_v2;
 use crate::lifecycle;
 
 thread_local! {
@@ -112,6 +110,11 @@ thread_local! {
     static FSCP: RefCell<Option<FscpLocalMaterial>> = const { RefCell::new(None) };
     /// Peer of the selected conversation, the target of a composed message.
     static SELECTED_PEER: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// The selected conversation came from a deep link and has no list row yet;
+    /// a list refresh must keep its thread open until the row appears.
+    static SELECTED_UNLISTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Deep-link target from the opener query (`?with=…`); opened on the first token.
+    static DEEP_LINK: RefCell<Option<chat::DeepLinkTarget>> = const { RefCell::new(None) };
     /// Unlock form listener.
     static UNLOCK_SUBMIT: RefCell<Option<Closure<dyn FnMut(Event)>>> = const { RefCell::new(None) };
     /// Composer form listener.
@@ -151,8 +154,14 @@ thread_local! {
     static THREAD_MORE_INFLIGHT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Conversation-list page control listener.
     static LIST_MORE_CLICK: RefCell<Option<Closure<dyn FnMut()>>> = const { RefCell::new(None) };
+    /// Conversation search input listener.
+    static SEARCH_INPUT: RefCell<Option<Closure<dyn FnMut(Event)>>> = const { RefCell::new(None) };
+    /// Current client-side search query (lowercased on apply).
+    static SEARCH_QUERY: RefCell<String> = const { RefCell::new(String::new()) };
     /// Thread older-page control listener.
     static THREAD_MORE_CLICK: RefCell<Option<Closure<dyn FnMut()>>> = const { RefCell::new(None) };
+    /// Thread back-to-list control listener.
+    static THREAD_BACK_CLICK: RefCell<Option<Closure<dyn FnMut()>>> = const { RefCell::new(None) };
     /// Delegated share-button listener of the thread.
     static SHARE_CLICK: RefCell<Option<Closure<dyn FnMut(Event)>>> = const { RefCell::new(None) };
     /// The thread has loaded a second (older) page; refreshes must keep its cursor.
@@ -381,18 +390,17 @@ struct ChatLabels {
     attachment: String,
     sender_me: String,
     sender_them: String,
-    unread: String,
     unlocking: String,
     unlock_ready: String,
-    unlock_degraded: String,
     unlock_needs: String,
-    unlock_wrong: String,
+    unlock_backup_unreadable: String,
     unlock_no_backup: String,
     unlock_idle: String,
     unlock_unavailable: String,
     unlock_error: String,
     composer_empty: String,
     composer_error: String,
+    composer_peer_no_keys: String,
     voice_preview: String,
     voice_recording: String,
     voice_play: String,
@@ -424,6 +432,8 @@ struct ChatLabels {
     share_working: String,
     share_saved: String,
     share_error: String,
+    status_online: String,
+    status_offline: String,
 }
 
 impl ChatLabels {
@@ -433,18 +443,20 @@ impl ChatLabels {
             attachment: config_attr(document, view::LABEL_ATTACHMENT_ATTR),
             sender_me: config_attr(document, view::LABEL_SENDER_ME_ATTR),
             sender_them: config_attr(document, view::LABEL_SENDER_THEM_ATTR),
-            unread: config_attr(document, view::LABEL_UNREAD_ATTR),
             unlocking: config_attr(document, view::LABEL_UNLOCKING_ATTR),
             unlock_ready: config_attr(document, view::LABEL_UNLOCK_READY_ATTR),
-            unlock_degraded: config_attr(document, view::LABEL_UNLOCK_DEGRADED_ATTR),
             unlock_needs: config_attr(document, view::LABEL_UNLOCK_NEEDS_ATTR),
-            unlock_wrong: config_attr(document, view::LABEL_UNLOCK_WRONG_ATTR),
+            unlock_backup_unreadable: config_attr(
+                document,
+                view::LABEL_UNLOCK_BACKUP_UNREADABLE_ATTR,
+            ),
             unlock_no_backup: config_attr(document, view::LABEL_UNLOCK_NO_BACKUP_ATTR),
             unlock_idle: config_attr(document, view::LABEL_UNLOCK_IDLE_ATTR),
             unlock_unavailable: config_attr(document, view::LABEL_UNLOCK_UNAVAILABLE_ATTR),
             unlock_error: config_attr(document, view::LABEL_UNLOCK_ERROR_ATTR),
             composer_empty: config_attr(document, view::LABEL_COMPOSER_EMPTY_ATTR),
             composer_error: config_attr(document, view::LABEL_COMPOSER_ERROR_ATTR),
+            composer_peer_no_keys: config_attr(document, view::LABEL_COMPOSER_PEER_NO_KEYS_ATTR),
             voice_preview: config_attr(document, view::LABEL_VOICE_PREVIEW_ATTR),
             voice_recording: config_attr(document, view::LABEL_VOICE_RECORDING_ATTR),
             voice_play: config_attr(document, view::LABEL_VOICE_PLAY_ATTR),
@@ -476,6 +488,8 @@ impl ChatLabels {
             share_working: config_attr(document, view::LABEL_SHARE_WORKING_ATTR),
             share_saved: config_attr(document, view::LABEL_SHARE_SAVED_ATTR),
             share_error: config_attr(document, view::LABEL_SHARE_ERROR_ATTR),
+            status_online: config_attr(document, view::LABEL_STATUS_ONLINE_ATTR),
+            status_offline: config_attr(document, view::LABEL_STATUS_OFFLINE_ATTR),
         }
     }
 
@@ -492,10 +506,6 @@ impl ChatLabels {
         }
     }
 }
-
-/// Account FSM where the old password backup can never open, so only the
-/// trusted-device recovery (or the recovery phrase) can proceed.
-const E2E_STATE_RECOVERING: &str = "recovering";
 
 /// Debounce of a realtime repaint, milliseconds.
 const REALTIME_REFRESH_DEBOUNCE_MS: i32 = 250;
@@ -547,7 +557,11 @@ pub fn start() -> Result<(), JsValue> {
     LISTENER.with(|slot| *slot.borrow_mut() = Some(listener));
     install_chat_listeners(&peer, &document);
     install_idle_listener(&document);
+    set_chat_view(&document, view::CHAT_VIEW_LIST);
     SHELL.with(|slot| *slot.borrow_mut() = Some(peer.clone()));
+    DEEP_LINK.with(|slot| {
+        *slot.borrow_mut() = chat::parse_deep_link_query(&location_search(&document));
+    });
     install_lifecycle_listener(&document);
     report(&peer, bridge::MESSAGE_READY);
     // The frame may start (and post `bridge:ready`) before the shell page has
@@ -700,7 +714,7 @@ fn spawn_exchange(peer: ShellPeer, document: Document, request: BridgeExchangeRe
         // A ticket may be the answer to a renewal; a definite rejection then
         // means the session is gone, not that one handshake failed.
         let renewal = TOKEN.with(|slot| slot.borrow().is_some());
-        let revision = revision();
+        let exchange_revision = revision();
         let body = match bridge::exchange_body(&request) {
             Ok(body) => body,
             Err(_) => {
@@ -728,11 +742,12 @@ fn spawn_exchange(peer: ShellPeer, document: Document, request: BridgeExchangeRe
         };
         // A lock or a peer event while the exchange was in flight ends this
         // session; a late token must not repaint the closed surface.
-        if !same_revision(revision) {
+        if !same_revision(exchange_revision) {
             return;
         }
         TOKEN.with(|slot| *slot.borrow_mut() = Some(token.token.as_str().to_string()));
         bump_revision();
+        let session_revision = revision();
         set_state(&document, view::BRIDGE_CONNECTED);
         set_status(&document, peer_label(&document, view::LABEL_CONNECTED_ATTR));
         // The token lifetime, not the ticket grant, drives renewal and expiry.
@@ -745,9 +760,22 @@ fn spawn_exchange(peer: ShellPeer, document: Document, request: BridgeExchangeRe
         // already-loaded rows with decrypted text and enables the composer. An
         // idle-closed key lease stays closed until the user unlocks again.
         if !IDLE_LOCKED.get() {
-            spawn_unlock(peer.clone(), document.clone(), None);
+            // A fresh bridge session asks the shell for the password proven at
+            // sign-in, so a new browser restores the account key backup without
+            // a second prompt (Android keeps the same short-lived handoff). A
+            // renewal re-resolves the open material and needs no password.
+            let password = if renewal {
+                None
+            } else {
+                fetch_account_password(&peer, &token.token).await
+            };
+            if !same_revision(session_revision) {
+                return;
+            }
+            spawn_unlock(peer.clone(), document.clone(), password);
         }
         load_conversations(&peer, &document, false).await;
+        open_deep_link(&peer, &document);
     });
 }
 
@@ -843,48 +871,63 @@ pub(crate) async fn request(
     Ok((status, text.as_string().unwrap_or_default()))
 }
 
-/// Bridge-authorized transport for the FSCP E2E port.
-struct WebJsonHttp {
-    token: String,
+/// Decryptor backed by the v2 wires already opened for the current page.
+struct MapDecryptor<'a> {
+    messages: &'a HashMap<String, chat::DecryptedMessage>,
 }
 
-impl JsonHttp for WebJsonHttp {
-    async fn send<'a>(
-        &'a self,
-        method: &'a str,
-        url: &'a str,
-        body: Option<&'a str>,
-    ) -> Result<(u16, String), ()> {
-        request(method, url, &self.token, body).await
-    }
-}
-
-/// Decryptor backed by the open material of the current viewer.
-struct LiveDecryptor<'a> {
-    viewer: &'a str,
-    material: &'a FscpLocalMaterial,
-}
-
-impl MessageDecryptor for LiveDecryptor<'_> {
+impl MessageDecryptor for MapDecryptor<'_> {
     fn decrypt(&self, wire: &str) -> Option<chat::DecryptedMessage> {
-        chat_crypto::open_message(wire, self.viewer, self.material)
-            .map(|plain| chat_crypto::decrypted_message(&plain))
+        self.messages.get(wire).cloned()
     }
 }
 
-/// Runs the decoded rows with the viewer's decryptor when keys are open.
-fn with_decryptor<T>(run: impl FnOnce(Option<&dyn MessageDecryptor>) -> T) -> T {
+/// Decrypts the last-message wires of a conversation page with the v2 store.
+async fn decrypt_conversations(
+    peer: &ShellPeer,
+    token: &str,
+    page: &ConversationsPageDto,
+) -> HashMap<String, chat::DecryptedMessage> {
+    let wires: Vec<String> = page
+        .items
+        .iter()
+        .filter_map(|item| item.last_message_encrypted_for_me.clone())
+        .collect();
+    if wires.is_empty() {
+        return HashMap::new();
+    }
+    chat_v2::decrypt_preview(&peer.origin, token, wires).await
+}
+
+/// Decrypts the message wires of one thread page with the v2 store; the
+/// expected sender of a row is the viewer for own messages and the peer
+/// of the open conversation for incoming ones.
+async fn decrypt_thread_page(
+    peer: &ShellPeer,
+    token: &str,
+    page: &MessagesPageDto,
+    other_peer: Option<&str>,
+) -> HashMap<String, chat::DecryptedMessage> {
     let viewer = IDENTITY.with(|slot| slot.borrow().clone());
-    FSCP.with(|slot| {
-        let material = slot.borrow();
-        let decryptor = material
-            .as_ref()
-            .zip(viewer.as_deref())
-            .map(|(material, viewer)| LiveDecryptor { viewer, material });
-        run(decryptor
-            .as_ref()
-            .map(|decryptor| decryptor as &dyn MessageDecryptor))
-    })
+    let mut items = Vec::new();
+    for item in &page.items {
+        let Some(wire) = item.encrypted_for_me.clone() else {
+            continue;
+        };
+        let expected = if item.is_from_me {
+            viewer.clone()
+        } else {
+            other_peer.map(str::to_owned)
+        };
+        let Some(expected) = expected else {
+            continue;
+        };
+        items.push((wire, expected));
+    }
+    if items.is_empty() {
+        return HashMap::new();
+    }
+    chat_v2::decrypt_thread(&peer.origin, token, items).await
 }
 
 /// Takes the shell-provided account hint from a ticket message.
@@ -914,7 +957,7 @@ fn adopt_identity(document: &Document, user_uuid: Option<String>) {
         clear_videos();
         clear_staged_photos();
         crate::chat_recovery::clear(document);
-        FSCP.with(|slot| *slot.borrow_mut() = None);
+        chat_v2::forget_runtime();
     }
 }
 
@@ -929,8 +972,29 @@ pub(crate) fn messaging_profile_id(shell_origin: &str) -> String {
     )
 }
 
+/// Asks the shell for the account password proven at sign-in.
+///
+/// The shell keeps it in process memory for a short TTL and returns it only to
+/// this messaging origin behind a live bridge token. `None` covers "nothing
+/// waiting" (expired, logged out or a session restored from a cookie) and the
+/// resolve then stays quiet instead of opening a dialog.
+async fn fetch_account_password(peer: &ShellPeer, token: &str) -> Option<String> {
+    let url = chat_api::account_password_url(&peer.origin).ok()?;
+    let (status, body) = request("POST", &url, token, None).await.ok()?;
+    if status != 200 {
+        return None;
+    }
+    let value: serde_json::Value = serde_json::from_str(&body).ok()?;
+    let password = value.get("password")?.as_str()?;
+    (!password.is_empty()).then(|| password.to_string())
+}
+
 /// Resolves the account's FSCP material, restoring it from the password backup
 /// when the resolve asks for one.
+///
+/// A missing or rejected password opens the unlock dialog in every case: the
+/// user asked to read the chat and the form is the only way to restore the
+/// backup on this browser (Android opens the same password prompt).
 fn spawn_unlock(peer: ShellPeer, document: Document, password: Option<String>) {
     if UNLOCK_INFLIGHT.replace(true) {
         return;
@@ -964,11 +1028,13 @@ fn spawn_unlock(peer: ShellPeer, document: Document, password: Option<String>) {
         None,
         false,
     );
-    let profile_id = messaging_profile_id(&peer.origin);
     let revision = revision();
     spawn_local(async move {
-        let outcome =
-            resolve_material(&peer, &token, &owner, &profile_id, password.as_deref()).await;
+        let mut password = password;
+        let outcome = chat_v2::unlock(&peer.origin, &token, &owner, password.as_deref()).await;
+        if let Some(secret) = password.as_mut() {
+            secret.zeroize();
+        }
         UNLOCK_INFLIGHT.set(false);
         if !same_revision(revision) {
             return;
@@ -977,109 +1043,13 @@ fn spawn_unlock(peer: ShellPeer, document: Document, password: Option<String>) {
     });
 }
 
-enum UnlockOutcome {
-    Ready(FscpLocalMaterial),
-    Degraded(FscpLocalMaterial),
-    /// The backup exists but this device needs a password to open it. `recovering`
-    /// marks the server FSM where only the trusted-device flow can proceed.
-    NeedsPassword {
-        /// The account is in the `recovering` FSM.
-        recovering: bool,
-    },
-    /// The password did not open the backup; `recovering` as in `NeedsPassword`.
-    WrongPassword {
-        /// The account is in the `recovering` FSM.
-        recovering: bool,
-    },
-    NoBackup,
-    /// This browser enrolled a pending device identity and waits for a trusted
-    /// device; the material carries the pending marker and the server row id.
-    PendingEnrollment(FscpLocalMaterial),
-    Unavailable,
-    Failed,
-}
-
-async fn resolve_material(
-    peer: &ShellPeer,
-    token: &str,
-    owner: &str,
-    profile_id: &str,
-    password: Option<&str>,
-) -> UnlockOutcome {
-    let http = WebJsonHttp {
-        token: token.to_string(),
-    };
-    let api = chat_api::BridgeE2eApi::new(&http, &peer.origin);
-    let Ok(mut storage) = WebFscpKeyStorage::open(profile_id).await else {
-        return UnlockOutcome::Unavailable;
-    };
-    let mut rng = WebRng;
-    let retry_options = FscpRetryOptions::default();
-    let outcome = resolve_fscp_material_on_device(
-        FscpResolvePorts {
-            api: &api,
-            storage: &mut storage,
-            serializer: &WebLocksExecutor,
-            clock: &WebClock,
-            sleeper: &WebSleeper,
-            rng: &mut rng,
-            retry_options: &retry_options,
-            observer: &(),
-        },
-        FscpResolveOptions {
-            owner_user_uuid: owner,
-            account_password: password,
-            prefer_backup_over_local: false,
-            force_restore_from_backup_on_login: false,
-            deadline: None,
-        },
-    )
-    .await;
-    let Ok(outcome) = outcome else {
-        return UnlockOutcome::Failed;
-    };
-    // The `recovering` FSM is the one state where the password backup can never
-    // open: the panel has to offer the trusted-device flow instead of a retry.
-    let recovering = outcome.reads.e2e_state.as_ref().is_some_and(|state| {
-        state
-            .state
-            .trim()
-            .eq_ignore_ascii_case(E2E_STATE_RECOVERING)
-    });
-    let status = outcome.bootstrap.status;
-    let material = outcome.bootstrap.material;
-    match status {
-        FscpBootstrapStatus::Ready => material.map_or(UnlockOutcome::Failed, UnlockOutcome::Ready),
-        FscpBootstrapStatus::TransientError => {
-            material.map_or(UnlockOutcome::Failed, UnlockOutcome::Degraded)
-        }
-        FscpBootstrapStatus::NeedsRestore => UnlockOutcome::NeedsPassword { recovering },
-        FscpBootstrapStatus::WrongPassword => UnlockOutcome::WrongPassword { recovering },
-        FscpBootstrapStatus::BackupNotFound => UnlockOutcome::NoBackup,
-        FscpBootstrapStatus::RegistrationPending => match material {
-            // Only the recovery identity carries the pending marker; a failed
-            // publish is not a recovery and keeps the terminal failure.
-            Some(material) if material.pending_device_epoch().is_some() => {
-                UnlockOutcome::PendingEnrollment(material)
-            }
-            _ => UnlockOutcome::Failed,
-        },
-        FscpBootstrapStatus::KeyMismatch
-        | FscpBootstrapStatus::OrphanLocalProfile
-        | FscpBootstrapStatus::NotInitialized
-        | _ => UnlockOutcome::Failed,
-    }
-}
-
-fn apply_unlock_outcome(document: &Document, labels: &ChatLabels, outcome: UnlockOutcome) {
+fn apply_unlock_outcome(document: &Document, labels: &ChatLabels, outcome: chat_v2::V2Unlock) {
     // Renewal re-resolves the same material; it must not restart the idle clock,
     // otherwise a bridge that renews every few minutes would never idle-lock.
-    let keys_were_open = FSCP.with(|slot| slot.borrow().is_some());
+    let keys_were_open = chat_v2::has_session();
     match outcome {
-        UnlockOutcome::Ready(material) => {
+        chat_v2::V2Unlock::Ready(_session) => {
             crate::chat_recovery::clear(document);
-            crate::chat_devices::after_unlock(document, &material);
-            FSCP.with(|slot| *slot.borrow_mut() = Some(material));
             set_unlock_state(
                 document,
                 view::UNLOCK_READY,
@@ -1093,56 +1063,27 @@ fn apply_unlock_outcome(document: &Document, labels: &ChatLabels, outcome: Unloc
             }
             reload_open_conversation(document);
         }
-        UnlockOutcome::Degraded(material) => {
-            crate::chat_recovery::clear(document);
-            crate::chat_devices::after_unlock(document, &material);
-            FSCP.with(|slot| *slot.borrow_mut() = Some(material));
+        chat_v2::V2Unlock::NeedsPassword => {
+            // No usable password came with the sign-in (the handoff expired,
+            // the session was restored from a cookie, or it was registered
+            // without one): ask for the account password once.
+            show_password_unlock(document);
+        }
+        chat_v2::V2Unlock::BackupUnreadable => {
+            // A v2 backup that does not open is not a wrong account password
+            // (Android `backup_unreadable`): the record may be sealed with an
+            // older passphrase or the password changed since. Keep the form
+            // retryable so the previous passphrase can be typed.
             set_unlock_state(
                 document,
-                view::UNLOCK_DEGRADED,
-                &labels.unlock_degraded,
-                false,
-                None,
+                view::UNLOCK_BACKUP_UNREADABLE,
+                &labels.unlock_needs,
+                true,
+                Some(&labels.unlock_backup_unreadable),
                 false,
             );
-            if !keys_were_open {
-                schedule_idle(document);
-            }
-            reload_open_conversation(document);
         }
-        UnlockOutcome::NeedsPassword { recovering } => {
-            if recovering {
-                // The old backup can never open with the new password; the
-                // recovery block owns the phase instead of the form.
-                crate::chat_recovery::offer(document, true);
-            } else {
-                set_unlock_state(
-                    document,
-                    view::UNLOCK_NEEDS_PASSWORD,
-                    &labels.unlock_needs,
-                    true,
-                    None,
-                    false,
-                );
-                crate::chat_recovery::offer(document, false);
-            }
-        }
-        UnlockOutcome::WrongPassword { recovering } => {
-            if recovering {
-                crate::chat_recovery::offer(document, true);
-            } else {
-                set_unlock_state(
-                    document,
-                    view::UNLOCK_WRONG_PASSWORD,
-                    &labels.unlock_needs,
-                    true,
-                    Some(&labels.unlock_wrong),
-                    false,
-                );
-                crate::chat_recovery::offer(document, false);
-            }
-        }
-        UnlockOutcome::NoBackup => {
+        chat_v2::V2Unlock::NoBackup => {
             crate::chat_recovery::clear(document);
             set_unlock_state(
                 document,
@@ -1153,21 +1094,22 @@ fn apply_unlock_outcome(document: &Document, labels: &ChatLabels, outcome: Unloc
                 false,
             );
         }
-        UnlockOutcome::PendingEnrollment(material) => {
-            crate::chat_recovery::resume(document, material);
-        }
-        UnlockOutcome::Unavailable => {
+        chat_v2::V2Unlock::Pending => {
             crate::chat_recovery::clear(document);
             set_unlock_state(
                 document,
-                view::UNLOCK_UNAVAILABLE,
-                &labels.unlock_unavailable,
+                view::UNLOCK_PENDING,
+                &labels.unlock_needs,
                 false,
                 None,
                 false,
             );
         }
-        UnlockOutcome::Failed => {
+        chat_v2::V2Unlock::RecoveryRequired
+        | chat_v2::V2Unlock::Wait
+        | chat_v2::V2Unlock::Frozen
+        | chat_v2::V2Unlock::Unavailable => quiet_unavailable(document, labels),
+        chat_v2::V2Unlock::Failed => {
             crate::chat_recovery::clear(document);
             set_unlock_state(
                 document,
@@ -1181,28 +1123,24 @@ fn apply_unlock_outcome(document: &Document, labels: &ChatLabels, outcome: Unloc
     }
 }
 
-/// Opens material restored by the target-side trusted-device recovery.
-///
-/// The recovered profile is already persisted by the recovery module; this is the
-/// same open path a fresh resolve takes, minus the resolve itself.
-pub(crate) fn open_recovered_material(document: &Document, material: FscpLocalMaterial) {
-    let labels = ChatLabels::from_main(document);
-    let keys_were_open = FSCP.with(|slot| slot.borrow().is_some());
+/// Leaves the chat readable without a modal: undecrypted rows keep the locked
+/// label instead of covering the surface.
+fn quiet_unavailable(document: &Document, labels: &ChatLabels) {
     crate::chat_recovery::clear(document);
-    crate::chat_devices::after_unlock(document, &material);
-    FSCP.with(|slot| *slot.borrow_mut() = Some(material));
     set_unlock_state(
         document,
-        view::UNLOCK_READY,
-        &labels.unlock_ready,
+        view::UNLOCK_UNAVAILABLE,
+        &labels.unlock_unavailable,
         false,
         None,
-        true,
+        false,
     );
-    if !keys_were_open {
-        schedule_idle(document);
-    }
-    reload_open_conversation(document);
+}
+
+/// The v2 profile does not offer the v1 trusted-device recovery; the module is
+/// kept for the pending-approval panel contract and this hook only resets it.
+pub(crate) fn open_recovered_material(document: &Document, _material: FscpLocalMaterial) {
+    crate::chat_recovery::clear(document);
 }
 
 /// Applies one unlock phase to the document and the unlock panel.
@@ -1217,6 +1155,18 @@ pub(crate) fn set_unlock_state(
     if let Some(root) = document.document_element() {
         let _ = root.set_attribute(view::UNLOCK_STATE_ATTR, state);
     }
+    // Mirrors the overlay display list in `render.rs`: only the manual unlock
+    // form and trusted-device recovery cover the chat.
+    let modal_open = matches!(
+        state,
+        view::UNLOCK_NEEDS_PASSWORD
+            | view::UNLOCK_BACKUP_UNREADABLE
+            | view::UNLOCK_RECOVERY
+            | view::UNLOCK_RECOVERING
+            | view::UNLOCK_PENDING
+            | view::UNLOCK_IDLE
+    );
+    report_modal(modal_open);
     set_text(document, view::UNLOCK_STATUS_ID, status);
     toggle_hidden(document, view::UNLOCK_FORM_ID, !form);
     toggle_hidden(document, view::UNLOCK_ERROR_ID, error.is_none());
@@ -1274,18 +1224,24 @@ async fn load_conversations(peer: &ShellPeer, document: &Document, idle_guard: b
             if idle_guard && !IDLE_LOCKED.get() {
                 return;
             }
+            let opened = decrypt_conversations(peer, &token, &page).await;
+            if !same_revision(revision) {
+                return;
+            }
+            if idle_guard && !IDLE_LOCKED.get() {
+                return;
+            }
             let labels = ChatLabels::from_main(document);
-            let fresh = with_decryptor(|decryptor| {
-                chat::conversation_rows(
-                    &page,
-                    &labels.locked_preview,
-                    &labels.attachment,
-                    &labels.voice_preview,
-                    &labels.photo_preview,
-                    &labels.video_preview,
-                    decryptor,
-                )
-            });
+            let decryptor = MapDecryptor { messages: &opened };
+            let fresh = chat::conversation_rows(
+                &page,
+                &labels.locked_preview,
+                &labels.attachment,
+                &labels.voice_preview,
+                &labels.photo_preview,
+                &labels.video_preview,
+                Some(&decryptor),
+            );
             // A refresh after a second page was opened must keep the older rows:
             // otherwise the read marker or a renewal would collapse the list.
             let rows = if CONVERSATIONS_PAGED.get() {
@@ -1299,6 +1255,9 @@ async fn load_conversations(peer: &ShellPeer, document: &Document, idle_guard: b
             CONVERSATIONS_CURSOR.with(|slot| *slot.borrow_mut() = cursor.clone());
             render_conversations(document, &rows, &labels);
             set_more_visible(document, view::CONVERSATIONS_MORE_ID, cursor.is_some());
+            if let Some(selected) = SELECTED.with(|slot| slot.borrow().clone()) {
+                refresh_peer_header_from_rows(document, &selected);
+            }
             hide_chat_error(document);
         }
         Err(error) => {
@@ -1333,9 +1292,11 @@ async fn fetch_messages_page(
     peer: &ShellPeer,
     token: &str,
     conversation_uuid: &str,
+    other_user_uuid: Option<&str>,
     cursor: Option<&str>,
 ) -> Result<MessagesPageDto, ChatError> {
-    let url = chat::messages_url_with_cursor(&peer.origin, conversation_uuid, cursor)?;
+    let url =
+        chat::messages_url_with_peer(&peer.origin, conversation_uuid, other_user_uuid, cursor)?;
     match request("GET", &url, token, None).await {
         Ok((status, body)) => chat::parse_messages(status, &body),
         Err(()) => Err(ChatError::Unavailable),
@@ -1368,18 +1329,21 @@ fn request_more_conversations(peer: ShellPeer, document: Document) {
         set_more_busy(&document, view::CONVERSATIONS_MORE_ID, false);
         match outcome {
             Ok(page) => {
+                let opened = decrypt_conversations(&peer, &token, &page).await;
+                if !same_revision(revision) {
+                    return;
+                }
                 let labels = ChatLabels::from_main(&document);
-                let fresh = with_decryptor(|decryptor| {
-                    chat::conversation_rows(
-                        &page,
-                        &labels.locked_preview,
-                        &labels.attachment,
-                        &labels.voice_preview,
-                        &labels.photo_preview,
-                        &labels.video_preview,
-                        decryptor,
-                    )
-                });
+                let decryptor = MapDecryptor { messages: &opened };
+                let fresh = chat::conversation_rows(
+                    &page,
+                    &labels.locked_preview,
+                    &labels.attachment,
+                    &labels.voice_preview,
+                    &labels.photo_preview,
+                    &labels.video_preview,
+                    Some(&decryptor),
+                );
                 let rows = CONVERSATIONS_ROWS.with(|slot| {
                     let mut rows = slot.borrow_mut();
                     for row in fresh {
@@ -1397,6 +1361,9 @@ fn request_more_conversations(peer: ShellPeer, document: Document) {
                 CONVERSATIONS_CURSOR.with(|slot| *slot.borrow_mut() = cursor.clone());
                 render_conversations(&document, &rows, &labels);
                 set_more_visible(&document, view::CONVERSATIONS_MORE_ID, cursor.is_some());
+                if let Some(selected) = SELECTED.with(|slot| slot.borrow().clone()) {
+                    refresh_peer_header_from_rows(&document, &selected);
+                }
                 hide_chat_error(&document);
             }
             Err(ChatError::Unauthorized) => end_session(&document, &peer),
@@ -1426,7 +1393,15 @@ fn request_older_messages(peer: ShellPeer, document: Document) {
     let labels = ChatLabels::from_main(&document);
     set_more_busy(&document, view::THREAD_MORE_ID, true);
     spawn_local(async move {
-        let outcome = fetch_messages_page(&peer, &token, &conversation, Some(&cursor)).await;
+        let other_peer = SELECTED_PEER.with(|slot| slot.borrow().clone());
+        let outcome = fetch_messages_page(
+            &peer,
+            &token,
+            &conversation,
+            other_peer.as_deref(),
+            Some(&cursor),
+        )
+        .await;
         THREAD_MORE_INFLIGHT.set(false);
         if !same_revision(revision) || !selection_is(&conversation) {
             set_more_busy(&document, view::THREAD_MORE_ID, false);
@@ -1435,17 +1410,20 @@ fn request_older_messages(peer: ShellPeer, document: Document) {
         set_more_busy(&document, view::THREAD_MORE_ID, false);
         match outcome {
             Ok(page) => {
-                let older = with_decryptor(|decryptor| {
-                    chat::message_rows(
-                        &page,
-                        &labels.locked_preview,
-                        &labels.attachment,
-                        &labels.voice_preview,
-                        &labels.photo_preview,
-                        &labels.video_preview,
-                        decryptor,
-                    )
-                });
+                let opened = decrypt_thread_page(&peer, &token, &page, other_peer.as_deref()).await;
+                if !same_revision(revision) || !selection_is(&conversation) {
+                    return;
+                }
+                let decryptor = MapDecryptor { messages: &opened };
+                let older = chat::message_rows(
+                    &page,
+                    &labels.locked_preview,
+                    &labels.attachment,
+                    &labels.voice_preview,
+                    &labels.photo_preview,
+                    &labels.video_preview,
+                    Some(&decryptor),
+                );
                 let rows = THREAD_ROWS.with(|slot| {
                     let mut rows = slot.borrow_mut();
                     let mut merged = older;
@@ -1478,42 +1456,52 @@ async fn load_thread(
         return;
     };
     let revision = revision();
-    let page = match fetch_messages_page(peer, &token, conversation_uuid, None).await {
-        Ok(page) => {
-            if !same_revision(revision) || !selection_is(conversation_uuid) {
+    let other_peer = SELECTED_PEER.with(|slot| slot.borrow().clone());
+    let page =
+        match fetch_messages_page(peer, &token, conversation_uuid, other_peer.as_deref(), None)
+            .await
+        {
+            Ok(page) => {
+                if !same_revision(revision) || !selection_is(conversation_uuid) {
+                    return;
+                }
+                if idle_guard && !IDLE_LOCKED.get() {
+                    return;
+                }
+                page
+            }
+            Err(error) => {
+                if !same_revision(revision) || !selection_is(conversation_uuid) {
+                    return;
+                }
+                if idle_guard && !IDLE_LOCKED.get() {
+                    return;
+                }
+                if error == ChatError::Unauthorized {
+                    end_session(document, peer);
+                } else {
+                    show_chat_error(document);
+                }
                 return;
             }
-            if idle_guard && !IDLE_LOCKED.get() {
-                return;
-            }
-            page
-        }
-        Err(error) => {
-            if !same_revision(revision) || !selection_is(conversation_uuid) {
-                return;
-            }
-            if idle_guard && !IDLE_LOCKED.get() {
-                return;
-            }
-            if error == ChatError::Unauthorized {
-                end_session(document, peer);
-            } else {
-                show_chat_error(document);
-            }
-            return;
-        }
-    };
-    let fresh = with_decryptor(|decryptor| {
-        chat::message_rows(
-            &page,
-            &labels.locked_preview,
-            &labels.attachment,
-            &labels.voice_preview,
-            &labels.photo_preview,
-            &labels.video_preview,
-            decryptor,
-        )
-    });
+        };
+    let opened = decrypt_thread_page(peer, &token, &page, other_peer.as_deref()).await;
+    if !same_revision(revision) || !selection_is(conversation_uuid) {
+        return;
+    }
+    if idle_guard && !IDLE_LOCKED.get() {
+        return;
+    }
+    let decryptor = MapDecryptor { messages: &opened };
+    let fresh = chat::message_rows(
+        &page,
+        &labels.locked_preview,
+        &labels.attachment,
+        &labels.voice_preview,
+        &labels.photo_preview,
+        &labels.video_preview,
+        Some(&decryptor),
+    );
     // A live refresh (or a send) must not drop the older pages the user already
     // opened: the first page is merged into the painted rows.
     let rows = THREAD_ROWS.with(|slot| chat::merge_thread_rows(fresh, &slot.borrow().clone()));
@@ -1534,7 +1522,10 @@ async fn load_thread(
     if !selection_is(conversation_uuid) {
         return;
     }
-    if let Ok(url) = chat::read_url(&peer.origin, conversation_uuid) {
+    let other_peer = SELECTED_PEER.with(|slot| slot.borrow().clone());
+    if let Ok(url) =
+        chat::read_url_with_peer(&peer.origin, conversation_uuid, other_peer.as_deref())
+    {
         match request("POST", &url, &token, None).await {
             Ok((status, _)) if status == 200 || status == 204 => {}
             Ok((401, _)) | Ok((403, _)) => {
@@ -1578,10 +1569,20 @@ fn install_chat_listeners(peer: &ShellPeer, document: &Document) {
             let name = button
                 .get_attribute("data-conversation-name")
                 .unwrap_or_default();
+            let handle = button
+                .get_attribute("data-conversation-handle")
+                .unwrap_or_default();
             let peer_uuid = button
                 .get_attribute("data-conversation-peer")
                 .unwrap_or_default();
-            select_conversation(peer.clone(), document.clone(), uuid, name, peer_uuid);
+            select_conversation(
+                peer.clone(),
+                document.clone(),
+                uuid,
+                name,
+                handle,
+                peer_uuid,
+            );
         });
         let _ = list.add_event_listener_with_callback("click", closure.as_ref().unchecked_ref());
         LIST_CLICK.with(|slot| *slot.borrow_mut() = Some(closure));
@@ -1618,6 +1619,16 @@ fn install_chat_listeners(peer: &ShellPeer, document: &Document) {
         let _ = more.add_event_listener_with_callback("click", closure.as_ref().unchecked_ref());
         THREAD_MORE_CLICK.with(|slot| *slot.borrow_mut() = Some(closure));
     }
+    if let Some(back) = document.get_element_by_id(view::THREAD_BACK_ID) {
+        let document = document.clone();
+        let closure = Closure::<dyn FnMut()>::new(move || {
+            reset_thread(&document);
+            mark_selected(&document, "");
+            hide_chat_error(&document);
+        });
+        let _ = back.add_event_listener_with_callback("click", closure.as_ref().unchecked_ref());
+        THREAD_BACK_CLICK.with(|slot| *slot.borrow_mut() = Some(closure));
+    }
     if let Some(thread) = document.get_element_by_id(view::THREAD_ID) {
         let peer = peer.clone();
         let document = document.clone();
@@ -1652,6 +1663,7 @@ fn install_chat_listeners(peer: &ShellPeer, document: &Document) {
         SHARE_CLICK.with(|slot| *slot.borrow_mut() = Some(closure));
     }
     install_unlock_listener(peer, document);
+    install_search_listener(document);
     install_composer_listener(peer, document);
     install_voice_listeners(peer, document);
     install_photo_listeners(peer, document);
@@ -1693,6 +1705,80 @@ fn install_unlock_listener(peer: &ShellPeer, document: &Document) {
     UNLOCK_SUBMIT.with(|slot| *slot.borrow_mut() = Some(closure));
 }
 
+/// Reveals the password-restore form of a manual unlock attempt.
+fn show_password_unlock(document: &Document) {
+    let labels = ChatLabels::from_main(document);
+    set_unlock_state(
+        document,
+        view::UNLOCK_NEEDS_PASSWORD,
+        &labels.unlock_needs,
+        true,
+        None,
+        false,
+    );
+    crate::chat_recovery::clear(document);
+    if let Some(input) = document
+        .get_element_by_id(view::UNLOCK_PASSWORD_ID)
+        .and_then(|node| node.dyn_into::<web_sys::HtmlInputElement>().ok())
+    {
+        let _ = input.focus();
+    }
+}
+
+/// Filters the rendered conversation rows by the search query (client-side).
+fn install_search_listener(document: &Document) {
+    let Some(search) = document.get_element_by_id(view::SEARCH_ID) else {
+        return;
+    };
+    let document = document.clone();
+    let closure = Closure::<dyn FnMut(Event)>::new(move |event: Event| {
+        let value = event
+            .target()
+            .and_then(|target| target.dyn_into::<web_sys::HtmlInputElement>().ok())
+            .map(|input| input.value())
+            .unwrap_or_default();
+        SEARCH_QUERY.with(|slot| *slot.borrow_mut() = value);
+        apply_search_filter(&document);
+    });
+    let _ = search.add_event_listener_with_callback("input", closure.as_ref().unchecked_ref());
+    SEARCH_INPUT.with(|slot| *slot.borrow_mut() = Some(closure));
+}
+
+fn apply_search_filter(document: &Document) {
+    let query = SEARCH_QUERY.with(|slot| slot.borrow().to_lowercase());
+    let Some(list) = document.get_element_by_id(view::CONVERSATIONS_ID) else {
+        return;
+    };
+    let Ok(items) = list.query_selector_all("li") else {
+        return;
+    };
+    for index in 0..items.length() {
+        let Some(node) = items.item(index) else {
+            continue;
+        };
+        let Ok(item) = node.dyn_into::<Element>() else {
+            continue;
+        };
+        let matches = query.is_empty()
+            || item
+                .text_content()
+                .unwrap_or_default()
+                .to_lowercase()
+                .contains(&query);
+        if matches {
+            let _ = item.remove_attribute("hidden");
+        } else {
+            let _ = item.set_attribute("hidden", "");
+        }
+    }
+}
+
+fn set_chat_view(document: &Document, view_name: &str) {
+    if let Some(root) = document.document_element() {
+        let _ = root.set_attribute(view::CHAT_VIEW_ATTR, view_name);
+    }
+}
+
 fn install_composer_listener(peer: &ShellPeer, document: &Document) {
     let Some(form) = document.get_element_by_id(view::COMPOSER_ID) else {
         return;
@@ -1713,10 +1799,6 @@ fn install_composer_listener(peer: &ShellPeer, document: &Document) {
             show_composer_error(&document, &labels.composer_empty);
             return;
         }
-        let Some(viewer) = IDENTITY.with(|slot| slot.borrow().clone()) else {
-            show_composer_error(&document, &labels.composer_error);
-            return;
-        };
         let Some(conversation) = SELECTED.with(|slot| slot.borrow().clone()) else {
             show_composer_error(&document, &labels.composer_error);
             return;
@@ -1729,7 +1811,7 @@ fn install_composer_listener(peer: &ShellPeer, document: &Document) {
             show_composer_error(&document, &labels.composer_error);
             return;
         };
-        if FSCP.with(|slot| slot.borrow().is_none()) {
+        if !chat_v2::has_session() {
             show_composer_error(&document, &labels.composer_error);
             return;
         }
@@ -1740,8 +1822,7 @@ fn install_composer_listener(peer: &ShellPeer, document: &Document) {
         let peer = peer.clone();
         let document = document.clone();
         spawn_local(async move {
-            let result =
-                send_message(&peer, &token, &conversation, &peer_uuid, &viewer, &text).await;
+            let result = send_message(&peer, &token, &conversation, &peer_uuid, &text).await;
             SEND_INFLIGHT.set(false);
             if !same_revision(revision) {
                 return;
@@ -1757,6 +1838,10 @@ fn install_composer_listener(peer: &ShellPeer, document: &Document) {
                     probe_unread(&peer, &document).await;
                 }
                 Err(SendFailure::Unauthorized) => end_session(&document, &peer),
+                Err(SendFailure::PeerNoKeys) => {
+                    let labels = ChatLabels::from_main(&document);
+                    show_composer_error(&document, &labels.composer_peer_no_keys);
+                }
                 Err(SendFailure::Failed) => {
                     let labels = ChatLabels::from_main(&document);
                     show_composer_error(&document, &labels.composer_error);
@@ -1770,6 +1855,7 @@ fn install_composer_listener(peer: &ShellPeer, document: &Document) {
 
 enum SendFailure {
     Unauthorized,
+    PeerNoKeys,
     Failed,
 }
 
@@ -1778,58 +1864,13 @@ async fn send_message(
     token: &str,
     conversation_uuid: &str,
     peer_uuid: &str,
-    viewer: &str,
     text: &str,
 ) -> Result<(), SendFailure> {
-    let key_url =
-        chat_api::user_public_key_url(&peer.origin, peer_uuid).map_err(|_| SendFailure::Failed)?;
-    let (status, body) = request("GET", &key_url, token, None)
-        .await
-        .map_err(|()| SendFailure::Failed)?;
-    match status {
-        200 => {}
-        401 => return Err(SendFailure::Unauthorized),
-        _ => return Err(SendFailure::Failed),
-    }
-    let key_value: serde_json::Value =
-        serde_json::from_str(&body).map_err(|_| SendFailure::Failed)?;
-    let receiver_key =
-        chat_crypto::peer_key_from_value(&key_value).map_err(|_| SendFailure::Failed)?;
-
-    let wire = FSCP.with(|slot| {
-        let guard = slot.borrow();
-        let material = guard.as_ref().ok_or(SendFailure::Failed)?;
-        let created_at = js_sys::Date::new_0()
-            .to_iso_string()
-            .as_string()
-            .unwrap_or_default();
-        chat_crypto::build_text_wire(
-            &mut WebSecureRandom,
-            material,
-            Uuid::now_v7(),
-            Uuid::now_v7(),
-            viewer,
-            peer_uuid,
-            &receiver_key,
-            &created_at,
-            text,
-        )
-        .map_err(|_| SendFailure::Failed)
-    })?;
-
-    let url =
-        chat::send_message_url(&peer.origin, conversation_uuid).map_err(|_| SendFailure::Failed)?;
-    let request_body = chat::send_message_request(&wire, &[], None, None);
-    let body = serde_json::to_string(&request_body).map_err(|_| SendFailure::Failed)?;
-    let (status, response) = request("POST", &url, token, Some(&body))
-        .await
-        .map_err(|()| SendFailure::Failed)?;
-    match status {
-        200 => chat::parse_send_result(status, &response)
-            .map(|_| ())
-            .map_err(|_| SendFailure::Failed),
-        401 => Err(SendFailure::Unauthorized),
-        _ => Err(SendFailure::Failed),
+    match chat_v2::send_text(&peer.origin, token, conversation_uuid, peer_uuid, text).await {
+        chat_v2::SendOutcome::Sent => Ok(()),
+        chat_v2::SendOutcome::Unauthorized => Err(SendFailure::Unauthorized),
+        chat_v2::SendOutcome::PeerNoKeys => Err(SendFailure::PeerNoKeys),
+        chat_v2::SendOutcome::Failed => Err(SendFailure::Failed),
     }
 }
 
@@ -2462,7 +2503,7 @@ async fn send_voice_take(
                 end_session(document, peer);
                 return;
             }
-            Err(SendFailure::Failed) => {
+            Err(SendFailure::Failed) | Err(SendFailure::PeerNoKeys) => {
                 show_composer_error(document, &labels.composer_error);
                 return;
             }
@@ -2488,7 +2529,7 @@ async fn send_voice_take(
             end_session(document, peer);
             return;
         }
-        Err(SendFailure::Failed) => {
+        Err(SendFailure::Failed) | Err(SendFailure::PeerNoKeys) => {
             show_composer_error(document, &labels.composer_error);
             return;
         }
@@ -2528,7 +2569,7 @@ async fn send_voice_take(
             end_session(document, peer);
             return;
         }
-        Err(SendFailure::Failed) => {
+        Err(SendFailure::Failed) | Err(SendFailure::PeerNoKeys) => {
             show_composer_error(document, &labels.composer_error);
             return;
         }
@@ -3403,7 +3444,9 @@ async fn send_collage(
     let receiver_key = match peer_agreement_key(peer, token, peer_uuid).await {
         Ok(key) => key,
         Err(SendFailure::Unauthorized) => return Err(PhotoFailure::Unauthorized),
-        Err(SendFailure::Failed) => return Err(PhotoFailure::Failed),
+        Err(SendFailure::Failed) | Err(SendFailure::PeerNoKeys) => {
+            return Err(PhotoFailure::Failed);
+        }
     };
     let mut uploaded: Vec<UploadedPhoto> = Vec::with_capacity(blobs.len());
     for blob in blobs {
@@ -4153,7 +4196,9 @@ async fn send_video(
     let receiver_key = match peer_agreement_key(peer, token, peer_uuid).await {
         Ok(key) => key,
         Err(SendFailure::Unauthorized) => return Err(VideoFailure::Unauthorized),
-        Err(SendFailure::Failed) => return Err(VideoFailure::Failed),
+        Err(SendFailure::Failed) | Err(SendFailure::PeerNoKeys) => {
+            return Err(VideoFailure::Failed);
+        }
     };
     let created_at = js_sys::Date::new_0()
         .to_iso_string()
@@ -4820,6 +4865,7 @@ fn select_conversation(
     document: Document,
     uuid: String,
     name: String,
+    handle: String,
     peer_uuid: String,
 ) {
     SELECTED.with(|slot| *slot.borrow_mut() = Some(uuid.clone()));
@@ -4830,8 +4876,11 @@ fn select_conversation(
             None
         };
     });
+    set_chat_view(&document, view::CHAT_VIEW_CHAT);
     mark_selected(&document, &uuid);
-    set_peer_name(&document, &name);
+    if !refresh_peer_header_from_rows(&document, &uuid) {
+        set_peer_header(&document, &name, &handle, None, None);
+    }
     crate::web_share::reset(&document);
     toggle_hidden(&document, view::THREAD_EMPTY_ID, true);
     hide_chat_error(&document);
@@ -4850,31 +4899,147 @@ fn select_conversation(
     });
 }
 
-fn render_conversations(document: &Document, rows: &[chat::ConversationRow], labels: &ChatLabels) {
+/// Query string of the messaging-origin document (`"?with=…"` or empty).
+fn location_search(document: &Document) -> String {
+    let Ok(url) = document.url() else {
+        return String::new();
+    };
+    let Ok(parsed) = web_sys::Url::new(&url) else {
+        return String::new();
+    };
+    parsed.search()
+}
+
+/// Opens the `/messages?with=<uuid>` target once the bridge token is live.
+///
+/// The conversation id is the deterministic DM UUIDv5 of the viewer and the
+/// peer; a peer without messages yet opens an empty thread whose thread reads
+/// carry `otherUserUuid` until the first message exists.
+fn open_deep_link(peer: &ShellPeer, document: &Document) {
+    let Some(target) = DEEP_LINK.with(|slot| slot.borrow_mut().take()) else {
+        return;
+    };
+    let Some(owner) = IDENTITY.with(|slot| slot.borrow().clone()) else {
+        return;
+    };
+    if owner.eq_ignore_ascii_case(&target.peer_uuid) {
+        return;
+    }
+    let Some(conversation_uuid) = chat::dm_conversation_uuid(&owner, &target.peer_uuid) else {
+        return;
+    };
+    // A peer without messages has no conversation row yet: the open thread is
+    // allowed to stay unlisted until the first message creates the row.
+    let listed = CONVERSATIONS_ROWS.with(|slot| {
+        slot.borrow()
+            .iter()
+            .any(|row| row.conversation_uuid == conversation_uuid)
+    });
+    SELECTED_UNLISTED.set(!listed);
+    let labels = ChatLabels::from_main(document);
+    let name = if !target.display_name.is_empty() {
+        target.display_name.clone()
+    } else if !target.username.is_empty() {
+        target.username.clone()
+    } else {
+        labels.sender_them.clone()
+    };
+    select_conversation(
+        peer.clone(),
+        document.clone(),
+        conversation_uuid,
+        name,
+        target.username.clone(),
+        target.peer_uuid,
+    );
+}
+
+fn chat_avatar_src(shell_origin: &str, uuid: &str) -> Option<String> {
+    let origin = shell_origin.trim().trim_end_matches('/');
+    let uuid = uuid.trim();
+    if origin.is_empty()
+        || uuid.is_empty()
+        || uuid.len() > 64
+        || !uuid
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+    {
+        return None;
+    }
+    Some(format!("{origin}/api/auth/avatar/{uuid}?fmt=png"))
+}
+
+fn conversation_initials(name: &str) -> String {
+    let mut chars = name.trim().chars();
+    match (chars.next(), chars.next()) {
+        (Some(first), Some(second)) => {
+            let mut initials = String::new();
+            initials.extend(first.to_uppercase());
+            initials.extend(second.to_uppercase());
+            initials
+        }
+        (Some(first), None) => first.to_uppercase().collect(),
+        _ => "?".to_string(),
+    }
+}
+
+fn shell_origin(document: &Document) -> String {
+    document
+        .get_element_by_id(MAIN_ELEMENT_ID)
+        .and_then(|main| main.get_attribute(view::SHELL_ORIGIN_ATTR))
+        .unwrap_or_default()
+}
+
+fn render_conversations(document: &Document, rows: &[chat::ConversationRow], _labels: &ChatLabels) {
     let Some(list) = document.get_element_by_id(view::CONVERSATIONS_ID) else {
         return;
     };
     clear_children(document, view::CONVERSATIONS_ID);
+    let shell_origin = shell_origin(document);
     let selected = SELECTED.with(|slot| slot.borrow().clone());
     let mut selection_still_listed = false;
     for row in rows {
         if selected.as_deref() == Some(row.conversation_uuid.as_str()) {
             selection_still_listed = true;
         }
-        let Some(item) = create(document, "li", "") else {
+        let Some(item) = create(document, "li", "flora-chat__conversation-item") else {
             continue;
         };
-        let Some(button) = create(document, "button", "flora-chat__conversation") else {
+        let avatar_src = row
+            .avatar_uuid
+            .as_deref()
+            .and_then(|uuid| chat_avatar_src(&shell_origin, uuid));
+        let button_class = if avatar_src.is_some() {
+            "flora-chat__conversation flora-chat__conversation--avatar"
+        } else {
+            "flora-chat__conversation"
+        };
+        let Some(button) = create(document, "button", button_class) else {
             continue;
         };
         let _ = button.set_attribute("type", "button");
         let _ = button.set_attribute("data-conversation", &row.conversation_uuid);
         let _ = button.set_attribute("data-conversation-name", &row.name);
+        let _ = button.set_attribute("data-conversation-handle", &row.handle);
         let _ = button.set_attribute("data-conversation-peer", &row.peer_uuid);
+        let _ = button.set_attribute(
+            "data-conversation-initials",
+            &conversation_initials(&row.name),
+        );
         if selected.as_deref() == Some(row.conversation_uuid.as_str()) {
             let _ = button.set_attribute("aria-current", "true");
         }
-
+        if let Some(src) = avatar_src {
+            if let Some(img) = create(document, "img", "flora-chat__conversation-avatar") {
+                let _ = img.set_attribute("src", &src);
+                let _ = img.set_attribute("alt", "");
+                let _ = img.set_attribute("loading", "lazy");
+                let _ = button.append_child(&img);
+            }
+        }
+        let Some(body) = create(document, "span", "flora-chat__conversation-body") else {
+            continue;
+        };
         let Some(header) = create(document, "span", "flora-chat__row") else {
             continue;
         };
@@ -4885,38 +5050,52 @@ fn render_conversations(document: &Document, rows: &[chat::ConversationRow], lab
             "flora-chat__conversation-name",
             &row.name,
         );
-        append_time(document, &header, "flora-chat__conversation-time", &row.at);
-        if row.unread > 0 {
-            let Some(badge) = create(document, "span", "flora-chat__conversation-unread") else {
-                continue;
-            };
-            // The visible number alone is a poor accessible name; the hidden
-            // prefix joins the button's name as "Unread messages: 3".
+        if !row.handle.is_empty() {
             append_text(
                 document,
-                &badge,
+                &header,
                 "span",
-                "flora-visually-hidden",
-                &format!("{}: ", labels.unread),
+                "flora-chat__conversation-handle",
+                &format!("@{}", row.handle),
             );
-            append_text(document, &badge, "span", "", &row.unread.to_string());
-            let _ = header.append_child(&badge);
         }
-        let _ = button.append_child(&header);
+        let _ = body.append_child(&header);
         if !row.preview.is_empty() {
             append_text(
                 document,
-                &button,
+                &body,
                 "p",
                 "flora-chat__conversation-preview",
                 &row.preview,
             );
         }
+        let _ = button.append_child(&body);
         let _ = item.append_child(&button);
+        if let Some(actions) = create(document, "span", "flora-chat__conversation-actions") {
+            if row.unread > 0 {
+                append_text(
+                    document,
+                    &actions,
+                    "span",
+                    "flora-chat__conversation-unread",
+                    &row.unread.to_string(),
+                );
+            }
+            let _ = item.append_child(&actions);
+        }
+        if let Some(more) = create(document, "span", "flora-chat__conversation-more") {
+            let _ = more.set_attribute("aria-hidden", "true");
+            let _ = item.append_child(&more);
+        }
         let _ = list.append_child(&item);
     }
     toggle_hidden(document, view::LIST_EMPTY_ID, !rows.is_empty());
-    if rows.is_empty() || (selected.is_some() && !selection_still_listed) {
+    apply_search_filter(document);
+    if selection_still_listed {
+        SELECTED_UNLISTED.set(false);
+    }
+    let keep_unlisted = selected.is_some() && SELECTED_UNLISTED.get();
+    if !keep_unlisted && (rows.is_empty() || (selected.is_some() && !selection_still_listed)) {
         reset_thread(document);
     }
 }
@@ -4964,17 +5143,6 @@ fn render_thread(
         }
         if let Some(actions) = create(document, "span", "flora-chat__message-actions") {
             append_time(document, &actions, "flora-chat__message-time", &row.at);
-            // A locked row has no readable content; a card of the "encrypted
-            // message" placeholder would be misleading.
-            if row.text != labels.locked_preview
-                && let Some(share) = create(document, "button", "flora-chat__share")
-            {
-                let _ = share.set_attribute("type", "button");
-                let _ = share.set_attribute("data-share", &row.message_uuid);
-                let _ = share.set_attribute("aria-label", &labels.share_title);
-                share.set_text_content(Some(&labels.share));
-                let _ = actions.append_child(&share);
-            }
             let _ = item.append_child(&actions);
         }
         let _ = thread.append_child(&item);
@@ -4989,6 +5157,7 @@ fn render_thread(
 fn reset_thread(document: &Document) {
     SELECTED.with(|slot| *slot.borrow_mut() = None);
     SELECTED_PEER.with(|slot| *slot.borrow_mut() = None);
+    SELECTED_UNLISTED.set(false);
     crate::web_share::reset(document);
     THREAD_ROWS.with(|slot| slot.borrow_mut().clear());
     THREAD_CURSOR.with(|slot| *slot.borrow_mut() = None);
@@ -4998,9 +5167,9 @@ fn reset_thread(document: &Document) {
     clear_voice_media();
     clear_photos();
     clear_videos();
-    set_peer_name(document, "");
-    toggle_hidden(document, view::PEER_NAME_ID, true);
+    set_peer_header(document, "", "", None, None);
     toggle_hidden(document, view::THREAD_EMPTY_ID, false);
+    set_chat_view(document, view::CHAT_VIEW_LIST);
 }
 
 /// Drops every piece of conversation data from the DOM; called on lock/error so
@@ -5054,10 +5223,84 @@ fn mark_selected(document: &Document, uuid: &str) {
     }
 }
 
-fn set_peer_name(document: &Document, name: &str) {
+/// Repaints the open-thread header (avatar, name + handle, online status).
+///
+/// `online` is `None` when presence is unknown (an unlisted deep-link peer).
+fn set_peer_header(
+    document: &Document,
+    name: &str,
+    handle: &str,
+    avatar_uuid: Option<&str>,
+    online: Option<bool>,
+) {
+    let labels = ChatLabels::from_main(document);
+    toggle_hidden(document, view::PEER_HEADER_ID, name.is_empty());
     if let Some(element) = document.get_element_by_id(view::PEER_NAME_ID) {
         element.set_text_content(Some(name));
-        toggle_hidden(document, view::PEER_NAME_ID, name.is_empty());
+    }
+    if let Some(element) = document.get_element_by_id(view::PEER_HANDLE_ID) {
+        let handle = handle.trim().trim_start_matches('@');
+        if handle.is_empty() {
+            element.set_text_content(Some(""));
+            toggle_hidden(document, view::PEER_HANDLE_ID, true);
+        } else {
+            element.set_text_content(Some(&format!("@{handle}")));
+            toggle_hidden(document, view::PEER_HANDLE_ID, false);
+        }
+    }
+    if let Some(element) = document.get_element_by_id(view::PEER_STATUS_ID) {
+        match online {
+            Some(is_online) => {
+                let text = if is_online {
+                    &labels.status_online
+                } else {
+                    &labels.status_offline
+                };
+                element.set_text_content(Some(text));
+                toggle_hidden(document, view::PEER_STATUS_ID, false);
+            }
+            None => {
+                element.set_text_content(Some(""));
+                toggle_hidden(document, view::PEER_STATUS_ID, true);
+            }
+        }
+    }
+    if let Some(element) = document.get_element_by_id(view::PEER_AVATAR_ID) {
+        element.set_text_content(Some(&conversation_initials(name)));
+        let origin = shell_origin(document);
+        if let Some(src) = avatar_uuid.and_then(|uuid| chat_avatar_src(&origin, uuid)) {
+            if let Some(img) = create(document, "img", "flora-chat__peer-avatar-img") {
+                let _ = img.set_attribute("src", &src);
+                let _ = img.set_attribute("alt", "");
+                let _ = element.append_child(&img);
+            }
+        }
+    }
+}
+
+/// Repaints the open-thread header from the matching conversation row.
+///
+/// Returns `false` when the open conversation is not in the loaded list (an
+/// unlisted deep-link peer), so the caller keeps the fallback header.
+fn refresh_peer_header_from_rows(document: &Document, conversation_uuid: &str) -> bool {
+    let row = CONVERSATIONS_ROWS.with(|slot| {
+        slot.borrow()
+            .iter()
+            .find(|row| row.conversation_uuid == conversation_uuid)
+            .cloned()
+    });
+    match row {
+        Some(row) => {
+            set_peer_header(
+                document,
+                &row.name,
+                &row.handle,
+                row.avatar_uuid.as_deref(),
+                Some(row.online),
+            );
+            true
+        }
+        None => false,
     }
 }
 
@@ -5635,7 +5878,7 @@ fn finish_realtime_refresh(peer: ShellPeer, document: Document) {
 }
 
 /// Abortable delay; returns whether the full delay elapsed.
-async fn sleep_ms(delay: i32) -> bool {
+pub(crate) async fn sleep_ms(delay: i32) -> bool {
     let Some(window) = web_sys::window() else {
         return false;
     };
@@ -5653,7 +5896,7 @@ async fn sleep_ms(delay: i32) -> bool {
 fn install_idle_listener(document: &Document) {
     let target = document.clone();
     let closure = Closure::<dyn FnMut(Event)>::new(move |_event: Event| {
-        if FSCP.with(|slot| slot.borrow().is_some()) {
+        if chat_v2::has_session() {
             schedule_idle(&target);
         }
     });
@@ -5673,7 +5916,7 @@ fn schedule_idle(document: &Document) {
     let lease = bridge::idle_lease_seconds(Some(&raw), i64::from(view::IDLE_LEASE_SECONDS));
     let document = document.clone();
     let callback = Closure::<dyn FnMut()>::new(move || {
-        if FSCP.with(|slot| slot.borrow().is_none()) {
+        if !chat_v2::has_session() {
             return;
         }
         lock_keys(&document);
@@ -5697,7 +5940,7 @@ fn lock_keys(document: &Document) {
     cancel_voice_recording(document);
     crate::chat_devices::clear(document);
     crate::chat_recovery::clear(document);
-    FSCP.with(|slot| *slot.borrow_mut() = None);
+    chat_v2::clear_session();
     IDLE_LOCKED.set(true);
     bump_revision();
     CONVERSATIONS_ROWS.with(|slot| slot.borrow_mut().clear());
@@ -5784,7 +6027,7 @@ fn lock_surface(document: &Document) {
     TOKEN.with(|slot| *slot.borrow_mut() = None);
     cancel_voice_recording(document);
     crate::chat_devices::clear(document);
-    FSCP.with(|slot| *slot.borrow_mut() = None);
+    chat_v2::forget_runtime();
     IDLE_LOCKED.set(false);
     bump_revision();
     stop_realtime(document, true);
@@ -5798,8 +6041,11 @@ fn lock_surface(document: &Document) {
     set_status(document, peer_label(document, view::LABEL_LOCKED_ATTR));
 }
 
-/// The shell ended the session: lock, wipe the sealed FSCP profile so the next
-/// account never inherits this origin namespace, then acknowledge the logout.
+/// The shell ended the session: lock, wipe the legacy v1 sealed profile and the
+/// plaintext caches of this origin, then acknowledge the logout. The sealed v2
+/// stores are owner-scoped and survive, like Android sign-out: another account
+/// opens its own namespace and cannot read this owner's store, and the same
+/// account unlocks it again without a password.
 ///
 /// The wipe holds the cross-tab owner gate, the same one the resolve holds, so a
 /// queued resolve cannot write a profile after the wipe. The ack is only sent
@@ -5819,10 +6065,11 @@ fn logout(document: &Document, peer: &ShellPeer) {
                 Err(_) => false,
             }
         };
-        let wiped = match owner.as_deref() {
+        let wiped_v1 = match owner.as_deref() {
             Some(owner) => WebLocksExecutor.run(owner, wipe).await,
             None => wipe().await,
         };
+        let wiped = wiped_v1 && chat_v2::clear_store_profile().await;
         if wiped {
             announce_with(lifecycle::PROFILE_WIPED, owner.as_deref());
             report(&peer, bridge::MESSAGE_LOGGED_OUT);
@@ -5853,7 +6100,7 @@ fn reset_unlock(document: &Document) {
 fn fail(peer: &ShellPeer, document: &Document) {
     TOKEN.with(|slot| *slot.borrow_mut() = None);
     cancel_voice_recording(document);
-    FSCP.with(|slot| *slot.borrow_mut() = None);
+    chat_v2::forget_runtime();
     IDLE_LOCKED.set(false);
     bump_revision();
     stop_realtime(document, true);
@@ -5870,6 +6117,18 @@ fn fail(peer: &ShellPeer, document: &Document) {
 fn report(peer: &ShellPeer, kind: &str) {
     let message = JsValue::from_str(&serde_json::json!({ "type": kind }).to_string());
     let _ = peer.window.post_message(&message, &peer.origin);
+}
+
+/// Tells the shell whether the chat unlock modal covers the iframe, so the
+/// shell dims its sidebar like the Next full-viewport modal backdrop.
+fn report_modal(open: bool) {
+    let message =
+        JsValue::from_str(&serde_json::json!({ "type": "chat:modal", "open": open }).to_string());
+    SHELL.with(|slot| {
+        if let Some(peer) = slot.borrow().as_ref() {
+            let _ = peer.window.post_message(&message, &peer.origin);
+        }
+    });
 }
 
 fn peer_label(document: &Document, attribute: &str) -> String {

@@ -7,6 +7,7 @@ use uuid::Uuid;
 
 use crate::application::refresh::REFRESH_BINDING_UNAVAILABLE;
 use crate::application::refresh_binding::{RefreshBindingError, RefreshBindingStore};
+use crate::application::two_factor::{SecondFactorOutcome, check_second_factor};
 use crate::http::{LoginResponse, format_utc};
 use crate::infrastructure::jwt::{
     AccessTokenClaims, JwtOptions, dpop_token_type, issue_access_token_with_cnf,
@@ -16,6 +17,7 @@ use crate::infrastructure::repo::AuthRepo;
 use crate::infrastructure::tokens::{
     generate_csrf_token, generate_hmac_key, generate_jwt_id, generate_refresh_token,
 };
+use crate::infrastructure::totp_at_rest::TotpAtRest;
 
 const MAX_LOGIN_FAILURES: u8 = 5;
 const LOCKOUT_MINUTES: i64 = 15;
@@ -41,6 +43,11 @@ pub enum LoginError {
     Unavailable(&'static str),
     /// The device was blocked from another trusted device.
     DeviceBlocked,
+    /// The password matched but the account needs a TOTP code before tokens
+    /// are issued; the HTTP layer answers with the two-factor challenge.
+    TwoFactorRequired,
+    /// The supplied TOTP code did not match an enabled account.
+    InvalidTwoFactorCode,
 }
 
 pub struct LoginService {
@@ -50,6 +57,8 @@ pub struct LoginService {
     /// Привязка refresh-семейства к `jkt` (P7-1): общий стор с refresh-сервисом.
     binding: Arc<RefreshBindingStore>,
     device_access: Option<Arc<crate::application::device_access::DeviceAccessService>>,
+    /// Key ring used to unseal stored TOTP secrets for enabled accounts.
+    totp: Arc<TotpAtRest>,
 }
 
 impl LoginService {
@@ -58,6 +67,7 @@ impl LoginService {
         jwt: JwtOptions,
         profiles: Arc<dyn UserProfileReadQueries>,
         binding: Arc<RefreshBindingStore>,
+        totp: Arc<TotpAtRest>,
     ) -> Self {
         Self {
             repo,
@@ -65,6 +75,7 @@ impl LoginService {
             profiles,
             binding,
             device_access: None,
+            totp,
         }
     }
 
@@ -109,9 +120,10 @@ impl LoginService {
         email: Option<&str>,
         phone: Option<&str>,
         password: &str,
+        two_factor_code: Option<&str>,
         hints: SessionHints,
     ) -> Result<LoginResponse, LoginError> {
-        self.login_with_dpop(email, phone, password, hints, None)
+        self.login_with_dpop(email, phone, password, two_factor_code, hints, None)
             .await
     }
 
@@ -119,13 +131,15 @@ impl LoginService {
     /// token-endpoint proof (RFC 9449 §5): тогда access-токен получает `cnf.jkt`
     /// и ответ возвращает `token_type: "DPoP"`.
     ///
-    /// Two-factor authentication is disabled until the feature is reworked, so
-    /// a stored `two_factor_enabled` flag never gates the login path.
+    /// Accounts with two-factor authentication enabled must present a valid
+    /// TOTP code (the shell and native clients send it in `twoFactorCode`); a
+    /// missing or wrong code never issues tokens.
     pub async fn login_with_dpop(
         &self,
         email: Option<&str>,
         phone: Option<&str>,
         password: &str,
+        two_factor_code: Option<&str>,
         hints: SessionHints,
         dpop_jkt: Option<&str>,
     ) -> Result<LoginResponse, LoginError> {
@@ -189,6 +203,26 @@ impl LoginService {
             return Err(LoginError::Unauthorized(
                 "Неверный email или пароль.".into(),
             ));
+        }
+
+        match check_second_factor(
+            &self.totp,
+            user.user_uuid,
+            user.two_factor_enabled,
+            user.two_factor_secret.as_deref(),
+            two_factor_code,
+        ) {
+            SecondFactorOutcome::NotEnabled | SecondFactorOutcome::Verified => {}
+            SecondFactorOutcome::Required => return Err(LoginError::TwoFactorRequired),
+            SecondFactorOutcome::Invalid => {
+                self.register_failure(user.user_uuid, now).await?;
+                return Err(LoginError::InvalidTwoFactorCode);
+            }
+            SecondFactorOutcome::Misconfigured => {
+                return Err(LoginError::Internal(
+                    "two-factor secret is unavailable for an enabled account".into(),
+                ));
+            }
         }
 
         let jwt_id = generate_jwt_id();

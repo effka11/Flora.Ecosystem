@@ -47,6 +47,7 @@ pub async fn submit(State(state): State<ShellState>, headers: HeaderMap, body: B
             let _ = auth.logout(&token).await;
         }
         state.sessions.remove_session(&session_id);
+        state.account_passwords.forget(&session_id);
     }
 
     redirect_to_login(&state)
@@ -237,6 +238,8 @@ mod tests {
     async fn a_valid_logout_drops_the_session_and_clears_both_cookies() {
         let auth = StubAuth::ok();
         let (state, sessions) = state(auth.clone());
+        state.account_passwords.remember("session-1", "secret");
+        let account_passwords = state.account_passwords.clone();
         live_session(&sessions);
         let app = app(state);
 
@@ -287,6 +290,7 @@ mod tests {
             "{cookies:?}"
         );
         assert!(sessions.tokens("session-1").is_none());
+        assert_eq!(account_passwords.peek("session-1"), None);
         assert_eq!(auth.revoked(), vec!["access-1".to_string()]);
     }
 

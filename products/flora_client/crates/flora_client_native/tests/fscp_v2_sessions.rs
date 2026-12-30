@@ -22,10 +22,10 @@ use std::thread::{self, Thread};
 use flora_client_fscp::v2::{
     ActiveDeviceBundleV2, FscpV2EstablishedInboundSessionV2, FscpV2EstablishedOutboundSessionV2,
     FscpV2OutboundError, FscpV2OutboxStore, FscpV2ReceiveOutcomeV2, FscpV2ReplayStore,
-    FscpV2SendError, FscpV2SessionError, FscpV2SessionRecordV2, FscpV2SessionState,
-    FscpV2SessionStatus, FscpV2SessionStore, FscpV2StoredDeviceRecord, FscpV2StoredDeviceStatus,
-    HandshakeInputV2, OwnEnvelopeRecipientV2, recipient_entry_for_device_v2,
-    restore_session_from_ratchet_state_v2, verify_dm_envelope_v2,
+    FscpV2SendError, FscpV2SessionError, FscpV2SessionRecordV2, FscpV2SessionRole,
+    FscpV2SessionState, FscpV2SessionStatus, FscpV2SessionStore, FscpV2StoredDeviceRecord,
+    FscpV2StoredDeviceStatus, HandshakeInputV2, OwnEnvelopeRecipientV2,
+    recipient_entry_for_device_v2, restore_session_from_ratchet_state_v2, verify_dm_envelope_v2,
 };
 use flora_client_fscp::v2_backup::{BackupRevisionPinV2, BackupWatermarkV2};
 use flora_client_fscp::v2_material::{
@@ -515,6 +515,7 @@ fn rotation_drops_unclassifiable_session_records() {
     let record_with_state = |session_id: &str, state: Value| FscpV2SessionRecordV2 {
         session_id: session_id.to_owned(),
         own_device_uuid: uuid(4),
+        role: FscpV2SessionRole::Responder,
         state,
         status: FscpV2SessionStatus::Ready,
         consecutive_key_mismatches: 0,

@@ -9,6 +9,7 @@ use fira_core::feed::{
     interleave_exploration, rank,
 };
 use fira_core::{FeedPreferences, SeenPostsMode};
+use flora_shared::ttl_cache::bounded_insert;
 use flora_users_contracts::{
     BidirectionalBlocklist, FollowGraphReader, ProfileAccess, ProfileAccessField,
 };
@@ -48,6 +49,10 @@ struct CacheEntry {
     snapshot: FeedSnapshot,
     expires_at: Instant,
 }
+
+/// Upper bound for the per-user feed snapshot cache (each entry holds up to
+/// `sub_max_candidates` post ids).
+const CACHE_MAX_ENTRIES: usize = 256;
 
 pub struct FeedService {
     repo: Arc<ContentRepo>,
@@ -332,12 +337,17 @@ impl FeedService {
         if self.fira.enable_cache {
             let ttl = Duration::from_secs(self.fira.cache_ttl_seconds.max(10) as u64);
             if let Ok(mut cache) = self.cache.lock() {
-                cache.insert(
+                let now = Instant::now();
+                bounded_insert(
+                    &mut cache,
                     user_uuid,
                     CacheEntry {
                         snapshot: snapshot.clone(),
-                        expires_at: Instant::now() + ttl,
+                        expires_at: now + ttl,
                     },
+                    now,
+                    CACHE_MAX_ENTRIES,
+                    |entry| entry.expires_at,
                 );
             }
         }

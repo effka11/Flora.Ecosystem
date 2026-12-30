@@ -62,6 +62,8 @@ pub mod fscp_v2_epoch;
 #[cfg(feature = "fcs2")]
 pub mod fscp_v2_facade;
 #[cfg(feature = "fcs2")]
+pub mod fscp_v2_history;
+#[cfg(feature = "fcs2")]
 pub mod fscp_v2_persist;
 #[cfg(feature = "fcs2")]
 pub mod fscp_v2_store;
@@ -109,19 +111,24 @@ pub use fscp_v2_epoch::{
     WebV2BootstrapOutcomeV2, WebV2BootstrapRequestV2, WebV2EpochApi, bootstrap_epoch_with,
     discard_pending_bootstrap,
 };
-#[cfg(all(feature = "fcs2", target_arch = "wasm32"))]
+#[cfg(all(feature = "fcs2", feature = "bindings", target_arch = "wasm32"))]
 pub use fscp_v2_facade::FscpV2Handle;
 #[cfg(feature = "fcs2")]
 pub use fscp_v2_facade::{
-    WebFscpV2FacadeError, WebFscpV2FacadeErrorCode, WebV2CheckedReceiveOutcome, WebV2DeviceRef,
-    WebV2Handshake, WebV2InboundRequest, WebV2MaterialSpec, WebV2MaterialState,
-    WebV2ReceiveOutcome, WebV2ReceiveOutcomeKind, WebV2ReceiveRequest, WebV2SendRecipient,
-    WebV2SendRequest, WebV2SenderDeviceStatus,
+    WebFscpV2FacadeError, WebFscpV2FacadeErrorCode, WebV2ApplyD2dRequest, WebV2BackupApi,
+    WebV2CheckedReceiveOutcome, WebV2DeviceRef, WebV2Handshake, WebV2InboundRequest,
+    WebV2MaterialSpec, WebV2MaterialState, WebV2ReceiveOutcome, WebV2ReceiveOutcomeKind,
+    WebV2ReceiveRequest, WebV2RestoreBackupRequest, WebV2SendAttemptOutcome, WebV2SendRecipient,
+    WebV2SendRequest, WebV2SendRetryAction, WebV2SendRetryActionKind, WebV2SenderDeviceStatus,
+    restore_key_backup_with_api, rotate_key_backup_passphrase_with_api,
 };
+#[cfg(all(feature = "fcs2", target_arch = "wasm32"))]
+pub use fscp_v2_persist::clear_v2_store;
 #[cfg(feature = "fcs2")]
 pub use fscp_v2_persist::{
-    FSCP_V2_DEK_ID, FSCP_V2_KIND, IdbV2Vault, SealedV2Platform, V2StatePlatform, V2StateSealer,
-    V2StateVault, WebCryptoV2Sealer, web_v2_platform,
+    FSCP_V2_DEK_ID, FSCP_V2_KIND, FSCP_V2_OWN_PLAINTEXT_WIRE_PREFIX_CHARS, IdbV2Vault,
+    SealedV2Platform, V2StatePlatform, V2StateSealer, V2StateVault, WebCryptoV2Sealer,
+    web_v2_platform,
 };
 #[cfg(feature = "fcs2")]
 pub use fscp_v2_store::{WebFscpV2Store, WebFscpV2StoreError};

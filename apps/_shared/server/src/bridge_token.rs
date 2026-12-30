@@ -27,6 +27,9 @@ pub const BRIDGE_TOKEN_AUDIENCE: &str = "messaging";
 /// Shell path allowed under the bridge token scope.
 pub const BRIDGE_EPOCH_CHECK_PATH: &str = "/api/fscp/epoch-check";
 
+/// Shell path that hands the messaging origin the sign-in password once.
+pub const BRIDGE_ACCOUNT_PASSWORD_PATH: &str = "/api/fscp/account-password";
+
 /// Shell proxy prefix allowed under the bridge token scope.
 pub const BRIDGE_MESSAGING_PREFIX: &str = "/api/messaging/";
 
@@ -78,12 +81,13 @@ pub(crate) fn is_canonical_uuid(value: &str) -> bool {
 
 /// Whether the bridge token scope reaches `path`.
 ///
-/// The scope is an allow-list: the messaging API proxy, the FSCP epoch check
-/// and the two messaging-owned E2E public key routes, nothing else
-/// (`origin_bridge.md` §2 item 4).
+/// The scope is an allow-list: the messaging API proxy, the FSCP epoch check,
+/// the sign-in password handoff and the two messaging-owned E2E public key
+/// routes, nothing else (`origin_bridge.md` §2 item 4).
 #[must_use]
 pub fn bridge_scope_allows(path: &str) -> bool {
     path == BRIDGE_EPOCH_CHECK_PATH
+        || path == BRIDGE_ACCOUNT_PASSWORD_PATH
         || path.starts_with(BRIDGE_MESSAGING_PREFIX)
         || bridge_e2e_public_key_path(path)
 }
@@ -411,6 +415,7 @@ mod tests {
     #[test]
     fn scope_is_an_allow_list() {
         assert!(bridge_scope_allows("/api/fscp/epoch-check"));
+        assert!(bridge_scope_allows("/api/fscp/account-password"));
         assert!(bridge_scope_allows("/api/messaging/threads"));
         assert!(bridge_scope_allows("/api/auth/me/e2e-public-key"));
         assert!(bridge_scope_allows(

@@ -2609,7 +2609,7 @@ fn concurrent_duplicate_inside_persist_returns_the_stored_result() {
 // ---------------------------------------------------------------------------
 
 fn lease_service(store: Arc<FakeStore>) -> PreKeyLeaseService {
-    PreKeyLeaseService::new(store)
+    PreKeyLeaseService::new(store, Arc::new(FakeAccess(true)))
 }
 
 fn lease_request(
@@ -2630,6 +2630,27 @@ fn lease(
     request: PreKeyLeaseRequestV2Dto,
 ) -> Result<PreKeyLeaseResponseV2Dto, FscpV2LeaseReject> {
     block_on(service.lease(SENDER, SENDER_EPOCH, SENDER_DEVICE, request, now()))
+}
+
+#[test]
+fn lease_is_denied_when_messages_access_forbids() {
+    let store = store(base_state());
+    let service = PreKeyLeaseService::new(store.clone(), Arc::new(FakeAccess(false)));
+    let request = lease_request(SELF_DEVICE, SELF_DEVICE_KEY_ID, Uuid::from_u128(9));
+    assert!(matches!(
+        lease(&service, request),
+        Err(FscpV2LeaseReject::RequestInvalid)
+    ));
+    store.with(|state| {
+        let reserved: Vec<_> = state
+            .leases
+            .iter()
+            .filter(|(key, row)| {
+                key.0 == SENDER && key.2 == SELF_DEVICE && row.state == PreKeyStateV2::Reserved
+            })
+            .collect();
+        assert!(reserved.is_empty(), "no OPK is reserved");
+    });
 }
 
 #[test]

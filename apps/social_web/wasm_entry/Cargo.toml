@@ -36,6 +36,7 @@ core = ["dep:flora-client-web", "flora-client-web/core"]
 chat = [
   "dep:flora-client-web",
   "flora-client-web/fscp",
+  "flora-client-web/fcs2",
   "dep:aes-gcm",
   "dep:js-sys",
   "dep:uuid",
@@ -115,6 +116,7 @@ web-sys = { workspace = true, optional = true, features = [
   "RequestInit",
   "RequestMode",
   "Response",
+  "Storage",
   "TextDecodeOptions",
   "TextDecoder",
   "TextMetrics",

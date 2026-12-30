@@ -7,6 +7,7 @@ use flora_shared::flora_uuid::new_uuid;
 use sqlx::PgPool;
 use time::OffsetDateTime;
 use tokio::task::JoinHandle;
+use uuid::Uuid;
 
 use crate::application::credits::resolve_role;
 use crate::domain::artist_name;
@@ -50,10 +51,13 @@ pub fn spawn_workers(pool: PgPool) -> Vec<JoinHandle<()>> {
 
 async fn run_backfill(repo: Arc<MusicRepo>) -> Result<(), sqlx::Error> {
     let tracks = repo.list_tracks_for_backfill().await?;
+    if tracks.is_empty() {
+        return Ok(());
+    }
+    // Кэш артистов в рамках прохода: без повторных SELECT на каждый сегмент/трек.
+    let mut artist_cache: std::collections::HashMap<(String, Uuid), Uuid> =
+        std::collections::HashMap::new();
     for (track_uuid, owner, artist_display) in tracks {
-        if repo.track_has_artists(track_uuid).await? {
-            continue;
-        }
         let segments = display_parser::parse(&artist_display);
         if segments.is_empty() {
             continue;
@@ -67,24 +71,31 @@ async fn run_backfill(repo: Arc<MusicRepo>) -> Result<(), sqlx::Error> {
             }
             let name = segment.display_name.trim();
             let normalized = artist_name::normalize(name);
-            let artist_uuid = if let Some((id, _)) = repo
-                .find_by_normalized_name_and_creator(&normalized, owner)
-                .await?
-            {
-                id
+            let cache_key = (normalized.clone(), owner);
+            let artist_uuid = if let Some(id) = artist_cache.get(&cache_key) {
+                *id
             } else {
-                let id = new_uuid();
-                repo.insert_artist(
-                    id,
-                    name,
-                    &normalized,
-                    None,
-                    owner,
-                    None,
-                    None,
-                    OffsetDateTime::now_utc(),
-                )
-                .await?;
+                let id = if let Some((id, _)) = repo
+                    .find_by_normalized_name_and_creator(&normalized, owner)
+                    .await?
+                {
+                    id
+                } else {
+                    let id = new_uuid();
+                    repo.insert_artist(
+                        id,
+                        name,
+                        &normalized,
+                        None,
+                        owner,
+                        None,
+                        None,
+                        OffsetDateTime::now_utc(),
+                    )
+                    .await?;
+                    id
+                };
+                artist_cache.insert(cache_key, id);
                 id
             };
 

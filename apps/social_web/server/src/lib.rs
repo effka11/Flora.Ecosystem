@@ -14,15 +14,27 @@
 
 pub use social_web_view::{i18n, pilot};
 
+pub mod avatar_actions;
+pub mod comment_actions;
 pub mod communities;
 pub mod compose;
+pub mod feed_page;
+pub mod feed_settings_actions;
 pub mod login;
 pub mod logout;
 pub mod messages;
 pub mod music;
 pub mod notifications;
 pub mod opener;
+pub mod people_actions;
+pub mod people_page;
+pub mod post_actions;
+pub mod profile_page;
 pub mod routes;
+pub mod settings;
+pub mod settings_actions;
+pub mod unread;
+pub mod video_status;
 pub mod view;
 
 pub use routes::{PEOPLE_QUERY_MAX_CHARS, RouteFlags, app, app_with};

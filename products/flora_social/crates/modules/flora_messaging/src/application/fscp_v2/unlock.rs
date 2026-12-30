@@ -236,8 +236,9 @@ impl FscpV2UnlockService {
             .detail("One of recoveryUnlockToken or trustedDeviceApprovalToken is required."));
         }
         if let Some(token) = recovery_token {
-            self.tokens
-                .verify_recovery_unlock(token, user_uuid)
+            let recovery_key_id = self
+                .tokens
+                .verify_recovery_unlock_scope(token, user_uuid)
                 .map_err(|error| {
                     FscpV2LifecycleReject::LegacyCode {
                         code: "messaging.e2e.unlock_complete.proof_token_invalid",
@@ -245,6 +246,29 @@ impl FscpV2UnlockService {
                     }
                     .detail(error)
                 })?;
+            // The recovery-unlock proof is issued for one stored recovery
+            // backup; it may only unlock that same recovery key and primary
+            // epoch. A token for another recovery key of the same account (or
+            // one issued before a recovery rotation) fails closed.
+            let stored = self
+                .store
+                .recovery_backup(user_uuid)
+                .await
+                .map_err(lifecycle_internal)?;
+            let Some(stored) = stored else {
+                return Err(FscpV2LifecycleReject::LegacyCode {
+                    code: "messaging.e2e.unlock_complete.proof_token_invalid",
+                    status: 403,
+                }
+                .detail("Recovery unlock token has no matching recovery backup."));
+            };
+            if stored.recovery_key_id != recovery_key_id
+                || stored.primary_key_epoch_id != key_backup.primary_key_epoch_id
+            {
+                return Err(FscpV2LifecycleReject::Forbidden(
+                    "Recovery unlock token is bound to another recovery key or epoch.".into(),
+                ));
+            }
         }
         if let Some(token) = approval_token {
             let claims = self

@@ -211,26 +211,16 @@ impl FeedSerializer {
             .map(|c| (c.community_id, c))
             .collect();
 
-        let comment_counts = self
-            .repo
-            .count_by_post("post_comments", &post_uuids, true)
-            .await
-            .map_err(|e| e.to_string())?;
-        let like_counts = self
-            .repo
-            .count_by_post("post_likes", &post_uuids, false)
-            .await
-            .map_err(|e| e.to_string())?;
-        let repost_counts = self
-            .repo
-            .count_by_post("post_reposts", &post_uuids, false)
-            .await
-            .map_err(|e| e.to_string())?;
-        let view_counts = self
-            .repo
-            .count_by_post("post_views", &post_uuids, false)
-            .await
-            .map_err(|e| e.to_string())?;
+        let (comment_counts, like_counts, repost_counts, view_counts) = tokio::join!(
+            self.repo.count_by_post("post_comments", &post_uuids, true),
+            self.repo.count_by_post("post_likes", &post_uuids, false),
+            self.repo.count_by_post("post_reposts", &post_uuids, false),
+            self.repo.count_by_post("post_views", &post_uuids, false),
+        );
+        let comment_counts = comment_counts.map_err(|e| e.to_string())?;
+        let like_counts = like_counts.map_err(|e| e.to_string())?;
+        let repost_counts = repost_counts.map_err(|e| e.to_string())?;
+        let view_counts = view_counts.map_err(|e| e.to_string())?;
 
         let (liked, reposted, commented) = self
             .repo
@@ -403,26 +393,16 @@ impl FeedSerializer {
 
         let post_uuids: Vec<Uuid> = posts.iter().map(|p| p.post_uuid).collect();
 
-        let comment_counts = self
-            .repo
-            .count_by_post("post_comments", &post_uuids, true)
-            .await
-            .map_err(|e| e.to_string())?;
-        let like_counts = self
-            .repo
-            .count_by_post("post_likes", &post_uuids, false)
-            .await
-            .map_err(|e| e.to_string())?;
-        let repost_counts = self
-            .repo
-            .count_by_post("post_reposts", &post_uuids, false)
-            .await
-            .map_err(|e| e.to_string())?;
-        let view_counts = self
-            .repo
-            .count_by_post("post_views", &post_uuids, false)
-            .await
-            .map_err(|e| e.to_string())?;
+        let (comment_counts, like_counts, repost_counts, view_counts) = tokio::join!(
+            self.repo.count_by_post("post_comments", &post_uuids, true),
+            self.repo.count_by_post("post_likes", &post_uuids, false),
+            self.repo.count_by_post("post_reposts", &post_uuids, false),
+            self.repo.count_by_post("post_views", &post_uuids, false),
+        );
+        let comment_counts = comment_counts.map_err(|e| e.to_string())?;
+        let like_counts = like_counts.map_err(|e| e.to_string())?;
+        let repost_counts = repost_counts.map_err(|e| e.to_string())?;
+        let view_counts = view_counts.map_err(|e| e.to_string())?;
 
         let (liked, reposted, commented) = if let Some(viewer) = viewer {
             self.repo
@@ -535,26 +515,16 @@ impl FeedSerializer {
             .map(|p| (p.user_uuid, p))
             .collect::<HashMap<_, _>>();
 
-        let comment_counts = self
-            .repo
-            .count_by_post("post_comments", &post_uuids, true)
-            .await
-            .map_err(|e| e.to_string())?;
-        let like_counts = self
-            .repo
-            .count_by_post("post_likes", &post_uuids, false)
-            .await
-            .map_err(|e| e.to_string())?;
-        let repost_counts = self
-            .repo
-            .count_by_post("post_reposts", &post_uuids, false)
-            .await
-            .map_err(|e| e.to_string())?;
-        let view_counts = self
-            .repo
-            .count_by_post("post_views", &post_uuids, false)
-            .await
-            .map_err(|e| e.to_string())?;
+        let (comment_counts, like_counts, repost_counts, view_counts) = tokio::join!(
+            self.repo.count_by_post("post_comments", &post_uuids, true),
+            self.repo.count_by_post("post_likes", &post_uuids, false),
+            self.repo.count_by_post("post_reposts", &post_uuids, false),
+            self.repo.count_by_post("post_views", &post_uuids, false),
+        );
+        let comment_counts = comment_counts.map_err(|e| e.to_string())?;
+        let like_counts = like_counts.map_err(|e| e.to_string())?;
+        let repost_counts = repost_counts.map_err(|e| e.to_string())?;
+        let view_counts = view_counts.map_err(|e| e.to_string())?;
 
         let (liked, reposted, commented) = if let Some(viewer) = viewer {
             self.repo

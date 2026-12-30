@@ -27,6 +27,11 @@ pub struct PushTokenRepo {
     pool: PgPool,
 }
 
+/// One user cannot register unbounded devices (fan-out runs sequentially per token).
+const MAX_PUSH_TOKENS_PER_USER: i64 = 20;
+/// Read guard matching the per-user cap with headroom.
+const PUSH_TOKENS_READ_LIMIT: i64 = 50;
+
 impl PushTokenRepo {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
@@ -52,7 +57,7 @@ impl PushTokenRepo {
             SET "UserUuid" = $1, "Platform" = $2, "Provider" = $3,
                 "InstallationUuid" = $4, "SecurePreviewVersion" = $5,
                 "PreviewKeyId" = $6, "PreviewPublicKey" = $7, "UpdatedAt" = $8
-            WHERE "Token" = $9
+            WHERE "Token" = $9 AND "UserUuid" = $1
             "#,
         )
         .bind(user_uuid)
@@ -68,34 +73,71 @@ impl PushTokenRepo {
         .await
         .map_err(|e| e.to_string())?;
 
-        if updated.rows_affected() > 0 {
-            return Ok(());
+        if updated.rows_affected() == 0 {
+            // A token is a device capability owned by one account: a caller
+            // that does not own it must not silently take it over.
+            let owned_by_other: bool = sqlx::query_scalar(
+                r#"
+                SELECT EXISTS(
+                    SELECT 1 FROM flora_core.user_push_tokens WHERE "Token" = $1
+                )
+                "#,
+            )
+            .bind(token)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|e| e.to_string())?;
+            if owned_by_other {
+                return Err("Push token is already registered to another account.".to_string());
+            }
+            let push_token_uuid = flora_uuid::new_uuid();
+            sqlx::query(
+                r#"
+                INSERT INTO flora_core.user_push_tokens
+                    ("PushTokenUuid", "UserUuid", "Token", "Platform", "Provider",
+                     "InstallationUuid", "SecurePreviewVersion", "PreviewKeyId",
+                     "PreviewPublicKey", "UpdatedAt")
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+                "#,
+            )
+            .bind(push_token_uuid)
+            .bind(user_uuid)
+            .bind(token)
+            .bind(platform)
+            .bind(provider)
+            .bind(installation_uuid)
+            .bind(secure_preview_version)
+            .bind(preview_key_id)
+            .bind(preview_public_key)
+            .bind(now)
+            .execute(&self.pool)
+            .await
+            .map_err(|e| e.to_string())?;
         }
 
-        let push_token_uuid = flora_uuid::new_uuid();
+        self.prune_excess_tokens(user_uuid).await?;
+        Ok(())
+    }
+
+    async fn prune_excess_tokens(&self, user_uuid: Uuid) -> Result<(), String> {
         sqlx::query(
             r#"
-            INSERT INTO flora_core.user_push_tokens
-                ("PushTokenUuid", "UserUuid", "Token", "Platform", "Provider",
-                 "InstallationUuid", "SecurePreviewVersion", "PreviewKeyId",
-                 "PreviewPublicKey", "UpdatedAt")
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+            DELETE FROM flora_core.user_push_tokens
+            WHERE "UserUuid" = $1
+              AND "PushTokenUuid" NOT IN (
+                  SELECT "PushTokenUuid"
+                  FROM flora_core.user_push_tokens
+                  WHERE "UserUuid" = $1
+                  ORDER BY "UpdatedAt" DESC, "PushTokenUuid" DESC
+                  LIMIT $2
+              )
             "#,
         )
-        .bind(push_token_uuid)
         .bind(user_uuid)
-        .bind(token)
-        .bind(platform)
-        .bind(provider)
-        .bind(installation_uuid)
-        .bind(secure_preview_version)
-        .bind(preview_key_id)
-        .bind(preview_public_key)
-        .bind(now)
+        .bind(MAX_PUSH_TOKENS_PER_USER)
         .execute(&self.pool)
         .await
         .map_err(|e| e.to_string())?;
-
         Ok(())
     }
 
@@ -123,9 +165,11 @@ impl PushTokenRepo {
             WHERE "UserUuid" = $1
               AND "UpdatedAt" >= now() - interval '90 days'
             ORDER BY "UpdatedAt" DESC
+            LIMIT $2
             "#,
         )
         .bind(user_uuid)
+        .bind(PUSH_TOKENS_READ_LIMIT)
         .fetch_all(&self.pool)
         .await
         .map_err(|e| e.to_string())?;
@@ -140,9 +184,11 @@ impl PushTokenRepo {
             FROM flora_core.user_push_tokens
             WHERE "UserUuid" = $1
             ORDER BY "UpdatedAt" DESC
+            LIMIT $2
             "#,
         )
         .bind(user_uuid)
+        .bind(PUSH_TOKENS_READ_LIMIT)
         .fetch_all(&self.pool)
         .await
         .map_err(|e| e.to_string())
@@ -161,10 +207,12 @@ impl PushTokenRepo {
             FROM flora_core.user_push_tokens
             WHERE "UserUuid" = $1 AND "Platform" = $2
             ORDER BY "UpdatedAt" DESC
+            LIMIT $3
             "#,
         )
         .bind(user_uuid)
         .bind(plat)
+        .bind(PUSH_TOKENS_READ_LIMIT)
         .fetch_all(&self.pool)
         .await
         .map_err(|e| e.to_string())?;

@@ -111,10 +111,20 @@ impl ChallengeService {
 
         self.repo.add(&row).await.map_err(ChallengeError::Db)?;
 
-        self.sender
+        if let Err(error) = self
+            .sender
             .send_email_verification_code(&normalized, &code)
             .await
-            .map_err(ChallengeError::Smtp)?;
+        {
+            // Письмо не ушло — не оставляем в БД валидный challenge, о котором никто не знает.
+            if let Err(cleanup_error) = self.repo.remove(token).await {
+                tracing::warn!(
+                    error = %cleanup_error,
+                    "verification challenge cleanup after SMTP failure failed"
+                );
+            }
+            return Err(ChallengeError::Smtp(error));
+        }
 
         Ok(BeginResult {
             token,

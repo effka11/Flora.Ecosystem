@@ -22,6 +22,16 @@ const STDERR_TAIL_MAX: usize = 600;
 
 const STORABLE_CODECS: &[&str] = &["mp3", "aac"];
 
+/// Global cap on concurrent ffmpeg/ffprobe processes: music uploads arrive per-request
+/// and a transcode may run up to 240s, so unbounded spawns exhaust CPU/memory.
+const FFMPEG_MAX_CONCURRENT: usize = 2;
+
+static FFMPEG_SLOTS: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
+
+fn ffmpeg_slots() -> &'static tokio::sync::Semaphore {
+    FFMPEG_SLOTS.get_or_init(|| tokio::sync::Semaphore::new(FFMPEG_MAX_CONCURRENT))
+}
+
 /// Пути к ffmpeg/ffprobe (секция Media, как у Flora.Content).
 #[derive(Debug, Clone)]
 pub struct MusicMediaOptions {
@@ -495,10 +505,13 @@ fn temp_path(file_name: &str) -> PathBuf {
 fn tail(text: &str) -> String {
     let trimmed = text.trim();
     if trimmed.len() <= STDERR_TAIL_MAX {
-        trimmed.to_string()
-    } else {
-        trimmed[trimmed.len() - STDERR_TAIL_MAX..].to_string()
+        return trimmed.to_string();
     }
+    let mut start = trimmed.len() - STDERR_TAIL_MAX;
+    while start < trimmed.len() && !trimmed.is_char_boundary(start) {
+        start += 1;
+    }
+    trimmed[start..].to_string()
 }
 
 async fn try_delete(path: &Path) {
@@ -510,6 +523,7 @@ async fn run_async(
     args: &[&str],
     timeout_secs: u64,
 ) -> Result<(i32, String, String), TranscodeError> {
+    let _slot = ffmpeg_slots().acquire().await.ok();
     let mut child = Command::new(file_name)
         .args(args)
         .stdout(Stdio::piped())
@@ -679,5 +693,26 @@ mod tests {
         let o = MusicMediaOptions::default();
         assert_eq!(o.ffmpeg_path, "ffmpeg");
         assert_eq!(o.ffprobe_path, "");
+    }
+
+    #[test]
+    fn tail_never_splits_a_multibyte_character() {
+        // 300 two-byte characters + one ASCII byte: the byte window starts
+        // inside the first Cyrillic character.
+        let text = format!("{}a", "я".repeat(300));
+        assert_eq!(text.len(), STDERR_TAIL_MAX + 1);
+        let out = tail(&text);
+        assert!(out.is_char_boundary(0));
+        assert!(out.len() <= STDERR_TAIL_MAX);
+        assert!(out.starts_with('я'));
+        assert!(out.ends_with('a'));
+    }
+
+    #[test]
+    fn tail_keeps_the_last_window_for_long_output() {
+        let text = format!(" {}end ", "a".repeat(STDERR_TAIL_MAX * 2));
+        let out = tail(&text);
+        assert_eq!(out.len(), STDERR_TAIL_MAX);
+        assert!(out.ends_with("end"));
     }
 }

@@ -9,7 +9,7 @@ use axum::Router;
 use axum::extract::{Extension, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, patch, post};
+use axum::routing::{delete, get, patch, post};
 use flora_auth_contracts::VerifiedDpopJkt;
 use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
@@ -85,6 +85,9 @@ pub fn protected_router(state: AuthState) -> Router {
         .route("/api/auth/me/email/change", post(begin_email_change))
         .route("/api/auth/me/email/confirm", post(confirm_email_change))
         .route("/api/auth/me/phone", patch(change_phone))
+        .route("/api/auth/me/2fa/setup", post(begin_two_factor_setup))
+        .route("/api/auth/me/2fa/enable", post(enable_two_factor))
+        .route("/api/auth/me/2fa", delete(disable_two_factor))
         .route("/api/auth/step-up", post(issue_step_up_token))
         .with_state(state)
         .layer(axum::middleware::from_fn_with_state(
@@ -146,6 +149,61 @@ async fn get_my_security(
             )
                 .into_response()
         }
+    }
+}
+
+async fn begin_two_factor_setup(
+    State(state): State<AuthState>,
+    Extension(user): Extension<AuthUser>,
+    Json(body): Json<TwoFactorPasswordRequest>,
+) -> Response {
+    match state
+        .security
+        .begin_two_factor_setup(user.user_uuid, body.password.as_deref().unwrap_or(""))
+        .await
+    {
+        Ok(setup) => Json(setup).into_response(),
+        Err(error) => security_mutation_response(error),
+    }
+}
+
+async fn enable_two_factor(
+    State(state): State<AuthState>,
+    Extension(user): Extension<AuthUser>,
+    Json(body): Json<TwoFactorCodeRequest>,
+) -> Response {
+    match state
+        .security
+        .enable_two_factor(user.user_uuid, body.code.as_deref().unwrap_or(""))
+        .await
+    {
+        Ok(()) => Json(serde_json::json!({
+            "message": "Двухфакторная аутентификация включена."
+        }))
+        .into_response(),
+        Err(error) => security_mutation_response(error),
+    }
+}
+
+async fn disable_two_factor(
+    State(state): State<AuthState>,
+    Extension(user): Extension<AuthUser>,
+    Json(body): Json<DisableTwoFactorRequest>,
+) -> Response {
+    match state
+        .security
+        .disable_two_factor(
+            user.user_uuid,
+            body.password.as_deref().unwrap_or(""),
+            body.code.as_deref().unwrap_or(""),
+        )
+        .await
+    {
+        Ok(()) => Json(serde_json::json!({
+            "message": "Двухфакторная аутентификация отключена."
+        }))
+        .into_response(),
+        Err(error) => security_mutation_response(error),
     }
 }
 
@@ -367,7 +425,11 @@ async fn issue_step_up_token(
         return step_up_error_response(StepUpError::Unavailable);
     };
     match service
-        .issue(user.user_uuid, body.password.as_deref().unwrap_or(""))
+        .issue(
+            user.user_uuid,
+            body.password.as_deref().unwrap_or(""),
+            body.two_factor_code.as_deref(),
+        )
         .await
     {
         Ok(issued) => Json(StepUpTokenResponse {
@@ -557,6 +619,7 @@ async fn login(
             body.email.as_deref(),
             body.phone.as_deref(),
             body.password.as_deref().unwrap_or(""),
+            body.two_factor_code.as_deref(),
             hints,
             dpop_jkt,
         )
@@ -571,6 +634,22 @@ async fn login(
         Err(LoginError::Unauthorized(msg)) => (
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({ "error": msg })),
+        )
+            .into_response(),
+        Err(LoginError::TwoFactorRequired) => (
+            StatusCode::OK,
+            Json(TwoFactorChallengeResponse {
+                requires_two_factor: true,
+                error: Some("Требуется код двухфакторной аутентификации.".into()),
+            }),
+        )
+            .into_response(),
+        Err(LoginError::InvalidTwoFactorCode) => (
+            StatusCode::OK,
+            Json(TwoFactorChallengeResponse {
+                requires_two_factor: true,
+                error: Some("Неверный код двухфакторной аутентификации.".into()),
+            }),
         )
             .into_response(),
         Err(LoginError::Unavailable(msg)) => (
@@ -912,11 +991,12 @@ fn session_hints_from_request(
     device_name: Option<&str>,
     platform: Option<&str>,
 ) -> Result<SessionHints, &'static str> {
-    let ip = headers
-        .get("x-forwarded-for")
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(',').map(str::trim).find(|p| !p.is_empty()))
-        .unwrap_or("unknown");
+    let ip = crate::http::rate_limit::trusted_client_ip(headers).unwrap_or_default();
+    let ip = if ip.is_empty() {
+        "unknown"
+    } else {
+        ip.as_str()
+    };
     let ua = headers
         .get(axum::http::header::USER_AGENT)
         .and_then(|v| v.to_str().ok())

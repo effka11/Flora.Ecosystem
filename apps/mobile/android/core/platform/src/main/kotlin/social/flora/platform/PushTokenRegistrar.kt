@@ -50,7 +50,7 @@ class PushTokenRegistrar(
             return true
         }
         val ok = runCatching { api.unregister(token) }.getOrDefault(false)
-        syncState.clear()
+        if (ok) syncState.clear()
         ok
     }
 }

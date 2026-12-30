@@ -44,9 +44,9 @@
 
 `0.16.0` выходит с **Leptos-фронтом**: `social.*` / `origin.*` отдаёт Rust-шелл `apps/social_web` (`social-web-server` + `social-messaging-server` + wasm route-group `social`/`messaging`), а не Next.js `apps/web`. Next.js остаётся только rollback-путём. Релиз `0.16.0` не считается выпущенным, пока все пункты ниже не закрыты:
 
-- [ ] Собраны релизные бинарники: `cargo build --release -p social-web-server -p social-messaging-server`.
-- [ ] Собраны wasm-ассеты: `node tools/wasm_assets.mjs --profile release --features hydrate --route-group social --out artifacts/p6-1/social-assets` и `node tools/wasm_assets.mjs --profile release --features chat --route-group messaging --out artifacts/p6-2/chat-assets`; на VPS заданы `SHELL_WASM_ASSETS_DIR` / `MESSAGING_WASM_ASSETS_DIR`.
-- [ ] `social-web-server` и `social-messaging-server` работают на VPS под systemd с env из [`apps/_shared/server/readme.md`](../../apps/_shared/server/readme.md) и [`apps/social_web/messaging_server/readme.md`](../../apps/social_web/messaging_server/readme.md); nginx `social.*` / `origin.*` → shell, messaging origin — отдельный upstream; TLS — на nginx.
+- [x] Собраны релизные бинарники: `cargo build --release -p social-web-server -p social-messaging-server`.
+- [x] Собраны wasm-ассеты: `node tools/wasm_assets.mjs --profile release --features hydrate --route-group social --out artifacts/p6-1/social-assets` и `node tools/wasm_assets.mjs --profile release --features chat --route-group messaging --out artifacts/p6-2/chat-assets`; на VPS заданы `SHELL_WASM_ASSETS_DIR` / `MESSAGING_WASM_ASSETS_DIR`.
+- [x] `social-web-server` и `social-messaging-server` работают на VPS под systemd с env из [`apps/_shared/server/readme.md`](../../apps/_shared/server/readme.md) и [`apps/social_web/messaging_server/readme.md`](../../apps/social_web/messaging_server/readme.md); nginx `social.*` / `origin.*` → shell, messaging origin — отдельный upstream; TLS — на nginx.
 - [ ] Прод-smoke Leptos-фронта: `/login`, `/feed`, `/rules`, `/profile/{username}`, `/messages` (hydrate + chat wasm), cookie/CSRF/CSP.
 - [ ] Rollback проверен: `SHELL_ROUTE_*=0` / nginx → Next.js `:3000` возвращает прежний фронт.
 

@@ -523,6 +523,16 @@ fn from_base64_url_like_dotnet(chars: &str, max_decoded_bytes: usize) -> Result<
             .with_decode_padding_mode(DecodePaddingMode::RequireCanonical),
     );
 
+    // Отсекаем гигантский вход до replace/decode-аллокаций: base64url даёт ≤ ~4/3
+    // декодированных байт на символ.
+    let max_chars = max_decoded_bytes
+        .saturating_mul(4)
+        .div_ceil(3)
+        .saturating_add(8);
+    if chars.len() > max_chars {
+        return Err("Декодированные данные превышают лимит.".into());
+    }
+
     let mut s = chars.trim().replace('-', "+").replace('_', "/");
     match s.len() % 4 {
         2 => s.push_str("=="),
@@ -638,6 +648,12 @@ mod tests {
         // Лимит декодированных байт.
         assert_eq!(
             from_base64_url_like_dotnet("AQIDBA", 3).unwrap_err(),
+            "Декодированные данные превышают лимит."
+        );
+        // Гигантский вход отсекается до декодирования.
+        let huge = "A".repeat(2_000_000);
+        assert_eq!(
+            from_base64_url_like_dotnet(&huge, 120_000).unwrap_err(),
             "Декодированные данные превышают лимит."
         );
     }

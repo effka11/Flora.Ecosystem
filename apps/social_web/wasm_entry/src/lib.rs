@@ -36,6 +36,8 @@ pub mod chat_media;
 pub mod chat_recovery;
 #[cfg(feature = "chat")]
 pub mod chat_share;
+#[cfg(feature = "chat")]
+pub mod chat_v2;
 pub mod entry;
 #[cfg(feature = "chat")]
 pub mod lifecycle;

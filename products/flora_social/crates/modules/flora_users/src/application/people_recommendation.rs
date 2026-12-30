@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use fira_core::people::{PeopleCandidate, UserRecommendationOptions, rank};
+use flora_shared::ttl_cache::bounded_insert;
 use flora_users_contracts::FollowGraphReader;
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -31,6 +32,9 @@ struct CacheEntry {
     snapshot: PeopleSnapshot,
     expires_at: Instant,
 }
+
+/// Upper bound for the per-user people recommendation snapshot cache.
+const CACHE_MAX_ENTRIES: usize = 512;
 
 pub struct PeopleRecommendationService {
     queries: Arc<SqlUserRecommendationQueries>,
@@ -146,12 +150,17 @@ impl PeopleRecommendationService {
             generated_at: now_utc,
         };
         if let Ok(mut cache) = self.cache.lock() {
-            cache.insert(
+            let now = Instant::now();
+            bounded_insert(
+                &mut cache,
                 user_uuid,
                 CacheEntry {
                     snapshot: snapshot.clone(),
-                    expires_at: Instant::now() + ttl,
+                    expires_at: now + ttl,
                 },
+                now,
+                CACHE_MAX_ENTRIES,
+                |entry| entry.expires_at,
             );
         }
         Ok(snapshot)

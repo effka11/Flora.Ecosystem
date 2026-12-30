@@ -332,7 +332,7 @@ async fn unlisted_or_unregistered_assets_are_404() {
 #[tokio::test]
 async fn a_page_from_the_same_router_carries_the_loader_tag() {
     let (router, dir, _) = assets_router("page");
-    let response = request(&router, "GET", "/feed", &[("accept-language", "en")]).await;
+    let response = request(&router, "GET", "/rules", &[("accept-language", "en")]).await;
     assert_eq!(response.status(), StatusCode::OK);
     let html = String::from_utf8(body_bytes(response).await).expect("utf8");
     assert!(html.contains(&format!(

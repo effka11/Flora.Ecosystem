@@ -22,10 +22,10 @@ use flora_client_fscp::v2::{
     ActiveDeviceBundleV2, EnvelopeRecipientPolicyV2, FscpV2FirstContactError, FscpV2OutboxStore,
     FscpV2ReceiveDmInputV2, FscpV2ReceiveError, FscpV2ReceiveOutcomeV2, FscpV2ReplayStore,
     FscpV2SendDmInputV2, FscpV2SendRecipientV2, FscpV2SessionError, FscpV2SessionRecordV2,
-    FscpV2SessionStore, MessageReplayKeyV2, OwnEnvelopeRecipientV2, PersistedOutboundSendV2,
-    RatchetPositionV2, SecureRandom, SenderInboundStateV2, StoredInboundResultV2,
-    answer_inbound_handshake_v2, decode_base64url_strict_v2, encode_base64url_v2, receive_dm_v2,
-    send_dm_v2,
+    FscpV2SessionRole, FscpV2SessionStore, MessageReplayKeyV2, OwnEnvelopeRecipientV2,
+    PersistedOutboundSendV2, RatchetPositionV2, SecureRandom, SenderInboundStateV2,
+    StoredInboundResultV2, answer_inbound_handshake_v2, decode_base64url_strict_v2,
+    encode_base64url_v2, receive_dm_v2, send_dm_v2,
 };
 use flora_client_fscp::v2_material::{
     FscpV2DeviceMaterialPartsV2, FscpV2DeviceMaterialV2, FscpV2MaterialSessionError,
@@ -297,6 +297,10 @@ fn material_a() -> FscpV2DeviceMaterialV2 {
 }
 
 fn material_b() -> FscpV2DeviceMaterialV2 {
+    material_b_with_device(uuid(B_DEVICE))
+}
+
+fn material_b_with_device(device_uuid: Uuid) -> FscpV2DeviceMaterialV2 {
     let one_time_pre_keys = [
         FscpV2OneTimePreKeyPartsV2 {
             pre_key_id: uuid(B_ONE_TIME_PRE_KEY_A),
@@ -311,7 +315,7 @@ fn material_b() -> FscpV2DeviceMaterialV2 {
     ];
     FscpV2DeviceMaterialV2::from_parts(FscpV2DeviceMaterialPartsV2 {
         user_uuid: uuid(B_USER),
-        device_uuid: uuid(B_DEVICE),
+        device_uuid,
         key_epoch_id: uuid(B_EPOCH),
         signed_pre_key_id: uuid(B_SIGNED_PRE_KEY),
         identity_dh_secret_key: B_IDENTITY_DH_SECRET,
@@ -381,8 +385,11 @@ impl FirstContact {
 /// A established outbound against B's verified bundle and sent the first DM
 /// with the handshake; B's store is still empty.
 fn first_contact() -> FirstContact {
+    first_contact_with_responder(material_b())
+}
+
+fn first_contact_with_responder(b: FscpV2DeviceMaterialV2) -> FirstContact {
     let a = material_a();
-    let b = material_b();
     let bundle = b.active_device_bundle().expect("responder active bundle");
     let recipient = ActiveDeviceBundleV2::verify(&bundle).expect("verified responder bundle");
     let recipient_device_key_id = recipient.device_key_id();
@@ -575,6 +582,55 @@ fn a_first_contact_wire_answers_its_handshake_and_then_opens() {
     }
     let record = store_b.record(OWNER_B, &announced);
     assert_eq!(record.state["recvN"].as_u64(), Some(1));
+}
+
+#[test]
+fn a_responder_sharing_the_initiator_device_id_answers_and_restores_its_session() {
+    // One browser or installation enrolls two accounts under the same device id:
+    // B answers A's handshake with its own device id equal to the initiator's.
+    let contact = first_contact_with_responder(material_b_with_device(uuid(A_DEVICE)));
+    let announced = contact.announced_session_id();
+    let mut store_b = MemoryStore::default();
+
+    block_on(answer_inbound_handshake_v2(
+        &contact.b,
+        &mut store_b,
+        OWNER_B,
+        &contact.wire,
+        &contact.own_b,
+        &announced,
+    ))
+    .expect("answer a handshake from the shared device id");
+    let record = store_b.record(OWNER_B, &announced);
+    assert_eq!(record.role, FscpV2SessionRole::Responder);
+    assert_eq!(record.own_device_uuid, contact.a.device_uuid());
+    assert_eq!(
+        record
+            .into_session()
+            .expect("restored responder session")
+            .role(),
+        FscpV2SessionRole::Responder
+    );
+
+    // The persisted role lets the very same wire open after the restore.
+    let outcome = block_on(receive_dm_v2(
+        &mut store_b,
+        &contact.receive_input(&contact.wire),
+        &mut SequentialRng::new(0x60),
+    ))
+    .expect("receive over the shared-device session");
+    match outcome {
+        FscpV2ReceiveOutcomeV2::Opened(opened) => {
+            let plaintext: Value =
+                serde_json::from_str(&opened.opened.plaintext_json).expect("plaintext JSON");
+            assert_eq!(plaintext, contact.plaintext);
+        }
+        other => panic!("expected Opened, got {other:?}"),
+    }
+    assert_eq!(
+        store_b.record(OWNER_B, &announced).role,
+        FscpV2SessionRole::Responder
+    );
 }
 
 #[test]

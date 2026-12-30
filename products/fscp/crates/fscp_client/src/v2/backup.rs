@@ -213,16 +213,9 @@ pub fn build_backup_plaintext_v2(
     for epoch in epochs {
         let mut sessions = Vec::with_capacity(epoch.sessions.len());
         for entry in &epoch.sessions {
-            let initiator_device = entry.session.initiator_device_uuid();
-            let own_epoch = if initiator_device == entry.own_device_uuid {
-                entry
-                    .session
-                    .key_epoch_id_for(crate::v2::session::FscpV2SessionRole::Initiator)
-            } else {
-                entry
-                    .session
-                    .key_epoch_id_for(crate::v2::session::FscpV2SessionRole::Responder)
-            };
+            // The live session knows its direction; comparing device ids would
+            // misread a responder whose account shares the initiator's device id.
+            let own_epoch = entry.session.key_epoch_id_for(entry.session.role());
             if own_epoch != epoch.key_epoch_id {
                 return Err(BackupSealError::SessionEpochMismatch {
                     key_epoch_id: epoch.key_epoch_id.to_string(),

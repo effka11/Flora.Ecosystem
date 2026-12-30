@@ -1827,6 +1827,7 @@ impl AuthRepo {
               AND username IS NOT NULL
               AND LOWER(username) LIKE $2
             ORDER BY username
+            LIMIT 50
             "#,
         )
         .bind(exclude_user_uuid)
@@ -2117,7 +2118,9 @@ impl AuthRepo {
     /// The grant promotion, the `user_accounts` write and the
     /// `user_security_logs` upsert share one transaction: a failed write rolls
     /// the promotion back, so a consumed token never outlives a password that
-    /// did not change.
+    /// did not change. The same write clears the stored TOTP secret and flag:
+    /// a second-factor secret cloned before a password reset must not survive
+    /// the reset that proves mailbox ownership instead.
     pub async fn complete_password_reset(
         &self,
         completion_token: Uuid,
@@ -2151,7 +2154,10 @@ impl AuthRepo {
         let updated = sqlx::query(
             r#"
             UPDATE flora_core.user_accounts
-            SET password_hash = $1, updated_at = $2
+            SET password_hash = $1,
+                two_factor_secret = NULL,
+                two_factor_enabled = false,
+                updated_at = $2
             WHERE user_uuid = $3
             "#,
         )

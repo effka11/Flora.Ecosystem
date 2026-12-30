@@ -107,11 +107,55 @@ pub fn join_url(base: &str, path: &str) -> Result<String, HttpError> {
         || path.starts_with("//")
         || path.chars().any(char::is_control)
         || path.chars().any(char::is_whitespace)
-        || path.split('/').any(|segment| segment == "..")
+        || has_traversal_path(path)
     {
         return Err(HttpError::InvalidPath(path.to_string()));
     }
     Ok(format!("{base}{path}"))
+}
+
+/// Rejects raw and percent-encoded traversal segments (`..`, `%2e%2e`, `%2f`, `%5c`).
+/// WHATWG URL parsing treats `%2e` as a dot, so checking raw `..` alone lets
+/// `/blog/%2e%2e/api` escape an allowlisted prefix after normalization.
+fn has_traversal_path(path: &str) -> bool {
+    if path.contains('\\') {
+        return true;
+    }
+    if !path.contains('%') {
+        return path
+            .split('/')
+            .any(|segment| segment == "." || segment == "..");
+    }
+    path.split('/').any(|segment| {
+        let decoded = percent_decode(segment);
+        decoded == "." || decoded == ".." || decoded.contains('/') || decoded.contains('\\')
+    })
+}
+
+fn percent_decode(input: &str) -> String {
+    fn hex(value: u8) -> Option<u8> {
+        match value {
+            b'0'..=b'9' => Some(value - b'0'),
+            b'a'..=b'f' => Some(value - b'a' + 10),
+            b'A'..=b'F' => Some(value - b'A' + 10),
+            _ => None,
+        }
+    }
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' && index + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex(bytes[index + 1]), hex(bytes[index + 2])) {
+                out.push((hi << 4) | lo);
+                index += 3;
+                continue;
+            }
+        }
+        out.push(bytes[index]);
+        index += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// Builds the `Authorization: Bearer …` header.
@@ -241,6 +285,26 @@ mod tests {
             join_url("http://example.com", "/a/../b"),
             Err(HttpError::InvalidPath(_))
         ));
+        for hostile in [
+            "/blog/%2e%2e/api/x",
+            "/blog/%2E%2E/api/x",
+            "/blog/.%2e/api/x",
+            "/blog/%2e./api/x",
+            "/blog/%2fapi/x",
+            "/blog/%5capi/x",
+            "/blog/..%2fapi",
+            "/blog/a\\..\\api",
+            "/blog/./x",
+        ] {
+            assert!(
+                matches!(
+                    join_url("http://127.0.0.1:3000", hostile),
+                    Err(HttpError::InvalidPath(_))
+                ),
+                "expected rejection for {hostile}"
+            );
+        }
+        assert!(join_url("http://127.0.0.1:3000", "/blog/2026/ok%20post").is_ok());
     }
 
     #[test]

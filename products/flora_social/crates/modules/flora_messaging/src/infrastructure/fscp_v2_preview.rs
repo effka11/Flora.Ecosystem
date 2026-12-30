@@ -9,6 +9,8 @@
 //!   of a recipient installation; `previewKey: null` is `Absent` (D39), never a
 //!   legacy `user_push_tokens` capability row.
 
+use std::collections::HashMap;
+
 use flora_messaging_contracts::{
     ActivePreviewKeyV2, BoxFuture, MessageWireDigestPort, MessageWireDigestV2,
     PreviewKeyRegistryPort, PreviewKeyV2Dto,
@@ -231,6 +233,61 @@ impl PreviewKeyRegistryPort for FscpV2PreviewKeyRegistry {
                 return Ok(ActivePreviewKeyV2::Unknown);
             };
             preview_key_from_bundle(&bundle_json)
+        })
+    }
+
+    fn active_preview_keys(
+        &self,
+        user_uuid: Uuid,
+        installation_uuids: &[Uuid],
+    ) -> BoxFuture<'_, Result<Vec<(Uuid, ActivePreviewKeyV2)>, String>> {
+        let installation_uuids = installation_uuids.to_vec();
+        Box::pin(async move {
+            if installation_uuids.is_empty() {
+                return Ok(Vec::new());
+            }
+            let epoch: Option<Uuid> = sqlx::query_scalar(
+                r#"
+                SELECT key_epoch_id
+                FROM flora_core.user_e2e_key_epochs_v2
+                WHERE user_uuid = $1 AND is_primary
+                "#,
+            )
+            .bind(user_uuid)
+            .fetch_optional(&self.pool)
+            .await
+            .map_err(|error| error.to_string())?;
+            let Some(key_epoch_id) = epoch else {
+                return Ok(installation_uuids
+                    .into_iter()
+                    .map(|id| (id, ActivePreviewKeyV2::Unknown))
+                    .collect());
+            };
+            let rows: Vec<(Uuid, String)> = sqlx::query_as(
+                r#"
+                SELECT device_uuid, bundle_canonical_json
+                FROM flora_core.user_device_keys_v2
+                WHERE user_uuid = $1 AND key_epoch_id = $2
+                  AND device_uuid = ANY($3)
+                  AND status = 'active'
+                "#,
+            )
+            .bind(user_uuid)
+            .bind(key_epoch_id)
+            .bind(&installation_uuids)
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|error| error.to_string())?;
+            let mut bundles: HashMap<Uuid, String> = rows.into_iter().collect();
+            let mut result = Vec::with_capacity(installation_uuids.len());
+            for installation_uuid in installation_uuids {
+                let Some(bundle_json) = bundles.remove(&installation_uuid) else {
+                    result.push((installation_uuid, ActivePreviewKeyV2::Unknown));
+                    continue;
+                };
+                result.push((installation_uuid, preview_key_from_bundle(&bundle_json)?));
+            }
+            Ok(result)
         })
     }
 }

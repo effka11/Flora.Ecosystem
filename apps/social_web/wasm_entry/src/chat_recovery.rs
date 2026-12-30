@@ -1,4 +1,7 @@
 #![forbid(unsafe_code)]
+// The v2 chat profile relies on the key backup restore; the v1 trusted-device
+// recovery stays as the SSR contract surface until the v2 flow replaces it.
+#![allow(dead_code)]
 // Listener and timer slots hold `Closure` keep-alives by design, exactly like
 // `web_chat` and `chat_devices`.
 #![allow(clippy::type_complexity)]

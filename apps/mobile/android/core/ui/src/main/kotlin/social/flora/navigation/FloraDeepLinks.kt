@@ -54,9 +54,10 @@ object FloraDeepLinks {
 
     /**
      * Parses [raw] into a route. Invalid, malformed or unknown links return
-     * `FloraRoute(NOT_FOUND)`; this method never throws.
+     * `FloraRoute(NOT_FOUND)`; this method never throws. `flora-dev://` is a
+     * debug-build scheme: `allowDevScheme = false` rejects it as foreign.
      */
-    fun parse(raw: String?): FloraRoute {
+    fun parse(raw: String?, allowDevScheme: Boolean = true): FloraRoute {
         if (raw == null) return FloraRoute.NOT_FOUND
         if (raw.isEmpty() || raw.length > MAX_LINK_LENGTH) return FloraRoute.NOT_FOUND
         if (raw.any { it.code < 0x20 || it.code == 0x7F || it.isWhitespace() }) {
@@ -70,7 +71,8 @@ object FloraDeepLinks {
         val scheme = raw.substring(0, schemeEnd)
         val rest = raw.substring(schemeEnd + 3)
         return when (scheme) {
-            SCHEME, DEV_SCHEME -> parseCustomScheme(rest)
+            SCHEME -> parseCustomScheme(rest)
+            DEV_SCHEME -> if (allowDevScheme) parseCustomScheme(rest) else FloraRoute.NOT_FOUND
             WEB_SCHEME -> parseWebLink(rest)
             else -> FloraRoute.NOT_FOUND
         }

@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use flora_auth_contracts::AccountDirectory;
 use flora_users_contracts::{BidirectionalBlocklist, FeedAuthorProfiles};
@@ -80,27 +80,23 @@ fn apply_one(engine: &mut FeedSearch, op: &FeedOp) {
 }
 
 pub(crate) struct FeedSearchIndex {
-    engine: RwLock<FeedSearch>,
-    ready: AtomicBool,
-    pending: Mutex<Option<Vec<FeedOp>>>,
+    engine: Arc<RwLock<FeedSearch>>,
+    ready: Arc<AtomicBool>,
+    pending: Arc<Mutex<Option<Vec<FeedOp>>>>,
 }
 
 impl FeedSearchIndex {
     pub(crate) fn new() -> Self {
         Self {
-            engine: RwLock::new(FeedSearch::new()),
-            ready: AtomicBool::new(false),
-            pending: Mutex::new(Some(Vec::new())),
+            engine: Arc::new(RwLock::new(FeedSearch::new())),
+            ready: Arc::new(AtomicBool::new(false)),
+            pending: Arc::new(Mutex::new(Some(Vec::new()))),
         }
     }
 
-    pub(crate) fn is_ready(&self) -> bool {
-        self.ready.load(Ordering::Acquire)
-    }
-
     fn apply(&self, op: FeedOp) {
-        let mut pending = self.pending.lock().expect("feed search pending");
-        let mut engine = self.engine.write().expect("feed search engine");
+        let mut pending = lock_recover(&self.pending);
+        let mut engine = write_recover(&self.engine);
         apply_one(&mut engine, &op);
         maybe_compact(&mut engine);
         if let Some(ops) = pending.as_mut() {
@@ -116,6 +112,7 @@ impl FeedSearchIndex {
         self.apply(FeedOp::Remove(id.to_string()));
     }
 
+    #[cfg(test)]
     pub(crate) fn search_ids(
         &self,
         query: &str,
@@ -123,34 +120,43 @@ impl FeedSearchIndex {
         take: usize,
         now: i64,
     ) -> Vec<String> {
-        if !self.is_ready() {
-            return Vec::new();
+        search_ids_in(&self.engine, &self.ready, query, skip, take, now)
+    }
+
+    /// Та же выдача, но поиск (CPU по in-memory индексу) уходит в blocking-пул,
+    /// чтобы не держать tokio-worker на ранжировании.
+    pub(crate) async fn search_ids_offloaded(
+        &self,
+        query: &str,
+        skip: usize,
+        take: usize,
+        now: i64,
+    ) -> Vec<String> {
+        let engine = Arc::clone(&self.engine);
+        let ready = Arc::clone(&self.ready);
+        let query = query.to_string();
+        match tokio::task::spawn_blocking(move || {
+            search_ids_in(&engine, &ready, &query, skip, take, now)
+        })
+        .await
+        {
+            Ok(ids) => ids,
+            Err(error) => {
+                tracing::warn!(%error, "FSA-F search task failed");
+                Vec::new()
+            }
         }
-        let query = query.trim();
-        if query.is_empty() {
-            return Vec::new();
-        }
-        let engine = self.engine.read().expect("feed search engine");
-        let mut feed_query = FeedQuery::new(query, now);
-        feed_query.limit = take;
-        feed_query.offset = skip;
-        engine
-            .search(&feed_query, None)
-            .hits
-            .into_iter()
-            .map(|hit| hit.id)
-            .collect()
     }
 
     fn install_rebuilt(&self, mut built: FeedSearch) {
-        let mut pending = self.pending.lock().expect("feed search pending");
+        let mut pending = lock_recover(&self.pending);
         if let Some(ops) = pending.as_ref() {
             for op in ops {
                 apply_one(&mut built, op);
             }
         }
         maybe_compact(&mut built);
-        let mut engine = self.engine.write().expect("feed search engine");
+        let mut engine = write_recover(&self.engine);
         *engine = built;
         *pending = None;
         self.ready.store(true, Ordering::Release);
@@ -160,6 +166,48 @@ impl FeedSearchIndex {
     fn mark_ready(&self) {
         self.ready.store(true, Ordering::Release);
     }
+}
+
+/// Отравленный lock не должен навсегда выключать поиск и обновление индекса:
+/// состояние — только in-memory индекс и очередь операций.
+fn lock_recover<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
+    lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn read_recover<T>(lock: &RwLock<T>) -> RwLockReadGuard<'_, T> {
+    lock.read().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn write_recover<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
+    lock.write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn search_ids_in(
+    engine: &RwLock<FeedSearch>,
+    ready: &AtomicBool,
+    query: &str,
+    skip: usize,
+    take: usize,
+    now: i64,
+) -> Vec<String> {
+    if !ready.load(Ordering::Acquire) {
+        return Vec::new();
+    }
+    let query = query.trim();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let engine = read_recover(engine);
+    let mut feed_query = FeedQuery::new(query, now);
+    feed_query.limit = take;
+    feed_query.offset = skip;
+    engine
+        .search(&feed_query, None)
+        .hits
+        .into_iter()
+        .map(|hit| hit.id)
+        .collect()
 }
 
 pub struct FeedSearchHost {
@@ -211,12 +259,15 @@ impl FeedSearchHost {
         }
         let take = take.clamp(1, 50) as usize;
         let skip = skip.max(0) as usize;
-        let ids = self.index.search_ids(
-            query,
-            skip,
-            take,
-            OffsetDateTime::now_utc().unix_timestamp(),
-        );
+        let ids = self
+            .index
+            .search_ids_offloaded(
+                query,
+                skip,
+                take,
+                OffsetDateTime::now_utc().unix_timestamp(),
+            )
+            .await;
         let post_uuids: Vec<Uuid> = ids
             .iter()
             .filter_map(|id| Uuid::parse_str(id).ok())
@@ -499,6 +550,37 @@ mod tests {
             index.search_ids("rust", 0, 20, 1_700_000_100).is_empty(),
             "search must be empty until the feed index is ready"
         );
+    }
+
+    #[tokio::test]
+    async fn poisoned_locks_do_not_kill_search() {
+        let index = FeedSearchIndex::new();
+        let engine = Arc::clone(&index.engine);
+        let _ = std::thread::spawn(move || {
+            let _guard = engine.write().expect("write lock");
+            panic!("poison feed engine");
+        })
+        .join();
+        let pending = Arc::clone(&index.pending);
+        let _ = std::thread::spawn(move || {
+            let _guard = pending.lock().expect("pending lock");
+            panic!("poison feed pending");
+        })
+        .join();
+
+        index.upsert(sample_post(
+            "p-poison",
+            "visible rust post",
+            "author-1",
+            None,
+        ));
+        index.mark_ready();
+        let ids = index.search_ids("rust", 0, 20, 1_700_000_100);
+        assert!(ids.contains(&"p-poison".to_string()));
+        let offloaded = index
+            .search_ids_offloaded("rust", 0, 20, 1_700_000_100)
+            .await;
+        assert!(offloaded.contains(&"p-poison".to_string()));
     }
 
     #[test]

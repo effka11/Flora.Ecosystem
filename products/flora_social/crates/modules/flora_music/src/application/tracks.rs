@@ -10,6 +10,11 @@ use crate::infrastructure::repo::{
     CreditRow, MediaBlobRow, MusicRepo, TrackListRow, joiner_to_wire, scope_to_wire,
 };
 
+pub struct TrackAudioMeta {
+    pub content_type: String,
+    pub total_len: u64,
+}
+
 pub struct TrackService {
     repo: Arc<MusicRepo>,
     audio: AudioSearchHost,
@@ -27,7 +32,7 @@ impl TrackService {
         skip: i32,
         take: i32,
     ) -> Result<Vec<MusicTrackDto>, sqlx::Error> {
-        let skip = skip.max(0) as usize;
+        let skip = flora_shared::list_window::bounded_skip(skip) as usize;
         let take = take.clamp(1, 50) as usize;
         let ids = self.audio.search(q, skip, take).await;
         if ids.is_empty() {
@@ -67,10 +72,7 @@ impl TrackService {
                     has_cover_image: r.has_cover_image,
                     duration_ms: r.duration_ms,
                     created_at: format_utc(r.created_at),
-                    published_at: format_utc(
-                        r.published_at
-                            .expect("platform catalog requires published_at"),
-                    ),
+                    published_at: format_utc(r.published_at.unwrap_or(r.created_at)),
                     is_owned_by_current_user: r.owner_user_uuid == user,
                 }
             })
@@ -114,10 +116,7 @@ impl TrackService {
                     has_cover_image: r.has_cover_image,
                     duration_ms: r.duration_ms,
                     created_at: format_utc(r.created_at),
-                    published_at: format_utc(
-                        r.published_at
-                            .expect("flow/platform track requires published_at"),
-                    ),
+                    published_at: format_utc(r.published_at.unwrap_or(r.created_at)),
                     is_owned_by_current_user: r.owner_user_uuid == user,
                 }
             })
@@ -133,13 +132,43 @@ impl TrackService {
         Ok(group_credits(credit_rows))
     }
 
-    pub async fn get_audio(
+    pub async fn get_audio_meta(
         &self,
         requester: Uuid,
         track_uuid: Uuid,
-    ) -> Result<Option<MediaBlobRow>, sqlx::Error> {
+    ) -> Result<Option<TrackAudioMeta>, sqlx::Error> {
+        let Some(row) = self
+            .repo
+            .track_audio_meta_accessible(requester, track_uuid)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let total_len = u64::try_from(row.total_len).unwrap_or(0);
+        if total_len == 0 {
+            return Ok(None);
+        }
+        Ok(Some(TrackAudioMeta {
+            content_type: row.content_type,
+            total_len,
+        }))
+    }
+
+    pub async fn get_audio_slice(
+        &self,
+        requester: Uuid,
+        track_uuid: Uuid,
+        offset: u64,
+        length: u64,
+    ) -> Result<Option<Vec<u8>>, sqlx::Error> {
+        let Ok(offset) = i64::try_from(offset) else {
+            return Ok(None);
+        };
+        let Ok(length) = i64::try_from(length) else {
+            return Ok(None);
+        };
         self.repo
-            .find_track_audio_accessible(requester, track_uuid)
+            .track_audio_slice_accessible(requester, track_uuid, offset, length)
             .await
     }
 

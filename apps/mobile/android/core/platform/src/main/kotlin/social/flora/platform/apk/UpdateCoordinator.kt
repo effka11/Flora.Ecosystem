@@ -19,7 +19,6 @@ import android.util.Log
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.DefaultLifecycleObserver
-import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import androidx.work.ExistingWorkPolicy
@@ -28,6 +27,7 @@ import androidx.work.WorkManager
 import androidx.work.workDataOf
 import java.io.File
 import java.security.MessageDigest
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -38,6 +38,7 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 object UpdateCoordinator {
     private const val TAG = "FloraApkUpdate"
+    private const val UPDATE_WORKER_NAME = "flora-apk-update"
     const val INSTALL_WORK_PREFIX = "flora-apk-install-"
     const val INSTALL_DELAY_SECONDS = 3L
     const val FILE_PROVIDER_SUFFIX = ".flora.platform.apk.provider"
@@ -58,6 +59,13 @@ object UpdateCoordinator {
 
     /** Some OEMs return false from canRequestPackageInstalls while the process is stopping. */
     @Volatile private var installPermissionCached = false
+
+    @Volatile private var processStarted = false
+
+    @Volatile private var workerThread: Thread? = null
+    private val updateWorker = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, UPDATE_WORKER_NAME).also { workerThread = it }
+    }
 
     fun init(application: Application) {
         if (!initialized.compareAndSet(false, true)) return
@@ -93,6 +101,7 @@ object UpdateCoordinator {
         ProcessLifecycleOwner.get().lifecycle.addObserver(
             object : DefaultLifecycleObserver {
                 override fun onStart(owner: LifecycleOwner) {
+                    processStarted = true
                     Log.i(TAG, "UI visible (process)")
                     if (uiOwnsPending && uiOwnsPendingBackgrounded) {
                         val phase = UpdateStateStore(application).getPhase()
@@ -113,6 +122,7 @@ object UpdateCoordinator {
                 }
 
                 override fun onStop(owner: LifecycleOwner) {
+                    processStarted = false
                     Log.i(TAG, "UI hidden (process) — maybe schedule silent install")
                     if (uiOwnsPending) uiOwnsPendingBackgrounded = true
                     // While UI owns pending, skip scheduling (scheduleSilentInstall also gates).
@@ -141,7 +151,7 @@ object UpdateCoordinator {
             Log.w(TAG, "Failed to register download receiver", e)
         }
 
-        recoverAfterInit(application)
+        runOnUpdateWorker { recoverAfterInit(application) }
         Log.i(
             TAG,
             "UpdateCoordinator initialized uiVisible=${isUiVisible()} " +
@@ -153,14 +163,8 @@ object UpdateCoordinator {
      * True when the app UI is user-visible. Prefer ProcessLifecycle (survives late init);
      * activity count is a fast path once callbacks are attached.
      */
-    fun isUiVisible(): Boolean {
-        if (startedActivities.get() > 0) return true
-        return try {
-            ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
-        } catch (_: Exception) {
-            false
-        }
-    }
+    fun isUiVisible(): Boolean =
+        startedActivities.get() > 0 || processStarted
 
     fun setInteractiveInstall(active: Boolean) {
         interactiveInstall = active
@@ -184,7 +188,11 @@ object UpdateCoordinator {
     }
 
     private fun maybeScheduleSilentInstall(context: Context) {
-        val app = context.applicationContext
+        val app = context.applicationContext ?: context
+        runOnUpdateWorker { maybeScheduleSilentInstallOnWorker(app) }
+    }
+
+    private fun maybeScheduleSilentInstallOnWorker(app: Context) {
         if (!UpdateStateStore(app).isAutoUpdateEnabled()) {
             Log.i(TAG, "maybeSchedule skipped: auto-update preference off")
             return
@@ -695,8 +703,29 @@ object UpdateCoordinator {
         )
     }
 
-    fun onDownloadComplete(context: Context, downloadId: Long) {
-        val app = context.applicationContext
+    fun onDownloadComplete(
+        context: Context,
+        downloadId: Long,
+        onComplete: (() -> Unit)? = null,
+    ) {
+        val app = context.applicationContext ?: context
+        val task = Runnable {
+            try {
+                onDownloadCompleteInternal(app, downloadId)
+            } catch (e: Exception) {
+                Log.w(TAG, "onDownloadComplete failed", e)
+            } finally {
+                onComplete?.invoke()
+            }
+        }
+        if (Thread.currentThread() == workerThread) {
+            task.run()
+        } else {
+            updateWorker.execute(task)
+        }
+    }
+
+    private fun onDownloadCompleteInternal(app: Context, downloadId: Long) {
         val store = UpdateStateStore(app)
         val expectedId = store.getDownloadId()
         if (downloadId < 0 || downloadId != expectedId) {
@@ -1184,6 +1213,22 @@ object UpdateCoordinator {
     }
 
     /** Clean leftovers once the app process was replaced by a newly installed build. */
+    private fun runOnUpdateWorker(task: () -> Unit) {
+        if (Thread.currentThread() == workerThread) {
+            runWorkerTask(task)
+        } else {
+            updateWorker.execute { runWorkerTask(task) }
+        }
+    }
+
+    private fun runWorkerTask(task: () -> Unit) {
+        try {
+            task()
+        } catch (e: Exception) {
+            Log.w(TAG, "update worker task failed", e)
+        }
+    }
+
     fun onPackageReplaced(context: Context) {
         val app = context.applicationContext
         runCatching { cancelScheduledInstalls(app) }

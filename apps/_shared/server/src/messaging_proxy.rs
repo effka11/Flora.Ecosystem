@@ -32,6 +32,7 @@ use crate::bridge_gate::{
 };
 use crate::bridge_token::{BRIDGE_MESSAGING_PREFIX, bridge_scope_allows, verify_bridge_token};
 use crate::epoch_check::ShellState;
+use crate::headers::client_ip;
 use crate::service_jwt::unix_now;
 use crate::session_guard::{self, AccessTokenOutcome};
 
@@ -217,34 +218,6 @@ pub(crate) fn normalize_base(raw: &str) -> Option<String> {
     Some(trimmed.to_string())
 }
 
-/// Client address the upstream rate limiters should see.
-///
-/// The shell is behind nginx, which overwrites `X-Real-IP`; the browser cannot
-/// forge it in that topology. When the header is absent or unparsable the
-/// direct peer is used, and a client-supplied `X-Forwarded-For` chain is only
-/// consulted for its rightmost parsable hop (the same rule as the TypeScript
-/// proxy). Raw forwarding headers are never copied to the upstream.
-fn client_ip(headers: &HeaderMap, peer: IpAddr) -> IpAddr {
-    if let Some(real) = headers
-        .get("x-real-ip")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.trim().parse::<IpAddr>().ok())
-    {
-        return real;
-    }
-    headers
-        .get("x-forwarded-for")
-        .and_then(|value| value.to_str().ok())
-        .and_then(|chain| {
-            chain
-                .split(',')
-                .map(str::trim)
-                .filter_map(|hop| hop.parse::<IpAddr>().ok())
-                .next_back()
-        })
-        .unwrap_or(peer)
-}
-
 fn forward_request_headers(incoming: &HeaderMap) -> HeaderMap {
     let mut out = HeaderMap::new();
     for name in MESSAGING_PROXY_REQUEST_HEADERS {
@@ -286,7 +259,8 @@ pub async fn forward(
     if request.method() == Method::OPTIONS {
         return messaging_preflight(&state, request.headers());
     }
-    if !state.messaging_rate.allow(addr.ip()) {
+    let client_ip = client_ip(request.headers(), addr.ip());
+    if !state.messaging_rate.allow(client_ip) {
         return rate_limited(&origin);
     }
     if !is_forwardable_path(request.uri().path()) {
@@ -337,7 +311,7 @@ pub async fn forward(
             Some(&origin),
         );
     };
-    let mut response = match proxy.forward(&access_token, addr.ip(), request).await {
+    let mut response = match proxy.forward(&access_token, client_ip, request).await {
         Ok(response) => response,
         Err(MessagingProxyError::PathNotAllowed) => {
             return proxy_error(StatusCode::FORBIDDEN, "bridge scope", Some(&origin));

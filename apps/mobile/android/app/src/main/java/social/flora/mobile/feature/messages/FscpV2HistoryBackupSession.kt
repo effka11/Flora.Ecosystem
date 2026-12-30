@@ -189,8 +189,14 @@ internal class FscpV2HistoryBackupSession(
         fallbackPassword: String? = null,
     ) {
         val state = stateOf(owner)
-        state.mutex.withLock {
-            syncLocked(owner, state, primaryKeyEpochId, fallbackPassword)
+        try {
+            state.mutex.withLock {
+                syncLocked(owner, state, primaryKeyEpochId, fallbackPassword)
+            }
+        } finally {
+            // Anchor the lookup throttle at the completion of every pass, not only at
+            // its start: a slow pass must not make the next missing message fetch again.
+            synchronized(state) { state.lastLookupSyncAtMs = nowMs() }
         }
     }
 
@@ -333,7 +339,7 @@ internal class FscpV2HistoryBackupSession(
                     }
                     val material = keyMaterial ?: break
                     try {
-                        withContext(cryptoDispatcher) {
+                        val uploadedRecord = withContext(cryptoDispatcher) {
                             mergeHistoryBackupEntriesWithKeyV2(
                                 transport = transport,
                                 ownerUserUuid = owner,
@@ -343,6 +349,9 @@ internal class FscpV2HistoryBackupSession(
                                 entries = batch,
                                 now = now,
                             )
+                        }
+                        synchronized(state) {
+                            state.openedRevision = uploadedRecord.historyRevision
                         }
                         uploaded = true
                         break

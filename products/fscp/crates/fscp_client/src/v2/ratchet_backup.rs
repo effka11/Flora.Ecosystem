@@ -105,10 +105,118 @@ impl FscpV2SessionState {
     }
 }
 
+/// Parsed fields of one §10.1 `state` object before a direction is chosen.
+struct ParsedRatchetStateV2 {
+    session_id: String,
+    initiator_device_uuid: Uuid,
+    initiator_key_epoch_id: Uuid,
+    responder_key_epoch_id: Uuid,
+    parts: RatchetStatePartsV2,
+}
+
+impl ParsedRatchetStateV2 {
+    fn parse(state: &Value) -> Result<Self, StateBackupError> {
+        let object = state
+            .as_object()
+            .ok_or(StateBackupError::Malformed("state must be an object"))?;
+        require_exact_keys(object, STATE_OBJECT_KEYS)?;
+
+        if integer(object, "version")? != 2 {
+            return Err(StateBackupError::Malformed("version must be 2"));
+        }
+        let session_id = string(object, "sessionIdBase64Url")?.to_string();
+        if decode_base64url_strict_v2(&session_id)
+            .map_err(|_| StateBackupError::Malformed("sessionIdBase64Url is not base64url"))?
+            .len()
+            != 32
+        {
+            return Err(StateBackupError::Malformed(
+                "sessionIdBase64Url must decode to 32 bytes",
+            ));
+        }
+        let initiator_device_uuid = uuid_field(object, "initiatorDeviceUuid")?;
+        let initiator_key_epoch_id = uuid_field(object, "initiatorKeyEpochId")?;
+        let responder_key_epoch_id = uuid_field(object, "responderKeyEpochId")?;
+
+        let root_key = RootKey::from_bytes(fixed_base64url::<32>(object, "rootKey")?);
+        let local_secret_key =
+            X25519SecretKey::from_bytes(fixed_base64url::<32>(object, "dhSelfPrivate")?);
+        let dh_self_public = fixed_base64url::<32>(object, "dhSelfPublic")?;
+        if local_secret_key.public_key().as_bytes() != &dh_self_public {
+            return Err(StateBackupError::SelfKeyMismatch);
+        }
+        let dh_peer_public = match object.get("dhPeerPublic") {
+            Some(Value::String(_)) => {
+                X25519PublicKey::from_bytes(fixed_base64url::<32>(object, "dhPeerPublic")?)
+            }
+            _ => {
+                return Err(StateBackupError::Malformed(
+                    "dhPeerPublic must be present for a ready session",
+                ));
+            }
+        };
+        let sending_chain_key =
+            optional_fixed_base64url::<32>(object, "sendChainKey")?.map(ChainKey::from_bytes);
+        let receiving_chain_key =
+            optional_fixed_base64url::<32>(object, "recvChainKey")?.map(ChainKey::from_bytes);
+        let send_n = counter(object, "sendN")?;
+        let recv_n = counter(object, "recvN")?;
+        let previous_send_n = counter(object, "pn")?;
+
+        let skipped_value = object
+            .get("skipped")
+            .and_then(Value::as_array)
+            .ok_or(StateBackupError::Malformed("skipped must be an array"))?;
+        let mut skipped: Vec<([u8; 32], u32, MessageKey)> = Vec::with_capacity(skipped_value.len());
+        for entry in skipped_value {
+            let entry = entry.as_object().ok_or(StateBackupError::Malformed(
+                "skipped entry must be an object",
+            ))?;
+            require_exact_keys(entry, SKIPPED_KEYS)?;
+            let dh_public = fixed_base64url::<32>(entry, "dhPublic")?;
+            let n = counter(entry, "n")?;
+            let message_key = MessageKey::from_bytes(fixed_base64url::<32>(entry, "messageKey")?);
+            skipped.push((dh_public, n, message_key));
+        }
+
+        Ok(Self {
+            session_id,
+            initiator_device_uuid,
+            initiator_key_epoch_id,
+            responder_key_epoch_id,
+            parts: RatchetStatePartsV2 {
+                root_key,
+                sending_chain_key,
+                receiving_chain_key,
+                local_secret_key,
+                remote_public: dh_peer_public,
+                send_n,
+                recv_n,
+                previous_send_n,
+                skipped,
+            },
+        })
+    }
+
+    fn into_session(self, role: FscpV2SessionRole) -> Result<FscpV2SessionState, StateBackupError> {
+        let ratchet = crate::v2::ratchet::RatchetState::from_parts_v2(self.session_id, self.parts)?;
+        Ok(FscpV2SessionState::from_restored_ratchet(
+            ratchet,
+            self.initiator_device_uuid,
+            self.initiator_key_epoch_id,
+            self.responder_key_epoch_id,
+            role,
+        ))
+    }
+}
+
 /// Restore a `ready` session from the §10.1 `state` object.
 ///
 /// `own_device_uuid` comes from the enclosing `conversationSessions[]` record
-/// and decides the direction: the initiator device is the initiator.
+/// and decides the direction: the initiator device is the initiator. Two
+/// accounts of one browser or installation can share a device id, so a session
+/// whose direction is already known restores through
+/// [`restore_session_from_ratchet_state_with_role_v2`] instead.
 ///
 /// # Errors
 ///
@@ -118,93 +226,30 @@ pub fn restore_session_from_ratchet_state_v2(
     state: &Value,
     own_device_uuid: Uuid,
 ) -> Result<FscpV2SessionState, StateBackupError> {
-    let object = state
-        .as_object()
-        .ok_or(StateBackupError::Malformed("state must be an object"))?;
-    require_exact_keys(object, STATE_OBJECT_KEYS)?;
-
-    if integer(object, "version")? != 2 {
-        return Err(StateBackupError::Malformed("version must be 2"));
-    }
-    let session_id = string(object, "sessionIdBase64Url")?.to_string();
-    if decode_base64url_strict_v2(&session_id)
-        .map_err(|_| StateBackupError::Malformed("sessionIdBase64Url is not base64url"))?
-        .len()
-        != 32
-    {
-        return Err(StateBackupError::Malformed(
-            "sessionIdBase64Url must decode to 32 bytes",
-        ));
-    }
-    let initiator_device_uuid = uuid_field(object, "initiatorDeviceUuid")?;
-    let initiator_key_epoch_id = uuid_field(object, "initiatorKeyEpochId")?;
-    let responder_key_epoch_id = uuid_field(object, "responderKeyEpochId")?;
-
-    let root_key = RootKey::from_bytes(fixed_base64url::<32>(object, "rootKey")?);
-    let local_secret_key =
-        X25519SecretKey::from_bytes(fixed_base64url::<32>(object, "dhSelfPrivate")?);
-    let dh_self_public = fixed_base64url::<32>(object, "dhSelfPublic")?;
-    if local_secret_key.public_key().as_bytes() != &dh_self_public {
-        return Err(StateBackupError::SelfKeyMismatch);
-    }
-    let dh_peer_public = match object.get("dhPeerPublic") {
-        Some(Value::String(_)) => {
-            X25519PublicKey::from_bytes(fixed_base64url::<32>(object, "dhPeerPublic")?)
-        }
-        _ => {
-            return Err(StateBackupError::Malformed(
-                "dhPeerPublic must be present for a ready session",
-            ));
-        }
-    };
-    let sending_chain_key =
-        optional_fixed_base64url::<32>(object, "sendChainKey")?.map(ChainKey::from_bytes);
-    let receiving_chain_key =
-        optional_fixed_base64url::<32>(object, "recvChainKey")?.map(ChainKey::from_bytes);
-    let send_n = counter(object, "sendN")?;
-    let recv_n = counter(object, "recvN")?;
-    let previous_send_n = counter(object, "pn")?;
-
-    let skipped_value = object
-        .get("skipped")
-        .and_then(Value::as_array)
-        .ok_or(StateBackupError::Malformed("skipped must be an array"))?;
-    let mut skipped: Vec<([u8; 32], u32, MessageKey)> = Vec::with_capacity(skipped_value.len());
-    for entry in skipped_value {
-        let entry = entry.as_object().ok_or(StateBackupError::Malformed(
-            "skipped entry must be an object",
-        ))?;
-        require_exact_keys(entry, SKIPPED_KEYS)?;
-        let dh_public = fixed_base64url::<32>(entry, "dhPublic")?;
-        let n = counter(entry, "n")?;
-        let message_key = MessageKey::from_bytes(fixed_base64url::<32>(entry, "messageKey")?);
-        skipped.push((dh_public, n, message_key));
-    }
-
-    let parts = RatchetStatePartsV2 {
-        root_key,
-        sending_chain_key,
-        receiving_chain_key,
-        local_secret_key,
-        remote_public: dh_peer_public,
-        send_n,
-        recv_n,
-        previous_send_n,
-        skipped,
-    };
-    let ratchet = crate::v2::ratchet::RatchetState::from_parts_v2(session_id, parts)?;
-    let role = if initiator_device_uuid == own_device_uuid {
+    let parsed = ParsedRatchetStateV2::parse(state)?;
+    let role = if parsed.initiator_device_uuid == own_device_uuid {
         FscpV2SessionRole::Initiator
     } else {
         FscpV2SessionRole::Responder
     };
-    Ok(FscpV2SessionState::from_restored_ratchet(
-        ratchet,
-        initiator_device_uuid,
-        initiator_key_epoch_id,
-        responder_key_epoch_id,
-        role,
-    ))
+    parsed.into_session(role)
+}
+
+/// Restore a `ready` session with an explicit direction.
+///
+/// Same validation as [`restore_session_from_ratchet_state_v2`]; the direction
+/// is supplied by the owning session record because
+/// `initiatorDeviceUuid == ownDeviceUuid` cannot tell the initiator from a
+/// responder of another account enrolled under the same device id.
+///
+/// # Errors
+///
+/// The same errors as [`restore_session_from_ratchet_state_v2`].
+pub fn restore_session_from_ratchet_state_with_role_v2(
+    state: &Value,
+    role: FscpV2SessionRole,
+) -> Result<FscpV2SessionState, StateBackupError> {
+    ParsedRatchetStateV2::parse(state)?.into_session(role)
 }
 
 fn require_exact_keys(

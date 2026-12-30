@@ -31,12 +31,14 @@
 //!
 //! # Format
 //!
-//! The payload is versioned camelCase JSON. Version 4 is
-//! `{"version":4,"material":…|null,"sessions":[…],"storedInbound":[…],"ratchetPositions":[…],
+//! The payload is versioned camelCase JSON. Version 5 is
+//! `{"version":5,"material":…|null,"sessions":[…],"storedInbound":[…],"ratchetPositions":[…],
 //! "outbox":[…],"ownPlaintexts":[…],"devices":[…],"sealedIdentities":[…],
 //! "pendingRotation":…|null,"pendingBootstrap":…|null,"appliedEpochs":[…],
 //! "revisionPin":…|null,"watermark":…|null,"senderIdentityAnchors":[…],
-//! "sessionMetadata":[…]}`.
+//! "sessionMetadata":[…]}`; every `sessions[]` entry carries `role`.
+//! Version 4 payloads are still read: their sessions carry no `role` and rebuild it from
+//! `initiatorDeviceUuid` like the old restore path did.
 //! Version 3 payloads are still read: they carry no session metadata (absent or empty).
 //! Version 2 payloads are still read: they carry no sender identity anchors (absent or empty).
 //! Version 1 payloads are still read: their epoch state and own plaintexts are absent (or empty)
@@ -64,9 +66,9 @@ use flora_client_fscp::v2::{
     FSCP_V2_MAX_IDENTITY_ANCHORS, FSCP_V2_MAX_OUTBOX_SENDS, FSCP_V2_MAX_RATCHET_POSITIONS,
     FSCP_V2_MAX_SEALED_IDENTITIES, FSCP_V2_MAX_SESSION_METADATA, FSCP_V2_MAX_STATE_BYTES,
     FSCP_V2_MAX_STORED_INBOUND, FSCP_V2_MAX_STORED_SESSIONS, FscpV2SessionRecordV2,
-    FscpV2SessionStatus, FscpV2StoredDeviceRecord, FscpV2StoredDeviceStatus, MessageReplayKeyV2,
-    PersistedOutboundSendV2, RatchetPositionV2, SealedAccountIdentityV2, StoredInboundResultV2,
-    decode_base64url_strict_v2, encode_base64url_v2,
+    FscpV2SessionRole, FscpV2SessionStatus, FscpV2StoredDeviceRecord, FscpV2StoredDeviceStatus,
+    MessageReplayKeyV2, PersistedOutboundSendV2, RatchetPositionV2, SealedAccountIdentityV2,
+    StoredInboundResultV2, decode_base64url_strict_v2, encode_base64url_v2,
 };
 use flora_client_fscp::v2_backup::{BackupRevisionPinV2, BackupWatermarkV2};
 use flora_client_fscp::v2_bootstrap::FscpV2PendingBootstrapV2;
@@ -105,7 +107,7 @@ pub const FSCP_V2_KIND: StateKind = StateKind::FscpV2;
 pub const FSCP_V2_DEK_ID: &str = "fscp-v2-dek-v1";
 
 /// Format version of the sealed `fscp.v2` payload this build reads and writes.
-const STATE_VERSION: u8 = 4;
+const STATE_VERSION: u8 = 5;
 
 /// First format version, still readable: it has no epoch state.
 const STATE_VERSION_V1: u8 = 1;
@@ -116,12 +118,15 @@ const STATE_VERSION_V2: u8 = 2;
 /// Third format version, still readable: it has no session metadata.
 const STATE_VERSION_V3: u8 = 3;
 
+/// Fourth format version, still readable: its sessions carry no explicit role.
+const STATE_VERSION_V4: u8 = 4;
+
 /// Upper bound of own sent plaintexts kept for the local sender read path.
 pub(super) const FSCP_V2_MAX_OWN_PLAINTEXTS: usize = 256;
 
 /// Length of the wire prefix that indexes an own plaintext record. The first 96 characters of
 /// `fscp2:…` carry the envelope id material, so they identify one send without keeping the wire.
-pub(super) const FSCP_V2_OWN_PLAINTEXT_WIRE_PREFIX_CHARS: usize = 96;
+pub const FSCP_V2_OWN_PLAINTEXT_WIRE_PREFIX_CHARS: usize = 96;
 
 /// Upper bound of the `createdAt` string of an own plaintext record (§8 timestamp format).
 const OWN_PLAINTEXT_CREATED_AT_MAX_CHARS: usize = 64;
@@ -441,7 +446,7 @@ pub fn web_v2_platform(profile_id: &str) -> SealedV2Platform<WebCryptoV2Sealer, 
 /// removal, not an owner check: the same-origin trust boundary is recorded in
 /// `documents/known/security.md` (`fscp-web-clear-exports`).
 #[cfg(target_arch = "wasm32")]
-pub(super) async fn clear_v2_store(profile_id: &str) -> Result<(), WebFscpV2StoreError> {
+pub async fn clear_v2_store(profile_id: &str) -> Result<(), WebFscpV2StoreError> {
     let lock = v2_lock_name(profile_id);
     with_profile_lock(lock.as_deref(), || async {
         let mut store = IdbStateStore::open(profile_id)
@@ -639,9 +644,20 @@ enum PersistedDeviceStatusV2 {
 struct PersistedSessionV2 {
     session_id: String,
     own_device_uuid: Uuid,
+    /// Direction of this side; absent in version 4 and older payloads.
+    #[serde(default)]
+    role: Option<PersistedSessionRoleV2>,
     state: serde_json::Value,
     status: PersistedSessionStatusV2,
     consecutive_key_mismatches: u8,
+}
+
+/// Wire direction of a persisted session.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum PersistedSessionRoleV2 {
+    Initiator,
+    Responder,
 }
 
 /// Wire lifecycle of a persisted session.
@@ -1254,7 +1270,7 @@ pub(super) fn decode_state(
         serde_json::from_slice(plaintext).map_err(|_| WebFscpV2StoreError::Corrupt)?;
     if !matches!(
         persisted.version,
-        STATE_VERSION_V1 | STATE_VERSION_V2 | STATE_VERSION_V3 | STATE_VERSION
+        STATE_VERSION_V1 | STATE_VERSION_V2 | STATE_VERSION_V3 | STATE_VERSION_V4 | STATE_VERSION
     ) {
         return Err(WebFscpV2StoreError::UnsupportedVersion {
             found: persisted.version,
@@ -1282,6 +1298,16 @@ pub(super) fn decode_state(
     }
     // Version 3 added the anchors but not the session metadata.
     if persisted.version == STATE_VERSION_V3 && !persisted.session_metadata.is_empty() {
+        return Err(WebFscpV2StoreError::Corrupt);
+    }
+    // Version 4 added the session metadata but not the explicit session role: a role hidden
+    // behind an older version number is a forged shape.
+    if persisted.version <= STATE_VERSION_V4
+        && persisted
+            .sessions
+            .iter()
+            .any(|session| session.role.is_some())
+    {
         return Err(WebFscpV2StoreError::Corrupt);
     }
     if !persisted_counts_within_bounds(&persisted) {
@@ -1565,6 +1591,7 @@ impl PersistedSessionV2 {
         Ok(Self {
             session_id: record.session_id.clone(),
             own_device_uuid: record.own_device_uuid,
+            role: Some(PersistedSessionRoleV2::from_role(record.role)?),
             state: record.state.clone(),
             status: PersistedSessionStatusV2::from_status(record.status)?,
             consecutive_key_mismatches: record.consecutive_key_mismatches,
@@ -1572,12 +1599,49 @@ impl PersistedSessionV2 {
     }
 
     fn into_record(self) -> FscpV2SessionRecordV2 {
+        let role = self
+            .role
+            .map(PersistedSessionRoleV2::into_role)
+            .unwrap_or_else(|| {
+                // Version 4 and older: the direction was inferred from the initiator device id.
+                match self
+                    .state
+                    .get("initiatorDeviceUuid")
+                    .and_then(serde_json::Value::as_str)
+                    .and_then(|raw| Uuid::parse_str(raw).ok())
+                {
+                    Some(initiator) if initiator == self.own_device_uuid => {
+                        FscpV2SessionRole::Initiator
+                    }
+                    _ => FscpV2SessionRole::Responder,
+                }
+            });
         FscpV2SessionRecordV2 {
             session_id: self.session_id,
             own_device_uuid: self.own_device_uuid,
+            role,
             state: self.state,
             status: self.status.into_status(),
             consecutive_key_mismatches: self.consecutive_key_mismatches,
+        }
+    }
+}
+
+impl PersistedSessionRoleV2 {
+    fn from_role(role: FscpV2SessionRole) -> Result<Self, WebFscpV2StoreError> {
+        match role {
+            FscpV2SessionRole::Initiator => Ok(Self::Initiator),
+            FscpV2SessionRole::Responder => Ok(Self::Responder),
+            // `FscpV2SessionRole` is `#[non_exhaustive]`: a future direction must not be
+            // persisted under a known value.
+            _ => Err(WebFscpV2StoreError::Serialization),
+        }
+    }
+
+    fn into_role(self) -> FscpV2SessionRole {
+        match self {
+            Self::Initiator => FscpV2SessionRole::Initiator,
+            Self::Responder => FscpV2SessionRole::Responder,
         }
     }
 }
@@ -1803,14 +1867,14 @@ mod tests {
     #[test]
     fn an_unknown_version_fails_closed() {
         let error = decode_state(
-            br#"{"version":5,"material":null,"sessions":[],"storedInbound":[],"ratchetPositions":[],"outbox":[],"devices":[],"sealedIdentities":[]}"#,
+            br#"{"version":6,"material":null,"sessions":[],"storedInbound":[],"ratchetPositions":[],"outbox":[],"devices":[],"sealedIdentities":[]}"#,
             "owner",
         )
         .err()
-        .expect("version 5 must be rejected");
+        .expect("version 6 must be rejected");
         assert!(matches!(
             error,
-            WebFscpV2StoreError::UnsupportedVersion { found: 5 }
+            WebFscpV2StoreError::UnsupportedVersion { found: 6 }
         ));
     }
 
@@ -2254,9 +2318,21 @@ mod tests {
         FscpV2SessionRecordV2 {
             session_id: session_id.to_owned(),
             own_device_uuid: uuid(DEVICE),
+            role: FscpV2SessionRole::Initiator,
             state: json!({}),
             status: FscpV2SessionStatus::Ready,
             consecutive_key_mismatches: 0,
+        }
+    }
+
+    /// Drops the explicit session role so an encoded payload looks like a version 4 document.
+    fn without_session_roles(value: &mut Value) {
+        if let Some(sessions) = value["sessions"].as_array_mut() {
+            for session in sessions {
+                if let Some(object) = session.as_object_mut() {
+                    object.remove("role");
+                }
+            }
         }
     }
 
@@ -2315,6 +2391,7 @@ mod tests {
             .as_object_mut()
             .expect("payload object")
             .remove("sessionMetadata");
+        without_session_roles(&mut value);
         let payload = serde_json::to_string(&value).expect("reserialize");
         let decoded = decode_state(payload.as_bytes(), OWNER).expect("v3 decode");
         assert_eq!(decoded.sessions.len(), 1);
@@ -2334,6 +2411,7 @@ mod tests {
         for version in [STATE_VERSION_V1, STATE_VERSION_V2, STATE_VERSION_V3] {
             let mut value = base.clone();
             value["version"] = json!(version);
+            without_session_roles(&mut value);
             let payload = serde_json::to_string(&value).expect("reserialize");
             assert!(
                 matches!(
@@ -2343,6 +2421,55 @@ mod tests {
                 "version {version} accepted session metadata"
             );
         }
+    }
+
+    #[test]
+    fn version_four_keeps_its_inferred_role_and_rejects_an_explicit_one() {
+        let state = WebFscpV2State {
+            sessions: BTreeMap::from([("session-a".to_owned(), session("session-a"))]),
+            ..WebFscpV2State::default()
+        };
+        let encoded = encode_state(&state).expect("encode");
+        let base: Value = serde_json::from_str(encoded.as_str()).expect("json");
+
+        let mut v4 = base.clone();
+        v4["version"] = json!(STATE_VERSION_V4);
+        without_session_roles(&mut v4);
+        let payload = serde_json::to_string(&v4).expect("reserialize");
+        let decoded = decode_state(payload.as_bytes(), OWNER).expect("v4 decode");
+        let record = decoded.sessions.get("session-a").expect("session");
+        // Version 4 inferred the direction from `initiatorDeviceUuid` (absent in `{}`).
+        assert_eq!(record.role, FscpV2SessionRole::Responder);
+
+        let mut forged = base;
+        forged["version"] = json!(STATE_VERSION_V4);
+        let payload = serde_json::to_string(&forged).expect("reserialize");
+        assert!(matches!(
+            decode_state(payload.as_bytes(), OWNER),
+            Err(WebFscpV2StoreError::Corrupt)
+        ));
+    }
+
+    #[test]
+    fn an_explicit_responder_role_survives_a_round_trip_with_a_shared_device_id() {
+        let shared_device = uuid(DEVICE);
+        let mut responder = session("shared-device-session");
+        responder.role = FscpV2SessionRole::Responder;
+        // The responder's initiator device is the same id: only the stored role tells them apart.
+        responder.state = json!({"initiatorDeviceUuid": shared_device.to_string()});
+        let state = WebFscpV2State {
+            sessions: BTreeMap::from([("shared-device-session".to_owned(), responder)]),
+            ..WebFscpV2State::default()
+        };
+        let encoded = encode_state(&state).expect("encode");
+        let value: Value = serde_json::from_str(encoded.as_str()).expect("json");
+        assert_eq!(value["sessions"][0]["role"], json!("responder"));
+        let decoded = decode_state(encoded.as_bytes(), OWNER).expect("decode");
+        let record = decoded
+            .sessions
+            .get("shared-device-session")
+            .expect("session");
+        assert_eq!(record.role, FscpV2SessionRole::Responder);
     }
 
     #[test]
@@ -2620,6 +2747,7 @@ mod tests {
             PersistedSessionV2 {
                 session_id: format!("session-{index}"),
                 own_device_uuid: uuid(DEVICE),
+                role: None,
                 state: Value::Null,
                 status: PersistedSessionStatusV2::Ready,
                 consecutive_key_mismatches: 0,

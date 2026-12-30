@@ -29,6 +29,9 @@ pub const COMMUNITIES_RECOMMENDED_PATH: &str = "/api/auth/communities/recommende
 /// validated slug is appended verbatim.
 pub const COMMUNITIES_PROFILE_PATH_PREFIX: &str = "/api/auth/communities/slug/";
 
+/// Owned-communities path on `flora-api` (Bearer access token).
+pub const COMMUNITIES_OWNED_PATH: &str = "/api/auth/communities/owned";
+
 /// Upstream request timeout.
 pub const COMMUNITIES_UPSTREAM_TIMEOUT_SECONDS: u64 = 5;
 
@@ -69,6 +72,12 @@ impl OutcomeSummary for RecommendedCommunitiesDto {
 impl OutcomeSummary for CommunityProfileDto {
     fn summary(&self) -> String {
         String::from("profile")
+    }
+}
+
+impl OutcomeSummary for Vec<CommunityProfileDto> {
+    fn summary(&self) -> String {
+        format!("owned: {}", self.len())
     }
 }
 
@@ -116,6 +125,18 @@ pub trait CommunitiesUpstream: Send + Sync {
     {
         Box::pin(async { Ok(CommunitiesOutcome::Unavailable) })
     }
+
+    /// Reads the communities owned by the viewer (`GET /api/auth/communities/owned`).
+    ///
+    /// Profile-only stubs inherit the fail-closed
+    /// [`CommunitiesOutcome::Unavailable`].
+    fn owned<'a>(
+        &'a self,
+        _access_token: &'a str,
+    ) -> BoxFuture<'a, Result<CommunitiesOutcome<Vec<CommunityProfileDto>>, CommunitiesUpstreamError>>
+    {
+        Box::pin(async { Ok(CommunitiesOutcome::Unavailable) })
+    }
 }
 
 /// `reqwest` community read transport.
@@ -124,6 +145,7 @@ pub struct ReqwestCommunitiesUpstream {
     client: reqwest::Client,
     recommended_url: String,
     profile_url_prefix: String,
+    owned_url: String,
     max_body_bytes: usize,
 }
 
@@ -140,6 +162,8 @@ impl ReqwestCommunitiesUpstream {
             .map_err(|_| CommunitiesUpstreamError::InvalidUrl)?;
         let profile_url_prefix = flora_client_http::join_url(base, COMMUNITIES_PROFILE_PATH_PREFIX)
             .map_err(|_| CommunitiesUpstreamError::InvalidUrl)?;
+        let owned_url = flora_client_http::join_url(base, COMMUNITIES_OWNED_PATH)
+            .map_err(|_| CommunitiesUpstreamError::InvalidUrl)?;
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(COMMUNITIES_UPSTREAM_TIMEOUT_SECONDS))
             .redirect(reqwest::redirect::Policy::none())
@@ -149,6 +173,7 @@ impl ReqwestCommunitiesUpstream {
             client,
             recommended_url,
             profile_url_prefix,
+            owned_url,
             max_body_bytes: COMMUNITIES_UPSTREAM_MAX_BODY_BYTES,
         })
     }
@@ -203,6 +228,26 @@ impl CommunitiesUpstream for ReqwestCommunitiesUpstream {
             Ok(classify_profile(status, &body))
         })
     }
+
+    fn owned<'a>(
+        &'a self,
+        access_token: &'a str,
+    ) -> BoxFuture<'a, Result<CommunitiesOutcome<Vec<CommunityProfileDto>>, CommunitiesUpstreamError>>
+    {
+        Box::pin(async move {
+            let Some((status, body)) = read_json(
+                &self.client,
+                &self.owned_url,
+                access_token,
+                self.max_body_bytes,
+            )
+            .await
+            else {
+                return Ok(CommunitiesOutcome::Unavailable);
+            };
+            Ok(classify_owned(status, &body))
+        })
+    }
 }
 
 /// The upstream slug alphabet: non-empty ASCII alphanumerics, `-` and `_`.
@@ -228,6 +273,15 @@ fn classify_profile(status: u16, body: &[u8]) -> CommunitiesOutcome<CommunityPro
             .map_or(CommunitiesOutcome::Unavailable, CommunitiesOutcome::Loaded),
         401 | 403 => CommunitiesOutcome::Unauthenticated,
         404 => CommunitiesOutcome::NotFound,
+        _ => CommunitiesOutcome::Unavailable,
+    }
+}
+
+fn classify_owned(status: u16, body: &[u8]) -> CommunitiesOutcome<Vec<CommunityProfileDto>> {
+    match status {
+        200 => serde_json::from_slice::<Vec<CommunityProfileDto>>(body)
+            .map_or(CommunitiesOutcome::Unavailable, CommunitiesOutcome::Loaded),
+        401 | 403 => CommunitiesOutcome::Unauthenticated,
         _ => CommunitiesOutcome::Unavailable,
     }
 }
@@ -660,6 +714,104 @@ mod tests {
         }
     }
 
+    const OWNED: &[u8] = br#"[{"communityId":"1c6b2e6f-2a5f-4e6a-8f3b-7d2f3b8f5d22","name":"Quiet Corner","slug":"quiet-corner","memberCount":3,"role":"Owner","avatarUuid":null,"isPrivate":true}]"#;
+
+    #[derive(Default)]
+    struct SeenOwned {
+        authorization: Option<String>,
+        path: Option<String>,
+    }
+
+    async fn spawn_owned_stub(
+        status: StatusCode,
+        body: impl Into<String>,
+    ) -> (String, Arc<Mutex<SeenOwned>>) {
+        let seen = Arc::new(Mutex::new(SeenOwned::default()));
+        let shared = Arc::clone(&seen);
+        let body = body.into();
+        let app = Router::new().route(
+            COMMUNITIES_OWNED_PATH,
+            get(move |headers: HeaderMap, uri: Uri| {
+                {
+                    let mut seen = shared.lock().expect("seen");
+                    seen.path = Some(uri.path().to_owned());
+                    seen.authorization = headers
+                        .get("authorization")
+                        .and_then(|value| value.to_str().ok())
+                        .map(ToOwned::to_owned);
+                }
+                let body = body.clone();
+                async move { (status, body) }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let address = listener.local_addr().expect("addr");
+        tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
+        (format!("http://{address}"), seen)
+    }
+
+    #[tokio::test]
+    async fn a_loaded_owned_list_keeps_nulls_and_sends_the_owned_path() {
+        let (base, seen) = spawn_owned_stub(StatusCode::OK, String::from_utf8_lossy(OWNED)).await;
+        let upstream = ReqwestCommunitiesUpstream::new(&base).expect("transport");
+        let outcome = upstream.owned("access-1").await.expect("read");
+        let CommunitiesOutcome::Loaded(items) = outcome else {
+            panic!("expected loaded, got {outcome:?}");
+        };
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].slug, "quiet-corner");
+        assert!(items[0].avatar_uuid.is_none());
+        assert_eq!(items[0].role.as_deref(), Some("Owner"));
+        let seen = seen.lock().expect("seen");
+        assert_eq!(seen.path.as_deref(), Some(COMMUNITIES_OWNED_PATH));
+        assert_eq!(seen.authorization.as_deref(), Some("Bearer access-1"));
+    }
+
+    #[test]
+    fn owned_statuses_are_classified() {
+        for status in [401, 403] {
+            assert!(matches!(
+                classify_owned(status, b""),
+                CommunitiesOutcome::Unauthenticated
+            ));
+        }
+        for status in [200, 302, 404, 429, 500, 503] {
+            assert!(matches!(
+                classify_owned(status, b""),
+                CommunitiesOutcome::Unavailable
+            ));
+        }
+        assert!(matches!(
+            classify_owned(200, OWNED),
+            CommunitiesOutcome::Loaded(_)
+        ));
+    }
+
+    #[test]
+    fn malformed_and_unknown_owned_bodies_are_unavailable() {
+        for body in [
+            b"not json".as_slice(),
+            br#"{}"#,
+            br#"[{"communityId":"c","name":"n","slug":"s","memberCount":1,"role":"Owner","avatarUuid":null,"isPrivate":false,"extra":1}]"#,
+        ] {
+            assert!(
+                matches!(classify_owned(200, body), CommunitiesOutcome::Unavailable),
+                "accepted {body:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn debug_never_prints_an_owned_name() {
+        let outcome = classify_owned(200, OWNED);
+        let rendered = format!("{outcome:?}");
+        assert!(!rendered.contains("Quiet Corner"));
+        assert!(!rendered.contains("quiet-corner"));
+        assert!(rendered.contains("owned: 1"));
+    }
+
     #[tokio::test]
     async fn recommendation_only_stubs_fail_the_profile_read_closed() {
         assert!(matches!(
@@ -667,6 +819,14 @@ mod tests {
                 .profile("access-1", "quiet-corner")
                 .await
                 .expect("read"),
+            CommunitiesOutcome::Unavailable
+        ));
+    }
+
+    #[tokio::test]
+    async fn recommendation_only_stubs_fail_the_owned_read_closed() {
+        assert!(matches!(
+            RecommendationOnly.owned("access-1").await.expect("read"),
             CommunitiesOutcome::Unavailable
         ));
     }

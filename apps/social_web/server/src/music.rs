@@ -54,7 +54,7 @@ pub async fn show_hub(State(state): State<ShellState>, headers: HeaderMap) -> Re
     let Some(music) = state.music.clone() else {
         return not_found();
     };
-    let Ok(session) = page_session(&state, &headers) else {
+    let Ok(session) = page_session(&state, &headers).await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     if !session.signed_in {
@@ -131,7 +131,7 @@ pub async fn show_artist(
     let Some(music) = state.music.clone() else {
         return not_found();
     };
-    let Ok(session) = page_session(&state, &headers) else {
+    let Ok(session) = page_session(&state, &headers).await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     if !session.signed_in {
@@ -143,14 +143,19 @@ pub async fn show_artist(
     // The source page is Russian-only, like the genre pages.
     let page_locale = Locale::Ru;
     match read_artist(&state, &music, &session_id, &artist_uuid).await {
-        ArtistRead::Loaded { artist, tracks } => {
+        ArtistRead::Loaded {
+            artist,
+            tracks,
+            total_count,
+        } => {
             let data = page_data(
                 &session,
                 &state,
                 Route::MusicArtist { artist_uuid },
                 page_locale,
             );
-            let Ok(content) = content::resolve_music_artist(&data, artist, tracks) else {
+            let Ok(content) = content::resolve_music_artist(&data, artist, tracks, total_count)
+            else {
                 return StatusCode::INTERNAL_SERVER_ERROR.into_response();
             };
             respond_content(&data, content, &session, &state, StatusCode::OK)
@@ -200,7 +205,7 @@ pub async fn show_playlist(
     let Some(music) = state.music.clone() else {
         return not_found();
     };
-    let Ok(session) = page_session(&state, &headers) else {
+    let Ok(session) = page_session(&state, &headers).await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     if !session.signed_in {
@@ -270,7 +275,7 @@ async fn show_page(
     let Some(music) = state.music.clone() else {
         return not_found();
     };
-    let Ok(session) = page_session(&state, &headers) else {
+    let Ok(session) = page_session(&state, &headers).await else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     if !session.signed_in {
@@ -419,6 +424,8 @@ enum ArtistRead {
         artist: MusicArtistCard,
         /// Tracks of the first page in wire order.
         tracks: Vec<MusicTrackSourceCard>,
+        /// Total tracks across all pages (`totalCount` of the first page).
+        total_count: u32,
     },
     /// The artist (or its track page) is unknown.
     NotFound,
@@ -449,6 +456,7 @@ async fn read_artist(
                 Ok(MusicOutcome::Loaded(page)) => ArtistRead::Loaded {
                     artist: artist_card(artist),
                     tracks: page.tracks.into_iter().map(track_source_card).collect(),
+                    total_count: page.total_count,
                 },
                 Ok(MusicOutcome::NotFound) => ArtistRead::NotFound,
                 Ok(MusicOutcome::Unauthenticated) => ArtistRead::Unauthenticated,
@@ -504,10 +512,19 @@ async fn read_playlist(
 /// Maps the closed upstream playlist to the view card; the title, the wire
 /// track counter and the tracks stay exactly as the wire sends them.
 fn playlist_card(playlist: MusicPlaylistDetailDto) -> MusicPlaylistCard {
+    let variant = content::music_playlist_variant(&playlist.variant);
+    let cover = if variant == "user" && playlist.cover_color_id.is_some() {
+        content::music_cover_color_id(playlist.cover_color_id.as_deref()).to_string()
+    } else {
+        String::new()
+    };
     MusicPlaylistCard {
         title: playlist.title,
         track_count: playlist.track_count,
         tracks: playlist.tracks.into_iter().map(track_source_card).collect(),
+        variant: variant.to_string(),
+        cover,
+        can_delete: playlist.can_delete,
     }
 }
 
@@ -517,6 +534,9 @@ fn track_source_card(track: MusicTrackDto) -> MusicTrackSourceCard {
         title: track.title,
         artist: track.artist_display,
         duration_ms: track.duration_ms,
+        cover_color_id: track.cover_color_id,
+        track_kind_id: track.track_kind_id,
+        own_platform: track.scope == "platform",
     }
 }
 

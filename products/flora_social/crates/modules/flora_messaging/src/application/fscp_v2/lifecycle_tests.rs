@@ -2933,6 +2933,22 @@ fn recovering_state() -> FscpV2AccountState {
     }
 }
 
+fn seed_recovery_unlock_backup(state: &mut FakeState) {
+    state.recovery_backups.insert(
+        SENDER,
+        FscpV2StoredRecoveryBackup {
+            primary_key_epoch_id: SENDER_EPOCH,
+            recovery_key_id: Uuid::from_u128(0x6001),
+            recovery_revision: 1,
+            epoch_set_revision: 1,
+            epoch_set_hash_base64_url: hash32(0x12),
+            record_canonical_json: "{}".into(),
+            used_at: None,
+            updated_at: now(),
+        },
+    );
+}
+
 fn seed_unlock_flow(state: &mut FakeState) {
     state.accounts.insert(SENDER, recovering_state());
     state.unlock_challenges.insert(
@@ -2944,6 +2960,7 @@ fn seed_unlock_flow(state: &mut FakeState) {
             is_used: false,
         },
     );
+    seed_recovery_unlock_backup(state);
 }
 
 fn expect_legacy_code<T: std::fmt::Debug>(
@@ -3283,6 +3300,82 @@ fn unlock_complete_requires_a_proof_token() {
 }
 
 #[test]
+fn recovery_token_for_another_recovery_key_is_rejected() {
+    let identity = TestSigner::from_seed(45);
+    let device = TestSigner::from_seed(175);
+    let mut state = FakeState::default();
+    seed_unlock_flow(&mut state);
+    // The stored recovery record rotated to another key after the token was
+    // issued for `0x6001`; the old proof must not unlock the rotated backup.
+    state
+        .recovery_backups
+        .get_mut(&SENDER)
+        .expect("seeded recovery backup")
+        .recovery_key_id = Uuid::from_u128(0x6002);
+    let store = store(state);
+    let service = unlock_service(store.clone());
+    let request = unlock_request(&identity, &device, 1, Uuid::from_u128(0x9022));
+    expect_status(
+        block_on(service.unlock_complete(SENDER, request, now())),
+        403,
+    );
+    store.with(|state| {
+        assert!(
+            state.key_backups.is_empty(),
+            "scope mismatch writes no backup"
+        );
+        assert!(state.epochs.is_empty(), "scope mismatch creates no epoch");
+    });
+}
+
+#[test]
+fn recovery_token_for_another_primary_epoch_is_rejected() {
+    let identity = TestSigner::from_seed(45);
+    let device = TestSigner::from_seed(175);
+    let mut state = FakeState::default();
+    seed_unlock_flow(&mut state);
+    // The recovery key id still matches, but the stored recovery backup
+    // belongs to another primary epoch than the backup being unlocked.
+    state
+        .recovery_backups
+        .get_mut(&SENDER)
+        .expect("seeded recovery backup")
+        .primary_key_epoch_id = RECEIVER_EPOCH;
+    let store = store(state);
+    let service = unlock_service(store.clone());
+    let request = unlock_request(&identity, &device, 1, Uuid::from_u128(0x9023));
+    expect_status(
+        block_on(service.unlock_complete(SENDER, request, now())),
+        403,
+    );
+    store.with(|state| {
+        assert!(
+            state.key_backups.is_empty(),
+            "epoch mismatch writes no backup"
+        );
+        assert!(state.epochs.is_empty(), "epoch mismatch creates no epoch");
+    });
+}
+
+#[test]
+fn recovery_token_without_a_stored_recovery_backup_is_rejected() {
+    let identity = TestSigner::from_seed(45);
+    let device = TestSigner::from_seed(175);
+    let mut state = FakeState::default();
+    seed_unlock_flow(&mut state);
+    state.recovery_backups.clear();
+    let store = store(state);
+    let service = unlock_service(store.clone());
+    let request = unlock_request(&identity, &device, 1, Uuid::from_u128(0x9024));
+    expect_legacy_code(
+        block_on(service.unlock_complete(SENDER, request, now())),
+        "messaging.e2e.unlock_complete.proof_token_invalid",
+        403,
+    );
+    store.with(|state| assert!(state.key_backups.is_empty(), "no backup write"));
+}
+
+#[test]
 fn unlock_complete_rejects_missing_expired_used_or_foreign_challenge() {
     let identity = TestSigner::from_seed(46);
     let device = TestSigner::from_seed(176);
@@ -3291,6 +3384,7 @@ fn unlock_complete_rejects_missing_expired_used_or_foreign_challenge() {
     // No challenge row at all.
     let mut state = FakeState::default();
     state.accounts.insert(SENDER, recovering_state());
+    seed_recovery_unlock_backup(&mut state);
     let missing_store = store(state);
     let service = unlock_service(missing_store);
     let request = unlock_request(&identity, &device, 1, Uuid::from_u128(0x9030));
@@ -3322,6 +3416,7 @@ fn unlock_complete_rejects_missing_expired_used_or_foreign_challenge() {
     ] {
         let mut state = FakeState::default();
         state.accounts.insert(SENDER, recovering_state());
+        seed_recovery_unlock_backup(&mut state);
         state.unlock_challenges.insert(
             Uuid::from_u128(0x5002),
             FakeUnlockChallenge {

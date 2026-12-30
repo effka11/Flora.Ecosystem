@@ -92,6 +92,16 @@ class DeepLinkRouterTest {
     }
 
     @Test
+    fun `dev scheme is rejected when allowDevScheme is false`() {
+        assertNull(DeepLinkRouter.resolve("flora-dev://messages/$uuid", allowDevScheme = false))
+        assertNull(DeepLinkRouter.resolve("flora-dev://settings?section=feed", allowDevScheme = false))
+        assertEquals(
+            "notifications",
+            DeepLinkRouter.resolve("flora://notifications", allowDevScheme = false)?.surfaceId,
+        )
+    }
+
+    @Test
     fun `https app links accept profile and post only`() {
         assertRoute(
             "https://flora.social/profile/Alice",

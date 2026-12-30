@@ -38,17 +38,25 @@ pub async fn run(pool: PgPool) {
         }
         for (uuid, data) in rows {
             cursor = uuid;
-            let encoded = match coerce_to_fri(
-                &data,
-                IngestOptions {
-                    max_dimension: 2048,
-                    max_pixels: 50_000_000,
-                    quality: 90,
-                },
-            ) {
-                Ok(encoded) => encoded,
-                Err(error) => {
+            let encoded = match tokio::task::spawn_blocking(move || {
+                coerce_to_fri(
+                    &data,
+                    IngestOptions {
+                        max_dimension: 2048,
+                        max_pixels: 50_000_000,
+                        quality: 90,
+                    },
+                )
+            })
+            .await
+            {
+                Ok(Ok(encoded)) => encoded,
+                Ok(Err(error)) => {
                     warn!(%error, %uuid, "legacy user avatar skipped during FRC-I backfill");
+                    continue;
+                }
+                Err(error) => {
+                    warn!(%error, %uuid, "user avatar FRC-I backfill task failed");
                     continue;
                 }
             };

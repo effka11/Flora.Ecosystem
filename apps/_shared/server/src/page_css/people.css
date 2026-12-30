@@ -1,0 +1,653 @@
+/* People page visual port from apps/web/app/(dashboard)/people.
+   Overrides the pilot /people rules in PAGE_CSS with the Next layout: sticky
+   search header, tab strip, and a self-scrolling list of person rows. */
+.flora-page.flora-trellis-web-people {
+  --flora-green-light: var(--flora-accent);
+  --flora-green-dark: var(--flora-accent-dark);
+  --flora-white-template-rgb: 221, 226, 232;
+  --flora-tracking-15: calc(0.45px * var(--flora-grid-s));
+  --flora-list-row-pad-y: calc(2 * var(--flora-grid-step));
+  --flora-ease-out: cubic-bezier(0.33, 1, 0.2, 1);
+  --flora-duration-2: 300ms;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  inline-size: min(100%, calc(54 * var(--flora-grid-step)));
+  max-inline-size: none;
+  min-block-size: 100%;
+  block-size: 100%;
+  margin-inline: auto;
+  padding: 0;
+  box-sizing: border-box;
+  background: var(--flora-bg);
+  color: var(--flora-white-template);
+  font-family: inherit;
+  font-weight: 300;
+}
+
+/* The source page has no visible heading or result counter; keep the H1 and
+   count for structure/SEO but visually out of the Next layout. */
+.flora-page.flora-trellis-web-people > .flora-trellis-web-people-title,
+.flora-page.flora-trellis-web-people > .flora-trellis-web-people-intro {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.flora-trellis-web-people .flora-people__top {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  flex-shrink: 0;
+  block-size: calc(9 * var(--flora-grid-step));
+  background: var(--flora-bg);
+}
+
+.flora-trellis-web-people .flora-people__top::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: calc(9 * var(--flora-grid-step));
+  inline-size: 100%;
+  block-size: 1px;
+  background: rgba(var(--flora-white-template-rgb), 0.08);
+  pointer-events: none;
+}
+
+.flora-page.flora-trellis-web-people .flora-trellis-web-people-search {
+  position: absolute;
+  left: var(--flora-grid-step);
+  top: calc(2 * var(--flora-grid-step));
+  inline-size: calc(52 * var(--flora-grid-step));
+  block-size: calc(3 * var(--flora-grid-step));
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+.flora-page.flora-trellis-web-people .flora-trellis-web-people-search .flora-ui-form {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  max-inline-size: none;
+  margin: 0;
+}
+
+.flora-page.flora-trellis-web-people .flora-people__search-box {
+  display: flex;
+  align-items: center;
+  gap: calc(2 * var(--flora-grid-step-fine));
+  inline-size: 100%;
+  block-size: 100%;
+  padding: 0 calc(var(--flora-grid-step) - 1px);
+  box-sizing: border-box;
+  border-radius: var(--flora-sPx-12);
+  border: 1px solid var(--flora-green-dark);
+  background: transparent;
+}
+
+.flora-trellis-web-people .flora-people__search-icon {
+  inline-size: var(--flora-sPx-20);
+  block-size: var(--flora-sPx-20);
+  color: var(--flora-gray);
+  flex-shrink: 0;
+}
+
+.flora-page.flora-trellis-web-people .flora-people__search-box .flora-ui-field {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-inline-size: 0;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+}
+
+.flora-trellis-web-people .flora-people__search-box .flora-ui-field__label,
+.flora-trellis-web-people .flora-people__search-box .flora-ui-field__hint {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.flora-page.flora-trellis-web-people .flora-people__search-box .flora-ui-input {
+  flex: 1;
+  min-inline-size: 0;
+  inline-size: 100%;
+  block-size: 15px;
+  min-block-size: 0;
+  margin: 0;
+  padding: 1px 2px;
+  border: none;
+  border-radius: 0;
+  outline: none;
+  background: transparent;
+  color: var(--flora-white-template);
+  font-family: inherit;
+  font-weight: 300;
+  font-size: max(1px, var(--flora-sPx-15));
+  line-height: normal;
+  letter-spacing: var(--flora-tracking-15);
+  appearance: none;
+}
+
+.flora-page.flora-trellis-web-people .flora-people__search-box .flora-ui-input::placeholder {
+  color: var(--flora-gray);
+}
+
+.flora-page.flora-trellis-web-people .flora-people__search-box .flora-ui-input:focus,
+.flora-page.flora-trellis-web-people .flora-people__search-box .flora-ui-input:focus-visible {
+  outline: none;
+}
+
+.flora-trellis-web-people .flora-people__search-submit {
+  display: grid;
+  place-items: center;
+  flex-shrink: 0;
+  inline-size: calc(1px * round(28 * var(--flora-grid-s)));
+  block-size: calc(1px * round(28 * var(--flora-grid-s)));
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--flora-green-light) 14%, transparent);
+  color: var(--flora-green-light);
+  cursor: pointer;
+}
+
+.flora-trellis-web-people .flora-people__search-submit svg {
+  display: block;
+  inline-size: var(--flora-sPx-14);
+  block-size: var(--flora-sPx-14);
+}
+
+.flora-trellis-web-people .flora-people__search-submit:focus-visible {
+  outline: var(--flora-sPx-2) solid color-mix(in srgb, var(--flora-green-light) 55%, transparent);
+  outline-offset: var(--flora-sPx-2);
+}
+
+.flora-trellis-web-people .flora-people__search-box .flora-people__clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  margin: 0;
+  padding: 0;
+}
+
+.flora-trellis-web-people .flora-people__search-box .flora-people__clear a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: calc(1px * round(28 * var(--flora-grid-s)));
+  block-size: calc(1px * round(28 * var(--flora-grid-s)));
+  border-radius: 50%;
+  color: var(--flora-gray);
+  font-size: 0;
+  line-height: 1;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.flora-trellis-web-people .flora-people__search-box .flora-people__clear a::before {
+  content: "\00d7";
+  font-size: max(1px, var(--flora-sPx-16));
+  line-height: 1;
+}
+
+.flora-trellis-web-people .flora-people__search-box .flora-people__clear a:hover {
+  color: var(--flora-white-template);
+  background: rgba(var(--flora-white-template-rgb), 0.06);
+}
+
+.flora-trellis-web-people .flora-people__search-box .flora-people__clear a:focus-visible {
+  outline: var(--flora-sPx-2) solid color-mix(in srgb, var(--flora-green-light) 55%, transparent);
+  outline-offset: var(--flora-sPx-2);
+}
+
+.flora-trellis-web-people .flora-people__filters {
+  position: absolute;
+  left: var(--flora-grid-step);
+  right: var(--flora-grid-step);
+  top: calc(9 * var(--flora-grid-step) - (2 * var(--flora-grid-step) + 2 * var(--flora-grid-step-fine)));
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--flora-grid-step);
+}
+
+.flora-trellis-web-people .flora-people__tabs-wrap {
+  position: relative;
+  min-inline-size: 0;
+  top: var(--flora-grid-step-fine);
+}
+
+.flora-trellis-web-people .flora-people__tabs {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  padding: 0;
+}
+
+.flora-trellis-web-people .flora-people__tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  padding: 0 calc(2 * var(--flora-grid-step));
+  block-size: calc(2 * var(--flora-grid-step) + var(--flora-grid-step-fine));
+  border: none;
+  border-bottom: none;
+  background: transparent;
+  color: var(--flora-gray);
+  cursor: pointer;
+  text-decoration: none;
+  border-radius: 999px;
+  font-family: inherit;
+  font-size: max(1px, var(--flora-sPx-15));
+  font-weight: 300;
+  letter-spacing: var(--flora-tracking-15);
+  line-height: 1;
+}
+
+.flora-trellis-web-people .flora-people__tab-label {
+  position: relative;
+  top: calc(-1 * var(--flora-grid-step-fine) + var(--flora-sPx-2));
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  letter-spacing: inherit;
+  line-height: inherit;
+}
+
+.flora-trellis-web-people .flora-people__tab:hover {
+  color: rgba(var(--flora-white-template-rgb), 0.85);
+}
+
+.flora-trellis-web-people .flora-people__tab--active {
+  color: var(--flora-green-light);
+}
+
+.flora-trellis-web-people .flora-people__tab--active:hover {
+  color: color-mix(in srgb, var(--flora-green-light) 88%, #fff 12%);
+}
+
+/* Active tab underline (Next `.peopleTabIndicator`: full tab width, 2px bar
+   just below the row); the SSR page has no measuring script, so the bar is the
+   active tab's own pseudo-element. */
+.flora-trellis-web-people .flora-people__tab--active::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  bottom: calc(-1 * var(--flora-sPx-2));
+  block-size: var(--flora-sPx-2);
+  background: var(--flora-green-light);
+  border-radius: 999px;
+  pointer-events: none;
+}
+
+.flora-page.flora-trellis-web-people > .flora-trellis-web-people-summary {
+  display: block;
+  flex-shrink: 0;
+  margin: 0;
+  padding: 0;
+}
+
+.flora-trellis-web-people .flora-trellis-web-people-summary > .flora-page__intro {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.flora-trellis-web-people .flora-trellis-web-people-summary .flora-ui-empty-state {
+  display: block;
+  margin: 0;
+  padding: calc(2 * var(--flora-grid-step)) calc(4 * var(--flora-grid-step-fine));
+  text-align: left;
+}
+
+.flora-trellis-web-people .flora-trellis-web-people-summary .flora-ui-empty-state__title {
+  margin: 0;
+  color: var(--flora-gray);
+  font-family: inherit;
+  font-size: max(1px, var(--flora-sPx-15));
+  font-weight: 300;
+  line-height: 1.45;
+  letter-spacing: var(--flora-tracking-15);
+}
+
+.flora-trellis-web-people .flora-people__list {
+  flex: 1;
+  min-block-size: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-y: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.flora-trellis-web-people .flora-people__list::-webkit-scrollbar {
+  display: none;
+}
+
+.flora-trellis-web-people .flora-people__list > li.flora-trellis-web-people-person {
+  position: relative;
+  margin: 0;
+  padding: 0;
+  overflow: visible;
+  border-block-end: 1px solid rgba(var(--flora-white-template-rgb), 0.06);
+  transition: background 0.15s;
+}
+
+.flora-trellis-web-people .flora-people__list > li.flora-trellis-web-people-person:hover {
+  background: rgba(var(--flora-white-template-rgb), 0.04);
+}
+
+.flora-trellis-web-people .flora-people__row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--flora-grid-step);
+  padding: calc(var(--flora-list-row-pad-y) - 1px) var(--flora-grid-step) calc(var(--flora-list-row-pad-y) - var(--flora-sPx-2));
+  box-sizing: border-box;
+}
+
+.flora-trellis-web-people .flora-people__main {
+  min-inline-size: 0;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: var(--flora-grid-step);
+  color: inherit;
+  text-decoration: none;
+  border-radius: var(--flora-sPx-6);
+}
+
+.flora-trellis-web-people .flora-people__main:hover {
+  color: inherit;
+}
+
+.flora-trellis-web-people .flora-people__main:focus-visible {
+  outline: var(--flora-sPx-2) solid color-mix(in srgb, var(--flora-green-light) 55%, transparent);
+  outline-offset: var(--flora-sPx-2);
+}
+
+.flora-trellis-web-people .flora-people__avatar-wrap {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+  inline-size: calc(3 * var(--flora-grid-step));
+  block-size: calc(3 * var(--flora-grid-step));
+}
+
+.flora-trellis-web-people .flora-people__avatar-wrap .flora-ui-avatar {
+  inline-size: 100%;
+  block-size: 100%;
+  border-radius: 50%;
+  overflow: hidden;
+}
+
+.flora-trellis-web-people .flora-people__avatar-wrap .flora-ui-avatar__image {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.flora-trellis-web-people .flora-people__avatar-wrap .flora-ui-avatar__initials {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: 100%;
+  block-size: 100%;
+  background: var(--flora-accent-dark);
+  color: var(--flora-green-light);
+  font-family: inherit;
+  font-weight: 300;
+  font-size: max(1px, calc(0.36 * 3 * var(--flora-grid-step)));
+  letter-spacing: calc(0.01067 * 3 * var(--flora-grid-step));
+  line-height: 1;
+}
+
+.flora-trellis-web-people .flora-people__online-badge {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  inline-size: var(--flora-sPx-10);
+  block-size: var(--flora-sPx-10);
+  box-sizing: border-box;
+  border-radius: var(--flora-grid-step-fine);
+  background: var(--flora-green-light);
+  border: var(--flora-sPx-2) solid var(--flora-bg);
+  opacity: 0;
+  transform: scale(0.55);
+  pointer-events: none;
+  transition:
+    opacity var(--flora-duration-2) var(--flora-ease-out),
+    transform var(--flora-duration-2) var(--flora-ease-out);
+}
+
+.flora-trellis-web-people .flora-people__online-badge--visible {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.flora-trellis-web-people .flora-people__body {
+  min-inline-size: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--flora-grid-step-fine);
+}
+
+.flora-trellis-web-people .flora-people__primary {
+  min-inline-size: 0;
+  display: flex;
+  align-items: baseline;
+  gap: calc(2 * var(--flora-grid-step-fine));
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--flora-white-template);
+  font-family: inherit;
+  font-size: max(1px, var(--flora-sPx-15));
+  font-weight: 300;
+  letter-spacing: var(--flora-tracking-15);
+  line-height: normal;
+  transform: translateY(1px);
+}
+
+.flora-trellis-web-people .flora-people__primary .flora-post__title {
+  min-inline-size: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--flora-white-template);
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  letter-spacing: inherit;
+  line-height: inherit;
+}
+
+.flora-trellis-web-people .flora-people__primary .flora-post__meta {
+  flex-shrink: 0;
+  margin: 0;
+  color: var(--flora-gray);
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  letter-spacing: inherit;
+  line-height: inherit;
+}
+
+.flora-trellis-web-people .flora-people__followers {
+  display: flex;
+  align-items: baseline;
+  gap: calc(2 * var(--flora-grid-step-fine));
+  margin: 0;
+  color: var(--flora-gray);
+  font-family: inherit;
+  font-size: max(1px, var(--flora-sPx-15));
+  font-weight: 300;
+  letter-spacing: var(--flora-tracking-15);
+  line-height: normal;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.flora-trellis-web-people .flora-people__followers strong {
+  font-weight: inherit;
+}
+
+.flora-trellis-web-people .flora-people__body .flora-post__excerpt {
+  margin: 0;
+  color: var(--flora-gray);
+  font-family: inherit;
+  font-size: max(1px, var(--flora-sPx-15));
+  font-weight: 300;
+  letter-spacing: var(--flora-tracking-15);
+  line-height: normal;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.flora-trellis-web-people .flora-people__body .flora-post__excerpt:empty {
+  display: none;
+}
+
+.flora-trellis-web-people .flora-people__actions {
+  position: absolute;
+  left: calc((1 + (88 - 38)) * var(--flora-grid-step));
+  top: calc(var(--flora-list-row-pad-y) - 1px);
+  transform: translateX(-100%);
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: var(--flora-grid-step);
+  flex-shrink: 0;
+  z-index: 2;
+}
+
+.flora-trellis-web-people .flora-people__action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  flex-shrink: 0;
+  block-size: calc(3 * var(--flora-grid-step));
+  padding: 0 calc(2 * var(--flora-grid-step));
+  border: 1px solid color-mix(in srgb, var(--flora-green-light) 45%, transparent);
+  border-radius: calc(2 * var(--flora-grid-step-fine));
+  background: transparent;
+  color: var(--flora-green-light);
+  font-family: inherit;
+  font-size: max(1px, var(--flora-sPx-15));
+  font-weight: 300;
+  letter-spacing: var(--flora-tracking-15);
+  line-height: 1;
+  white-space: nowrap;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.flora-trellis-web-people .flora-people__action--icon {
+  inline-size: calc(3 * var(--flora-grid-step));
+  padding: 0;
+  border: none;
+  color: var(--flora-gray);
+}
+
+.flora-trellis-web-people .flora-people__action:hover {
+  background: color-mix(in srgb, var(--flora-green-light) 12%, transparent);
+}
+
+.flora-trellis-web-people .flora-people__action--icon:hover {
+  background: color-mix(in srgb, #fff 8%, transparent);
+  color: rgba(var(--flora-white-template-rgb), 0.72);
+}
+
+.flora-trellis-web-people .flora-people__action:focus-visible {
+  outline: var(--flora-sPx-2) solid color-mix(in srgb, var(--flora-green-light) 55%, transparent);
+  outline-offset: var(--flora-sPx-2);
+}
+
+.flora-trellis-web-people .flora-people__action--icon:focus-visible {
+  outline: var(--flora-sPx-2) solid rgba(var(--flora-white-template-rgb), 0.28);
+  outline-offset: var(--flora-sPx-2);
+}
+
+.flora-trellis-web-people .flora-people__action svg {
+  display: block;
+  inline-size: var(--flora-sPx-18);
+  block-size: var(--flora-sPx-18);
+}
+
+.flora-trellis-web-people .flora-people__open {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flora-trellis-web-people .flora-people__online-badge,
+  .flora-trellis-web-people .flora-people__list > li.flora-trellis-web-people-person {
+    transition: none;
+  }
+}
+
+@media (max-width: 720px) {
+  .flora-page.flora-trellis-web-people {
+    inline-size: 100%;
+  }
+
+  .flora-page.flora-trellis-web-people .flora-trellis-web-people-search {
+    left: var(--flora-grid-step);
+    right: var(--flora-grid-step);
+    inline-size: auto;
+  }
+
+  .flora-trellis-web-people .flora-people__row {
+    flex-wrap: wrap;
+  }
+
+  .flora-trellis-web-people .flora-people__actions {
+    position: static;
+    transform: none;
+    margin-inline-start: auto;
+  }
+}
