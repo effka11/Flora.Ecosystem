@@ -1,0 +1,7 @@
+{
+  "status": "signedIn",
+  "expiresAtMs": null,
+  "requiresProfileCompletion": null,
+  "twoFactorEnabled": null,
+  "challengeError": null
+}

@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <!--
+    The storage access framework returns user-selected documents through
+    ActivityResultContracts.OpenDocument / OpenMultipleDocuments, which require no
+    manifest permission. Files live in the app cache, so no storage permission is
+    declared either.
+  -->
+</manifest>

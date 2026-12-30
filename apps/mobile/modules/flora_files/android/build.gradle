@@ -1,0 +1,21 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'social.flora.mobile'
+version = '1.0.0'
+
+android {
+  namespace "expo.modules.florafiles"
+  defaultConfig {
+    versionCode 1
+    versionName "1.0.0"
+  }
+}
+
+dependencies {
+  // ActivityResultContracts.OpenDocument / OpenMultipleDocuments.
+  implementation "androidx.activity:activity-ktx:1.11.0"
+  implementation "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2"
+}

@@ -1,0 +1,4 @@
+# The root `.gitignore` excludes every `ios/` directory (Expo prebuild output). The Swift glue
+# below is hand-written module source, so it is re-included here.
+!ios/
+!ios/**

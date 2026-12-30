@@ -1,0 +1,13 @@
+{
+  "platforms": ["android", "ios"],
+  "android": {
+    "modules": ["expo.modules.floradpop.FloraDpopModule"]
+  },
+  "ios": {
+    "modules": ["FloraDpopModule"]
+  },
+  "apple": {
+    "modules": ["FloraDpopModule"],
+    "podspecPath": "flora_dpop.podspec"
+  }
+}

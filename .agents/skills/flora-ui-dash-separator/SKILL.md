@@ -1,12 +1,12 @@
 ---
 name: flora-ui-dash-separator
 description: >-
-  Разделитель тире в пользовательском тексте apps/Web: en-dash и двойной NBSP,
+  Разделитель тире в пользовательском тексте apps/web: en-dash и двойной NBSP,
   константа FLORA_TITLE_SEPARATOR. Вызывай перед правками видимых строк,
-  document title, aria-label и metadata в apps/Web.
+  document title, aria-label и metadata в apps/web.
 ---
 
-# Разделитель «тире» в UI-тексте apps/Web
+# Разделитель «тире» в UI-тексте apps/web
 
 В пользовательском копирайте (правила, aria-label, описания, вкладки браузера) не использовать длинное тире `—` (U+2014).
 
@@ -14,7 +14,7 @@ description: >-
 
 Формат: два неразрывных пробела + en-dash + два неразрывных пробела.
 
-- Константа SoT: `FLORA_TITLE_SEPARATOR` в `apps/Web/lib/floraDocumentTitle.ts`
+- Константа SoT: `FLORA_TITLE_SEPARATOR` в `apps/web/lib/flora_document_title.ts`
 - Значение: `"\u00A0\u00A0–\u00A0\u00A0"` → визуально `Flora  –  Сообщения`
 
 ## Почему NBSP
@@ -26,7 +26,7 @@ description: >-
 ```ts
 import { FLORA_TITLE_SEPARATOR } from "@/lib/floraDocumentTitle";
 
-// правильно
+// correct
 `Тяжёлые нарушения${FLORA_TITLE_SEPARATOR}в том числе …`
 aria-label={`Flora${FLORA_TITLE_SEPARATOR}вход`}
 ```

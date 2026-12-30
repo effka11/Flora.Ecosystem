@@ -1,0 +1,16 @@
+{
+  "conversationUuid": "c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f",
+  "first": {
+    "userUuid": "3f1a2b3c-4d5e-4f60-8a1b-2c3d4e5f6a7b",
+    "keyEpochId": "7c8d9e0f-1a2b-4c3d-8e4f-5a6b7c8d9e0f",
+    "ed25519PublicKeyBase64Url": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
+    "mlDsa65PublicKeyBase64Url": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8"
+  },
+  "second": {
+    "userUuid": "9e0f1a2b-3c4d-4e5f-8a6b-7c8d9e0f1a2b",
+    "keyEpochId": "2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e",
+    "ed25519PublicKeyBase64Url": "EBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8",
+    "mlDsa65PublicKeyBase64Url": "MDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk8"
+  },
+  "unexpected": true
+}

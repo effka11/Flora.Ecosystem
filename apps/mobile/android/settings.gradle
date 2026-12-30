@@ -1,0 +1,12 @@
+pluginManagement {
+  repositories {
+    google()
+    mavenCentral()
+    gradlePluginPortal()
+  }
+}
+
+rootProject.name = 'Flora'
+
+include ':app'
+include ':core:design', ':core:ui', ':core:ffi', ':core:platform'

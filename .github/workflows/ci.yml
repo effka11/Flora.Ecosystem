@@ -1,6 +1,9 @@
 # CI Flora.Ecosystem — обязательные ворота перед merge в main.
-# Имена джобов (architecture, ts, web, rust, supply-chain) используются как required status checks
-# в защите ветки — см. scripts/setup-github-protection.ps1. Не переименовывать без синхронизации.
+# Имена джобов используются как required status checks в защите ветки — см.
+# scripts/setup_github_protection.ps1 (required_status_checks.contexts). Не переименовывать
+# без синхронизации: architecture, architecture-docs, doc-lint, ts, ts-allowlist, js-allowlist,
+# native-bridge-allowlist, ts-import-boundary, web, rust, contract-schema, shell-contract,
+# contract-parity, feature-matrix, fscp-purity, supply-chain, android, android-ts-free.
 name: CI
 
 on:
@@ -20,21 +23,257 @@ jobs:
     name: architecture
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Validate Rust crate boundaries
         shell: pwsh
-        run: ./tools/validate-architecture-rust.ps1
+        run: ./tools/validate_architecture_rust.ps1
+      # Red/green fixtures of the validator rules (per-crate adjacency, forbidden crates).
+      - name: Validator self-test
+        shell: pwsh
+        run: ./tools/validate_architecture_rust.ps1 -SelfTest
+
+  # --- P1 scaffold gates (P1-10 wiring) --------------------------------------
+  # Все джобы ниже запускают уже реализованные команды из tools/ без изменения их семантики.
+  # Осознанно не подключено:
+  #   * budget (absolute + baseline × 1.10) — нужны baseline-строки P0-B2, пороги не выдумываются;
+  #   * client-state / fscp-legacy-import — созданы в P3-4/P3-6 (ниже); client-state закрывает
+  #     I/O-free keyring/rotation, fscp-legacy-import — shadow import (Rust + TS-драйвер).
+  doc-lint:
+    name: doc-lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+      # Ссылки + numeric TTL + cross-doc правила.
+      - name: Docs gate
+        run: node tools/doc_lint.mjs
+      - name: Green/red fixture self-test
+        run: node tools/doc_lint.mjs --self-test
+      - name: Unit tests
+        run: node --test tools/doc_lint.test.mjs
+
+  # Hand-written TS inventory (tools/ts_allowlist.mjs). Baseline-файлы — ratchet:
+  # дерево может только сокращаться. `--check` прогнал бы все пять job-ов одной командой;
+  # здесь они раздельные, чтобы каждый был самостоятельным required check.
+  ts-allowlist:
+    name: ts-allowlist
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+      - name: Hand-written TS allowlist
+        run: node tools/ts_allowlist.mjs --job ts-allowlist
+
+  js-allowlist:
+    name: js-allowlist
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+      - name: JS glue allowlist
+        run: node tools/ts_allowlist.mjs --job js-allowlist
+
+  native-bridge-allowlist:
+    name: native-bridge-allowlist
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+      - name: Native host glue allowlist
+        run: node tools/ts_allowlist.mjs --job native-bridge-allowlist
+
+  ts-import-boundary:
+    name: ts-import-boundary
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+      - name: Import boundary for allowlisted UI files
+        run: node tools/ts_allowlist.mjs --job ts-import-boundary
+      - name: Per-file LOC ratchet
+        run: node tools/ts_allowlist.mjs --job loc-ratchet
+
+  # artifacts/contracts — checked-in SoT + checked-in codegen (w0b_scaffold_plan.md §1).
+  # `check` — well-formedness схем и fixtures; `generate --check` — schema-diff
+  # закоммиченного codegen (shell/bff/bridge) против детерминированного генератора.
+  contract-schema:
+    name: contract-schema
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: .
+      - name: Validate contract schemas and fixtures
+        run: cargo run -p flora-contracts-schema --locked -- check
+
+  shell-contract:
+    name: shell-contract
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: .
+      - name: Schema-diff of checked-in codegen
+        run: cargo run -p flora-contracts-schema --locked -- generate --check
+
+  contract-parity:
+    name: contract-parity
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: .
+      # Consumer parity (клиентские потребители против generated Rust/TS): джоб держит
+      # contract-тесты producer-а и consumer-тесты generated client DTO (`/feed`, P2-S2).
+      - name: Contract tests
+        run: cargo test -p flora-contracts-schema -p fscp-contracts --locked
+      # Generated client copies (`FeedPageDto`, `FscpEpochCheck*`) против тех же checked-in фикстур.
+      - name: Client contract tests
+        run: cargo test -p flora-client-api-contracts --locked
+
+  # Гейт keyring/envelope клиентского состояния (P3-4): формат meta, MAC, wrap-policy,
+  # rotation-транзакция, crash recovery и 1M-writes границы — всё I/O-free, без браузера.
+  client-state:
+    name: client-state
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: .
+      - name: Envelope + keyring gates
+        run: cargo test -p flora-client-api-contracts -p flora-client-state -p flora-client --locked
+
+  # Legacy-import gate (P3-6): Rust planner/apply shadow import (round-trip, rollback N-1,
+  # torn write) plus the remaining TS driver fixtures (storage + sealed vault).
+  fscp-legacy-import:
+    name: fscp-legacy-import
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: .
+      - name: Shadow import planner and writer
+        run: cargo test -p flora-client-fscp-state --locked
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            apps/web/package-lock.json
+      - name: Install workspaces
+        run: npm ci
+      - name: Install Web
+        working-directory: apps/web
+        run: npm ci
+      - name: Driver fixtures (node)
+        working-directory: apps/web
+        run: node --import tsx --test lib/fscp/storage.test.ts lib/fscp/sealed_vault.test.ts
+
+  # Профили flora-client-web (P1-5): default/core/fscp; `wasm-entry` в W0b не существует.
+  # Скрипт сам вызывает cargo, поэтому нужны оба тулчейна.
+  feature-matrix:
+    name: feature-matrix
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Add wasm target
+        run: rustup target add wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: .
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+      - name: Feature map + profile builds
+        run: node tools/check_client_web_features.mjs
+      # The checker gate was green while its inline expectations drifted; run the unit
+      # tests so stale fixtures fail the job instead of living unnoticed.
+      - name: Detector self-test
+        run: node --test tools/check_client_web_features.test.mjs
+
+  # Клиентская поверхность FSCP остаётся I/O-free (INV-25): banned deps и banned tokens.
+  fscp-purity:
+    name: fscp-purity
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+      # Гейт читает `cargo metadata --no-deps` и сканирует production-исходники.
+      - name: Purity gate
+        run: node tools/check_fscp_purity.mjs
+      - name: Detector self-test
+        run: node tools/check_fscp_purity.mjs --self-test
 
   ts:
     name: ts
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: .nvmrc
           cache: npm
-      # Workspaces: apps/Mobile + packages/* (client-core). Тесты client-core читают
+      # Workspaces: apps/mobile + packages/* (client-core). Тесты client-core читают
       # artifacts/contract-fixtures — кросс-языковой контракт с бэкендом.
       - name: Install
         run: npm ci
@@ -49,8 +288,10 @@ jobs:
     name: supply-chain
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: .nvmrc
       - name: Slopsquat gate
@@ -60,8 +301,10 @@ jobs:
     name: web
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -69,30 +312,31 @@ jobs:
           # source, so workspace deps (uuid, @noble/*) must be installed at the root.
           cache-dependency-path: |
             package-lock.json
-            apps/Web/package-lock.json
+            apps/web/package-lock.json
       - name: Install workspaces
         run: npm ci
       - name: Install Web
-        working-directory: apps/Web
+        working-directory: apps/web
         run: npm ci
       - name: Typecheck
-        working-directory: apps/Web
+        working-directory: apps/web
         run: npm run typecheck
-      # apps/Web is not a root npm workspace, so root `npm run ci` never runs it.
+      # apps/web is not a root npm workspace, so root `npm run ci` never runs it.
       - name: Test Web
-        run: npm --prefix apps/Web test
-      # TODO: включить после погашения eslint-долга в apps/Web (~121 ошибок
-      # react-hooks/* после Next 16.4 / React 19.3 — чинить отдельной задачей, не в рамках настройки CI):
-      # - name: Lint
-      #   working-directory: apps/Web
-      #   run: npm run lint
+        run: npm --prefix apps/web test
+      # `eslint .` fails only on errors; the current warning debt is non-gating.
+      - name: Lint
+        working-directory: apps/web
+        run: npm run lint
 
   gov:
     name: gov
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version-file: .nvmrc
           cache: npm
@@ -100,23 +344,23 @@ jobs:
           # source, so workspace deps (uuid, @noble/*) must be installed at the root.
           cache-dependency-path: |
             package-lock.json
-            apps/Gov/package-lock.json
+            apps/gov/package-lock.json
       - name: Install workspaces
         run: npm ci
       - name: Install Gov
-        working-directory: apps/Gov
+        working-directory: apps/gov
         run: npm ci
       - name: Typecheck
-        working-directory: apps/Gov
+        working-directory: apps/gov
         run: npm run typecheck
-      # apps/Gov is lint-clean (0 errors). Lint is enabled on purpose: unlike apps/Web,
+      # apps/gov is lint-clean (0 errors). Lint is enabled on purpose: unlike apps/web,
       # there is no pre-existing react-hooks/* debt to wait on.
       - name: Lint
-        working-directory: apps/Gov
+        working-directory: apps/gov
         run: npm run lint
-      # apps/Gov is not a root npm workspace, so root `npm run ci` never runs it.
+      # apps/gov is not a root npm workspace, so root `npm run ci` never runs it.
       - name: Test Gov
-        run: npm --prefix apps/Gov test
+        run: npm --prefix apps/gov test
 
   # Rust pipeline (repo-root Cargo.toml: Backend + Products).
   # Toolchain: rust-toolchain.toml at repo root.
@@ -146,23 +390,33 @@ jobs:
       FLORA_CI_PG_CONNECTION: >-
         Host=127.0.0.1;Port=5432;Database=flora_core;Username=flora;Password=flora_ci;Search Path=flora_core,public;SSL Mode=Disable
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Install pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
-      # flora-verification (prost/tonic) — gRPC stubs from infrastructure/Flora.gRPC/Protos
+      # flora-verification (prost/tonic) — gRPC stubs from infrastructure/flora_grpc/protos
       - name: Install protoc and PostgreSQL client
         run: sudo apt-get update && sudo apt-get install -y protobuf-compiler postgresql-client
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: .
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # FCS-2 (`fcs2`) is a build-time feature and off by default, so the workspace
+      # gates above do not compile the v2 crypto/client modules. Both profiles are
+      # required by `FCS2-G1`; keep this step in lockstep with the workspace gates
+      # and cover the client/server crates that compile under `fcs2` as well.
+      - name: Clippy and test FCS-2 profile
+        run: |
+          cargo clippy -p fscp-core -p fscp-crypto -p fscp-client -p flora-client-fscp -p flora-messaging -p flora-notifications -p flora-chat-organizer -p flora-client-native -p flora-client-web -p flora-client-ffi -p flora-api -p flora-social --all-targets --features fcs2 --locked -- -D warnings
+          cargo test -p fscp-core -p fscp-crypto -p fscp-client -p flora-client-fscp -p flora-messaging -p flora-notifications -p flora-chat-organizer -p flora-client-native -p flora-client-web -p flora-client-ffi -p flora-api -p flora-social --features fcs2 --locked
       - name: Prepare disposable cutover schema
         run: >-
           psql --set=ON_ERROR_STOP=1
-          --file=scripts/sql/ci-auth-refresh-legacy-schema.sql
+          --file=scripts/sql/ci_auth_refresh_legacy_schema.sql
       - name: Apply real module migrations
         run: |
           cargo run -p flora-migrate --locked -- --dry-run
@@ -170,7 +424,43 @@ jobs:
       - name: Verify migration and old API compatibility
         run: >-
           psql --set=ON_ERROR_STOP=1
-          --file=scripts/sql/ci-auth-refresh-verify.sql
+          --file=scripts/sql/ci_auth_refresh_verify.sql
+      # FCS-2 v2 store (backup CAS/manifest, approve/SPK, unlock FSM, D2D) is
+      # `#[cfg(feature = "fcs2")]` and its PG suite skips without this env.
+      - name: Prepare CI-only v1 E2E state tables
+        run: >-
+          psql --set=ON_ERROR_STOP=1
+          --file=scripts/sql/ci_fscp_v2_pg_bootstrap.sql
+      - name: Test FCS-2 v2 messaging store against PostgreSQL
+        env:
+          FLORA_FCS2_PG: "1"
+          FLORA_FCS2_PG_URL: ${{ env.FLORA_CI_PG_CONNECTION }}
+        run: >-
+          cargo test -p flora-messaging --features fcs2 --test fscp_v2_pg --locked --
+          --nocapture --test-threads=1
+      # FCS2-3a-1b cutover bootstrap E2E/FSM: the lib-level
+      # `http::route_tests::fcs2_pg` suite drives `protected_router` against the
+      # real `FscpV2PgStore` (the `fscp_v2_pg.rs` integration suite above pins the
+      # store; this one pins the HTTP + FSM journey). Same env gate; the tests
+      # skip with a printed reason when `FLORA_FCS2_PG` is not `1`.
+      - name: Test FCS-2 cutover bootstrap HTTP journeys against PostgreSQL
+        env:
+          FLORA_FCS2_PG: "1"
+          FLORA_FCS2_PG_URL: ${{ env.FLORA_CI_PG_CONNECTION }}
+        run: >-
+          cargo test -p flora-messaging --features fcs2 --lib --locked --
+          --nocapture --test-threads=1
+      # Organizer v2 route suite: `204`/`409` are the `stored + 1` CAS over the
+      # real `OrganizerRepo` (`user_chat_organizer_blobs` comes from the module
+      # migration above). Same env gate; the whole package runs so the
+      # `fcs2`-only HTTP route tests run too.
+      - name: Test FCS-2 v2 organizer routes against PostgreSQL
+        env:
+          FLORA_FCS2_PG: "1"
+          FLORA_FCS2_PG_URL: ${{ env.FLORA_CI_PG_CONNECTION }}
+        run: >-
+          cargo test -p flora-chat-organizer --features fcs2 --locked --
+          --nocapture --test-threads=1
       - name: Test Auth replay against PostgreSQL
         env:
           FLORA_AUTH_REPLAY_PG: "1"
@@ -185,109 +475,33 @@ jobs:
         run: >-
           cargo test -p flora-auth --test totp_reseal_pg --locked --
           --nocapture --test-threads=1
+      - name: Test Auth recovery sessions against PostgreSQL
+        env:
+          FLORA_AUTH_RECOVERY_PG: "1"
+          FLORA_AUTH_RECOVERY_PG_URL: ${{ env.FLORA_CI_PG_CONNECTION }}
+        run: >-
+          cargo test -p flora-auth --test account_recovery_sessions_pg --locked --
+          --nocapture --test-threads=1
       - name: Test
         run: cargo test --workspace --locked
       - name: Licenses, bans, advisories (cargo deny)
-        uses: EmbarkStudios/cargo-deny-action@v2
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
         with:
           manifest-path: Cargo.toml
 
-  # FGCE (products/fgce): собственный standalone workspace — не входит в корневой
-  # Cargo workspace. Джоб собирает ядро, адаптер, conformance и TS-зеркало.
-  fgce:
-    name: fgce
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: products/fgce
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install pinned toolchain
-        run: rustup show active-toolchain || rustup toolchain install
-      - name: Add wasm32 target
-        run: rustup target add wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: products/fgce
-      - name: Format
-        run: cargo fmt --all --check
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Test
-        run: cargo test --workspace --locked
-      - name: Build wasm adapter
-        run: cargo build -p fgce-wasm --target wasm32-unknown-unknown --release --locked
-      - name: Licenses, bans, advisories (cargo deny)
-        uses: EmbarkStudios/cargo-deny-action@v2
-        with:
-          manifest-path: products/fgce/Cargo.toml
-          command: check
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: .nvmrc
-          cache: npm
-          cache-dependency-path: products/fgce/package-lock.json
-      - name: Install TS binding
-        run: npm ci
-      - name: Typecheck and test TS binding
-        env:
-          FGCE_WASM_PATH: target/wasm32-unknown-unknown/release/fgce_wasm.wasm
-        run: npm run typecheck && npm test
-      - name: Standalone and release gates
-        shell: pwsh
-        run: ./scripts/check-standalone.ps1
-      - name: Validate repository architecture
-        working-directory: .
-        shell: pwsh
-        run: ./tools/validate-architecture-rust.ps1
-
-  # FEP wasm32 (products/FEP): ядро и C-ABI шим клиентской верификации LIV
-  # (FEP.md §10 — обязательная проверка; потребитель — @flora/client-core/economy).
-  fep-wasm:
-    name: fep-wasm
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install pinned toolchain
-        run: rustup show active-toolchain || rustup toolchain install
-      - name: Add wasm32 target
-        run: rustup target add wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: .
-      - name: Check FEP core on wasm32
-        run: cargo check -p flora-economy-crypto --target wasm32-unknown-unknown --locked
-      - name: Check FEP WASM shim on wasm32
-        run: cargo check -p flora-economy-wasm --target wasm32-unknown-unknown --locked
-
-  # FGP wasm32 (products/FGP): крипто-ядро governance обязано собираться под
-  # wasm32 — клиентская верификация журнала/жеребьёвок (FGP-CRYPTO.md §2, §10).
-  fgp-wasm:
-    name: fgp-wasm
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install pinned toolchain
-        run: rustup show active-toolchain || rustup toolchain install
-      - name: Add wasm32 target
-        run: rustup target add wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: .
-      - name: Check FGP crypto core on wasm32
-        run: cargo check -p flora-governance-crypto --target wasm32-unknown-unknown --locked
-
-  # FRC cores wasm32 (products/FRC, same workspace).
+  # FRC cores wasm32 (products/frc, same workspace).
   codecs-frc:
     name: codecs-frc
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Install pinned toolchain
         run: rustup show active-toolchain || rustup toolchain install
       - name: Add wasm32 target
         run: rustup target add wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: .
       - name: Check FRC-A core on wasm32
@@ -300,3 +514,146 @@ jobs:
         run: cargo test -p frc-i-integration --locked
       - name: Check FRC-V on wasm32
         run: cargo check -p frc-v --target wasm32-unknown-unknown --locked
+
+  # Client trellis gates (G-1): crate tests for the edge validator/resolver plus the
+  # Node CLI over design/layout SoT. coverage stays non-strict (pending layouts) until
+  # G-2/G-3 and gains --strict in G-4; the drift step arrives with the generator in 150a.
+  # npm ci is not needed: the CLI uses Node builtins only.
+  trellis:
+    name: trellis
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: .
+      - name: Trellis crate tests
+        run: cargo test -p flora-trellis --locked
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+      - name: Coverage gate (non-strict until G-2/G-3)
+        run: node tools/trellis/cli.mjs --job coverage
+      - name: Layout and nudge ledger validation
+        run: node tools/trellis/cli.mjs --job validate
+      - name: Generated artifacts drift
+        run: node tools/trellis/cli.mjs --job drift
+      - name: Coverage self-test
+        run: node tools/trellis/cli.mjs --job coverage --self-test
+      - name: CLI unit tests
+        run: node --test tools/trellis/cli.test.mjs
+
+  # Native Android skeleton (P0-3 / D1/D2/D6): Rust FFI cdylib cross-build for the three
+  # ABIs, then Gradle unit tests, lint, debug/release Kotlin compile and debug APK.
+  # Node is still required at P0 only to resolve the transitional Expo/RN Gradle plugins
+  # from node_modules; P7 removes that path and the Expo/RN baseline entries.
+  android:
+    name: android
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          # Default `packages` includes the removed `tools` package; install the needed SDK packages explicitly below.
+          packages: platform-tools
+      - name: Install Android SDK packages
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.1.12297006" "cmake;3.22.1" "platform-tools"
+      - name: Export Android SDK paths
+        run: |
+          echo "ANDROID_HOME=${ANDROID_SDK_ROOT}" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=${ANDROID_SDK_ROOT}/ndk/27.1.12297006" >> "$GITHUB_ENV"
+      - name: Install pinned Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Add Android Rust targets
+        run: rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: .
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk --locked --version 4.1.2
+      - name: Cross-build flora-client-ffi Android libraries
+        shell: pwsh
+        run: ./apps/mobile/scripts/build_flora_client_ffi_android.ps1
+      - name: JNI wake-state host test
+        run: node tools/flora_wake_state_host_test.mjs
+      - name: Cache Gradle
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('apps/mobile/android/**/*.gradle', 'apps/mobile/android/gradle/libs.versions.toml', 'apps/mobile/android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+      - name: Make gradlew executable
+        working-directory: apps/mobile/android
+        run: chmod +x ./gradlew
+      - name: Gradle tests, lint, compile and assemble
+        working-directory: apps/mobile/android
+        run: >-
+          ./gradlew
+          :core:design:testDebugUnitTest
+          :core:ui:testDebugUnitTest
+          :core:ffi:testDebugUnitTest
+          :core:platform:testDebugUnitTest
+          :app:testDebugUnitTest
+          :app:lintDebug
+          :app:compileDebugKotlin
+          :app:compileReleaseKotlin
+          :app:assembleDebug
+          :app:assembleRelease
+          --no-daemon
+      - name: Dependency graph for the TS-free gate
+        working-directory: apps/mobile/android
+        run: |
+          ./gradlew :app:dependencies --configuration debugRuntimeClasspath --no-daemon --console=plain \
+            > app/build/deps-debugRuntimeClasspath.txt
+          ./gradlew :app:dependencies --configuration releaseRuntimeClasspath --no-daemon --console=plain \
+            > app/build/deps-releaseRuntimeClasspath.txt
+      - name: TS-free gate on dependency graph and debug/release APKs
+        run: >-
+          node tools/check_android_ts_free.mjs --root . --strict
+          --deps apps/mobile/android/app/build/deps-debugRuntimeClasspath.txt,apps/mobile/android/app/build/deps-releaseRuntimeClasspath.txt
+          --apk apps/mobile/android/app/build/outputs/apk/debug/app-debug.apk
+          --apk apps/mobile/android/app/build/outputs/apk/release/app-release.apk
+          --assets apps/mobile/android/app/build/intermediates/assets/debug/mergeDebugAssets
+
+  # TS-free Android zone (P0-3 / §3.7): sources + core modules + transitional baseline,
+  # D2 host-glue report and the native-bridge allowlist.
+  android-ts-free:
+    name: android-ts-free
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .nvmrc
+      - name: TS-free Android gate
+        run: node tools/check_android_ts_free.mjs --root . --strict
+      - name: TS-free scanner self-test and unit tests
+        run: |
+          node tools/check_android_ts_free.mjs --self-test
+          node --test tools/check_android_ts_free.test.mjs
+      - name: Host glue report (D2)
+        run: node tools/android_host_glue_report.mjs --root .
+      - name: Host glue self-test and unit tests
+        run: |
+          node tools/android_host_glue_report.mjs --self-test
+          node --test tools/android_host_glue_report.test.mjs
+      - name: Native bridge allowlist
+        run: node tools/ts_allowlist.mjs --job native-bridge-allowlist

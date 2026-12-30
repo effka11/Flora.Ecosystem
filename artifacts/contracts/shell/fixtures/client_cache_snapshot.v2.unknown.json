@@ -1,0 +1,15 @@
+{
+  "snapshot_version": 2,
+  "route": "feed",
+  "generated_at": 1763337600,
+  "ttl_seconds": 60,
+  "entries": [
+    {
+      "id": "post_01HZY9C4T3V8K2Q6M5N7P8R9S0",
+      "kind": "post",
+      "display_name": "First post",
+      "count": 3,
+      "updated_at": 1763337599
+    }
+  ]
+}

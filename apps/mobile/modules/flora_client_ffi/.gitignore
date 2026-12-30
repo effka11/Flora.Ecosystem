@@ -1,0 +1,11 @@
+# Cross-build output: `apps/mobile/scripts/build_flora_client_ffi_android.ps1` writes the Rust
+# cdylib here. Never commit the binaries — they are rebuilt per ABI from `products/flora_client`.
+android/src/main/jniLibs/
+
+# The root `.gitignore` excludes every `ios/` directory (Expo prebuild output). The Swift glue
+# below is source, so it is re-included here; the vendored xcframework and the copied ABI header
+# stay ignored because the cross-build script regenerates them on macOS.
+!ios/
+!ios/**
+ios/FloraClientFfi.xcframework/
+ios/include/flora_client_ffi.h

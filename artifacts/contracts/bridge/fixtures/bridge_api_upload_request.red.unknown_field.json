@@ -1,0 +1,12 @@
+{
+  "requestId": 502,
+  "method": "POST",
+  "pathAndQuery": "/api/auth/profile/avatar",
+  "fileHandle": "sandbox:upload:7f3a9c2e",
+  "metadata": {
+    "contentLength": 2048,
+    "contentType": "image/jpeg",
+    "fileName": "photo.jpg"
+  },
+  "body": "forbidden body crossing the bridge"
+}

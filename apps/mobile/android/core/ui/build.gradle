@@ -1,0 +1,69 @@
+apply plugin: "com.android.library"
+apply plugin: "org.jetbrains.kotlin.android"
+apply plugin: "org.jetbrains.kotlin.plugin.compose"
+
+def compileSdkValue = rootProject.ext.has("compileSdkVersion") ? rootProject.ext.compileSdkVersion : 36
+def minSdkValue = rootProject.ext.has("minSdkVersion") ? rootProject.ext.minSdkVersion : 24
+
+android {
+    namespace "social.flora.ui"
+    compileSdk compileSdkValue
+
+    defaultConfig {
+        minSdk minSdkValue
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        compose true
+    }
+
+    sourceSets {
+        main {
+            // Ship `i18n/<locale>/{common,mobile}.json` inside the module assets.
+            assets.srcDirs += ["../../../../../i18n"]
+        }
+    }
+
+    testOptions {
+        unitTests.all {
+            // Parity fixture and catalog tests read the repository `i18n/` files.
+            systemProperty "floraI18nDir", rootProject.file("../../../i18n").canonicalPath
+            // Route/surface inventory tests read the design layout SoT.
+            systemProperty "floraLayoutDir", rootProject.file("../../../design/layout").canonicalPath
+        }
+    }
+}
+
+configurations.matching { it.name.contains("UnitTest") }.configureEach {
+    // `lifecycle-common-java8` is an empty legacy stub; excluding it keeps the
+    // JVM unit-test classpath resolvable without that artifact in the cache.
+    exclude group: "androidx.lifecycle", module: "lifecycle-common-java8"
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
+}
+
+dependencies {
+    api platform(libs.androidx.compose.bom)
+    api project(":core:design")
+    api libs.androidx.compose.runtime
+    api libs.androidx.compose.ui
+    api libs.androidx.compose.ui.unit
+    api libs.androidx.compose.foundation
+    api libs.androidx.compose.foundation.layout
+    api libs.androidx.compose.animation.core
+    api libs.androidx.compose.material3
+    api libs.androidx.compose.material.icons.core
+    implementation libs.kotlinx.coroutines.core
+    implementation libs.kotlinx.serialization.json
+    testImplementation libs.kotlinx.serialization.json
+    testImplementation libs.junit
+}

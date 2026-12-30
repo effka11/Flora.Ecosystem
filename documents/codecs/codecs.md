@@ -12,18 +12,18 @@ CODECS — политика сжатия и хранения медиа в эк�
 
 Спецификации по доменам (сторонние кодеки, текущий прод):
 
-- [`codecs-audio.md`](./codecs-audio.md) — музыка (Flora.Music) и голосовые (Flora.Messaging / apps/Web).
-- [`codecs-video.md`](./codecs-video.md) — видео постов (Flora.Content) и видео в чате (Flora.Messaging / apps/Web).
-- [`codecs-image.md`](./codecs-image.md) — фото постов/аватаров и E2E-фото (FRC-I + WebP fallback).
+- [`codecs_audio.md`](./codecs_audio.md) — музыка (Flora.Music) и голосовые (Flora.Messaging / apps/web).
+- [`codecs_video.md`](./codecs_video.md) — видео постов (Flora.Content) и видео в чате (Flora.Messaging / apps/web).
+- [`codecs_image.md`](./codecs_image.md) — фото постов/аватаров и E2E-фото (FRC-I + WebP fallback).
 
 Нативные кодеки Flora (семейство **FRC**, Flora Reproducible Codec, разработка):
 
-- [`frc-i.md`](./frc-i.md) — фото (FRC-I): публичный битстрим v14
+- [`frc_i.md`](./frc_i.md) — фото (FRC-I): публичный битстрим v14
   (ранее FMC/FIC; decoder compatibility v1..v14).
-- [`frc-i-version-bump.md`](./frc-i-version-bump.md) — playbook: поднять wire-версию
+- [`frc_i_version_bump.md`](./frc_i_version_bump.md) — playbook: поднять wire-версию
   и согласовать Rust / TS gate / wasm / goldens (без «пустых фото» на Web).
-- [`frc-a.md`](./frc-a.md) — аудио (FRC-A), битстрим v0 (draft).
-- [`frc-v.md`](./frc-v.md) — видео (FRC-V), битстрим кадра **v2**; контейнерный FourCC/magic — `FRV1` / `\x8F FRV`.
+- [`frc_a.md`](./frc_a.md) — аудио (FRC-A), битстрим v0 (draft).
+- [`frc_v.md`](./frc_v.md) — видео (FRC-V), битстрим кадра **v2**; контейнерный FourCC/magic — `FRV1` / `\x8F FRV`.
 
 Этот документ нормативен: реализация пайплайнов **обязана** соответствовать описанным здесь правилам и компонентным спекам.
 
@@ -39,18 +39,18 @@ CODECS — политика сжатия и хранения медиа в эк�
 
 **Non-Goals:**
 
-- Спецификация FSCP wire-format — [`documents/fscp/FSCP.md`](../fscp/FSCP.md).
-- Выбор UI плеера и дизайн контролов — зона apps/Web.
-  Фото-пайплайн (FRC-I + WebP) — [`codecs-image.md`](./codecs-image.md).
+- Спецификация FSCP wire-format — [`documents/security/fscp.md`](../security/fscp.md).
+- Выбор UI плеера и дизайн контролов — зона apps/web.
+  Фото-пайплайн (FRC-I + WebP) — [`codecs_image.md`](./codecs_image.md).
 
 ---
 
 ## Architecture Position
 
-Медиа-пайплайны живут в **Modules**; HTTP — в **products/Flora.Social**; клиентское сжатие E2E — в **apps/Web**.
+Медиа-пайплайны живут в **Modules**; HTTP — в **products/flora_social**; клиентское сжатие E2E — в **apps/web**.
 
 ```
-apps/Web (ffmpeg.wasm, MediaRecorder, canvas capture)
+apps/web (ffmpeg.wasm, MediaRecorder, canvas capture)
   └─→ Flora.API
         └─→ Flora.Social (composition)
               ├─→ Flora.Content   — post videos (server transcode)
@@ -118,12 +118,12 @@ ffmpeg -hide_banner -encoders | Select-String "svtav1| aac "
 
 | Компонент | Модуль | Спека |
 | --- | --- | --- |
-| CODECS-AUDIO | Flora.Music, Flora.Messaging | [`codecs-audio.md`](./codecs-audio.md) |
-| CODECS-VIDEO | Flora.Content, Flora.Messaging | [`codecs-video.md`](./codecs-video.md) |
-| CODECS-IMAGE | Flora.Content, Flora.Users, Flora.Messaging | [`codecs-image.md`](./codecs-image.md) |
-| FRC-I (фото, FRC) | библиотека `products/FRC/crates/frc-i` | [`frc-i.md`](./frc-i.md) |
-| FRC-A (аудио, FRC) | библиотека `products/FRC/crates/frc-a-*` | [`frc-a.md`](./frc-a.md) |
-| FRC-V (видео, FRC) | библиотека `products/FRC/crates/frc-v*` | [`frc-v.md`](./frc-v.md) |
+| CODECS-AUDIO | Flora.Music, Flora.Messaging | [`codecs_audio.md`](./codecs_audio.md) |
+| CODECS-VIDEO | Flora.Content, Flora.Messaging | [`codecs_video.md`](./codecs_video.md) |
+| CODECS-IMAGE | Flora.Content, Flora.Users, Flora.Messaging | [`codecs_image.md`](./codecs_image.md) |
+| FRC-I (фото, FRC) | библиотека `products/frc/crates/frc_i` | [`frc_i.md`](./frc_i.md) |
+| FRC-A (аудио, FRC) | библиотека `products/frc/crates/frc-a-*` | [`frc_a.md`](./frc_a.md) |
+| FRC-V (видео, FRC) | библиотека `products/frc/crates/frc_v*` | [`frc_v.md`](./frc_v.md) |
 
 ---
 
@@ -152,7 +152,7 @@ ffmpeg -hide_banner -encoders | Select-String "svtav1| aac "
 
 | Кодек | Сигнатура | Расширение | MIME (предложение) | Статус |
 | --- | --- | --- | --- | --- |
-| FRC-I | magic `8F 46 52 49` (`\x8F FRI`) | `.fri` | `image/x-flora-frc-i` | frozen v14 (публичный кодер; wire v11 + per-root `ts`; кадровое `ts ∈ {0,1}` по доле горячих корней; Kodak S2 −1.73% / BA −0.28%, picsum S2 −0.78% / BA −0.34% vs v13) ([frc-i.md](./frc-i.md) §7.22, §11.12) |
+| FRC-I | magic `8F 46 52 49` (`\x8F FRI`) | `.fri` | `image/x-flora-frc-i` | frozen v14 (публичный кодер; wire v11 + per-root `ts`; кадровое `ts ∈ {0,1}` по доле горячих корней; Kodak S2 −1.73% / BA −0.28%, picsum S2 −0.78% / BA −0.34% vs v13) ([frc_i.md](./frc_i.md) §7.22, §11.12) |
 | FRC-V | FourCC `FRV1` в IVF (dev); magic `8F 46 52 56` (`\x8F FRV`) в `.frv` | `.frv`, `.ivf` | `video/x-flora-frc-v` | кадр `BITSTREAM_VERSION=2`; контейнер FRC-V |
 | FRC-A | **as-built:** ASCII `FRAS` (4 B) в файловом контейнере инструментов; **резерв:** magic `8F 46 52 41` (`\x8F FRA`) под нативный `.fra` | `.fras` (dev), `.fra` (резерв) | `audio/x-flora-frc-a` | битстрим v0 |
 
@@ -160,14 +160,14 @@ ffmpeg -hide_banner -encoders | Select-String "svtav1| aac "
 
 ### Конвенции треков
 
-- Размещение: все FRC-треки — `products/FRC/crates/*` (members общего Cargo
+- Размещение: все FRC-треки — `products/frc/crates/*` (members общего Cargo
   workspace). Модули бэкенда используют кодеки только через свой Infrastructure-слой.
 - Ядро кодека: **чистый Rust без C-зависимостей**, `unsafe` запрещён. Мотив:
   аудируемость, WASM-декодеры для клиентов, детерминизм тест-векторов.
 - Детерминизм: никакой платформозависимой математики (libm, FMA); константы
   преобразований фиксируются литералами/таблицами в коде и спеке.
 - Декодер обязан быть безопасным на недоверенном вводе: без паник, лимиты
-  до аллокаций, строгая валидация структуры (см. frc-i.md §9 как образец).
+  до аллокаций, строгая валидация структуры (см. frc_i.md §9 как образец).
 - Замороженные форматы фиксируются golden-векторами в `tests/data/`
   соответствующего crate (регенерация — `FRC_I_UPDATE_GOLDEN=1` /
   `FRC_V_UPDATE_GOLDEN=1`); до заморозки (v0.x) битстримы могут меняться без
@@ -193,4 +193,4 @@ FRC-кодеки — инфраструктурные библиотеки бе�
 
 ---
 
-*E2E-протокол сообщений: [`documents/fscp/FSCP.md`](../fscp/FSCP.md). Платформа E2E: [`documents/fscp/e2e-security.md`](../fscp/e2e-security.md).*
+*E2E-протокол сообщений: [`documents/security/fscp.md`](../security/fscp.md). Платформа E2E: [`documents/security/e2e_security.md`](../security/e2e_security.md).*

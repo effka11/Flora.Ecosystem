@@ -1,0 +1,5 @@
+{
+  "version": 1,
+  "note": "P7 cutover: the Android client builds natively from apps/mobile/android with no Expo/React Native/Node toolchain; the transitional baseline is empty and the gate runs in --strict mode.",
+  "entries": []
+}

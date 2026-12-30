@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "note": "Host-glue / FFI / bridge DTO registry (architecture.md §7.5 gate 3). Registers the P0-3 native skeleton and existing Expo module host glue; P7 removes the transitional entries. `exempt` records files that match the bridge naming pattern but carry no host-glue surface; each entry needs a reason.",
+  "roots": [
+    "apps/mobile",
+    "apps/_shared"
+  ],
+  "files": [],
+  "exempt": [
+    {
+      "path": "apps/mobile/components/chrome/tabIndicatorBridge.tsx",
+      "reason": "UI tab-indicator bridge between React components; no host-glue/FFI DTO surface"
+    }
+  ]
+}

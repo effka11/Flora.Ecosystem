@@ -1,0 +1,11 @@
+{
+  "notificationUuid": "44444444-4444-4444-8444-444444444444",
+  "type": "like",
+  "category": "social",
+  "text": "Alice liked your post",
+  "createdAt": "2026-11-24T10:00:00.000Z",
+  "isRead": false,
+  "postUuid": null,
+  "commentUuid": null,
+  "actorUsername": "alice"
+}

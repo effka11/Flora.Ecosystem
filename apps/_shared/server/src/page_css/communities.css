@@ -1,0 +1,520 @@
+/* /communities and /communities/own overrides (appended after PAGE_CSS).
+   Mirrors the Next web surfaces: the centered 54-column content column, the
+   sticky search/tabs top block, the people-style community rows and the
+   signal-colored "not found" sentence of the owned-communities route. */
+
+/* /communities */
+.flora-page.flora-trellis-web-communities {
+  --flora-white-template-rgb: 221, 226, 232;
+  --flora-tracking-15: calc(0.45px * var(--flora-grid-s));
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  inline-size: min(100%, calc(54 * var(--flora-grid-step)));
+  max-inline-size: none;
+  min-block-size: 100%;
+  block-size: 100%;
+  margin: 0 auto;
+  padding: 0;
+  box-sizing: border-box;
+  background: var(--flora-bg);
+  color: var(--flora-white-template);
+  font-family: inherit;
+  font-weight: 300;
+}
+
+/* The source page has no visible heading (the search header is the top block);
+   keep the accessible H1 for the document outline. */
+.flora-trellis-web-communities > .flora-trellis-web-communities-title,
+.flora-trellis-web-communities > .flora-communities__own,
+.flora-trellis-web-communities_own > .flora-trellis-web-communities_own-title {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.flora-trellis-web-communities .flora-communities__top {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  flex-shrink: 0;
+  display: block;
+  block-size: calc(9 * var(--flora-grid-step));
+  margin: 0;
+  border-block-end: none;
+  background: var(--flora-bg);
+}
+
+.flora-trellis-web-communities .flora-communities__top::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: calc(9 * var(--flora-grid-step));
+  inline-size: 100%;
+  block-size: 1px;
+  background: rgba(var(--flora-white-template-rgb), 0.08);
+  pointer-events: none;
+}
+
+.flora-trellis-web-communities .flora-communities__search-header {
+  position: relative;
+  block-size: calc(6 * var(--flora-grid-step));
+  padding: 0;
+}
+
+.flora-trellis-web-communities .flora-communities__search-box {
+  position: absolute;
+  left: calc(1 * var(--flora-grid-step));
+  top: calc(2 * var(--flora-grid-step));
+  inline-size: calc(100% - 2 * var(--flora-grid-step));
+  block-size: calc(3 * var(--flora-grid-step));
+  display: flex;
+  align-items: center;
+  gap: calc(2 * var(--flora-grid-step-fine));
+  padding: 0 calc(var(--flora-grid-step) - 1px);
+  box-sizing: border-box;
+  border: 1px solid var(--flora-accent-dark);
+  border-radius: var(--flora-sPx-12);
+  background: transparent;
+}
+
+.flora-trellis-web-communities .flora-communities__search-icon {
+  display: block;
+  inline-size: var(--flora-sPx-20);
+  block-size: var(--flora-sPx-20);
+  flex-shrink: 0;
+  color: var(--flora-gray);
+}
+
+.flora-trellis-web-communities .flora-communities__search-input {
+  flex: 1;
+  min-inline-size: 0;
+  min-block-size: 0;
+  margin: 0;
+  padding: 1px 2px;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--flora-white-template);
+  font-family: inherit;
+  font-size: max(1px, var(--flora-sPx-15));
+  font-weight: 300;
+  line-height: 1;
+  letter-spacing: var(--flora-tracking-15);
+}
+
+.flora-trellis-web-communities .flora-communities__search-input::placeholder {
+  color: var(--flora-gray);
+}
+
+.flora-trellis-web-communities .flora-communities__search-input:focus,
+.flora-trellis-web-communities .flora-communities__search-input:focus-visible {
+  outline: none;
+}
+
+.flora-trellis-web-communities .flora-communities__filters {
+  position: absolute;
+  left: calc(1 * var(--flora-grid-step));
+  right: calc(1 * var(--flora-grid-step));
+  top: calc(9 * var(--flora-grid-step) - (2 * var(--flora-grid-step) + 2 * var(--flora-grid-step-fine)));
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-start;
+  gap: var(--flora-grid-step);
+  margin: 0;
+  padding: 0;
+}
+
+.flora-trellis-web-communities .flora-communities__tabs-wrap {
+  position: relative;
+  min-inline-size: 0;
+  top: var(--flora-grid-step-fine);
+  max-inline-size: calc((87 - 38 + 1) * var(--flora-grid-step) - (14 * var(--flora-grid-step)));
+}
+
+.flora-trellis-web-communities .flora-communities__tabs {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  border-block-end: none;
+}
+
+.flora-trellis-web-communities .flora-communities__tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  padding: 0 calc(2 * var(--flora-grid-step));
+  block-size: calc(2 * var(--flora-grid-step) + var(--flora-grid-step-fine));
+  border: none;
+  border-block-end: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--flora-gray);
+  font-family: inherit;
+  font-size: max(1px, var(--flora-sPx-15));
+  font-weight: 300;
+  line-height: normal;
+  letter-spacing: var(--flora-tracking-15);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.flora-trellis-web-communities .flora-communities__tab-label {
+  position: relative;
+  top: calc(-1 * var(--flora-grid-step-fine) + var(--flora-sPx-2));
+}
+
+.flora-trellis-web-communities .flora-communities__tab:hover {
+  color: rgba(var(--flora-white-template-rgb), 0.85);
+}
+
+.flora-trellis-web-communities .flora-communities__tab--active {
+  color: var(--flora-accent);
+}
+
+.flora-trellis-web-communities .flora-communities__tab--active:hover {
+  color: color-mix(in srgb, var(--flora-accent) 88%, #fff 12%);
+}
+
+/* Active tab underline (Next `.communitiesTabIndicator`: full tab width, 2px
+   bar just below the row); the SSR page has no measuring script, so the bar is
+   the active tab's own pseudo-element. */
+.flora-trellis-web-communities .flora-communities__tab--active::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  bottom: calc(-1 * var(--flora-sPx-2));
+  block-size: var(--flora-sPx-2);
+  background: var(--flora-green-light);
+  border-radius: 999px;
+  pointer-events: none;
+}
+
+
+.flora-trellis-web-communities .flora-communities__create {
+  position: absolute;
+  left: calc((87 - 38 + 1) * var(--flora-grid-step));
+  bottom: var(--flora-sPx-2);
+  transform: translateX(-100%);
+  margin: 0;
+  padding: calc(2 * var(--flora-grid-step-fine)) 0 calc(2 * var(--flora-grid-step-fine)) var(--flora-grid-step);
+  border: none;
+  background: transparent;
+  color: var(--flora-gray);
+  font-family: inherit;
+  font-size: max(1px, var(--flora-sPx-15));
+  font-weight: 300;
+  line-height: 1;
+  letter-spacing: var(--flora-tracking-15);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.flora-trellis-web-communities .flora-communities__list-section {
+  flex: 1 1 auto;
+  min-block-size: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.flora-trellis-web-communities .flora-communities__list-content {
+  flex: 1 1 auto;
+  min-block-size: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.flora-trellis-web-communities .flora-communities__list-content::-webkit-scrollbar {
+  display: none;
+}
+
+.flora-trellis-web-communities .flora-communities__list {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-y: visible;
+}
+
+.flora-trellis-web-communities .flora-communities__card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--flora-grid-step);
+  margin: 0;
+  padding: calc(2 * var(--flora-grid-step) - 1px) var(--flora-grid-step) calc(2 * var(--flora-grid-step) - var(--flora-sPx-2));
+  border-block-end: 1px solid rgba(var(--flora-white-template-rgb), 0.06);
+  transition: background 0.15s;
+}
+
+.flora-trellis-web-communities .flora-communities__card:hover {
+  background: rgba(var(--flora-white-template-rgb), 0.04);
+}
+
+.flora-trellis-web-communities .flora-communities__row {
+  flex: 1;
+  min-inline-size: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--flora-grid-step);
+  color: inherit;
+  text-decoration: none;
+}
+
+.flora-trellis-web-communities .flora-communities__row:hover {
+  color: inherit;
+  text-decoration: none;
+}
+
+.flora-trellis-web-communities .flora-communities__avatar-wrap {
+  position: relative;
+  flex-shrink: 0;
+  inline-size: calc(3 * var(--flora-grid-step));
+  block-size: calc(3 * var(--flora-grid-step));
+}
+
+.flora-trellis-web-communities .flora-communities__avatar-wrap .flora-ui-avatar {
+  inline-size: 100%;
+  block-size: 100%;
+  border-radius: 50%;
+  overflow: hidden;
+}
+
+.flora-trellis-web-communities .flora-communities__avatar-wrap .flora-ui-avatar__image {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.flora-trellis-web-communities .flora-communities__avatar-wrap .flora-ui-avatar__initials {
+  inline-size: 100%;
+  block-size: 100%;
+  background: var(--flora-accent-dark);
+  color: var(--flora-accent);
+  font-size: calc(3 * var(--flora-grid-step) * 0.36);
+  font-weight: 300;
+  line-height: 1;
+  letter-spacing: calc(3 * var(--flora-grid-step) * 0.01067);
+}
+
+.flora-trellis-web-communities .flora-communities__body {
+  min-inline-size: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--flora-grid-step-fine);
+}
+
+.flora-trellis-web-communities .flora-communities__name {
+  min-inline-size: 0;
+  overflow: hidden;
+  color: var(--flora-white-template);
+  font-family: inherit;
+  font-size: max(1px, var(--flora-sPx-15));
+  font-weight: 300;
+  line-height: normal;
+  letter-spacing: var(--flora-tracking-15);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transform: translateY(1px);
+}
+
+.flora-trellis-web-communities .flora-communities__members {
+  display: flex;
+  align-items: baseline;
+  gap: calc(2 * var(--flora-grid-step-fine));
+  overflow: hidden;
+  color: var(--flora-gray);
+  font-family: inherit;
+  font-size: max(1px, var(--flora-sPx-15));
+  font-weight: 300;
+  line-height: normal;
+  letter-spacing: var(--flora-tracking-15);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.flora-trellis-web-communities .flora-communities__members-count {
+  font-weight: 300;
+}
+
+.flora-trellis-web-communities .flora-communities__actions {
+  position: absolute;
+  left: calc((1 + (88 - 38)) * var(--flora-grid-step));
+  top: calc(2 * var(--flora-grid-step) - 1px);
+  transform: translateX(-100%);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--flora-grid-step);
+  z-index: 2;
+}
+
+.flora-trellis-web-communities .flora-communities__join {
+  border: 1px solid color-mix(in srgb, var(--flora-green-light) 45%, transparent);
+  background: transparent;
+  color: var(--flora-green-light);
+  border-radius: calc(2 * var(--flora-grid-step-fine));
+  height: calc(3 * var(--flora-grid-step));
+  padding: 0 calc(2 * var(--flora-grid-step));
+  box-sizing: border-box;
+  flex-shrink: 0;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+  font-family: inherit;
+  font-size: 13.3333px;
+  font-weight: 300;
+  line-height: normal;
+  letter-spacing: normal;
+}
+
+.flora-trellis-web-communities .flora-communities__join:hover {
+  background: color-mix(in srgb, var(--flora-green-light) 12%, transparent);
+}
+
+.flora-trellis-web-communities .flora-communities__dismiss {
+  border: none;
+  background: transparent;
+  color: var(--flora-gray);
+  border-radius: calc(2 * var(--flora-grid-step-fine));
+  width: calc(3 * var(--flora-grid-step));
+  height: calc(3 * var(--flora-grid-step));
+  padding: 0;
+  flex-shrink: 0;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.flora-trellis-web-communities .flora-communities__dismiss svg {
+  width: calc(1.2 * var(--flora-grid-step));
+  height: calc(1.2 * var(--flora-grid-step));
+}
+
+.flora-trellis-web-communities .flora-communities__dismiss:hover {
+  background: rgba(var(--flora-white-template-rgb), 0.08);
+  color: rgba(var(--flora-white-template-rgb), 0.72);
+}
+
+.flora-trellis-web-communities .flora-communities__empty {
+  margin: 0;
+  padding: calc(2 * var(--flora-grid-step)) calc(4 * var(--flora-grid-step-fine));
+  color: var(--flora-gray);
+  font-family: inherit;
+  font-size: max(1px, var(--flora-sPx-15));
+  font-weight: 300;
+  line-height: 1.45;
+  letter-spacing: var(--flora-tracking-15);
+  flex-shrink: 0;
+}
+
+.flora-trellis-web-communities .flora-communities__empty[hidden] {
+  display: none;
+}
+
+/* /communities/own: the source shows the "not found" sentence in the signal
+   color; the heading stays in the outline only. */
+.flora-page.flora-trellis-web-communities_own {
+  --flora-white-template-rgb: 221, 226, 232;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  inline-size: min(100%, calc(54 * var(--flora-grid-step)));
+  max-inline-size: none;
+  min-block-size: 100%;
+  block-size: 100%;
+  margin: 0 auto;
+  padding: 0;
+  box-sizing: border-box;
+  overflow: hidden;
+  background: var(--flora-bg);
+  color: var(--flora-white-template);
+  font-family: inherit;
+  font-weight: 300;
+}
+
+.flora-trellis-web-communities_own::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: calc(26 * var(--flora-grid-step));
+  inline-size: 100%;
+  block-size: 1px;
+  background: rgba(var(--flora-white-template-rgb), 0.08);
+  pointer-events: none;
+}
+
+.flora-trellis-web-communities_own .flora-page__empty {
+  margin: 0;
+  padding: 0 calc(4 * var(--flora-grid-step-fine)) var(--flora-grid-step);
+  color: var(--flora-signal);
+  font-family: inherit;
+  font-size: max(1px, var(--flora-sPx-15));
+  font-weight: 300;
+  line-height: normal;
+  letter-spacing: normal;
+}
+
+.flora-trellis-web-communities_own .flora-page__empty .flora-nav-link {
+  display: inline;
+  block-size: auto;
+  min-block-size: 0;
+  align-items: normal;
+  gap: normal;
+  padding: 0;
+  color: var(--flora-accent);
+  font-size: inherit;
+  line-height: inherit;
+  letter-spacing: inherit;
+  text-decoration: underline;
+  text-underline-offset: auto;
+}
+
+.flora-trellis-web-communities_own .flora-page__empty .flora-nav-link:hover {
+  color: var(--flora-white-template);
+}
+
+@media (max-width: 720px) {
+  .flora-page.flora-trellis-web-communities,
+  .flora-page.flora-trellis-web-communities_own {
+    inline-size: 100%;
+  }
+
+  .flora-trellis-web-communities .flora-communities__tabs-wrap {
+    max-inline-size: calc(100% - 11 * var(--flora-grid-step));
+    overflow: hidden;
+  }
+
+  .flora-trellis-web-communities .flora-communities__tab {
+    padding: 0 calc(1.5 * var(--flora-grid-step));
+  }
+
+  .flora-trellis-web-communities .flora-communities__create {
+    left: auto;
+    right: 0;
+    transform: none;
+  }
+}

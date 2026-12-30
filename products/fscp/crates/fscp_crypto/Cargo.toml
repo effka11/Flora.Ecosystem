@@ -1,0 +1,41 @@
+[package]
+name = "fscp-crypto"
+description = "FSCP crypto surface for Rust consumers (RKE/canonical helpers). Client SoT is products/fscp/ts (@flora/fscp)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+# FCS-2 portable primitives (spec `documents/security/fscp_v2.md` §2, §4, §5).
+fcs2 = ["dep:ml-kem", "fscp-core/fcs2"]
+
+[dependencies]
+argon2 = { workspace = true }
+base64 = { workspace = true }
+chacha20poly1305 = { workspace = true }
+ed25519-dalek = { workspace = true }
+fscp-contracts = { workspace = true }
+fscp-core = { workspace = true }
+hkdf = { workspace = true }
+ml-kem = { workspace = true, optional = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+time = { workspace = true }
+unicode-normalization = { workspace = true }
+uuid = { workspace = true }
+x25519-dalek = { workspace = true }
+zeroize = { workspace = true }
+
+# `uuid` 1.x refuses `wasm32-unknown-unknown` without a randomness backend (its
+# `v7` feature is enabled workspace-wide). The `js` backend is wasm-only and
+# keeps host builds unchanged.
+[target.'cfg(all(target_arch = "wasm32", any(target_os = "unknown", target_os = "none")))'.dependencies]
+uuid = { workspace = true, features = ["js"] }

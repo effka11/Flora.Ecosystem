@@ -1,0 +1,14 @@
+{
+  "surface": "music",
+  "platform": "web",
+  "frame": { "cols": 384, "rows": 189 },
+  "boxes": [
+    { "id": "title", "parent": null, "kind": "content", "anchor": { "left": 48, "right": 48, "top": 3 }, "size": { "h": 9 } },
+    { "id": "search", "parent": null, "kind": "content", "anchor": { "left": 48, "right": 48, "top": 15 }, "size": { "h": 6 } },
+    { "id": "tabs", "parent": null, "kind": "content", "anchor": { "left": 48, "right": 48, "top": 23 }, "size": { "h": 8 } },
+    { "id": "genres_heading", "parent": null, "kind": "content", "anchor": { "left": 48, "right": 48, "top": 34 }, "size": { "h": 8 } },
+    { "id": "genres", "parent": null, "kind": "container", "anchor": { "left": 48, "right": 48, "top": 44 }, "size": { "h": 24 },
+      "repeat": { "axis": "x", "item": "genre", "item_h": 24, "gap": 2, "fill": false } },
+    { "id": "genre", "parent": "genres", "kind": "content", "anchor": { "top": 0, "bottom": 0 }, "size": { "w": 24 } }
+  ]
+}

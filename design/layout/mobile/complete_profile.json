@@ -1,0 +1,19 @@
+{
+  "surface": "complete_profile",
+  "platform": "mobile",
+  "frame": { "cols": 72, "rows": 156 },
+  "boxes": [
+    { "id": "top_bar", "parent": null, "kind": "content", "anchor": { "left": 0, "top": 0, "right": 0 }, "size": { "h": 17 } },
+    { "id": "auth_content", "parent": null, "kind": "container", "anchor": { "left": 0, "top": 17, "right": 0, "bottom": 6 } },
+    { "id": "logo", "parent": "auth_content", "kind": "content", "anchor": { "left": 4, "top": 33, "right": 4 }, "size": { "h": 13 } },
+    { "id": "auth_form", "parent": "auth_content", "kind": "container", "anchor": { "left": 4, "top": 55, "right": 4 }, "size": { "h": 34 } },
+    { "id": "name_field", "parent": "auth_form", "kind": "content", "anchor": { "left": 0, "top": 0, "right": 0 }, "size": { "h": 9 } },
+    { "id": "username_field", "parent": "auth_form", "kind": "content", "anchor": { "left": 0, "top": 12, "right": 0 }, "size": { "h": 9 } },
+    { "id": "submit", "parent": "auth_form", "kind": "content", "anchor": { "left": 0, "top": 24, "right": 0 }, "size": { "h": 10 } },
+    { "id": "back_link", "parent": "auth_content", "kind": "content", "anchor": { "left": 20, "top": 95 }, "size": { "w": 32, "h": 4 } },
+    { "id": "busy_overlay", "parent": null, "kind": "overlay", "anchor": { "left": 0, "top": 0, "right": 0, "bottom": 0 } },
+    { "id": "busy_indicator", "parent": "busy_overlay", "kind": "content", "anchor": { "left": 33, "top": 75 }, "size": { "w": 6, "h": 6 } },
+    { "id": "error", "parent": null, "kind": "overlay", "anchor": { "left": 4, "top": 144, "right": 4, "bottom": 3 } },
+    { "id": "error_text", "parent": "error", "kind": "content", "anchor": { "left": 2, "top": 2, "right": 2, "bottom": 2 } }
+  ]
+}

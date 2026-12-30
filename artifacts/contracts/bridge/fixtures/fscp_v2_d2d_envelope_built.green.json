@@ -1,0 +1,10 @@
+{
+  "requestId": 82,
+  "recoveryRequestId": "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+  "envelope": {
+    "version": 2,
+    "recoveryRequestId": "1a2b3c4d-5e6f-4a7b-8c9d-0e1f2a3b4c5d",
+    "targetDeviceUuid": "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d",
+    "ciphertextBase64Url": "AAECAwQFBgc"
+  }
+}

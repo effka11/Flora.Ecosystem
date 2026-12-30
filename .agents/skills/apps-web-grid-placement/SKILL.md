@@ -1,9 +1,9 @@
 ---
 name: apps-web-grid-placement
-description: Точное позиционирование apps/Web по сетке Flora — координаты A.B, anchorRow, разделители между горизонталями H–(H+1), dashboard (шапка 9 / контент 11). Вызывай перед правками top/margin/absolute/fixed в apps/Web.
+description: Точное позиционирование apps/web по сетке Flora — координаты A.B, anchorRow, разделители между горизонталями H–(H+1), dashboard (шапка 9 / контент 11). Вызывай перед правками top/margin/absolute/fixed в apps/web.
 ---
 
-# apps/Web: точное позиционирование по сетке
+# apps/web: точное позиционирование по сетке
 
 Применять при координатах `A.B - C.D`, привязке к **горизонталям** страницы, `position: absolute` / `fixed`, разделителях `hr`, отступах «на N-ю строку сетки».
 
@@ -16,7 +16,7 @@ description: Точное позиционирование apps/Web по сет�
   - Нельзя использовать `width = (C - A) * step`, иначе правый край уедет на 1 клетку влево
     (типичный косяк: визуально получается до `C - 1`, например "до 76 вместо 77").
 - Для `primary` шаг = `var(--flora-grid-step)` (**15px при `s = 1`**), для `secondary` = `var(--flora-grid-step-fine)` (5px при `s = 1`). Не хардкодить 15px в новых формулах.
-- Эталонный чертёж: **128×63** клетки = **1920×945 при `s = 1`**. Кадр на экране: `128 * step` × `63 * step` (шаблон из `@flora/design`). Закон: `documents/design/flora-grid.md`.
+- Эталонный чертёж: **128×63** клетки = **1920×945 при `s = 1`**. Кадр на экране: `128 * step` × `63 * step` (шаблон из `@flora/design`). Закон: `documents/design/flora_grid.md`.
 - SoT шаблонов, `pickGridTemplate` / `placeGridCanvas`, `sPx`: пакет `@flora/design` (реэкспорт `@flora/client-core/display`).
 - Вне сетки клеток (иконки, кегль, прочие размеры не 5/15): SoT `sPx` / `SPX_LADDER` в `@flora/design` (`sPx(n, s) = Math.round(n * s)` — без `Math.max(1, …)`). В CSS — `var(--flora-sPx-N)` и `--flora-grid-s`. Кегль: `max(1px, var(--flora-sPx-N))`. Off-ladder: `calc(1px * round(N * var(--flora-grid-s)))` или JS `sPx(N, frame.s)`. Hairline 1px без масштаба. Не хардкодить пиксели лестницы и не расширять `SPX_LADDER`.
 
@@ -58,7 +58,7 @@ description: Точное позиционирование apps/Web по сет�
 
 **Запрещено:** в `top: calc((H - 11) * step)` для absolute внутри wrap, если border предка на **9** — визуально уедет на **2 клетки вверх**.
 
-**Обязательно в CSS:** комментарий `/* anchorRow=9, линия H–(H+1) */` рядом с формулой.
+**Обязательно в CSS:** комментарий `/* anchorRow=9, line H–(H+1) */` рядом с формулой.
 
 ## 5) Dashboard: линия **между** горизонталями `H` и `H+1` (страница)
 
@@ -68,7 +68,7 @@ description: Точное позиционирование apps/Web по сет�
 
 ```css
 top: calc((H + 1 - var(--anchor-row)) * var(--flora-grid-step));
-/* между 28–29, anchor 9: (29 - 9) * step */
+/* between 28–29, anchor 9: (29 - 9) * step */
 ```
 
 Калибровка по факту (май 2026, «Моя музыка»):
@@ -104,7 +104,7 @@ top: calc((H + 1 - var(--anchor-row)) * var(--flora-grid-step));
 
 ```css
 left: calc((L.5 - var(--messages-compose-field-col) - 0.5) * var(--flora-grid-step));
-transform: translateY(-50%); /* только по Y */
+transform: translateY(-50%); /* Y only */
 ```
 
 | Подход | Результат на overlay (стикер 84–85) |
@@ -141,7 +141,7 @@ transform: translateY(-50%); /* только по Y */
 Как `.appRoot` / `.flowMiniDock` (`music.module.css`):
 
 ```css
-/* anchorRow=0 внутри dock */
+/* anchorRow=0 inside dock */
 .miniDock {
   position: fixed;
   left: calc(var(--flora-frame-left) - var(--flora-crop-x));
@@ -153,7 +153,7 @@ transform: translateY(-50%); /* только по Y */
 .miniDockChild {
   position: absolute;
   left: calc(Col * var(--flora-grid-step));
-  /* между 60–61: top: calc(61 * var(--flora-grid-step) - 1px); height: var(--flora-sPx-3); */
+  /* between 60–61: top: calc(61 * var(--flora-grid-step) - 1px); height: var(--flora-sPx-3); */
   pointer-events: auto;
 }
 ```
@@ -163,4 +163,4 @@ transform: translateY(-50%); /* только по Y */
 ### Проверка на overlay
 
 - Сверять **визуально** с линиями GRID (шаг = `--flora-grid-step`), не только координату `c15y`: `floor(y / step) === H` для **всей** полосы между линиями H и H+1 — hover на «центре» всё равно покажет **H**.
-- В CSS — комментарий: `/* anchorRow=…; между H–(H+1) → top (H+1)*step */`.
+- В CSS — комментарий: `/* anchorRow=…; between H–(H+1) → top (H+1)*step */`.

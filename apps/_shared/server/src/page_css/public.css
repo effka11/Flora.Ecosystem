@@ -1,0 +1,9 @@
+/* public shell overrides (appended after PAGE_CSS) */
+/* Next keeps the UA focus ring on the public download/rules links and on the
+   public header links; no custom focus-visible rule exists on those pages. */
+.flora-trellis-web-rules a:focus-visible,
+.flora-trellis-web-download a:focus-visible,
+.flora-site-header--public a:focus-visible {
+  outline: revert;
+  outline-offset: revert;
+}

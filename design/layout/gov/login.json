@@ -1,0 +1,11 @@
+{
+  "surface": "login",
+  "platform": "gov",
+  "frame": { "cols": 384, "rows": 189 },
+  "boxes": [
+    { "id": "content", "parent": null, "kind": "container", "anchor": { "left": 0, "right": 0, "top": 0 }, "size": { "h": 189 } },
+    { "id": "title", "parent": "content", "kind": "content", "anchor": { "left": 48, "right": 48, "top": 3 }, "size": { "h": 9 } },
+    { "id": "intro", "parent": "content", "kind": "content", "anchor": { "left": 48, "right": 48, "top": 15 }, "size": { "h": 5 } },
+    { "id": "form", "parent": "content", "kind": "container", "anchor": { "left": 48, "right": 48, "top": 23 }, "size": { "h": 88 } }
+  ]
+}

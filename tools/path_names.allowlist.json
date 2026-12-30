@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "note": "ADR-25 objective exceptions on top of the defaults in tools/check_path_names.mjs. Keep this list short: add an entry only when a tool/framework owns the name. Frozen trees, generated assets, fixtures, route syntax and native resource names are handled by the classifier.",
+  "basenames": [],
+  "directories": []
+}

@@ -1,0 +1,1463 @@
+/* /music hub and /music/genre/* pages: Next visual parity overrides.
+   Appended after PAGE_CSS, so these rules win over the baseline music rules. */
+
+/* ---------- Hub shell ---------- */
+.flora-page.flora-trellis-web-music {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  inline-size: min(100%, calc(52 * var(--flora-grid-step)));
+  max-inline-size: none;
+  min-block-size: 100%;
+  margin: 0 auto;
+  padding: 0;
+  box-sizing: border-box;
+  color: var(--flora-white-template);
+  font-family: manrope, "manrope Fallback";
+  font-weight: 300;
+}
+
+.flora-trellis-web-music .flora-music__top {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  flex-shrink: 0;
+  block-size: calc(9 * var(--flora-grid-step));
+  background: var(--flora-bg);
+}
+
+.flora-trellis-web-music .flora-music__top::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  top: 100%;
+  block-size: 1px;
+  background: rgba(var(--flora-white-template-rgb), 0.08);
+  pointer-events: none;
+}
+
+.flora-trellis-web-music .flora-music__heading {
+  position: static;
+  display: block;
+  margin: 0;
+  padding: 0;
+}
+
+.flora-trellis-web-music .flora-music__title {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Next anchor geometry on the 54-cell top block: add button centre = column 87.5
+   (half a cell from the row right edge), label right edge = 3 cells from the row
+   right edge, label line box (13px at normal line-height) centred in the 7th row. */
+.flora-trellis-web-music .flora-music__add {
+  position: absolute;
+  top: calc(7 * var(--flora-grid-step));
+  inset-inline-end: calc(0.5 * var(--flora-grid-step));
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: calc(1.5 * var(--flora-grid-step));
+  block-size: calc(1 * var(--flora-grid-step));
+  margin: 0;
+  padding: 0;
+  color: var(--flora-gray);
+  font-size: max(1px, var(--flora-sPx-15));
+  font-weight: 300;
+  letter-spacing: var(--flora-tracking-15);
+  line-height: normal;
+  white-space: nowrap;
+}
+
+.flora-trellis-web-music .flora-music__add-text {
+  display: inline-block;
+  transform: translateY(var(--flora-sPx-2));
+  transition: color 0.15s ease;
+}
+
+.flora-trellis-web-music .flora-music__add:hover .flora-music__add-text {
+  color: var(--flora-gray-hover);
+}
+
+/* Same half-cell centre + translateX(-50%) as Next .musicAddBtn: the fractional
+   offset reproduces Next's subpixel raster of the icon as well as its box. */
+.flora-trellis-web-music .flora-music__add-btn {
+  display: grid;
+  place-items: center;
+  inline-size: var(--flora-grid-step);
+  block-size: var(--flora-grid-step);
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--flora-accent);
+  line-height: 0;
+  cursor: pointer;
+  transform: translateX(-50%);
+  transition: color 0.15s ease;
+}
+
+.flora-trellis-web-music .flora-music__add-btn:hover {
+  color: color-mix(in srgb, var(--flora-accent) 88%, #fff 12%);
+}
+
+.flora-trellis-web-music .flora-music__add-icon {
+  display: block;
+  inline-size: var(--flora-sPx-20);
+  block-size: var(--flora-sPx-20);
+  margin: 0;
+  transform: translateX(calc(-1 * var(--flora-sPx-3)));
+  shape-rendering: geometricPrecision;
+}
+
+.flora-trellis-web-music .flora-music__search {
+  position: absolute;
+  left: 0;
+  top: calc(2 * var(--flora-grid-step));
+  inline-size: 100%;
+  block-size: calc(3 * var(--flora-grid-step));
+  margin: 0;
+  padding: 0;
+}
+
+.flora-trellis-web-music .flora-music__search-box {
+  display: flex;
+  align-items: center;
+  gap: calc(2 * var(--flora-grid-step-fine));
+  inline-size: 100%;
+  block-size: 100%;
+  padding: 0 calc(var(--flora-grid-step) - 1px);
+  box-sizing: border-box;
+  border: 1px solid var(--flora-accent-dark);
+  border-radius: var(--flora-sPx-12);
+  background: transparent;
+}
+
+.flora-trellis-web-music .flora-music__search-icon {
+  display: block;
+  flex-shrink: 0;
+  inline-size: var(--flora-sPx-20);
+  block-size: var(--flora-sPx-20);
+  color: var(--flora-gray);
+}
+
+.flora-trellis-web-music .flora-music__search-input {
+  flex: 1;
+  min-inline-size: 0;
+  min-block-size: 0;
+  margin: 0;
+  padding: 1px 2px;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--flora-white-template);
+  font-family: inherit;
+  font-size: max(1px, var(--flora-sPx-15));
+  font-weight: 300;
+  line-height: 1;
+  letter-spacing: var(--flora-tracking-15);
+}
+
+.flora-trellis-web-music .flora-music__search-input::placeholder {
+  color: var(--flora-gray);
+}
+
+.flora-trellis-web-music .flora-music__tabs {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  gap: 0;
+  block-size: calc(2 * var(--flora-grid-step) + var(--flora-grid-step-fine));
+  margin: 0;
+  padding: 0;
+}
+
+.flora-trellis-web-music .flora-music__tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  block-size: 100%;
+  margin: 0;
+  padding: 0 calc(2 * var(--flora-grid-step));
+  border: none;
+  border-radius: calc(64 * var(--flora-grid-step));
+  background: transparent;
+  color: var(--flora-gray);
+  font-family: inherit;
+  font-size: max(1px, var(--flora-sPx-15));
+  font-weight: 300;
+  letter-spacing: var(--flora-tracking-15);
+  line-height: 1;
+  white-space: nowrap;
+  transition: color 0.15s ease;
+}
+
+.flora-trellis-web-music .flora-music__tab-label {
+  position: relative;
+  top: calc(-1 * var(--flora-grid-step-fine) + var(--flora-sPx-2));
+}
+
+.flora-trellis-web-music .flora-music__tab:hover {
+  color: var(--flora-gray-hover);
+}
+
+.flora-trellis-web-music .flora-music__tab--active,
+.flora-trellis-web-music .flora-music__tab--active:hover {
+  color: var(--flora-accent);
+}
+
+/* ---------- Hub content ---------- */
+.flora-trellis-web-music .flora-music__panel {
+  flex: 1;
+  min-block-size: 0;
+  display: flex;
+  flex-direction: column;
+  padding: calc(2 * var(--flora-grid-step)) 0 calc(3 * var(--flora-grid-step));
+  box-sizing: border-box;
+  overflow-y: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.flora-trellis-web-music .flora-music__panel::-webkit-scrollbar {
+  display: none;
+}
+
+/* ---------- Flow card ---------- */
+.flora-trellis-web-music .flora-music__flow,
+.flora-trellis-web-music_genre .flora-music__flow,
+.flora-trellis-web-music_subgenre .flora-music__flow {
+  position: relative;
+  display: flex;
+  align-items: center;
+  inline-size: 100%;
+  max-inline-size: calc(52 * var(--flora-grid-step));
+  block-size: calc(9 * var(--flora-grid-step));
+  margin: 0;
+  padding: calc(2 * var(--flora-grid-step)) calc(3 * var(--flora-grid-step));
+  box-sizing: border-box;
+  border-radius: var(--flora-sPx-20);
+  overflow: visible;
+  color: var(--flora-white-template);
+  font-family: manrope, "manrope Fallback";
+  font-weight: 300;
+}
+
+.flora-trellis-web-music .flora-music__flow-bg,
+.flora-trellis-web-music_genre .flora-music__flow-bg,
+.flora-trellis-web-music_subgenre .flora-music__flow-bg {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: inherit;
+  overflow: hidden;
+  background: linear-gradient(
+    145deg,
+    #181818 0%,
+    color-mix(in srgb, var(--flora-accent-dark) 40%, #181818 60%) 100%
+  );
+}
+
+.flora-trellis-web-music .flora-music__flow-bg::after,
+.flora-trellis-web-music_genre .flora-music__flow-bg::after,
+.flora-trellis-web-music_subgenre .flora-music__flow-bg::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    circle at top right,
+    color-mix(in srgb, var(--flora-accent) 15%, transparent) 0%,
+    transparent 60%
+  );
+}
+
+.flora-trellis-web-music .flora-music__flow-art,
+.flora-trellis-web-music_genre .flora-music__flow-art,
+.flora-trellis-web-music_subgenre .flora-music__flow-art {
+  position: absolute;
+  top: 0;
+  right: 0;
+  block-size: 100%;
+  inline-size: auto;
+  min-inline-size: 50%;
+  opacity: 0.8;
+  mix-blend-mode: screen;
+  pointer-events: none;
+}
+
+.flora-trellis-web-music .flora-music__flow-content,
+.flora-trellis-web-music_genre .flora-music__flow-content,
+.flora-trellis-web-music_subgenre .flora-music__flow-content {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  inline-size: 100%;
+  gap: calc(2.5 * var(--flora-grid-step));
+}
+
+.flora-trellis-web-music .flora-music__flow-btn,
+.flora-trellis-web-music_genre .flora-music__flow-btn,
+.flora-trellis-web-music_subgenre .flora-music__flow-btn {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  align-self: center;
+  inline-size: calc(16.5 * var(--flora-grid-step-fine));
+  block-size: calc(16.5 * var(--flora-grid-step-fine));
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--flora-accent);
+  cursor: pointer;
+  transition: color 0.2s var(--flora-ease-out);
+}
+
+.flora-trellis-web-music .flora-music__flow-btn:hover,
+.flora-trellis-web-music .flora-music__flow-btn:focus-visible,
+.flora-trellis-web-music_genre .flora-music__flow-btn:hover,
+.flora-trellis-web-music_genre .flora-music__flow-btn:focus-visible,
+.flora-trellis-web-music_subgenre .flora-music__flow-btn:hover,
+.flora-trellis-web-music_subgenre .flora-music__flow-btn:focus-visible {
+  color: color-mix(in srgb, var(--flora-accent) 92%, #fff 8%);
+}
+
+.flora-trellis-web-music .flora-music__flow-btn:focus-visible,
+.flora-trellis-web-music_genre .flora-music__flow-btn:focus-visible,
+.flora-trellis-web-music_subgenre .flora-music__flow-btn:focus-visible {
+  outline: var(--flora-sPx-2) solid color-mix(in srgb, var(--flora-accent) 42%, transparent);
+  outline-offset: var(--flora-sPx-3);
+  border-radius: var(--flora-sPx-4);
+}
+
+.flora-trellis-web-music .flora-music__flow-icon,
+.flora-trellis-web-music_genre .flora-music__flow-icon,
+.flora-trellis-web-music_subgenre .flora-music__flow-icon {
+  display: block;
+  flex-shrink: 0;
+  inline-size: calc(12.5 * var(--flora-grid-step-fine));
+  block-size: calc(12.5 * var(--flora-grid-step-fine));
+  overflow: visible;
+  transform: translateX(calc(-2 * var(--flora-grid-step-fine)));
+  transition: transform 0.25s var(--flora-ease-out), color 0.25s var(--flora-ease-out);
+}
+
+.flora-trellis-web-music .flora-music__flow-btn:hover .flora-music__flow-icon,
+.flora-trellis-web-music .flora-music__flow-btn:focus-visible .flora-music__flow-icon,
+.flora-trellis-web-music_genre .flora-music__flow-btn:hover .flora-music__flow-icon,
+.flora-trellis-web-music_genre .flora-music__flow-btn:focus-visible .flora-music__flow-icon,
+.flora-trellis-web-music_subgenre .flora-music__flow-btn:hover .flora-music__flow-icon,
+.flora-trellis-web-music_subgenre .flora-music__flow-btn:focus-visible .flora-music__flow-icon {
+  transform: translateX(calc(-2 * var(--flora-grid-step-fine))) scale(1.04);
+}
+
+.flora-trellis-web-music .flora-music__flow-info,
+.flora-trellis-web-music_genre .flora-music__flow-info,
+.flora-trellis-web-music_subgenre .flora-music__flow-info {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--flora-grid-step-fine);
+  min-inline-size: 0;
+  transform: translateX(calc(-2 * var(--flora-grid-step)));
+}
+
+.flora-trellis-web-music .flora-music__flow-title,
+.flora-trellis-web-music_genre .flora-music__flow-title,
+.flora-trellis-web-music_subgenre .flora-music__flow-title {
+  flex-shrink: 0;
+  margin: 0;
+  color: var(--flora-white-template);
+  font-family: manrope, "manrope Fallback";
+  font-size: max(1px, var(--flora-sPx-22));
+  font-weight: 300;
+  letter-spacing: var(--flora-tracking-16);
+  line-height: 1.15;
+  user-select: none;
+}
+
+.flora-trellis-web-music .flora-music__flow-subtitle,
+.flora-trellis-web-music_genre .flora-music__flow-subtitle,
+.flora-trellis-web-music_subgenre .flora-music__flow-subtitle {
+  margin: 0;
+  color: var(--flora-gray);
+  font-size: max(1px, var(--flora-sPx-15));
+  font-weight: 300;
+  letter-spacing: var(--flora-tracking-15);
+  line-height: 1.35;
+}
+
+.flora-trellis-web-music .flora-music__flow--mini,
+.flora-trellis-web-music_genre .flora-music__flow--mini,
+.flora-trellis-web-music_subgenre .flora-music__flow--mini {
+  max-inline-size: 100%;
+  block-size: calc(4 * var(--flora-grid-step));
+  min-block-size: calc(4 * var(--flora-grid-step));
+  padding: 0 calc(1 * var(--flora-grid-step));
+  border-radius: var(--flora-sPx-16);
+  background: rgba(var(--flora-white-template-rgb), 0.04);
+  overflow: hidden;
+}
+
+.flora-trellis-web-music .flora-music__flow--mini .flora-music__flow-bg,
+.flora-trellis-web-music_genre .flora-music__flow--mini .flora-music__flow-bg,
+.flora-trellis-web-music_subgenre .flora-music__flow--mini .flora-music__flow-bg {
+  background: linear-gradient(
+    145deg,
+    rgba(var(--flora-white-template-rgb), 0.045) 0%,
+    color-mix(in srgb, var(--flora-accent-dark) 24%, transparent) 100%
+  );
+}
+
+.flora-trellis-web-music .flora-music__flow--mini .flora-music__flow-bg::after,
+.flora-trellis-web-music_genre .flora-music__flow--mini .flora-music__flow-bg::after,
+.flora-trellis-web-music_subgenre .flora-music__flow--mini .flora-music__flow-bg::after {
+  background: radial-gradient(
+    circle at 90% 10%,
+    color-mix(in srgb, var(--flora-accent) 16%, transparent) 0%,
+    transparent 62%
+  );
+}
+
+.flora-trellis-web-music .flora-music__flow--mini .flora-music__flow-art,
+.flora-trellis-web-music_genre .flora-music__flow--mini .flora-music__flow-art,
+.flora-trellis-web-music_subgenre .flora-music__flow--mini .flora-music__flow-art {
+  min-inline-size: 42%;
+  opacity: 0.36;
+}
+
+.flora-trellis-web-music .flora-music__flow--mini .flora-music__flow-content,
+.flora-trellis-web-music_genre .flora-music__flow--mini .flora-music__flow-content,
+.flora-trellis-web-music_subgenre .flora-music__flow--mini .flora-music__flow-content {
+  gap: calc(2 * var(--flora-grid-step-fine));
+}
+
+.flora-trellis-web-music .flora-music__flow--mini .flora-music__flow-info,
+.flora-trellis-web-music_genre .flora-music__flow--mini .flora-music__flow-info,
+.flora-trellis-web-music_subgenre .flora-music__flow--mini .flora-music__flow-info {
+  gap: calc(0.5 * var(--flora-grid-step-fine));
+  transform: none;
+}
+
+.flora-trellis-web-music .flora-music__flow--mini .flora-music__flow-title,
+.flora-trellis-web-music_genre .flora-music__flow--mini .flora-music__flow-title,
+.flora-trellis-web-music_subgenre .flora-music__flow--mini .flora-music__flow-title {
+  overflow: hidden;
+  font-size: max(1px, var(--flora-sPx-16));
+  line-height: 1.15;
+  letter-spacing: var(--flora-tracking-15);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.flora-trellis-web-music .flora-music__flow--mini .flora-music__flow-subtitle,
+.flora-trellis-web-music_genre .flora-music__flow--mini .flora-music__flow-subtitle,
+.flora-trellis-web-music_subgenre .flora-music__flow--mini .flora-music__flow-subtitle {
+  overflow: hidden;
+  font-size: max(1px, var(--flora-sPx-13));
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.flora-trellis-web-music .flora-music__flow--mini .flora-music__flow-btn,
+.flora-trellis-web-music_genre .flora-music__flow--mini .flora-music__flow-btn,
+.flora-trellis-web-music_subgenre .flora-music__flow--mini .flora-music__flow-btn {
+  inline-size: calc(7 * var(--flora-grid-step-fine));
+  block-size: calc(7 * var(--flora-grid-step-fine));
+}
+
+.flora-trellis-web-music .flora-music__flow--mini .flora-music__flow-icon,
+.flora-trellis-web-music_genre .flora-music__flow--mini .flora-music__flow-icon,
+.flora-trellis-web-music_subgenre .flora-music__flow--mini .flora-music__flow-icon {
+  inline-size: calc(7.5 * var(--flora-grid-step-fine));
+  block-size: calc(7.5 * var(--flora-grid-step-fine));
+  transform: translateX(calc(-1 * var(--flora-grid-step-fine)));
+}
+
+.flora-trellis-web-music .flora-music__flow--mini .flora-music__flow-btn:hover .flora-music__flow-icon,
+.flora-trellis-web-music .flora-music__flow--mini .flora-music__flow-btn:focus-visible .flora-music__flow-icon,
+.flora-trellis-web-music_genre .flora-music__flow--mini .flora-music__flow-btn:hover .flora-music__flow-icon,
+.flora-trellis-web-music_genre .flora-music__flow--mini .flora-music__flow-btn:focus-visible .flora-music__flow-icon,
+.flora-trellis-web-music_subgenre .flora-music__flow--mini .flora-music__flow-btn:hover .flora-music__flow-icon,
+.flora-trellis-web-music_subgenre .flora-music__flow--mini .flora-music__flow-btn:focus-visible .flora-music__flow-icon {
+  transform: translateX(calc(-1 * var(--flora-grid-step-fine))) scale(1.04);
+}
+
+.flora-trellis-web-music .flora-music__divider {
+  box-sizing: border-box;
+  inline-size: calc(100% + 2 * var(--flora-grid-step));
+  block-size: 1px;
+  margin: calc(2 * var(--flora-grid-step)) calc(-1 * var(--flora-grid-step)) 0;
+  padding: 0;
+  border: none;
+  background: rgba(var(--flora-white-template-rgb), 0.08);
+  flex-shrink: 0;
+}
+
+/* ---------- Genres carousel ---------- */
+.flora-trellis-web-music .flora-music__genres-section {
+  inline-size: 100%;
+  max-inline-size: calc(52 * var(--flora-grid-step));
+  margin: calc(2 * var(--flora-grid-step)) 0 calc(4 * var(--flora-grid-step));
+}
+
+.flora-trellis-web-music .flora-music__genres-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--flora-grid-step);
+  margin: 0 0 calc(1.5 * var(--flora-grid-step));
+  padding: 0;
+}
+
+.flora-trellis-web-music .flora-music__genres-title {
+  flex-shrink: 0;
+  margin: 0 0 0 var(--flora-grid-step);
+  padding: 0;
+  color: var(--flora-white-template);
+  font-family: manrope, "manrope Fallback";
+  font-size: max(1px, var(--flora-sPx-20));
+  font-weight: 300;
+  letter-spacing: calc(0.57px * var(--flora-grid-s));
+  line-height: 1.2;
+}
+
+.flora-trellis-web-music .flora-music__genres-nav {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: calc(2 * var(--flora-grid-step-fine));
+  transform: translateX(calc(-1 * var(--flora-grid-step)));
+}
+
+.flora-trellis-web-music .flora-music__genres-nav-btn {
+  display: grid;
+  place-items: center;
+  inline-size: calc(2 * var(--flora-grid-step));
+  block-size: calc(2 * var(--flora-grid-step));
+  margin: 0;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--flora-accent) 28%, transparent);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--flora-accent);
+  opacity: 1;
+  cursor: pointer;
+  transition:
+    opacity 0.3s var(--flora-ease-out),
+    color 0.2s var(--flora-ease-out),
+    border-color 0.2s var(--flora-ease-out),
+    box-shadow 0.2s var(--flora-ease-out);
+}
+
+.flora-trellis-web-music .flora-music__genres-nav-btn:hover:not(.flora-music__genres-nav-btn--inactive):not([aria-disabled="true"]),
+.flora-trellis-web-music .flora-music__genres-nav-btn:focus-visible:not(.flora-music__genres-nav-btn--inactive):not([aria-disabled="true"]) {
+  color: color-mix(in srgb, var(--flora-accent) 92%, #fff 8%);
+  border-color: color-mix(in srgb, var(--flora-accent) 50%, transparent);
+  background: transparent;
+  box-shadow: 0 0 var(--flora-sPx-14) color-mix(in srgb, var(--flora-accent) 16%, transparent);
+}
+
+.flora-trellis-web-music .flora-music__genres-nav-btn:focus-visible {
+  outline: var(--flora-sPx-2) solid color-mix(in srgb, var(--flora-accent) 42%, transparent);
+  outline-offset: var(--flora-sPx-2);
+}
+
+.flora-trellis-web-music .flora-music__genres-nav-btn--inactive,
+.flora-trellis-web-music .flora-music__genres-nav-btn[aria-disabled="true"] {
+  opacity: 0.28;
+  border-color: rgba(var(--flora-white-template-rgb), 0.08);
+  color: var(--flora-gray);
+  background: transparent;
+  box-shadow: none;
+  cursor: default;
+}
+
+.flora-trellis-web-music .flora-music__genres-nav-icon {
+  display: block;
+  inline-size: var(--flora-sPx-18);
+  block-size: var(--flora-sPx-18);
+}
+
+.flora-trellis-web-music .flora-music__genres {
+  display: flex;
+  flex-direction: row;
+  align-items: flex-start;
+  gap: calc(4 * var(--flora-grid-step-fine));
+  inline-size: 100%;
+  margin: 0;
+  padding: calc(2 * var(--flora-sPx-4)) 0 calc(var(--flora-sPx-12) + 4 * var(--flora-grid-step-fine));
+  box-sizing: border-box;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  scroll-snap-type: x mandatory;
+}
+
+.flora-trellis-web-music .flora-music__genres::-webkit-scrollbar {
+  display: none;
+  inline-size: 0;
+  block-size: 0;
+}
+
+.flora-trellis-web-music .flora-music__genre {
+  position: relative;
+  flex: 0 0 calc(12 * var(--flora-grid-step));
+  inline-size: calc(12 * var(--flora-grid-step));
+  block-size: calc(12 * var(--flora-grid-step));
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-end;
+  padding: calc(1.2 * var(--flora-grid-step));
+  overflow: hidden;
+  border-radius: var(--flora-sPx-16);
+  background: #101011;
+  color: inherit;
+  text-align: left;
+  text-decoration: none;
+  scroll-snap-align: start;
+  transition:
+    transform 0.3s var(--flora-ease-out),
+    box-shadow 0.3s var(--flora-ease-out);
+}
+
+.flora-trellis-web-music .flora-music__genre:hover,
+.flora-trellis-web-music .flora-music__genre:focus-visible {
+  transform: translateY(calc(-1 * var(--flora-sPx-4)));
+  box-shadow: 0 var(--flora-sPx-12) var(--flora-sPx-24) rgba(0, 0, 0, 0.2);
+  color: inherit;
+}
+
+.flora-trellis-web-music .flora-music__genre:focus-visible {
+  outline: var(--flora-sPx-2) solid color-mix(in srgb, var(--genre-color) 42%, transparent);
+  outline-offset: var(--flora-sPx-3);
+}
+
+.flora-trellis-web-music .flora-music__genre-bg {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: inherit;
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--genre-color) 22%, #101011) 0%,
+    #101011 100%
+  );
+}
+
+.flora-trellis-web-music .flora-music__genre-bg::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    circle at 80% 20%,
+    color-mix(in srgb, var(--genre-color) 15%, transparent) 0%,
+    transparent 60%
+  );
+}
+
+.flora-trellis-web-music .flora-music__genre-art {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  opacity: 0.7;
+  pointer-events: none;
+  transition:
+    transform 0.4s var(--flora-ease-out),
+    opacity 0.4s var(--flora-ease-out);
+}
+
+.flora-trellis-web-music .flora-music__genre:hover .flora-music__genre-art,
+.flora-trellis-web-music .flora-music__genre:focus-visible .flora-music__genre-art {
+  transform: scale(1.05);
+  opacity: 1;
+}
+
+.flora-trellis-web-music .flora-music__genre-title {
+  position: relative;
+  z-index: 2;
+  color: var(--flora-white-template);
+  font-family: manrope, "manrope Fallback";
+  font-size: max(1px, var(--flora-sPx-16));
+  font-weight: 400 !important;
+  letter-spacing: calc(0.2px * var(--flora-grid-s));
+  line-height: 1.2;
+}
+
+/* ---------- Genre / subgenre detail page ---------- */
+.flora-page.flora-trellis-web-music_genre,
+.flora-page.flora-trellis-web-music_subgenre {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  inline-size: min(100%, calc(52 * var(--flora-grid-step)));
+  max-inline-size: none;
+  margin: 0 auto;
+  padding: calc(2 * var(--flora-grid-step)) 0 calc(4 * var(--flora-grid-step));
+  box-sizing: border-box;
+  color: var(--flora-white-template);
+  font-family: manrope, "manrope Fallback";
+  font-weight: 300;
+}
+
+.flora-trellis-web-music_genre .flora-music__close,
+.flora-trellis-web-music_subgenre .flora-music__close {
+  position: absolute;
+  top: calc(2.5 * var(--flora-grid-step));
+  left: calc(50.5 * var(--flora-grid-step));
+  inset-inline-end: auto;
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: calc(2 * var(--flora-grid-step) + 2 * var(--flora-grid-step-fine));
+  block-size: calc(2 * var(--flora-grid-step) + 2 * var(--flora-grid-step-fine));
+  color: var(--flora-gray);
+  line-height: 0;
+  text-decoration: none;
+  /* Next .playlistCloseBtn centres the 24px hit box on both axes. */
+  transform: translate(-50%, -50%);
+  transition: color 0.12s ease;
+}
+
+.flora-trellis-web-music_genre .flora-music__close:hover,
+.flora-trellis-web-music_genre .flora-music__close:focus-visible,
+.flora-trellis-web-music_subgenre .flora-music__close:hover,
+.flora-trellis-web-music_subgenre .flora-music__close:focus-visible {
+  color: var(--flora-signal);
+  background: transparent;
+}
+
+.flora-trellis-web-music_genre .flora-music__close-icon,
+.flora-trellis-web-music_subgenre .flora-music__close-icon {
+  display: block;
+  inline-size: var(--flora-sPx-18);
+  block-size: var(--flora-sPx-18);
+}
+
+.flora-trellis-web-music_genre .flora-music-genre__hero,
+.flora-trellis-web-music_subgenre .flora-music-genre__hero {
+  display: flex;
+  align-items: stretch;
+  gap: calc(3 * var(--flora-grid-step));
+  min-block-size: calc(18 * var(--flora-grid-step));
+  margin: 0 0 calc(2 * var(--flora-grid-step));
+  overflow: visible;
+}
+
+.flora-trellis-web-music_genre .flora-music-genre__hero-cover,
+.flora-trellis-web-music_subgenre .flora-music-genre__hero-cover {
+  --genre-color: var(--flora-green-light);
+  position: relative;
+  flex: 0 0 calc(18 * var(--flora-grid-step));
+  inline-size: calc(18 * var(--flora-grid-step));
+  block-size: auto;
+  min-block-size: calc(18 * var(--flora-grid-step));
+  border-radius: var(--flora-sPx-20);
+  overflow: hidden;
+  background: #101011;
+  box-shadow: 0 var(--flora-sPx-18) calc(var(--flora-sPx-24) + var(--flora-sPx-12)) rgba(0, 0, 0, 0.24);
+}
+
+.flora-trellis-web-music_genre .flora-music-genre__hero-bg,
+.flora-trellis-web-music_subgenre .flora-music-genre__hero-bg {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: inherit;
+  background: linear-gradient(
+    145deg,
+    color-mix(in srgb, var(--genre-color) 22%, #101011) 0%,
+    #101011 100%
+  );
+}
+
+.flora-trellis-web-music_genre .flora-music-genre__hero-bg::after,
+.flora-trellis-web-music_subgenre .flora-music-genre__hero-bg::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    circle at 80% 20%,
+    color-mix(in srgb, var(--genre-color) 15%, transparent) 0%,
+    transparent 60%
+  );
+}
+
+.flora-trellis-web-music_genre .flora-music-genre__hero-art,
+.flora-trellis-web-music_subgenre .flora-music-genre__hero-art {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  opacity: 0.95;
+  mix-blend-mode: screen;
+  pointer-events: none;
+}
+
+.flora-trellis-web-music_genre .flora-music-genre__heading,
+.flora-trellis-web-music_subgenre .flora-music-genre__heading {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: calc(2 * var(--flora-grid-step));
+  min-inline-size: 0;
+  min-block-size: calc(18 * var(--flora-grid-step));
+  padding: calc(1 * var(--flora-grid-step)) 0 calc(1 * var(--flora-grid-step-fine));
+  box-sizing: border-box;
+  overflow: visible;
+}
+
+.flora-trellis-web-music_genre .flora-music-genre__hero-top,
+.flora-trellis-web-music_subgenre .flora-music-genre__hero-top {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  inline-size: 100%;
+  min-inline-size: 0;
+}
+
+.flora-trellis-web-music_genre .flora-music-genre__hero-info,
+.flora-trellis-web-music_subgenre .flora-music-genre__hero-info {
+  display: flex;
+  flex-direction: column;
+  gap: calc(0.75 * var(--flora-grid-step));
+  min-inline-size: 0;
+}
+
+.flora-trellis-web-music_genre .flora-music-genre__kicker,
+.flora-trellis-web-music_subgenre .flora-music-genre__kicker {
+  margin: 0;
+  color: var(--flora-gray);
+  font-size: max(1px, var(--flora-sPx-15));
+  font-weight: 300;
+  letter-spacing: var(--flora-tracking-15);
+  line-height: normal;
+}
+
+.flora-trellis-web-music_genre .flora-music-genre__title,
+.flora-trellis-web-music_subgenre .flora-music-genre__title {
+  margin: 0;
+  color: var(--flora-white-template);
+  font-family: manrope, "manrope Fallback";
+  font-size: max(1px, calc(var(--flora-sPx-24) + var(--flora-sPx-12)));
+  font-weight: 300 !important;
+  line-height: 1.08;
+  letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+
+.flora-trellis-web-music_genre .flora-music-genre__flow-card,
+.flora-trellis-web-music_subgenre .flora-music-genre__flow-card {
+  inline-size: calc((79 - 58) * var(--flora-grid-step));
+  max-inline-size: calc((79 - 58) * var(--flora-grid-step));
+  margin-top: 0;
+  transform: translateY(calc(2 * var(--flora-grid-step) + var(--flora-grid-step-fine)));
+}
+
+.flora-trellis-web-music_genre .flora-music-genre__subgenres,
+.flora-trellis-web-music_subgenre .flora-music-genre__subgenres {
+  display: flex;
+  flex-direction: column;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  overflow: visible;
+  transform: translateY(calc(-1 * var(--flora-grid-step-fine)));
+}
+
+.flora-trellis-web-music_genre .flora-music-genre__subgenres-header,
+.flora-trellis-web-music_subgenre .flora-music-genre__subgenres-header {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  min-block-size: calc(2 * var(--flora-grid-step));
+  margin: 0 0 var(--flora-grid-step-fine);
+  transform: translateY(calc(-2 * var(--flora-grid-step)));
+}
+
+.flora-trellis-web-music_genre .flora-music-genre__chips-nav,
+.flora-trellis-web-music_subgenre .flora-music-genre__chips-nav {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: calc(2 * var(--flora-grid-step-fine));
+  /* Next .genresNavGroup shifts the arrows one cell left. */
+  transform: translateX(calc(-1 * var(--flora-grid-step)));
+}
+
+.flora-trellis-web-music_genre .flora-music-genre__chip-arrow,
+.flora-trellis-web-music_subgenre .flora-music-genre__chip-arrow {
+  display: grid;
+  place-items: center;
+  inline-size: calc(2 * var(--flora-grid-step));
+  block-size: calc(2 * var(--flora-grid-step));
+  margin: 0;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--flora-accent) 28%, transparent);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--flora-accent);
+  opacity: 1;
+  cursor: pointer;
+  transition:
+    opacity 0.3s var(--flora-ease-out),
+    color 0.2s var(--flora-ease-out),
+    border-color 0.2s var(--flora-ease-out),
+    box-shadow 0.2s var(--flora-ease-out);
+}
+
+.flora-trellis-web-music_genre .flora-music-genre__chip-arrow:hover:not(.flora-music-genre__chip-arrow--inactive):not([aria-disabled="true"]),
+.flora-trellis-web-music_genre .flora-music-genre__chip-arrow:focus-visible:not(.flora-music-genre__chip-arrow--inactive):not([aria-disabled="true"]),
+.flora-trellis-web-music_subgenre .flora-music-genre__chip-arrow:hover:not(.flora-music-genre__chip-arrow--inactive):not([aria-disabled="true"]),
+.flora-trellis-web-music_subgenre .flora-music-genre__chip-arrow:focus-visible:not(.flora-music-genre__chip-arrow--inactive):not([aria-disabled="true"]) {
+  color: color-mix(in srgb, var(--flora-accent) 92%, #fff 8%);
+  border-color: color-mix(in srgb, var(--flora-accent) 50%, transparent);
+  box-shadow: 0 0 var(--flora-sPx-14) color-mix(in srgb, var(--flora-accent) 16%, transparent);
+}
+
+.flora-trellis-web-music_genre .flora-music-genre__chip-arrow--inactive,
+.flora-trellis-web-music_genre .flora-music-genre__chip-arrow[aria-disabled="true"],
+.flora-trellis-web-music_subgenre .flora-music-genre__chip-arrow--inactive,
+.flora-trellis-web-music_subgenre .flora-music-genre__chip-arrow[aria-disabled="true"] {
+  opacity: 0.28;
+  border-color: rgba(var(--flora-white-template-rgb), 0.08);
+  color: var(--flora-gray);
+  box-shadow: none;
+  cursor: default;
+}
+
+.flora-trellis-web-music_genre .flora-music-genre__chip-arrow-icon,
+.flora-trellis-web-music_subgenre .flora-music-genre__chip-arrow-icon {
+  display: block;
+  inline-size: var(--flora-sPx-18);
+  block-size: var(--flora-sPx-18);
+}
+
+.flora-trellis-web-music_genre .flora-music-genre__chips-wrap,
+.flora-trellis-web-music_subgenre .flora-music-genre__chips-wrap {
+  --genre-subgenres-fade-left: 0;
+  --genre-subgenres-fade-right: 1;
+  position: relative;
+  min-inline-size: 0;
+  max-inline-size: calc(100% - 1 * var(--flora-grid-step));
+  overflow: visible;
+}
+
+/* Next .genreSubgenresScrollWrap edge fades. SSR carries no scroll state, so the
+   fallbacks match Next's initial rendered state when the chips overflow: left 0,
+   right 1. */
+.flora-trellis-web-music_genre .flora-music-genre__chips-wrap::before,
+.flora-trellis-web-music_genre .flora-music-genre__chips-wrap::after,
+.flora-trellis-web-music_subgenre .flora-music-genre__chips-wrap::before,
+.flora-trellis-web-music_subgenre .flora-music-genre__chips-wrap::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: calc(1 * var(--flora-grid-step-fine));
+  width: calc(4 * var(--flora-grid-step));
+  z-index: 2;
+  pointer-events: none;
+  transition: opacity var(--flora-duration-3) var(--flora-ease-in-out);
+}
+
+.flora-trellis-web-music_genre .flora-music-genre__chips-wrap::before,
+.flora-trellis-web-music_subgenre .flora-music-genre__chips-wrap::before {
+  left: 0;
+  opacity: var(--genre-subgenres-fade-left, 0);
+  background: linear-gradient(
+    to right,
+    var(--flora-bg) 0%,
+    color-mix(in srgb, var(--flora-bg) 72%, transparent) 42%,
+    transparent 100%
+  );
+}
+
+.flora-trellis-web-music_genre .flora-music-genre__chips-wrap::after,
+.flora-trellis-web-music_subgenre .flora-music-genre__chips-wrap::after {
+  right: 0;
+  opacity: var(--genre-subgenres-fade-right, 1);
+  background: linear-gradient(
+    to left,
+    var(--flora-bg) 0%,
+    color-mix(in srgb, var(--flora-bg) 72%, transparent) 42%,
+    transparent 100%
+  );
+}
+
+.flora-trellis-web-music_genre .flora-music-genre__chips,
+.flora-trellis-web-music_subgenre .flora-music-genre__chips {
+  display: flex;
+  align-items: center;
+  gap: calc(2 * var(--flora-grid-step-fine));
+  margin: 0;
+  padding: var(--flora-grid-step-fine) 0;
+  box-sizing: border-box;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  scroll-snap-type: x proximity;
+}
+
+.flora-trellis-web-music_genre .flora-music-genre__chips::-webkit-scrollbar,
+.flora-trellis-web-music_subgenre .flora-music-genre__chips::-webkit-scrollbar {
+  display: none;
+  inline-size: 0;
+  block-size: 0;
+}
+
+.flora-trellis-web-music_genre .flora-music-genre__chip,
+.flora-trellis-web-music_subgenre .flora-music-genre__chip {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: calc(6 * var(--flora-grid-step));
+  block-size: calc(9 * var(--flora-grid-step-fine));
+  padding: 0 calc(2 * var(--flora-grid-step-fine));
+  box-sizing: border-box;
+  border: 1px solid rgba(var(--flora-white-template-rgb), 0.08);
+  border-radius: calc(64 * var(--flora-grid-step));
+  background: rgba(var(--flora-white-template-rgb), 0.04);
+  color: var(--flora-gray);
+  font-family: manrope, "manrope Fallback";
+  font-size: max(1px, var(--flora-sPx-15));
+  font-weight: 300;
+  letter-spacing: var(--flora-tracking-15);
+  line-height: 1;
+  text-decoration: none;
+  white-space: nowrap;
+  scroll-snap-align: start;
+  cursor: default;
+  transition:
+    border-color 0.15s var(--flora-ease-out),
+    background 0.15s var(--flora-ease-out),
+    color 0.15s var(--flora-ease-out);
+}
+
+.flora-trellis-web-music_genre .flora-music-genre__chip:hover,
+.flora-trellis-web-music_genre .flora-music-genre__chip:focus-visible,
+.flora-trellis-web-music_genre .flora-music-genre__chip--active,
+.flora-trellis-web-music_subgenre .flora-music-genre__chip:hover,
+.flora-trellis-web-music_subgenre .flora-music-genre__chip:focus-visible,
+.flora-trellis-web-music_subgenre .flora-music-genre__chip--active {
+  border-color: color-mix(in srgb, var(--flora-accent) 36%, transparent);
+  background: color-mix(in srgb, var(--flora-accent) 12%, transparent);
+  color: var(--flora-accent);
+}
+
+.flora-trellis-web-music_genre .flora-music-genre__chip:focus-visible,
+.flora-trellis-web-music_subgenre .flora-music-genre__chip:focus-visible {
+  outline: var(--flora-sPx-2) solid color-mix(in srgb, var(--flora-accent) 36%, transparent);
+  outline-offset: var(--flora-sPx-2);
+}
+
+/* ---------- Genre collections ---------- */
+.flora-trellis-web-music_genre .flora-music-genre__collections,
+.flora-trellis-web-music_subgenre .flora-music-genre__collections {
+  display: flex;
+  flex-direction: column;
+  gap: calc(3 * var(--flora-grid-step) - var(--flora-sPx-10));
+  min-inline-size: 0;
+}
+
+.flora-trellis-web-music_genre .flora-music-genre__collection,
+.flora-trellis-web-music_subgenre .flora-music-genre__collection {
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+  margin: 0;
+}
+
+.flora-trellis-web-music_genre .flora-music-genre__collection + .flora-music-genre__collection,
+.flora-trellis-web-music_subgenre .flora-music-genre__collection + .flora-music-genre__collection {
+  margin-top: 0;
+}
+
+.flora-trellis-web-music_genre .flora-music-genre__collection-title,
+.flora-trellis-web-music_subgenre .flora-music-genre__collection-title {
+  margin: calc(-1 * var(--flora-sPx-4)) 0 calc(1.25 * var(--flora-grid-step) - 1px);
+  padding: 0;
+  color: var(--flora-white-template);
+  font-family: manrope, "manrope Fallback";
+  font-size: max(1px, var(--flora-sPx-20));
+  font-weight: 300;
+  letter-spacing: calc(0.57px * var(--flora-grid-s));
+  line-height: 1.2;
+}
+
+.flora-trellis-web-music_genre .flora-music-genre__tracks,
+.flora-trellis-web-music_subgenre .flora-music-genre__tracks {
+  display: flex;
+  gap: calc(3 * var(--flora-grid-step-fine));
+  margin: 0;
+  padding: var(--flora-sPx-4) 0 calc(2 * var(--flora-grid-step-fine));
+  list-style: none;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  scroll-snap-type: x proximity;
+}
+
+.flora-trellis-web-music_genre .flora-music-genre__tracks::-webkit-scrollbar,
+.flora-trellis-web-music_subgenre .flora-music-genre__tracks::-webkit-scrollbar {
+  display: none;
+  inline-size: 0;
+  block-size: 0;
+}
+
+.flora-trellis-web-music_genre .flora-music-genre__track,
+.flora-trellis-web-music_subgenre .flora-music-genre__track {
+  flex: 0 0 calc(11 * var(--flora-grid-step));
+  inline-size: calc(11 * var(--flora-grid-step));
+  display: flex;
+  flex-direction: column;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  scroll-snap-align: start;
+}
+
+.flora-trellis-web-music_genre .flora-music-genre__cover,
+.flora-trellis-web-music_subgenre .flora-music-genre__cover {
+  position: relative;
+  display: block;
+  inline-size: 100%;
+  block-size: calc(11 * var(--flora-grid-step));
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: var(--flora-sPx-16);
+  overflow: hidden;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  box-shadow: inset 0 0 0 1px rgba(var(--flora-white-template-rgb), 0.08);
+  transition:
+    transform 0.2s var(--flora-ease-out),
+    box-shadow 0.2s var(--flora-ease-out);
+}
+
+.flora-trellis-web-music_genre .flora-music-genre__cover:hover,
+.flora-trellis-web-music_genre .flora-music-genre__cover:focus-visible,
+.flora-trellis-web-music_subgenre .flora-music-genre__cover:hover,
+.flora-trellis-web-music_subgenre .flora-music-genre__cover:focus-visible {
+  transform: translateY(calc(-1 * var(--flora-sPx-2)));
+  box-shadow:
+    inset 0 0 0 1px rgba(var(--flora-white-template-rgb), 0.12),
+    0 var(--flora-sPx-14) calc(var(--flora-sPx-24) + var(--flora-sPx-4)) rgba(0, 0, 0, 0.22);
+}
+
+.flora-trellis-web-music_genre .flora-music-genre__cover::after,
+.flora-trellis-web-music_subgenre .flora-music-genre__cover::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: linear-gradient(180deg, transparent 40%, rgba(0, 0, 0, 0.58) 100%);
+  opacity: 0.7;
+  pointer-events: none;
+}
+
+.flora-trellis-web-music_genre .flora-music-genre__cover-art,
+.flora-trellis-web-music_subgenre .flora-music-genre__cover-art {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: inherit;
+  background-color: var(--cover-color, var(--flora-accent-dark));
+}
+
+.flora-trellis-web-music_genre .flora-music-genre__cover-time,
+.flora-trellis-web-music_subgenre .flora-music-genre__cover-time {
+  position: absolute;
+  right: calc(2 * var(--flora-grid-step-fine));
+  bottom: calc(2 * var(--flora-grid-step-fine));
+  z-index: 2;
+  padding: 1px calc(2 * var(--flora-grid-step-fine));
+  border-radius: calc(100 * var(--flora-grid-step));
+  background: rgba(0, 0, 0, 0.45);
+  color: rgba(242, 244, 246, 0.96);
+  font-size: max(1px, var(--flora-sPx-12));
+  line-height: var(--flora-sPx-18);
+  letter-spacing: calc(0.36px * var(--flora-grid-s));
+  pointer-events: none;
+}
+
+.flora-trellis-web-music_genre .flora-music-genre__play,
+.flora-trellis-web-music_subgenre .flora-music-genre__play {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  z-index: 3;
+  display: grid;
+  place-items: center;
+  inline-size: calc(6 * var(--flora-grid-step-fine));
+  block-size: calc(6 * var(--flora-grid-step-fine));
+  border-radius: 50%;
+  background: color-mix(in srgb, #000 42%, transparent);
+  color: var(--flora-white-template);
+  box-shadow: inset 0 0 0 1px rgba(var(--flora-white-template-rgb), 0.12);
+  opacity: 0;
+  transform: translate(-50%, -50%) scale(0.92);
+  transition:
+    opacity 0.2s var(--flora-ease-out),
+    transform 0.2s var(--flora-ease-out);
+}
+
+.flora-trellis-web-music_genre .flora-music-genre__play::before,
+.flora-trellis-web-music_subgenre .flora-music-genre__play::before {
+  content: "";
+  inline-size: 0;
+  block-size: 0;
+  border-top: var(--flora-grid-step-fine) solid transparent;
+  border-bottom: var(--flora-grid-step-fine) solid transparent;
+  border-left: var(--flora-sPx-8) solid currentColor;
+}
+
+.flora-trellis-web-music_genre .flora-music-genre__cover:hover .flora-music-genre__play,
+.flora-trellis-web-music_genre .flora-music-genre__cover:focus-visible .flora-music-genre__play,
+.flora-trellis-web-music_subgenre .flora-music-genre__cover:hover .flora-music-genre__play,
+.flora-trellis-web-music_subgenre .flora-music-genre__cover:focus-visible .flora-music-genre__play {
+  opacity: 1;
+  transform: translate(-50%, -50%) scale(1);
+}
+
+.flora-trellis-web-music_genre .flora-music-genre__track-body,
+.flora-trellis-web-music_subgenre .flora-music-genre__track-body {
+  display: flex;
+  flex-direction: column;
+  gap: calc(0.5 * var(--flora-grid-step-fine));
+  padding-top: calc(1 * var(--flora-grid-step-fine));
+  min-inline-size: 0;
+}
+
+.flora-trellis-web-music_genre .flora-music-genre__track-title,
+.flora-trellis-web-music_subgenre .flora-music-genre__track-title {
+  overflow: hidden;
+  color: var(--flora-white-template);
+  font-size: max(1px, var(--flora-sPx-15));
+  font-weight: 400 !important;
+  letter-spacing: var(--flora-tracking-15);
+  line-height: 1.24;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.flora-trellis-web-music_genre .flora-music-genre__track-artist,
+.flora-trellis-web-music_subgenre .flora-music-genre__track-artist {
+  overflow: hidden;
+  color: var(--flora-gray);
+  font-size: max(1px, var(--flora-sPx-15));
+  font-weight: 300;
+  letter-spacing: var(--flora-tracking-15);
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.flora-trellis-web-music_genre .flora-music-genre__empty,
+.flora-trellis-web-music_subgenre .flora-music-genre__empty {
+  margin: 0;
+  color: var(--flora-gray);
+  font-size: max(1px, var(--flora-sPx-15));
+  font-weight: 300;
+  letter-spacing: var(--flora-tracking-15);
+  line-height: normal;
+  text-align: center;
+}
+
+/* ---------- Responsive ---------- */
+@media (max-width: 720px) {
+  .flora-page.flora-trellis-web-music {
+    inline-size: 100%;
+    padding: 0 var(--flora-grid-step) calc(3 * var(--flora-grid-step));
+  }
+
+  .flora-trellis-web-music .flora-music__top {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: calc(1.5 * var(--flora-grid-step));
+    block-size: auto;
+    padding: calc(1.5 * var(--flora-grid-step)) 0 calc(2 * var(--flora-grid-step));
+  }
+
+  .flora-trellis-web-music .flora-music__top::after {
+    display: none;
+  }
+
+  .flora-trellis-web-music .flora-music__heading {
+    display: flex;
+    justify-content: flex-end;
+  }
+
+  .flora-trellis-web-music .flora-music__add {
+    position: static;
+    gap: calc(1.5 * var(--flora-grid-step) - 2 * var(--flora-grid-step-fine));
+    block-size: auto;
+    line-height: 1;
+  }
+
+  .flora-trellis-web-music .flora-music__add-btn {
+    transform: none;
+  }
+
+  .flora-trellis-web-music .flora-music__search {
+    position: static;
+    inline-size: 100%;
+    block-size: calc(3 * var(--flora-grid-step));
+  }
+
+  .flora-trellis-web-music .flora-music__tabs {
+    position: static;
+    flex-wrap: wrap;
+    block-size: auto;
+  }
+
+  .flora-trellis-web-music .flora-music__tab {
+    block-size: calc(2 * var(--flora-grid-step) + var(--flora-grid-step-fine));
+  }
+
+  .flora-trellis-web-music .flora-music__panel {
+    padding-top: calc(1 * var(--flora-grid-step));
+    overflow-y: visible;
+  }
+
+  .flora-trellis-web-music .flora-music__divider {
+    inline-size: 100%;
+    margin: calc(1.5 * var(--flora-grid-step)) 0 0;
+  }
+
+  .flora-trellis-web-music .flora-music__genres-section {
+    margin-top: calc(1 * var(--flora-grid-step));
+  }
+
+  .flora-trellis-web-music .flora-music__genres-heading {
+    padding: 0;
+  }
+
+  .flora-trellis-web-music .flora-music__genres-title {
+    margin-left: 0;
+  }
+
+  .flora-trellis-web-music .flora-music__genres-nav {
+    transform: none;
+  }
+
+  .flora-page.flora-trellis-web-music_genre,
+  .flora-page.flora-trellis-web-music_subgenre {
+    inline-size: 100%;
+    padding: calc(1.5 * var(--flora-grid-step)) var(--flora-grid-step) calc(3 * var(--flora-grid-step));
+  }
+
+  .flora-trellis-web-music_genre .flora-music__close,
+  .flora-trellis-web-music_subgenre .flora-music__close {
+    top: calc(1.5 * var(--flora-grid-step));
+    left: auto;
+    inset-inline-end: 0;
+    transform: none;
+  }
+
+  .flora-trellis-web-music_genre .flora-music-genre__hero,
+  .flora-trellis-web-music_subgenre .flora-music-genre__hero {
+    flex-direction: column;
+    gap: calc(2 * var(--flora-grid-step));
+    min-block-size: 0;
+  }
+
+  .flora-trellis-web-music_genre .flora-music-genre__hero-cover,
+  .flora-trellis-web-music_subgenre .flora-music-genre__hero-cover {
+    flex: 0 0 calc(10 * var(--flora-grid-step));
+    inline-size: calc(10 * var(--flora-grid-step));
+    block-size: calc(10 * var(--flora-grid-step));
+    min-block-size: calc(10 * var(--flora-grid-step));
+  }
+
+  .flora-trellis-web-music_genre .flora-music-genre__heading,
+  .flora-trellis-web-music_subgenre .flora-music-genre__heading {
+    min-block-size: 0;
+    gap: calc(1.5 * var(--flora-grid-step));
+    padding-top: 0;
+  }
+
+  .flora-trellis-web-music_genre .flora-music-genre__flow-card,
+  .flora-trellis-web-music_subgenre .flora-music-genre__flow-card {
+    inline-size: 100%;
+    max-inline-size: 100%;
+    margin-top: calc(1 * var(--flora-grid-step));
+    transform: none;
+  }
+
+  .flora-trellis-web-music_genre .flora-music-genre__subgenres,
+  .flora-trellis-web-music_subgenre .flora-music-genre__subgenres {
+    transform: none;
+  }
+
+  .flora-trellis-web-music_genre .flora-music-genre__subgenres-header,
+  .flora-trellis-web-music_subgenre .flora-music-genre__subgenres-header {
+    transform: none;
+  }
+
+  .flora-trellis-web-music_genre .flora-music-genre__chips-nav,
+  .flora-trellis-web-music_subgenre .flora-music-genre__chips-nav {
+    transform: none;
+  }
+
+  .flora-trellis-web-music_genre .flora-music-genre__chips-wrap,
+  .flora-trellis-web-music_subgenre .flora-music-genre__chips-wrap {
+    max-inline-size: 100%;
+  }
+
+  .flora-trellis-web-music_genre .flora-music-genre__collections,
+  .flora-trellis-web-music_subgenre .flora-music-genre__collections {
+    gap: calc(2 * var(--flora-grid-step));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flora-trellis-web-music .flora-music__genre,
+  .flora-trellis-web-music .flora-music__genre-art,
+  .flora-trellis-web-music_genre .flora-music-genre__cover,
+  .flora-trellis-web-music_subgenre .flora-music-genre__cover,
+  .flora-trellis-web-music .flora-music__flow-icon,
+  .flora-trellis-web-music_genre .flora-music__flow-icon,
+  .flora-trellis-web-music_subgenre .flora-music__flow-icon {
+    transition: none;
+  }
+}

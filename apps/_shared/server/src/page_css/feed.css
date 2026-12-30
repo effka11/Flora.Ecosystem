@@ -1,0 +1,1164 @@
+/* feed shell overrides (appended after PAGE_CSS) */
+
+/* Next `/feed`: a 54-column scroller with a sticky 9-row header (search,
+   tabs, refresh) above the post list. Mirrors apps/web/app/(dashboard)/feed. */
+.flora-page.flora-trellis-web-feed {
+  --feed-g20: calc(4 * var(--flora-grid-step-fine));
+  --feed-g30: calc(2 * var(--flora-grid-step));
+  --feed-g45: calc(3 * var(--flora-grid-step));
+  --feed-post-avatar-size: var(--feed-g45);
+  --feed-post-nickname-row-between: var(--flora-grid-step-fine);
+  --feed-post-actions-anchor-col: 42;
+  --feed-post-action-like-col: 42;
+  --feed-post-action-comment-col: 48;
+  --feed-post-action-repost-col: 54;
+  --feed-post-text-col-start: 38;
+  --feed-post-text-col-end: 87;
+  --feed-post-meta-timer-end-col: 81;
+  --feed-post-meta-views-icon-col: 85;
+  --feed-post-text-col-span: calc(var(--feed-post-text-col-end) - var(--feed-post-text-col-start) + 1);
+  --feed-content-primary-col-left: 37;
+  --feed-search-primary-col-start: 38;
+  --feed-search-primary-col-end: 89;
+  --feed-separator-rule-width: calc((90 - 37 + 1) * var(--flora-grid-step));
+  --feed-refresh-col: 87;
+  --feed-layout-col-end: 90;
+  --feed-refresh-right: calc(
+    (var(--feed-layout-col-end) + 1 - (var(--feed-refresh-col) + 1)) * var(--flora-grid-step)
+  );
+  --feed-tracking-15: calc(0.45px * var(--flora-grid-s));
+  --feed-divider: color-mix(in srgb, var(--flora-gray) 14%, var(--flora-bg) 86%);
+  --feed-hover-text: color-mix(in srgb, var(--flora-white-template) 84%, transparent);
+  --feed-soft-text: color-mix(in srgb, var(--flora-white-template) 78%, transparent);
+  --feed-soft-fill: color-mix(in srgb, var(--flora-white-template) 8%, transparent);
+  --feed-faint-fill: color-mix(in srgb, var(--flora-white-template) 5%, transparent);
+  --feed-subtle-fill: color-mix(in srgb, var(--flora-white-template) 6%, var(--flora-bg) 94%);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  inline-size: min(100%, var(--feed-separator-rule-width));
+  max-inline-size: 100%;
+  block-size: 100%;
+  min-block-size: 0;
+  min-inline-size: 0;
+  margin: 0 auto;
+  padding: 0;
+  overflow: visible;
+  overflow-anchor: none;
+  opacity: 0.999;
+  scrollbar-width: none;
+  scrollbar-color: transparent transparent;
+  background: var(--flora-bg);
+  color: var(--flora-white-template);
+  position: relative;
+  box-sizing: border-box;
+}
+
+.flora-page.flora-trellis-web-feed::-webkit-scrollbar {
+  display: none;
+}
+
+/* SSR-only wiring kept in the DOM (title, intro, compose link, cursor links)
+   while the visible feed matches the Next page. display:none keeps the hooks
+   out of innerText as well as the painted layout. */
+.flora-page.flora-trellis-web-feed > .flora-page__title,
+.flora-page.flora-trellis-web-feed > .flora-page__intro,
+.flora-page.flora-trellis-web-feed > .flora-profile__links,
+.flora-page.flora-trellis-web-feed .flora-trellis-web-feed-pagination {
+  display: none;
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ─── Sticky top block: search, tabs, refresh ─────────────────────────────── */
+
+.flora-page.flora-trellis-web-feed .flora-feed-top {
+  opacity: 0.999;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  flex-shrink: 0;
+  block-size: calc(9 * var(--flora-grid-step));
+  min-block-size: calc(9 * var(--flora-grid-step));
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  overflow: visible;
+  background: var(--flora-bg);
+  overflow-anchor: none;
+}
+
+.flora-page.flora-trellis-web-feed .flora-feed-top::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: calc(9 * var(--flora-grid-step));
+  width: 100%;
+  height: 1px;
+  background: var(--feed-soft-fill);
+  pointer-events: none;
+}
+
+.flora-page.flora-trellis-web-feed .flora-feed-top-inner {
+  position: relative;
+  padding: 0;
+  block-size: calc(9 * var(--flora-grid-step));
+  flex: 1;
+  min-block-size: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: visible;
+}
+
+.flora-page.flora-trellis-web-feed .flora-feed-search-header {
+  position: relative;
+  block-size: calc(6 * var(--flora-grid-step));
+}
+
+.flora-page.flora-trellis-web-feed .flora-feed-search-wrap {
+  position: absolute;
+  left: calc(
+    (var(--feed-search-primary-col-start) - var(--feed-content-primary-col-left)) * var(--flora-grid-step)
+  );
+  top: calc(2 * var(--flora-grid-step));
+  width: calc(
+    (var(--feed-search-primary-col-end) - var(--feed-search-primary-col-start) + 1) * var(--flora-grid-step)
+  );
+  box-sizing: border-box;
+  block-size: calc(3 * var(--flora-grid-step));
+}
+
+.flora-page.flora-trellis-web-feed .flora-feed-search-box {
+  display: flex;
+  align-items: center;
+  gap: calc(2 * var(--flora-grid-step-fine));
+  width: 100%;
+  height: 100%;
+  padding: 0 calc(var(--flora-grid-step) - 1px);
+  border-radius: var(--flora-sPx-12);
+  border: 1px solid var(--flora-accent-dark);
+  background: transparent;
+}
+
+.flora-page.flora-trellis-web-feed .flora-feed-search-icon {
+  width: var(--flora-sPx-20);
+  height: var(--flora-sPx-20);
+  color: var(--flora-gray);
+  flex-shrink: 0;
+}
+
+.flora-page.flora-trellis-web-feed .flora-feed-search-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  opacity: 0.999;
+  color: var(--flora-white-template);
+  font-family: manrope, "manrope Fallback", system-ui, sans-serif;
+  font-weight: 300;
+  font-size: max(1px, var(--flora-sPx-15));
+  line-height: 1;
+  letter-spacing: var(--feed-tracking-15);
+}
+
+.flora-page.flora-trellis-web-feed .flora-feed-search-input::placeholder {
+  color: var(--flora-gray);
+  opacity: 0.999;
+}
+
+.flora-page.flora-trellis-web-feed .flora-feed-filters {
+  position: absolute;
+  left: calc(1 * var(--flora-grid-step));
+  right: calc(1 * var(--flora-grid-step));
+  top: calc(9 * var(--flora-grid-step) - (2 * var(--flora-grid-step) + 2 * var(--flora-grid-step-fine)));
+  display: flex;
+  align-items: flex-end;
+  gap: var(--flora-grid-step);
+  border-bottom: none;
+  padding: 0;
+}
+
+.flora-page.flora-trellis-web-feed .flora-feed-tabs-wrap {
+  position: relative;
+  min-width: 0;
+  top: var(--flora-grid-step-fine);
+  overflow: visible;
+}
+
+.flora-page.flora-trellis-web-feed .flora-feed-tabs {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 0;
+  overflow: visible;
+}
+
+.flora-page.flora-trellis-web-feed .flora-feed-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.999;
+  height: calc(2 * var(--flora-grid-step) + var(--flora-grid-step-fine));
+  border: none;
+  background: transparent;
+  color: var(--flora-gray);
+  padding: 0 calc(2 * var(--flora-grid-step));
+  border-radius: 999px;
+  cursor: pointer;
+  text-decoration: none;
+  font-family: manrope, "manrope Fallback", system-ui, sans-serif;
+  font-size: max(1px, var(--flora-sPx-15));
+  font-weight: 300;
+  letter-spacing: var(--feed-tracking-15);
+  line-height: 1;
+}
+
+.flora-page.flora-trellis-web-feed .flora-feed-tab:hover {
+  color: var(--flora-gray-hover);
+}
+
+.flora-page.flora-trellis-web-feed .flora-feed-tab--active {
+  color: var(--flora-accent);
+}
+
+.flora-page.flora-trellis-web-feed .flora-feed-tab--active::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(-1 * var(--flora-sPx-2));
+  height: var(--flora-sPx-2);
+  background: var(--flora-accent);
+  border-radius: 999px;
+  pointer-events: none;
+}
+
+.flora-page.flora-trellis-web-feed .flora-feed-tab-label {
+  position: relative;
+  top: calc(-1 * var(--flora-grid-step-fine) + var(--flora-sPx-2));
+  opacity: 0.999;
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  letter-spacing: inherit;
+  line-height: inherit;
+}
+
+.flora-page.flora-trellis-web-feed .flora-feed-refresh {
+  position: absolute;
+  left: auto;
+  right: calc(var(--feed-refresh-right) - 2 * var(--flora-grid-step));
+  top: calc(2 * var(--flora-grid-step-fine) + var(--flora-sPx-2));
+  width: auto;
+  height: var(--flora-grid-step);
+  min-height: var(--flora-grid-step);
+  padding: 0 0 0 calc(2 * var(--flora-grid-step));
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--flora-grid-step);
+  border: none;
+  border-radius: 0;
+  background: none;
+  color: var(--flora-gray);
+  box-sizing: border-box;
+  white-space: nowrap;
+  margin: 0;
+  opacity: 0.999;
+  cursor: pointer;
+  text-decoration: none;
+  transition: color 0.15s ease, text-shadow 0.2s ease;
+}
+
+.flora-page.flora-trellis-web-feed .flora-feed-refresh:hover {
+  color: var(--feed-hover-text);
+  text-shadow: 0 0 var(--flora-sPx-8) color-mix(in srgb, var(--flora-accent) 45%, transparent);
+}
+
+.flora-page.flora-trellis-web-feed .flora-feed-refresh-label {
+  position: static;
+  opacity: 0.999;
+  font-family: manrope, "manrope Fallback", system-ui, sans-serif;
+  font-size: max(1px, var(--flora-sPx-15));
+  font-weight: 300;
+  letter-spacing: var(--feed-tracking-15);
+  pointer-events: none;
+}
+
+.flora-page.flora-trellis-web-feed .flora-feed-refresh-spin {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  line-height: 0;
+  transform-origin: center center;
+}
+
+.flora-page.flora-trellis-web-feed .flora-feed-refresh-icon {
+  width: calc(var(--flora-grid-step) - var(--flora-sPx-2));
+  height: calc(var(--flora-grid-step) - var(--flora-sPx-2));
+  display: block;
+  object-fit: contain;
+  transform: scaleX(-1);
+  color: var(--flora-accent);
+  pointer-events: none;
+  transition: color 0.18s ease, filter 0.22s ease;
+}
+
+.flora-page.flora-trellis-web-feed .flora-feed-refresh:hover .flora-feed-refresh-icon {
+  color: color-mix(in srgb, var(--flora-accent) 92%, #fff 8%);
+  filter: drop-shadow(0 0 var(--flora-sPx-10) color-mix(in srgb, var(--flora-accent) 55%, transparent));
+}
+
+/* ─── List shell ──────────────────────────────────────────────────────────── */
+
+.flora-page.flora-trellis-web-feed .flora-feed-list {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-block-size: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: none;
+  scrollbar-color: transparent transparent;
+}
+
+.flora-page.flora-trellis-web-feed .flora-feed-list::-webkit-scrollbar {
+  display: none;
+}
+
+.flora-page.flora-trellis-web-feed .flora-feed-list-section {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  padding: var(--flora-grid-step) 0;
+}
+
+.flora-page.flora-trellis-web-feed .flora-feed {
+  flex: 0 0 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  padding-left: 0;
+  padding-right: 0;
+}
+
+.flora-page.flora-trellis-web-feed .flora-feed-list-content {
+  flex: 0 0 auto;
+  min-width: 0;
+  opacity: 0.999;
+  padding: 0;
+  overflow-x: clip;
+  overflow-y: visible;
+  scrollbar-width: none;
+}
+
+.flora-page.flora-trellis-web-feed .flora-feed-list-content::-webkit-scrollbar {
+  display: none;
+}
+
+.flora-page.flora-trellis-web-feed .flora-feed-list-body {
+  min-width: 0;
+}
+
+.flora-page.flora-trellis-web-feed .flora-feed__list {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  list-style: none;
+  margin: 0;
+  padding: 0 0 var(--feed-g30);
+  inline-size: var(--feed-separator-rule-width);
+  max-inline-size: 100%;
+  box-sizing: border-box;
+}
+
+/* Empty state: the Next `.hint` line above the list. */
+.flora-page.flora-trellis-web-feed .flora-feed-empty {
+  margin: 0;
+  padding: calc(2 * var(--flora-grid-step)) calc(4 * var(--flora-grid-step-fine));
+  flex-shrink: 0;
+}
+
+.flora-page.flora-trellis-web-feed .flora-feed-empty .flora-ui-empty-state {
+  display: block;
+  margin: 0;
+  padding: 0;
+  gap: 0;
+  text-align: start;
+}
+
+.flora-page.flora-trellis-web-feed .flora-feed-empty .flora-ui-empty-state__title {
+  margin: 0;
+  color: var(--flora-gray);
+  font-family: manrope, "manrope Fallback", system-ui, sans-serif;
+  font-size: max(1px, var(--flora-sPx-15));
+  font-weight: 300;
+  line-height: 1.45;
+  letter-spacing: var(--feed-tracking-15);
+}
+
+/* ─── Post card ───────────────────────────────────────────────────────────── */
+
+.flora-page.flora-trellis-web-feed .flora-trellis-web-feed-post {
+  display: grid;
+  grid-template-columns: var(--feed-post-avatar-size) minmax(0, 1fr);
+  grid-template-rows: auto auto auto;
+  grid-template-areas:
+    "post-avatar post-head"
+    ". post-body"
+    ". post-comments";
+  column-gap: calc(var(--flora-grid-step) + var(--flora-grid-step-fine));
+  row-gap: var(--flora-grid-step-fine);
+  align-items: start;
+  padding-top: var(--feed-g30);
+  padding-bottom: calc(2 * var(--flora-grid-step) + var(--flora-sPx-2));
+  padding-left: var(--flora-grid-step);
+  padding-right: var(--feed-g45);
+  border-bottom: none;
+  position: relative;
+  box-sizing: border-box;
+  inline-size: 100%;
+  max-inline-size: 100%;
+  margin: 0;
+  overflow: visible;
+}
+
+.flora-page.flora-trellis-web-feed .flora-trellis-web-feed-post:not(:last-child) {
+  background-image: linear-gradient(to right, var(--feed-divider), var(--feed-divider));
+  background-size: 100% 1px;
+  background-position: left calc(100% - (2 * var(--flora-grid-step-fine) - 1px));
+  background-repeat: no-repeat;
+}
+
+.flora-page.flora-trellis-web-feed .flora-trellis-web-feed-post:first-child {
+  margin-top: calc(-1 * var(--flora-grid-step));
+  padding-top: var(--feed-g30);
+}
+
+.flora-page.flora-trellis-web-feed .flora-trellis-web-feed-post:not(:first-child) {
+  padding-top: calc(var(--feed-g30) - 2 * var(--flora-grid-step-fine));
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-avatar {
+  grid-area: post-avatar;
+  --flora-avatar-size: var(--feed-post-avatar-size);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: var(--feed-post-avatar-size);
+  block-size: var(--feed-post-avatar-size);
+  min-inline-size: var(--feed-post-avatar-size);
+  min-block-size: var(--feed-post-avatar-size);
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: var(--flora-accent-dark);
+  color: var(--flora-accent);
+  font-family: manrope, "manrope Fallback", system-ui, sans-serif;
+  font-weight: 300;
+  font-size: calc(var(--feed-post-avatar-size) * 0.36);
+  letter-spacing: calc(var(--feed-post-avatar-size) * 0.01067);
+  line-height: 1;
+  text-decoration: none;
+  overflow: hidden;
+  position: relative;
+  transition: opacity 0.15s ease;
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-avatar:hover {
+  opacity: 0.9;
+  color: var(--flora-accent);
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-avatar--blocked::after {
+  content: "";
+  position: absolute;
+  inset-inline-start: 50%;
+  inset-block-start: 50%;
+  inline-size: calc(var(--feed-post-avatar-size) * 1.41421356);
+  block-size: var(--flora-sPx-2);
+  background: var(--flora-signal-solid);
+  transform: translate(-50%, -50%) rotate(-45deg);
+  pointer-events: none;
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-avatar-initials {
+  line-height: 1;
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-avatar-image {
+  position: absolute;
+  inset: 0;
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-head {
+  grid-area: post-head;
+  display: flex;
+  align-items: flex-start;
+  gap: calc(2 * var(--flora-grid-step-fine));
+  min-inline-size: 0;
+  margin-top: 0;
+  margin-left: calc(-1 * var(--flora-grid-step-fine));
+  padding-top: calc(var(--feed-post-nickname-row-between) + var(--flora-grid-step-fine));
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--flora-grid-step-fine) calc(2 * var(--flora-grid-step-fine));
+  min-inline-size: 0;
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-meta-link {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--flora-grid-step-fine) calc(var(--flora-grid-step) - var(--flora-sPx-2));
+  color: inherit;
+  text-decoration: none;
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-meta-link:hover {
+  color: inherit;
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-author,
+.flora-page.flora-trellis-web-feed .flora-parity-feed-handle {
+  position: relative;
+  top: calc(-1 * var(--flora-grid-step-fine));
+  font-family: manrope, "manrope Fallback", system-ui, sans-serif;
+  font-size: max(1px, var(--flora-sPx-15));
+  font-weight: 300;
+  letter-spacing: var(--feed-tracking-15);
+  line-height: 1;
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-author {
+  color: var(--flora-white-template);
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-handle {
+  color: var(--flora-gray);
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-meta-link:hover .flora-parity-feed-author,
+.flora-page.flora-trellis-web-feed .flora-parity-feed-meta-link:hover .flora-parity-feed-handle {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: var(--flora-sPx-2);
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-more-wrap {
+  position: absolute;
+  left: calc((89 - 38) * var(--flora-grid-step) - 0.5 * var(--flora-grid-step) + 1px);
+  top: calc(var(--feed-g30) - 0.5 * var(--flora-grid-step) + 1px);
+  margin: 0;
+  z-index: 1;
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-more {
+  margin: 0;
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  min-inline-size: calc(2 * var(--flora-grid-step-fine) + var(--flora-sPx-18));
+  min-block-size: calc(2 * var(--flora-grid-step-fine) + var(--flora-sPx-18));
+  padding: var(--flora-grid-step-fine);
+  border: none;
+  border-radius: var(--flora-sPx-6);
+  background: none;
+  color: var(--flora-gray);
+  line-height: 0;
+  cursor: pointer;
+  transform: translateY(calc(var(--flora-grid-step-fine) + var(--flora-sPx-3)));
+  transition: color 0.2s ease, background-color 0.2s ease, transform 0.15s ease;
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-more svg {
+  display: block;
+  inline-size: var(--flora-sPx-18);
+  block-size: var(--flora-sPx-18);
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-more:hover:not(:disabled) {
+  color: var(--feed-soft-text);
+  background: var(--feed-soft-fill);
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-more:active:not(:disabled) {
+  transform: translateY(calc(var(--flora-grid-step-fine) + var(--flora-sPx-3))) scale(0.92);
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-menu {
+  position: absolute;
+  top: calc(100% + var(--flora-sPx-4));
+  right: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  min-inline-size: calc(12 * var(--flora-grid-step));
+  padding: var(--flora-grid-step-fine);
+  border: 1px solid var(--feed-divider);
+  border-radius: var(--flora-sPx-8);
+  background: var(--flora-bg);
+  color: var(--flora-white-template);
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-menu[hidden] {
+  display: none;
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-menu-item {
+  display: block;
+  inline-size: 100%;
+  padding: var(--flora-grid-step-fine) var(--flora-grid-step);
+  border: none;
+  border-radius: var(--flora-sPx-6);
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-menu-item:hover {
+  background: var(--feed-soft-fill);
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-menu-item--danger {
+  color: var(--flora-signal-solid);
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-body {
+  grid-area: post-body;
+  min-inline-size: 0;
+  margin-left: calc(-1 * var(--flora-grid-step-fine));
+  margin-top: calc(-1 * var(--flora-grid-step-fine));
+}
+
+/* Next `.feedList .feed .profilePostAction` leaves line-height at the inherited
+   `normal`: the action counters are absolutely centered with translateY(-50%),
+   so the shared PAGE_CSS `line-height: 1` shifts them 1.5px above their slot. */
+.flora-page.flora-trellis-web-feed .flora-parity-feed-action {
+  line-height: normal;
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-content {
+  margin: 0 0 var(--flora-grid-step);
+  padding-top: var(--flora-grid-step-fine);
+  color: var(--flora-white-template);
+  font-family: manrope, "manrope Fallback", system-ui, sans-serif;
+  font-size: max(1px, var(--flora-sPx-15));
+  font-weight: 300;
+  letter-spacing: var(--feed-tracking-15);
+  line-height: 1.7;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+@supports (text-box-trim: trim-start) {
+  .flora-page.flora-trellis-web-feed .flora-parity-feed-content {
+    text-box-trim: trim-start;
+    text-box-edge: cap alphabetic;
+  }
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-media-slot {
+  display: block;
+  min-inline-size: 0;
+}
+
+/* ─── Images ──────────────────────────────────────────────────────────────── */
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-media {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  grid-auto-flow: dense;
+  grid-auto-rows: calc(7 * var(--flora-grid-step));
+  gap: var(--flora-grid-step-fine);
+  margin-top: var(--flora-grid-step-fine);
+  margin-bottom: var(--flora-sPx-12);
+  border-radius: var(--flora-sPx-12);
+  overflow: hidden;
+  inline-size: 100%;
+  max-inline-size: min(100%, calc(48 * var(--flora-grid-step)));
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-media[data-count="1"] {
+  display: block;
+  max-inline-size: 100%;
+  border-radius: 0;
+  overflow: visible;
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-media-cell {
+  position: relative;
+  inline-size: 100%;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+  overflow: hidden;
+  border-radius: var(--flora-sPx-10);
+  background: var(--feed-faint-fill);
+  grid-column: span 4;
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-media[data-count="1"] .flora-parity-feed-media-cell {
+  --feed-post-single-max-w: calc(22 * var(--flora-grid-step));
+  --feed-post-single-max-h: calc(24 * var(--flora-grid-step));
+  border-radius: var(--flora-sPx-15);
+  background: none;
+  display: inline-block;
+  inline-size: auto;
+  max-inline-size: 100%;
+  line-height: 0;
+  overflow: hidden;
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-image {
+  display: block;
+  inline-size: 100%;
+  max-inline-size: 100%;
+  block-size: 100%;
+  max-block-size: none;
+  object-fit: cover;
+  object-position: center;
+  border-radius: 0;
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-media[data-count="1"] .flora-parity-feed-image {
+  display: block;
+  inline-size: auto;
+  block-size: auto;
+  max-inline-size: min(100%, var(--feed-post-single-max-w));
+  max-block-size: var(--feed-post-single-max-h);
+  object-fit: contain;
+  object-position: center;
+  border-radius: var(--flora-sPx-15);
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-media[data-count="2"] .flora-parity-feed-media-cell {
+  grid-column: span 6;
+  grid-row: span 2;
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-media[data-count="3"] .flora-parity-feed-media-cell:first-child {
+  grid-column: span 8;
+  grid-row: span 2;
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-media[data-count="4"] .flora-parity-feed-media-cell {
+  grid-column: span 6;
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-media[data-count="5"] .flora-parity-feed-media-cell:nth-child(-n + 2),
+.flora-page.flora-trellis-web-feed .flora-parity-feed-media[data-count="7"] .flora-parity-feed-media-cell:nth-child(-n + 2),
+.flora-page.flora-trellis-web-feed .flora-parity-feed-media[data-count="8"] .flora-parity-feed-media-cell:nth-child(-n + 2),
+.flora-page.flora-trellis-web-feed .flora-parity-feed-media[data-count="10"] .flora-parity-feed-media-cell:nth-child(-n + 2) {
+  grid-column: span 6;
+  grid-row: span 2;
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-media[data-count="7"] .flora-parity-feed-media-cell:nth-child(n + 6) {
+  grid-column: span 6;
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-media[data-count="10"] .flora-parity-feed-media-cell:nth-child(n + 3) {
+  grid-column: span 3;
+}
+
+/* ─── Video ───────────────────────────────────────────────────────────────── */
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-video-wrap {
+  inline-size: 100%;
+  margin-top: calc(2 * var(--flora-grid-step-fine));
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-video {
+  display: block;
+  inline-size: 100%;
+  max-inline-size: 100%;
+  aspect-ratio: 16 / 9;
+  block-size: auto;
+  max-block-size: none;
+  border-radius: calc(2 * var(--flora-grid-step-fine));
+  background: #000;
+  object-fit: contain;
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-video-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: calc(2 * var(--flora-grid-step-fine));
+  inline-size: 100%;
+  aspect-ratio: 16 / 9;
+  max-block-size: calc(24 * var(--flora-grid-step));
+  border-radius: calc(2 * var(--flora-grid-step-fine));
+  border: 1px solid var(--feed-divider);
+  background: var(--feed-subtle-fill);
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-video-spinner {
+  inline-size: calc(4 * var(--flora-grid-step-fine));
+  block-size: calc(4 * var(--flora-grid-step-fine));
+  border-radius: 50%;
+  border: var(--flora-sPx-2) solid color-mix(in srgb, var(--flora-accent) 30%, transparent);
+  border-top-color: var(--flora-accent);
+  animation: flora-parity-feed-spin 0.9s linear infinite;
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-video-label {
+  color: var(--flora-gray);
+  font-size: max(1px, var(--flora-sPx-13));
+}
+
+/* ─── Action bar, reposters, meta ─────────────────────────────────────────── */
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-reposters {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: calc(
+    (58 - var(--feed-post-actions-anchor-col)) * var(--flora-grid-step)
+  );
+  display: flex;
+  align-items: center;
+  gap: 0;
+  flex-shrink: 0;
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-reposter-stack {
+  display: inline-flex;
+  align-items: center;
+  flex-direction: row;
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-reposter {
+  --flora-avatar-size: calc(4 * var(--flora-grid-step-fine));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  inline-size: var(--flora-avatar-size);
+  block-size: var(--flora-avatar-size);
+  min-inline-size: var(--flora-avatar-size);
+  min-block-size: var(--flora-avatar-size);
+  border-radius: 50%;
+  background: var(--flora-accent-dark);
+  color: var(--flora-accent);
+  font-family: manrope, "manrope Fallback", system-ui, sans-serif;
+  font-weight: 300;
+  font-size: calc(var(--flora-avatar-size) * 0.36);
+  letter-spacing: calc(var(--flora-avatar-size) * 0.01067);
+  line-height: 1;
+  text-decoration: none;
+  overflow: hidden;
+  position: relative;
+  flex-shrink: 0;
+  box-shadow: 0 0 0 1px var(--flora-bg), 0 1px var(--flora-sPx-3) rgba(0, 0, 0, 0.55);
+  transition: transform 0.15s ease;
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-reposter:not(:first-child) {
+  margin-inline-start: calc(-1 * var(--flora-sPx-8));
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-reposter-initials {
+  display: inline-block;
+  line-height: 1;
+  transform: translateY(calc(var(--flora-avatar-size) * 0.055));
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-reposter-stack > .flora-parity-feed-reposter:nth-child(1) {
+  z-index: 3;
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-reposter-stack > .flora-parity-feed-reposter:nth-child(2) {
+  z-index: 2;
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-reposter-stack > .flora-parity-feed-reposter:nth-child(3) {
+  z-index: 1;
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-reposter-stack > .flora-parity-feed-reposter:hover {
+  transform: translateY(-1px);
+  z-index: 10;
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-reposter-image {
+  position: absolute;
+  inset: 0;
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-reposter--blocked::after {
+  content: "";
+  position: absolute;
+  inset-inline-start: 50%;
+  inset-block-start: 50%;
+  inline-size: calc(var(--flora-avatar-size) * 1.41421356);
+  block-size: var(--flora-sPx-2);
+  background: var(--flora-signal-solid);
+  transform: translate(-50%, -50%) rotate(-45deg);
+  pointer-events: none;
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-reposter-more {
+  margin-inline-start: calc(2 * var(--flora-grid-step-fine));
+  display: inline-flex;
+  align-items: center;
+  gap: var(--flora-sPx-2);
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--flora-gray);
+  font-family: manrope, "manrope Fallback", system-ui, sans-serif;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: color 0.15s ease;
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-reposter-more:hover {
+  color: color-mix(in srgb, var(--flora-accent) 70%, var(--flora-gray) 30%);
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-reposter-more-label {
+  font-family: manrope, "manrope Fallback", system-ui, sans-serif;
+  font-weight: 300;
+  font-size: max(1px, var(--flora-sPx-12));
+  letter-spacing: var(--feed-tracking-15);
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-reposter-more svg {
+  flex-shrink: 0;
+  inline-size: var(--flora-sPx-12);
+  block-size: var(--flora-sPx-12);
+  opacity: 0.85;
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-comments-region {
+  grid-area: post-comments;
+  min-inline-size: 0;
+  margin-left: calc(-1 * var(--flora-grid-step-fine));
+}
+
+.flora-page.flora-trellis-web-feed .flora-parity-feed-comments-region[hidden] {
+  display: none;
+}
+
+.flora-page.flora-trellis-web-feed .flora-comments {
+  display: flex;
+  flex-direction: column;
+  gap: var(--flora-sPx-8);
+  margin-block: var(--flora-sPx-8) var(--flora-sPx-4);
+  padding-block-start: var(--flora-sPx-8);
+  border-block-start: 1px solid var(--feed-divider);
+}
+
+.flora-page.flora-trellis-web-feed .flora-comments__status,
+.flora-page.flora-trellis-web-feed .flora-comments__empty {
+  margin: 0;
+  color: var(--feed-soft-text);
+  font-size: max(1px, var(--flora-sPx-13));
+}
+
+.flora-page.flora-trellis-web-feed .flora-comments__list,
+.flora-page.flora-trellis-web-feed .flora-comments__replies-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--flora-sPx-6);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.flora-page.flora-trellis-web-feed .flora-comments__item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--flora-sPx-4);
+  padding: var(--flora-sPx-6);
+  border-radius: var(--flora-sPx-8);
+  background: var(--feed-faint-fill);
+}
+
+.flora-page.flora-trellis-web-feed .flora-comments__item--reply {
+  background: transparent;
+  padding-inline-start: var(--flora-sPx-10);
+}
+
+.flora-page.flora-trellis-web-feed .flora-comments__meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--flora-sPx-6);
+}
+
+.flora-page.flora-trellis-web-feed .flora-comments__author-link {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--flora-sPx-4);
+  color: var(--flora-white-template);
+  text-decoration: none;
+}
+
+.flora-page.flora-trellis-web-feed .flora-comments__author {
+  color: var(--flora-white-template);
+  font-size: max(1px, var(--flora-sPx-13));
+  font-weight: 600;
+}
+
+.flora-page.flora-trellis-web-feed .flora-comments__handle,
+.flora-page.flora-trellis-web-feed .flora-comments__time {
+  color: var(--feed-soft-text);
+  font-size: max(1px, var(--flora-sPx-12));
+}
+
+.flora-page.flora-trellis-web-feed .flora-comments__body {
+  margin: 0;
+  color: var(--flora-white-template);
+  font-size: max(1px, var(--flora-sPx-14));
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.flora-page.flora-trellis-web-feed .flora-comments__actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--flora-sPx-8);
+}
+
+.flora-page.flora-trellis-web-feed .flora-comments__like,
+.flora-page.flora-trellis-web-feed .flora-comments__reply,
+.flora-page.flora-trellis-web-feed .flora-comments__replies-toggle,
+.flora-page.flora-trellis-web-feed .flora-comments__delete,
+.flora-page.flora-trellis-web-feed .flora-comments__send,
+.flora-page.flora-trellis-web-feed .flora-comments__reply-cancel {
+  padding: var(--flora-sPx-2) var(--flora-sPx-4);
+  border: none;
+  border-radius: var(--flora-sPx-6);
+  background: none;
+  color: var(--feed-soft-text);
+  font: inherit;
+  font-size: max(1px, var(--flora-sPx-12));
+  cursor: pointer;
+}
+
+.flora-page.flora-trellis-web-feed .flora-comments__like:hover,
+.flora-page.flora-trellis-web-feed .flora-comments__reply:hover,
+.flora-page.flora-trellis-web-feed .flora-comments__replies-toggle:hover,
+.flora-page.flora-trellis-web-feed .flora-comments__delete:hover,
+.flora-page.flora-trellis-web-feed .flora-comments__send:hover,
+.flora-page.flora-trellis-web-feed .flora-comments__reply-cancel:hover {
+  background: var(--feed-soft-fill);
+  color: var(--feed-hover-text);
+}
+
+.flora-page.flora-trellis-web-feed .flora-comments__like--on {
+  color: var(--flora-signal);
+}
+
+.flora-page.flora-trellis-web-feed .flora-comments__delete {
+  color: var(--flora-signal-solid);
+}
+
+.flora-page.flora-trellis-web-feed .flora-comments__time {
+  margin-inline-start: auto;
+}
+
+.flora-page.flora-trellis-web-feed .flora-comments__replies-panel[hidden] {
+  display: none;
+}
+
+.flora-page.flora-trellis-web-feed .flora-comments__replies-panel {
+  margin-block-start: var(--flora-sPx-6);
+}
+
+.flora-page.flora-trellis-web-feed .flora-comments__composer {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--flora-sPx-6);
+}
+
+.flora-page.flora-trellis-web-feed .flora-comments__reply-hint {
+  display: inline-flex;
+  flex-basis: 100%;
+  align-items: center;
+  gap: var(--flora-sPx-6);
+  margin: 0;
+  color: var(--feed-soft-text);
+  font-size: max(1px, var(--flora-sPx-12));
+}
+
+.flora-page.flora-trellis-web-feed .flora-comments__reply-hint[hidden] {
+  display: none;
+}
+
+.flora-page.flora-trellis-web-feed .flora-comments__input {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  min-block-size: calc(2 * var(--flora-sPx-18));
+  padding: var(--flora-sPx-6) var(--flora-sPx-8);
+  border: 1px solid var(--feed-divider);
+  border-radius: var(--flora-sPx-8);
+  background: var(--feed-faint-fill);
+  color: var(--flora-white-template);
+  font: inherit;
+  font-size: max(1px, var(--flora-sPx-13));
+  resize: vertical;
+}
+
+.flora-page.flora-trellis-web-feed .flora-comments__send {
+  padding: var(--flora-sPx-6) var(--flora-sPx-16);
+  border: 1px solid var(--feed-divider);
+  color: var(--flora-white-template);
+}
+
+.flora-page.flora-trellis-web-feed .flora-comments__composer-error {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--flora-signal);
+  font-size: max(1px, var(--flora-sPx-12));
+}
+
+@media (max-width: 520px) {
+  .flora-page.flora-trellis-web-feed .flora-parity-feed-media {
+    grid-auto-rows: calc(6 * var(--flora-grid-step));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .flora-page.flora-trellis-web-feed .flora-feed-refresh,
+  .flora-page.flora-trellis-web-feed .flora-feed-refresh-icon,
+  .flora-page.flora-trellis-web-feed .flora-parity-feed-avatar,
+  .flora-page.flora-trellis-web-feed .flora-parity-feed-more,
+  .flora-page.flora-trellis-web-feed .flora-parity-feed-reposter,
+  .flora-page.flora-trellis-web-feed .flora-parity-feed-reposter-more,
+  .flora-page.flora-trellis-web-feed .flora-parity-feed-video-spinner {
+    transition: none;
+  }
+}

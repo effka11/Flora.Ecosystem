@@ -1,0 +1,44 @@
+[package]
+name = "fscp-client"
+description = "FSCP client domain: I/O-free client FSM scaffold (functional product FSCP)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = []
+# FCS-2 client core (PQXDH, session state, Double Ratchet).
+fcs2 = ["fscp-core/fcs2", "fscp-crypto/fcs2"]
+
+[dependencies]
+fscp-core = { workspace = true }
+fscp-crypto = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+thiserror = { workspace = true }
+hex = { workspace = true }
+sha2 = { workspace = true }
+subtle = { workspace = true }
+time = { workspace = true }
+zeroize = { workspace = true }
+unicode-normalization = { workspace = true }
+base64 = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+# Approved/D2D positive tests sign real hybrid signatures: the kernel is
+# verify-only, so the test module owns the ML-DSA-65 half (Ed25519 comes from
+# `fscp-crypto`). Test-only; no production path depends on it.
+ml-dsa = { workspace = true }
+
+# `uuid` 1.x refuses `wasm32-unknown-unknown` without a randomness backend (its
+# `v7` feature is enabled workspace-wide). The `js` backend is wasm-only and
+# keeps host builds unchanged.
+[target.'cfg(all(target_arch = "wasm32", any(target_os = "unknown", target_os = "none")))'.dependencies]
+uuid = { workspace = true, features = ["js"] }

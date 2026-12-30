@@ -1,0 +1,14 @@
+{
+  "requestId": null,
+  "sessionState": {
+    "status": "anonymous",
+    "expiresAtMs": null,
+    "requiresProfileCompletion": null,
+    "twoFactorEnabled": null,
+    "challengeError": null
+  },
+  "dropCounters": {
+    "criticalCoalesced": 0,
+    "droppableDropped": 0
+  }
+}

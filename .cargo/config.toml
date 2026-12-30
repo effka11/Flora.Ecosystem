@@ -1,3 +1,15 @@
 # Cargo build output directory (repo convention: target/).
 [build]
 target-dir = "target"
+
+# Android 15+ devices may use 16 KiB memory pages. NDK r27 still links 4 KiB by
+# default, so the FFI libraries must opt in or Android 17 warns that the app is
+# incompatible (libfscp_mobile_ffi.so was flagged on the SM-S931B run).
+[target.aarch64-linux-android]
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]
+
+[target.armv7-linux-androideabi]
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]
+
+[target.x86_64-linux-android]
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]

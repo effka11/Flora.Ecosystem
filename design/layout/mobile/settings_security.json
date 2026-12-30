@@ -1,0 +1,68 @@
+{
+  "surface": "settings_security",
+  "platform": "mobile",
+  "frame": { "cols": 72, "rows": 156 },
+  "boxes": [
+    { "id": "top_bar", "parent": null, "kind": "container", "anchor": { "left": 0, "top": 0, "right": 0 }, "size": { "h": 17 } },
+    { "id": "status_bar_fill", "parent": "top_bar", "kind": "decor", "anchor": { "left": 0, "top": 0, "right": 0 }, "size": { "h": 5 } },
+    { "id": "menu_button", "parent": "top_bar", "kind": "content", "anchor": { "left": 3, "top": 8 }, "size": { "w": 9, "h": 9 } },
+    { "id": "title", "parent": "top_bar", "kind": "content", "anchor": { "left": 15, "top": 8, "right": 22 }, "size": { "h": 9 } },
+    { "id": "discard_button", "parent": "top_bar", "kind": "content", "anchor": { "left": 50, "top": 8 }, "size": { "w": 9, "h": 9 } },
+    { "id": "save_button", "parent": "top_bar", "kind": "content", "anchor": { "left": 60, "top": 8 }, "size": { "w": 9, "h": 9 } },
+
+    { "id": "sections_strip", "parent": null, "kind": "container", "anchor": { "left": 0, "top": 17, "right": 0 }, "size": { "h": 8 } },
+    { "id": "sections_chips", "parent": "sections_strip", "kind": "container", "anchor": { "left": 3, "top": 0, "right": 3 }, "size": { "h": 7 },
+      "repeat": { "axis": "x", "item": "section_chip", "item_h": 21, "gap": 0, "fill": false } },
+    { "id": "section_chip", "parent": "sections_chips", "kind": "content", "anchor": { "top": 0, "bottom": 0 }, "size": { "w": 21 } },
+    { "id": "section_chip_label", "parent": "section_chip", "kind": "content", "anchor": { "left": 4, "top": 2, "right": 4 }, "size": { "h": 3 } },
+    { "id": "section_indicator", "parent": "sections_strip", "kind": "decor", "anchor": { "left": 3, "top": 6 }, "size": { "w": 21, "h": 1 } },
+    { "id": "sections_divider", "parent": "sections_strip", "kind": "decor", "anchor": { "left": 0, "top": 7, "right": 0 }, "size": { "h": 1 } },
+
+    { "id": "content", "parent": null, "kind": "container", "anchor": { "left": 0, "top": 25, "right": 0, "bottom": 17 } },
+
+    { "id": "login_section", "parent": "content", "kind": "container", "anchor": { "left": 3, "top": 3, "right": 3 }, "size": { "h": 54 } },
+    { "id": "login_section_title", "parent": "login_section", "kind": "content", "anchor": { "left": 0, "top": 0, "right": 0 }, "size": { "h": 9 } },
+    { "id": "email_field", "parent": "login_section", "kind": "container", "anchor": { "left": 0, "top": 12, "right": 0 }, "size": { "h": 12 } },
+    { "id": "email_label_row", "parent": "email_field", "kind": "container", "anchor": { "left": 0, "top": 0, "right": 0 }, "size": { "h": 3 } },
+    { "id": "email_label", "parent": "email_label_row", "kind": "content", "anchor": { "left": 0, "top": 0 }, "size": { "w": 11, "h": 3 } },
+    { "id": "email_status_icon", "parent": "email_label_row", "kind": "content", "anchor": { "left": 12, "top": 0 }, "size": { "w": 4, "h": 3 } },
+    { "id": "email_input", "parent": "email_field", "kind": "content", "anchor": { "left": 0, "top": 3, "right": 0 }, "size": { "h": 9 } },
+    { "id": "phone_field", "parent": "login_section", "kind": "container", "anchor": { "left": 0, "top": 27, "right": 0 }, "size": { "h": 12 } },
+    { "id": "phone_label_row", "parent": "phone_field", "kind": "container", "anchor": { "left": 0, "top": 0, "right": 0 }, "size": { "h": 3 } },
+    { "id": "phone_label", "parent": "phone_label_row", "kind": "content", "anchor": { "left": 0, "top": 0 }, "size": { "w": 23, "h": 3 } },
+    { "id": "phone_status_icon", "parent": "phone_label_row", "kind": "content", "anchor": { "left": 24, "top": 0 }, "size": { "w": 4, "h": 3 } },
+    { "id": "phone_input", "parent": "phone_field", "kind": "content", "anchor": { "left": 0, "top": 3, "right": 0 }, "size": { "h": 9 } },
+    { "id": "phone_country_flag", "parent": "phone_input", "kind": "content", "anchor": { "left": 57, "top": 1 }, "size": { "w": 6, "h": 7 } },
+    { "id": "password_field", "parent": "login_section", "kind": "container", "anchor": { "left": 0, "top": 42, "right": 0 }, "size": { "h": 12 } },
+    { "id": "password_label", "parent": "password_field", "kind": "content", "anchor": { "left": 0, "top": 0, "right": 0 }, "size": { "h": 3 } },
+    { "id": "password_input", "parent": "password_field", "kind": "content", "anchor": { "left": 0, "top": 3, "right": 0 }, "size": { "h": 9 } },
+
+    { "id": "delete_section", "parent": "content", "kind": "container", "anchor": { "left": 3, "top": 63, "right": 3 }, "size": { "h": 27 } },
+    { "id": "delete_section_title", "parent": "delete_section", "kind": "content", "anchor": { "left": 0, "top": 0, "right": 0 }, "size": { "h": 9 } },
+    { "id": "delete_account_card", "parent": "delete_section", "kind": "container", "anchor": { "left": 0, "top": 12, "right": 0 }, "size": { "h": 15 } },
+    { "id": "delete_account_info", "parent": "delete_account_card", "kind": "container", "anchor": { "left": 4, "top": 2, "right": 20 }, "size": { "h": 10 } },
+    { "id": "delete_account_title", "parent": "delete_account_info", "kind": "content", "anchor": { "left": 0, "top": 0, "right": 0 }, "size": { "h": 3 } },
+    { "id": "delete_account_description", "parent": "delete_account_info", "kind": "content", "anchor": { "left": 0, "top": 4, "right": 0 }, "size": { "h": 6 } },
+    { "id": "delete_account_button", "parent": "delete_account_card", "kind": "content", "anchor": { "left": 51, "top": 3 }, "size": { "w": 11, "h": 8 } },
+
+    { "id": "security_hint_modal", "parent": null, "kind": "overlay", "anchor": { "left": 0, "top": 0, "right": 0, "bottom": 0 } },
+    { "id": "security_hint_panel", "parent": "security_hint_modal", "kind": "container", "anchor": { "left": 28, "top": 36, "right": 10 }, "size": { "h": 12 } },
+    { "id": "security_hint_text", "parent": "security_hint_panel", "kind": "content", "anchor": { "left": 2, "top": 2, "right": 2 }, "size": { "h": 8 } },
+
+    { "id": "settings_confirm_modal", "parent": null, "kind": "overlay", "anchor": { "left": 0, "top": 0, "right": 0, "bottom": 0 } },
+    { "id": "confirm_card", "parent": "settings_confirm_modal", "kind": "container", "anchor": { "left": 6, "top": 45, "right": 6 }, "size": { "h": 66 } },
+    { "id": "confirm_icon", "parent": "confirm_card", "kind": "content", "anchor": { "left": 25, "top": 6 }, "size": { "w": 9, "h": 9 } },
+    { "id": "confirm_title", "parent": "confirm_card", "kind": "content", "anchor": { "left": 6, "top": 18, "right": 6 }, "size": { "h": 5 } },
+    { "id": "confirm_body", "parent": "confirm_card", "kind": "content", "anchor": { "left": 6, "top": 26, "right": 6 }, "size": { "h": 4 } },
+    { "id": "confirm_error", "parent": "confirm_card", "kind": "content", "anchor": { "left": 6, "top": 33, "right": 6 }, "size": { "h": 4 } },
+    { "id": "confirm_button", "parent": "confirm_card", "kind": "content", "anchor": { "left": 6, "top": 41, "right": 6 }, "size": { "h": 9 } },
+    { "id": "confirm_cancel_button", "parent": "confirm_card", "kind": "content", "anchor": { "left": 6, "top": 53, "right": 6 }, "size": { "h": 8 } },
+
+    { "id": "tab_bar", "parent": null, "kind": "container", "anchor": { "left": 0, "top": 139, "right": 0 }, "size": { "h": 17 } },
+    { "id": "tab_feed", "parent": "tab_bar", "kind": "content", "anchor": { "left": 1, "top": 2 }, "size": { "w": 14, "h": 10 } },
+    { "id": "tab_music", "parent": "tab_bar", "kind": "content", "anchor": { "left": 15, "top": 2 }, "size": { "w": 14, "h": 10 } },
+    { "id": "tab_messages", "parent": "tab_bar", "kind": "content", "anchor": { "left": 29, "top": 2 }, "size": { "w": 14, "h": 10 } },
+    { "id": "tab_notifications", "parent": "tab_bar", "kind": "content", "anchor": { "left": 43, "top": 2 }, "size": { "w": 14, "h": 10 } },
+    { "id": "tab_profile", "parent": "tab_bar", "kind": "content", "anchor": { "left": 57, "top": 2 }, "size": { "w": 14, "h": 10 } }
+  ]
+}

@@ -1,3 +1,7 @@
 # sqlx::migrate! checksums raw file bytes. CRLF on Windows vs LF in Docker/CI
 # makes flora-migrate report "previously applied but has been modified".
 **/migrations/*.sql text eol=lf
+# Generated placement artifacts are compared byte-for-byte by the trellis drift gate.
+libs/flora_tokens/generated/trellis.css text eol=lf
+libs/flora_tokens/generated/trellis.kt text eol=lf
+libs/flora_tokens/generated/trellis.swift text eol=lf

@@ -1,0 +1,548 @@
+/* community_settings shell overrides (appended after PAGE_CSS) */
+/* Visual port of the Next /communities/{slug}/settings surface
+   (communities/settings/* + settings.module.css): the 54-column feed with the
+   active tab panel (form sections with bleeding hairlines, inputs, avatar
+   block, visibility switch card and danger zone) plus the 16-column section
+   sidebar hanging off the frame at column 92. The non-owner / not-found states
+   render the source placeholder card. Save, avatar, confirm and delete
+   affordances stay inert because the page is SSR-only. */
+.flora-page.flora-trellis-web-community_settings {
+  --flora-green-light: var(--flora-accent);
+  --flora-green-muted: color-mix(in srgb, var(--flora-accent) 24%, var(--flora-gray) 76%);
+  position: relative;
+  display: block;
+  inline-size: min(100%, calc(54 * var(--flora-grid-step)));
+  max-inline-size: none;
+  block-size: 100%;
+  min-block-size: 0;
+  margin: 0 auto;
+  padding: 0;
+  box-sizing: border-box;
+  overflow: hidden;
+  background: var(--flora-bg);
+  color: var(--flora-white-template);
+  font-family: manrope, "manrope Fallback";
+  font-weight: 300;
+}
+
+.flora-trellis-web-community_settings .flora-community-settings__feed {
+  inline-size: 100%;
+  block-size: 100%;
+  min-block-size: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.flora-trellis-web-community_settings .flora-community-settings__feed::-webkit-scrollbar {
+  inline-size: 0;
+  block-size: 0;
+  display: none;
+}
+
+.flora-trellis-web-community_settings .flora-community-settings__feed-inner {
+  box-sizing: border-box;
+  inline-size: 100%;
+  max-inline-size: 100%;
+  padding: calc(2 * var(--flora-grid-step)) var(--flora-grid-step)
+    calc(3 * var(--flora-grid-step));
+}
+
+/* Next .settingsPlaceholderCard: the non-owner and not-found notice. */
+.flora-trellis-web-community_settings .flora-community-settings__placeholder {
+  margin: calc(2 * var(--flora-grid-step)) 0 0;
+  padding: calc(2 * var(--flora-grid-step));
+  border-radius: var(--flora-sPx-12);
+  border: 1px solid rgba(var(--flora-white-template-rgb), 0.08);
+  background: color-mix(in srgb, var(--flora-white-template) 3%, var(--flora-bg));
+  color: var(--flora-gray);
+  font-family: inherit;
+  font-weight: 300;
+  font-size: max(1px, var(--flora-sPx-15));
+  letter-spacing: var(--flora-tracking-15);
+  line-height: 1.4;
+}
+
+/* Section tabs: hidden radios keep the tab switch pure CSS (SSR-only page). */
+.flora-trellis-web-community_settings .flora-community-settings__tab-input {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  border: 0;
+  opacity: 0;
+}
+
+.flora-trellis-web-community_settings .flora-community-settings__panel {
+  display: none;
+  min-inline-size: 0;
+}
+
+.flora-trellis-web-community_settings
+  .flora-community-settings__tab-input--general:checked
+  ~ .flora-community-settings__panels
+  .flora-community-settings__panel--general,
+.flora-trellis-web-community_settings
+  .flora-community-settings__tab-input--privacy:checked
+  ~ .flora-community-settings__panels
+  .flora-community-settings__panel--privacy,
+.flora-trellis-web-community_settings
+  .flora-community-settings__tab-input--danger:checked
+  ~ .flora-community-settings__panels
+  .flora-community-settings__panel--danger {
+  display: block;
+}
+
+/* Next .tabContent: 3-step gap between form sections. */
+.flora-trellis-web-community_settings .flora-community-settings__tab-content {
+  display: flex;
+  flex-direction: column;
+  gap: calc(3 * var(--flora-grid-step));
+  margin-top: 0;
+  min-inline-size: 0;
+}
+
+.flora-trellis-web-community_settings .flora-community-settings__form-section {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2 * var(--flora-grid-step));
+  min-inline-size: 0;
+}
+
+/* Next .formSectionTitle: 2-step line, 1px hairline bled 1 step into the
+   content padding. */
+.flora-trellis-web-community_settings .flora-community-settings__heading {
+  position: relative;
+  margin: 0;
+  padding-block-end: calc(var(--flora-grid-step) - 1px);
+  color: var(--flora-white-template);
+  font-size: max(1px, var(--flora-sPx-16));
+  font-weight: 400;
+  line-height: calc(2 * var(--flora-grid-step));
+  letter-spacing: var(--flora-tracking-16);
+}
+
+.flora-trellis-web-community_settings .flora-community-settings__heading::after {
+  content: "";
+  position: absolute;
+  inset-inline: calc(-1 * var(--flora-grid-step));
+  bottom: 0;
+  block-size: 1px;
+  background: rgba(var(--flora-white-template-rgb), 0.08);
+  pointer-events: none;
+}
+
+.flora-trellis-web-community_settings .flora-community-settings__form-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: calc(2 * var(--flora-grid-step));
+  align-items: start;
+}
+
+.flora-trellis-web-community_settings .flora-community-settings__form-group {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  min-inline-size: 0;
+}
+
+.flora-trellis-web-community_settings .flora-community-settings__label {
+  display: flex;
+  align-items: flex-end;
+  box-sizing: border-box;
+  block-size: calc(2 * var(--flora-grid-step));
+  padding: 0 0 var(--flora-grid-step-fine) var(--flora-sPx-2);
+  color: var(--flora-gray);
+  font-size: max(1px, var(--flora-sPx-13));
+  font-weight: 300;
+  line-height: 1;
+  letter-spacing: var(--flora-tracking-15);
+}
+
+.flora-trellis-web-community_settings .flora-community-settings__input {
+  inline-size: 100%;
+  box-sizing: border-box;
+  block-size: calc(3 * var(--flora-grid-step));
+  margin: 0;
+  padding: 0 calc(1 * var(--flora-grid-step));
+  border: 1px solid rgba(var(--flora-white-template-rgb), 0.15);
+  border-radius: var(--flora-sPx-10);
+  background: transparent;
+  color: var(--flora-white-template);
+  font-family: inherit;
+  font-size: max(1px, var(--flora-sPx-15));
+  font-weight: 300;
+  line-height: calc(3 * var(--flora-grid-step) - var(--flora-sPx-2));
+  color-scheme: dark;
+}
+
+.flora-trellis-web-community_settings .flora-community-settings__input:focus {
+  outline: none;
+  border-color: var(--flora-green-light);
+}
+
+.flora-trellis-web-community_settings .flora-community-settings__input::placeholder {
+  color: rgba(var(--flora-white-template-rgb), 0.3);
+}
+
+.flora-trellis-web-community_settings .flora-community-settings__hint {
+  margin: 0 0 calc(2 * var(--flora-grid-step));
+  color: var(--flora-gray);
+  font-size: max(1px, var(--flora-sPx-12));
+  font-weight: 300;
+  line-height: 1.4;
+}
+
+.flora-trellis-web-community_settings .flora-community-settings__avatar-block {
+  display: flex;
+  align-items: center;
+  gap: calc(2 * var(--flora-grid-step));
+}
+
+.flora-trellis-web-community_settings .flora-community-settings__avatar {
+  flex-shrink: 0;
+  overflow: hidden;
+  border-radius: 50%;
+  inline-size: calc(7 * var(--flora-grid-step));
+  block-size: calc(7 * var(--flora-grid-step));
+  --flora-avatar-size: calc(7 * var(--flora-grid-step));
+}
+
+.flora-trellis-web-community_settings .flora-community-settings__avatar-image {
+  display: block;
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+}
+
+.flora-trellis-web-community_settings .flora-community-settings__avatar-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--flora-grid-step);
+}
+
+.flora-trellis-web-community_settings .flora-community-settings__visually-hidden {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.flora-trellis-web-community_settings .flora-community-settings__btn-main {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  block-size: calc(2 * var(--flora-grid-step) + 2 * var(--flora-grid-step-fine));
+  flex-shrink: 0;
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+  border: none;
+  border-radius: calc(2 * var(--flora-grid-step-fine));
+  background: transparent;
+  color: var(--flora-green-light);
+  font-family: inherit;
+  font-size: max(1px, var(--flora-sPx-15));
+  font-weight: 300;
+  line-height: 1;
+  letter-spacing: var(--flora-tracking-15);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.flora-trellis-web-community_settings .flora-community-settings__btn-main:hover {
+  background: color-mix(in srgb, var(--flora-green-light) 12%, transparent);
+}
+
+.flora-trellis-web-community_settings .flora-community-settings__btn-main:disabled {
+  cursor: not-allowed;
+}
+
+/* Next .listCard (visibility card). */
+.flora-trellis-web-community_settings .flora-community-settings__card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(2 * var(--flora-grid-step));
+  min-block-size: calc(5 * var(--flora-grid-step));
+  box-sizing: border-box;
+  padding: calc(1 * var(--flora-grid-step)) calc(1.5 * var(--flora-grid-step));
+  border: 1px solid rgba(var(--flora-white-template-rgb), 0.08);
+  border-radius: var(--flora-sPx-12);
+  background: color-mix(in srgb, var(--flora-white-template) 2%, var(--flora-bg));
+}
+
+.flora-trellis-web-community_settings .flora-community-settings__card-info {
+  display: flex;
+  flex-direction: column;
+  gap: var(--flora-grid-step-fine);
+  min-inline-size: 0;
+}
+
+.flora-trellis-web-community_settings .flora-community-settings__card-title {
+  margin: 0;
+  color: var(--flora-white-template);
+  font-size: max(1px, var(--flora-sPx-15));
+  font-weight: 400;
+  line-height: calc(1 * var(--flora-grid-step));
+}
+
+.flora-trellis-web-community_settings .flora-community-settings__card-desc {
+  margin: 0;
+  color: var(--flora-gray);
+  font-size: max(1px, var(--flora-sPx-13));
+  line-height: calc(1 * var(--flora-grid-step));
+}
+
+.flora-trellis-web-community_settings .flora-community-settings__toggle {
+  display: inline-flex;
+  align-items: center;
+  margin: 0;
+  padding: 0;
+  cursor: pointer;
+}
+
+.flora-trellis-web-community_settings .flora-community-settings__toggle input {
+  position: absolute;
+  inline-size: 0;
+  block-size: 0;
+  opacity: 0;
+}
+
+.flora-trellis-web-community_settings .flora-community-settings__toggle-track {
+  position: relative;
+  inline-size: calc(3 * var(--flora-grid-step));
+  block-size: calc(5 * var(--flora-grid-step-fine));
+  border-radius: 999px;
+  background: rgba(var(--flora-white-template-rgb), 0.15);
+  transition: background 0.2s ease;
+}
+
+.flora-trellis-web-community_settings .flora-community-settings__toggle-thumb {
+  position: absolute;
+  top: var(--flora-sPx-2);
+  left: var(--flora-sPx-2);
+  inline-size: calc(5 * var(--flora-grid-step-fine) - var(--flora-sPx-4));
+  block-size: calc(5 * var(--flora-grid-step-fine) - var(--flora-sPx-4));
+  border-radius: 50%;
+  background: var(--flora-white-template);
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.flora-trellis-web-community_settings
+  .flora-community-settings__toggle
+  input:checked
+  + .flora-community-settings__toggle-track {
+  background: var(--flora-green-light);
+}
+
+.flora-trellis-web-community_settings
+  .flora-community-settings__toggle
+  input:checked
+  + .flora-community-settings__toggle-track
+  .flora-community-settings__toggle-thumb {
+  transform: translateX(
+    calc(3 * var(--flora-grid-step) - 5 * var(--flora-grid-step-fine))
+  );
+  background: var(--flora-bg);
+}
+
+.flora-trellis-web-community_settings .flora-community-settings__danger-action {
+  margin-top: calc(3 * var(--flora-grid-step));
+}
+
+.flora-trellis-web-community_settings .flora-community-settings__btn-danger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  block-size: calc(3 * var(--flora-grid-step));
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0 calc(2 * var(--flora-grid-step));
+  border: none;
+  border-radius: var(--flora-sPx-8);
+  background: color-mix(in srgb, #f6a8a8 15%, transparent);
+  color: #f6a8a8;
+  font-family: inherit;
+  font-size: max(1px, var(--flora-sPx-14));
+  font-weight: 300;
+  line-height: calc(3 * var(--flora-grid-step));
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.flora-trellis-web-community_settings .flora-community-settings__btn-danger:hover {
+  background: color-mix(in srgb, #f6a8a8 25%, transparent);
+}
+
+.flora-trellis-web-community_settings .flora-community-settings__btn-danger:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+.flora-trellis-web-community_settings .flora-community-settings__btn-danger:disabled:hover {
+  background: color-mix(in srgb, #f6a8a8 15%, transparent);
+}
+
+/* Next .settingsSidebar: columns 92..107 of the dashboard frame, full frame
+   height, with the sticky .settingsSidebarNav padding. */
+.flora-trellis-web-community_settings .flora-community-settings__sidebar {
+  position: fixed;
+  z-index: 12;
+  left: calc(var(--flora-shell-x, 0px) + 92 * var(--flora-grid-step));
+  top: var(--flora-shell-y, 0px);
+  inline-size: calc(16 * var(--flora-grid-step));
+  block-size: calc(63 * var(--flora-grid-step));
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+  background: transparent;
+  pointer-events: auto;
+}
+
+.flora-trellis-web-community_settings .flora-community-settings__sidebar-nav {
+  padding: calc(2 * var(--flora-grid-step)) calc(2 * var(--flora-grid-step-fine))
+    calc(2 * var(--flora-grid-step)) calc(3 * var(--flora-grid-step));
+}
+
+.flora-trellis-web-community_settings .flora-community-settings__nav-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--flora-grid-step-fine);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* Next .settingsNavItem: one 8-fine-tall rounded row per section and action. */
+.flora-trellis-web-community_settings .flora-community-settings__nav-item {
+  display: flex;
+  align-items: center;
+  inline-size: 100%;
+  block-size: calc(8 * var(--flora-grid-step-fine));
+  min-block-size: calc(8 * var(--flora-grid-step-fine));
+  margin: 0;
+  padding: 0 calc(2 * var(--flora-grid-step-fine));
+  box-sizing: border-box;
+  border: none;
+  border-radius: var(--flora-sPx-8);
+  background: transparent;
+  color: var(--flora-gray);
+  font-family: inherit;
+  font-size: max(1px, var(--flora-sPx-15));
+  font-weight: 300;
+  letter-spacing: var(--flora-tracking-15);
+  line-height: 1;
+  text-align: left;
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.flora-trellis-web-community_settings .flora-community-settings__nav-item:hover {
+  color: rgba(var(--flora-white-template-rgb), 0.86);
+  background: rgba(var(--flora-white-template-rgb), 0.06);
+}
+
+.flora-trellis-web-community_settings:has(#flora-community-settings-tab-general:checked)
+  .flora-community-settings__nav-item[for="flora-community-settings-tab-general"],
+.flora-trellis-web-community_settings:has(#flora-community-settings-tab-privacy:checked)
+  .flora-community-settings__nav-item[for="flora-community-settings-tab-privacy"],
+.flora-trellis-web-community_settings:has(#flora-community-settings-tab-danger:checked)
+  .flora-community-settings__nav-item[for="flora-community-settings-tab-danger"] {
+  color: var(--flora-accent);
+  background: color-mix(in srgb, var(--flora-accent) 12%, transparent);
+}
+
+.flora-trellis-web-community_settings
+  .flora-community-settings__nav-item[for="flora-community-settings-tab-general"]:hover,
+.flora-trellis-web-community_settings
+  .flora-community-settings__nav-item[for="flora-community-settings-tab-privacy"]:hover,
+.flora-trellis-web-community_settings
+  .flora-community-settings__nav-item[for="flora-community-settings-tab-danger"]:hover {
+  color: color-mix(in srgb, var(--flora-accent) 88%, #fff 12%);
+  background: color-mix(in srgb, var(--flora-accent) 16%, transparent);
+}
+
+.flora-trellis-web-community_settings .flora-community-settings__nav-item--green {
+  color: var(--flora-green-light);
+}
+
+.flora-trellis-web-community_settings .flora-community-settings__nav-item--green:hover {
+  color: color-mix(in srgb, var(--flora-green-light) 88%, #fff 12%);
+  background: rgba(var(--flora-white-template-rgb), 0.06);
+}
+
+.flora-trellis-web-community_settings .flora-community-settings__nav-item--green:disabled {
+  color: var(--flora-green-muted);
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+.flora-trellis-web-community_settings
+  .flora-community-settings__nav-item--green:disabled:hover {
+  color: var(--flora-green-muted);
+  background: transparent;
+}
+
+/* Next .settingsSidebarActions: 9 fine below the section list, one fine gaps. */
+.flora-trellis-web-community_settings .flora-community-settings__sidebar-actions {
+  display: flex;
+  flex-direction: column;
+  gap: calc(1 * var(--flora-grid-step-fine));
+  margin-top: calc(9 * var(--flora-grid-step-fine));
+}
+
+@media (max-width: 960px) {
+  .flora-trellis-web-community_settings .flora-community-settings__sidebar {
+    position: static;
+    inline-size: auto;
+    block-size: auto;
+    padding: 0 var(--flora-grid-step) calc(2 * var(--flora-grid-step));
+  }
+
+  .flora-trellis-web-community_settings .flora-community-settings__sidebar-nav {
+    padding: 0;
+  }
+
+  .flora-trellis-web-community_settings .flora-community-settings__nav-list {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+
+  .flora-trellis-web-community_settings .flora-community-settings__sidebar-actions {
+    flex-direction: row;
+    flex-wrap: wrap;
+    margin-top: calc(2 * var(--flora-grid-step-fine));
+  }
+
+  .flora-trellis-web-community_settings .flora-community-settings__nav-item {
+    inline-size: auto;
+  }
+}
+
+@media (max-width: 720px) {
+  .flora-page.flora-trellis-web-community_settings {
+    inline-size: 100%;
+  }
+
+  .flora-trellis-web-community_settings .flora-community-settings__form-row {
+    grid-template-columns: 1fr;
+  }
+
+  .flora-trellis-web-community_settings .flora-community-settings__heading::after {
+    inset-inline: 0;
+  }
+}

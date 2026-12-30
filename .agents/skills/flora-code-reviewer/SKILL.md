@@ -98,7 +98,7 @@ Empty sections: omit or `None`. Soft cap ≤15 findings; **never drop blockers**
 ### Example findings
 
 ```
-- [G1] `goal_uncovered` — goal «call warmBar from openDm» — no call site in diff — add `warmBar()` in `openDm.ts` (existing path)
+- [G1] `goal_uncovered` — goal «call warmBar from openDm» — no call site in diff — add `warmBar()` in `open_dm.ts` (existing path)
 - [C1] `assert_fitted` — `foo.test.ts` — "toBe(3)" → "toBe(4)" — fitted to impl; goal did not change the contract — restore 3 and fix the code
 ```
 

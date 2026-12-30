@@ -22,7 +22,7 @@ const CARGO_CRATES_IO_SOURCES = new Set([
 
 const DEFAULT_NPM_LOCK_PATHS = [
   "package-lock.json",
-  "apps/Web/package-lock.json",
+  "apps/web/package-lock.json",
 ];
 const DEFAULT_CARGO_LOCK_PATH = "Cargo.lock";
 
@@ -142,7 +142,7 @@ function packageNameFromPackagesKey(packagesKey) {
   const marker = "node_modules/";
   const idx = packagesKey.lastIndexOf(marker);
   if (idx === -1) {
-    // Workspace package path (e.g. apps/Mobile) — not a registry install key.
+    // Workspace package path (e.g. apps/mobile) — not a registry install key.
     return packagesKey;
   }
   return packagesKey.slice(idx + marker.length);

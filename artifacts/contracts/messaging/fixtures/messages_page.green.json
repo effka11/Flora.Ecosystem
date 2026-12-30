@@ -1,0 +1,40 @@
+{
+  "items": [
+    {
+      "messageUuid": "77777777-7777-4777-8777-777777777777",
+      "senderUserUuid": "22222222-2222-4222-8222-222222222222",
+      "encryptedForMe": "ZmxjcC13aXJl",
+      "content": null,
+      "createdAt": "2026-11-24T10:00:00Z",
+      "isRead": false,
+      "isFromMe": false,
+      "voiceAssetUuids": [],
+      "imageAssetUuids": [],
+      "videoAssetUuids": [],
+      "serverFrankReceipt": null,
+      "frankTagBase64Url": null
+    },
+    {
+      "messageUuid": "88888888-8888-4888-8888-888888888888",
+      "senderUserUuid": "99999999-9999-4999-8999-999999999999",
+      "encryptedForMe": null,
+      "content": "Hello Bob",
+      "createdAt": "2026-11-24T09:58:00Z",
+      "isRead": true,
+      "isFromMe": true,
+      "voiceAssetUuids": [
+        "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+      ],
+      "imageAssetUuids": [],
+      "videoAssetUuids": [],
+      "serverFrankReceipt": {
+        "signatureBase64Url": "c2lnbmF0dXJl",
+        "serverFrankingKeyId": "66666666-6666-4666-8666-666666666666",
+        "serverReceivedAt": "2026-11-24T10:00:01Z"
+      },
+      "frankTagBase64Url": "dGFn"
+    }
+  ],
+  "nextCursor": null,
+  "hasMore": false
+}

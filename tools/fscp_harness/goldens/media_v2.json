@@ -1,0 +1,227 @@
+{
+  "vector": "fscp_v2_media_plaintext",
+  "spec": "documents/security/fscp_v2.md §2, §11, §17",
+  "provenance": {
+    "harness": "tools/fscp_harness",
+    "status": "independent test-only Python reference",
+    "pqLibraries": {
+      "mlKem": {
+        "package": "kyber-py",
+        "version": "1.2.0",
+        "license": "MIT OR Apache-2.0",
+        "upstream": "https://github.com/GiacomoPope/kyber-py",
+        "commit": "897923667b2fa80afcf910fc8c1825dddf54a97d"
+      },
+      "mlDsa": {
+        "package": "dilithium-py",
+        "version": "1.5.1",
+        "license": "MIT",
+        "upstream": "https://github.com/GiacomoPope/dilithium-py",
+        "commit": "23cb5ee9dd7fa15d9e3c17527e7964c58f3cc549"
+      }
+    },
+    "classicalLibraries": {
+      "cryptography": "48.0.0",
+      "PyNaCl": "1.6.2"
+    },
+    "kat": {
+      "source": "NIST ACVP-Server FIPS 203/204 sample vectors",
+      "files": [
+        "kat/ml_kem_768.json",
+        "kat/ml_dsa_65.json"
+      ]
+    }
+  },
+  "constants": {
+    "chunkSize": 65536,
+    "headerBytes": 24,
+    "chunkOverheadBytes": 17,
+    "algorithm": "xchacha20-poly1305-stream",
+    "encryptionVersion": 2
+  },
+  "keyBytesBase64Url": "aMbdu1a1h548v7ZXc_bqMGHOXu1EBRmVLDX7RiFbPs4",
+  "headerBase64Url": "AHQYm23Jl1wn4Zy165Cp8OOqUCMBf0VM",
+  "formula": "24 + size + 17 * max(1, ceil(size / 65536))",
+  "sizes": [
+    {
+      "size": 0,
+      "chunks": 1,
+      "streamLength": 41
+    },
+    {
+      "size": 1,
+      "chunks": 1,
+      "streamLength": 42
+    },
+    {
+      "size": 65536,
+      "chunks": 1,
+      "streamLength": 65577
+    },
+    {
+      "size": 65537,
+      "chunks": 2,
+      "streamLength": 65595
+    },
+    {
+      "size": 131072,
+      "chunks": 2,
+      "streamLength": 131130
+    },
+    {
+      "size": 150000,
+      "chunks": 3,
+      "streamLength": 150075
+    }
+  ],
+  "kindLimits": {
+    "image": {
+      "cap": 5242880,
+      "maxSize": 5241496
+    },
+    "voice": {
+      "cap": 14680064,
+      "maxSize": 14676232
+    },
+    "video": {
+      "cap": 37748736,
+      "maxSize": 37738920
+    }
+  },
+  "tiny": {
+    "plaintextBase64Url": "ZmNzMiBtZWRpYSBzdHJlYW0gZml4dHVyZQ",
+    "streamBase64Url": "AHQYm23Jl1wn4Zy165Cp8OOqUCMBf0VM1SL1ciGxJg2aWfvMH0fH10VwXM5tQsrSjCCoSpZbkFM-HQ89GOyD2Wtb",
+    "streamLength": 66
+  },
+  "multiChunk": {
+    "plaintextRule": "byte = (index * 37 + 11) mod 256",
+    "plaintextLength": 65569,
+    "streamLength": 65627,
+    "streamSha256Hex": "fd7a2af7f8e22d74be21e925df8c725c0fe57ea69987c14c1a421be881efe13b",
+    "chunks": [
+      {
+        "plaintextLength": 65536,
+        "ciphertextLength": 65553,
+        "sha256Hex": "b63df4b35f2cba4b9f5c11bf4f14656430bacbc5809d761609ace9ca4b9fc2aa"
+      },
+      {
+        "plaintextLength": 33,
+        "ciphertextLength": 50,
+        "sha256Hex": "74f0df60c7dadc5ca49470daf72d37efbdb270cbdb63d9d0d6740a0a78395436"
+      }
+    ]
+  },
+  "encryptionBlock": {
+    "kind": "image",
+    "block": {
+      "version": 2,
+      "algorithm": "xchacha20-poly1305-stream",
+      "keyBase64Url": "aMbdu1a1h548v7ZXc_bqMGHOXu1EBRmVLDX7RiFbPs4",
+      "headerBase64Url": "AHQYm23Jl1wn4Zy165Cp8OOqUCMBf0VM",
+      "chunkSize": 65536,
+      "size": 123456
+    },
+    "canonicalBase64Url": "eyJhbGdvcml0aG0iOiJ4Y2hhY2hhMjAtcG9seTEzMDUtc3RyZWFtIiwiY2h1bmtTaXplIjo2NTUzNiwiaGVhZGVyQmFzZTY0VXJsIjoiQUhRWW0yM0psMXduNFp5MTY1Q3A4T09xVUNNQmYwVk0iLCJrZXlCYXNlNjRVcmwiOiJhTWJkdTFhMWg1NDh2N1pYY19icU1HSE9YdTFFQlJtVkxEWDdSaUZiUHM0Iiwic2l6ZSI6MTIzNDU2LCJ2ZXJzaW9uIjoyfQ",
+    "canonicalSha256Hex": "6be125a20f81080fb45c80f3f9ca83d508fd2a161c394147114357b70eeea38a"
+  },
+  "negativeBlocks": [
+    {
+      "label": "chunkSize 65535",
+      "block": {
+        "version": 2,
+        "algorithm": "xchacha20-poly1305-stream",
+        "keyBase64Url": "aMbdu1a1h548v7ZXc_bqMGHOXu1EBRmVLDX7RiFbPs4",
+        "headerBase64Url": "AHQYm23Jl1wn4Zy165Cp8OOqUCMBf0VM",
+        "chunkSize": 65535,
+        "size": 123456
+      },
+      "expected": "malformed_plaintext"
+    },
+    {
+      "label": "chunkSize 65537",
+      "block": {
+        "version": 2,
+        "algorithm": "xchacha20-poly1305-stream",
+        "keyBase64Url": "aMbdu1a1h548v7ZXc_bqMGHOXu1EBRmVLDX7RiFbPs4",
+        "headerBase64Url": "AHQYm23Jl1wn4Zy165Cp8OOqUCMBf0VM",
+        "chunkSize": 65537,
+        "size": 123456
+      },
+      "expected": "malformed_plaintext"
+    },
+    {
+      "label": "chunkSize 0",
+      "block": {
+        "version": 2,
+        "algorithm": "xchacha20-poly1305-stream",
+        "keyBase64Url": "aMbdu1a1h548v7ZXc_bqMGHOXu1EBRmVLDX7RiFbPs4",
+        "headerBase64Url": "AHQYm23Jl1wn4Zy165Cp8OOqUCMBf0VM",
+        "chunkSize": 0,
+        "size": 123456
+      },
+      "expected": "malformed_plaintext"
+    },
+    {
+      "label": "image stream over cap",
+      "block": {
+        "version": 2,
+        "algorithm": "xchacha20-poly1305-stream",
+        "keyBase64Url": "aMbdu1a1h548v7ZXc_bqMGHOXu1EBRmVLDX7RiFbPs4",
+        "headerBase64Url": "AHQYm23Jl1wn4Zy165Cp8OOqUCMBf0VM",
+        "chunkSize": 65536,
+        "size": 5241497
+      },
+      "expected": "malformed_plaintext"
+    },
+    {
+      "label": "voice stream over cap",
+      "block": {
+        "version": 2,
+        "algorithm": "xchacha20-poly1305-stream",
+        "keyBase64Url": "aMbdu1a1h548v7ZXc_bqMGHOXu1EBRmVLDX7RiFbPs4",
+        "headerBase64Url": "AHQYm23Jl1wn4Zy165Cp8OOqUCMBf0VM",
+        "chunkSize": 65536,
+        "size": 14676233
+      },
+      "expected": "malformed_plaintext"
+    },
+    {
+      "label": "video stream over cap",
+      "block": {
+        "version": 2,
+        "algorithm": "xchacha20-poly1305-stream",
+        "keyBase64Url": "aMbdu1a1h548v7ZXc_bqMGHOXu1EBRmVLDX7RiFbPs4",
+        "headerBase64Url": "AHQYm23Jl1wn4Zy165Cp8OOqUCMBf0VM",
+        "chunkSize": 65536,
+        "size": 37738921
+      },
+      "expected": "malformed_plaintext"
+    }
+  ],
+  "streamLengthNegatives": [
+    {
+      "label": "declared size longer than the stream",
+      "kind": "image",
+      "size": 100,
+      "streamLength": 140
+    },
+    {
+      "label": "declared size shorter than the stream",
+      "kind": "image",
+      "size": 100,
+      "streamLength": 142
+    },
+    {
+      "label": "chunk overhead omitted",
+      "kind": "voice",
+      "size": 65537,
+      "streamLength": 65561
+    },
+    {
+      "label": "empty stream without the mandatory chunk",
+      "kind": "video",
+      "size": 0,
+      "streamLength": 24
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "surface": "profile_username",
+  "platform": "web",
+  "frame": { "cols": 384, "rows": 189 },
+  "boxes": [
+    { "id": "avatar", "parent": null, "kind": "content", "anchor": { "left": 48, "top": 3 }, "size": { "w": 24, "h": 12 } },
+    { "id": "title", "parent": null, "kind": "content", "anchor": { "left": 48, "right": 48, "top": 18 }, "size": { "h": 9 } },
+    { "id": "handle", "parent": null, "kind": "content", "anchor": { "left": 48, "right": 48, "top": 30 }, "size": { "h": 5 } },
+    { "id": "bio", "parent": null, "kind": "content", "anchor": { "left": 48, "right": 48, "top": 38 }, "size": { "h": 7 } },
+    { "id": "posts_heading", "parent": null, "kind": "content", "anchor": { "left": 48, "right": 48, "top": 48 }, "size": { "h": 8 } },
+    { "id": "list", "parent": null, "kind": "container", "anchor": { "left": 48, "right": 48, "top": 59 }, "size": { "h": 88 },
+      "repeat": { "axis": "y", "item": "profile_post", "item_h": 16, "gap": 2, "fill": false } },
+    { "id": "profile_post", "parent": "list", "kind": "content", "anchor": { "left": 0, "right": 0 }, "size": { "h": 16 } },
+    { "id": "back", "parent": null, "kind": "content", "anchor": { "left": 48, "right": 48, "top": 159 }, "size": { "h": 6 } }
+  ]
+}

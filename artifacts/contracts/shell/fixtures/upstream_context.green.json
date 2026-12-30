@@ -1,0 +1,11 @@
+{
+  "aud": "web-upstream",
+  "iss": "shell.social.flora-s.net",
+  "sub": "user_01HZY9C4T3V8K2Q6M5N7P8R9S0",
+  "session_id": "sess_01HZY9C4T3V8K2Q6M5N7P8R9S0",
+  "roles": ["consumer"],
+  "route_scope": "feed",
+  "mode": "read",
+  "kid": "shell-upstream-2026-11",
+  "exp": 1763337660
+}

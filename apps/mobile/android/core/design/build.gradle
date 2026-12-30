@@ -1,0 +1,49 @@
+apply plugin: "com.android.library"
+apply plugin: "org.jetbrains.kotlin.android"
+apply plugin: "org.jetbrains.kotlin.plugin.compose"
+
+def compileSdkValue = rootProject.ext.has("compileSdkVersion") ? rootProject.ext.compileSdkVersion : 36
+def minSdkValue = rootProject.ext.has("minSdkVersion") ? rootProject.ext.minSdkVersion : 24
+
+android {
+    namespace "social.flora.design"
+    compileSdk compileSdkValue
+
+    defaultConfig {
+        minSdk minSdkValue
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        compose true
+    }
+
+    sourceSets {
+        main {
+            // Generated Kotlin tokens (`social.flora.tokens`) are compiled here
+            // once; no other module reads the generated directory directly.
+            java.srcDirs += ["src/main/kotlin", "../../../../../libs/flora_tokens/generated"]
+        }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
+}
+
+dependencies {
+    api platform(libs.androidx.compose.bom)
+    api libs.androidx.compose.runtime
+    api libs.androidx.compose.ui
+    api libs.androidx.compose.ui.unit
+    api libs.androidx.compose.foundation
+    api libs.androidx.compose.foundation.layout
+    api libs.androidx.compose.animation.core
+    testImplementation libs.junit
+}

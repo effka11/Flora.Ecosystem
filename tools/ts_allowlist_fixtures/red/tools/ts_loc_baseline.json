@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "note": "Red fixture: one LOC growth and one allowlisted file without a LOC entry.",
+  "loc": {
+    "apps/web/app/page.tsx": 3,
+    "apps/web/lib/clean.ts": 2
+  }
+}

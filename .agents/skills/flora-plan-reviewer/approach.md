@@ -26,7 +26,7 @@ User question like “лучший ли это способ / is this the best a
 Judge **only** against, in order:
 
 1. Stated goal + explicit constraints in the plan/user text (scale, freeze, latency, correctness).
-2. Flora primitives the domain already owns — reuse beats a new Social/App-owned copy: FSA (search), FIRA (affinity; formulas frozen), FSCP (E2E), FRC (codecs), FEP/LIV, FGP, FPP, existing `*-contracts`.
+2. Flora primitives the domain already owns — reuse beats a new Social/App-owned copy: FSA (search), FIRA (affinity; formulas frozen), FSCP (E2E), FRC (codecs), existing `*-contracts`.
 3. Flora mechanics: fewer cross-module deps, contracts-cut, no Functional→Social, no new protocol when an existing one fits.
 4. A **standard simpler method for the same problem class** (one-line why). Example: last-write-wins vs an unjustified custom CRDT when the plan states no concurrent-edit requirement.
 

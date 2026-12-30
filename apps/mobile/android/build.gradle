@@ -1,0 +1,57 @@
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+
+def ffmpegKitAar = file("${rootDir}/libs/ffmpeg-kit-full-gpl.aar")
+def ffmpegKitLocalCandidates = [
+    file("${rootDir}/../android_gen/libs/ffmpeg-kit-full-gpl.aar"),
+    file("${rootDir}/../vendor/ffmpeg-kit-full-gpl.aar"),
+]
+if (!ffmpegKitAar.parentFile.exists()) {
+    ffmpegKitAar.parentFile.mkdirs()
+}
+if (!ffmpegKitAar.exists()) {
+    def local = ffmpegKitLocalCandidates.find { it.exists() && it.length() >= 5_000_000L }
+    if (local != null) {
+        println "[ffmpeg-kit] Copying local AAR from ${local}..."
+        Files.copy(local.toPath(), ffmpegKitAar.toPath(), StandardCopyOption.REPLACE_EXISTING)
+        println "[ffmpeg-kit] AAR ready at ${ffmpegKitAar}"
+    } else {
+        throw new GradleException(
+            "[ffmpeg-kit] Missing ${ffmpegKitAar}. Place ffmpeg-kit-full-gpl.aar in apps/mobile/android/libs/."
+        )
+    }
+}
+
+// Top-level build file where you can add configuration options common to all sub-projects/modules.
+
+buildscript {
+  repositories {
+    google()
+    mavenCentral()
+  }
+  dependencies {
+    classpath 'com.google.gms:google-services:4.4.4'
+    classpath 'com.android.tools.build:gradle:8.12.0'
+    classpath 'org.jetbrains.kotlin:kotlin-gradle-plugin:2.1.20'
+    classpath 'org.jetbrains.kotlin:compose-compiler-gradle-plugin:2.1.20'
+    classpath 'org.jetbrains.kotlin:kotlin-serialization:2.1.20'
+  }
+}
+
+allprojects {
+  repositories {
+    flatDir {
+      dirs "$rootDir/libs"
+    }
+    google()
+    mavenCentral()
+  }
+}
+
+ext {
+  compileSdkVersion = 36
+  buildToolsVersion = "36.0.0"
+  minSdkVersion = 24
+  targetSdkVersion = 36
+  ndkVersion = "27.1.12297006"
+}

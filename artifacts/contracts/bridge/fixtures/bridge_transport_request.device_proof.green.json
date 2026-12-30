@@ -1,0 +1,9 @@
+{
+  "transportId": 13,
+  "operation": "postEpochs",
+  "subject": null,
+  "body": "{\"newKeyEpochId\":\"7c8d9e0f-1a2b-4c3d-8e4f-5a6b7c8d9e0f\"}",
+  "method": "POST",
+  "pathAndQuery": "/api/messaging/e2e/epochs",
+  "deviceProof": "{\"deviceUuid\":\"abababab-abab-4bab-8bab-abababababac\",\"timestampUnixSeconds\":1800000000,\"nonceBase64Url\":\"AAECAwQFBgcICQoLDA0ODw\",\"ed25519SignatureBase64Url\":\"ed25519-signature\",\"mlDsa65SignatureBase64Url\":\"ml-dsa-65-signature\"}"
+}

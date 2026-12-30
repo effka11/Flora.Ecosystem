@@ -1,0 +1,4 @@
+{
+  "secret": "JBSWY3DPEHPK3PXP",
+  "otpAuthUri": "otpauth://totp/FLORA:flora_user?secret=JBSWY3DPEHPK3PXP&issuer=FLORA"
+}

@@ -1,18 +1,18 @@
 ---
 name: apps-web-messages-chat
-description: Чат Messages (apps/Web Flora) — сетка compose, стикеры/эмодзи, голосовые сообщения, плеер в пузыре. Вызывай перед правками apps/Web/app/(dashboard)/messages/** и voice assets API.
+description: Чат Messages (apps/web Flora) — сетка compose, стикеры/эмодзи, голосовые сообщения, плеер в пузыре. Вызывай перед правками apps/web/app/(dashboard)/messages/** и voice assets API.
 ---
 
 # Messages chat — compose, стикеры, голос
 
-Применять при правках `apps/Web/app/(dashboard)/messages/**` и связанного API голосовых ассетов.
+Применять при правках `apps/web/app/(dashboard)/messages/**` и связанного API голосовых ассетов.
 
 ## Архитектура (границы)
 
 | Слой | Что здесь |
 |------|-----------|
 | **Modules / Products** | Загрузка/скачивание voice asset, FSCP-блоки, лимиты (`MaxVoiceAssetBytes`, длительность) |
-| **apps/Web** | Запись, waveform UI, `VoiceMessageCard`, compose, вставка emoji — **без** бизнес-правил в API |
+| **apps/web** | Запись, waveform UI, `VoiceMessageCard`, compose, вставка emoji — **без** бизнес-правил в API |
 
 Зависимости: `Apps → API → Products → Modules`. Не тащить логику Messaging в Shared.
 
@@ -20,8 +20,8 @@ description: Чат Messages (apps/Web Flora) — сетка compose, стике
 
 - `page.tsx` — лента, compose, панель стикеров
 - `messages.module.css` — сетка compose и пузыри
-- `voiceCapture.ts`, `useVoiceRecorder.ts`, `voiceWaveform.ts`, `voiceCrypto.ts`
-- `VoiceMessageCard.tsx`, `messageBlocks.ts`, `useMessageComposeDraft.ts`
+- `voice_capture.ts`, `use_voice_recorder.ts`, `voice_waveform.ts`, `voice_crypto.ts`
+- `voice_message_card.tsx`, `message_blocks.ts`, `use_message_compose_draft.ts`
 
 ## Сетка поля ввода (первичная клетка = `--flora-grid-step`)
 
@@ -55,7 +55,7 @@ description: Чат Messages (apps/Web Flora) — сетка compose, стике
   --messages-sticker-center-col: 84.5;
 }
 
-/* anchorRow=38, центр 2×step на 84.5 */
+/* anchorRow=38, center 2×step at 84.5 */
 .messagesStickerButton {
   position: absolute;
   left: calc(
@@ -87,8 +87,8 @@ description: Чат Messages (apps/Web Flora) — сетка compose, стике
 
 ## Голосовые — запись и compose
 
-- Запись: `MediaRecorder` в `voiceCapture.ts` (без Web Audio в пути записи; без AGC/echo/NS в constraints, если не согласовано иначе).
-- Лимиты: `VOICE_MAX_DURATION_MS` (30 мин), `VOICE_MAX_UPLOAD_BYTES` (~14 MiB, HE-AAC 48k) — синхронно web + `ImportedSocialController`. Голос: wasm HE-AAC до шифрования (`lib/voiceTranscode.ts`).
+- Запись: `MediaRecorder` в `voice_capture.ts` (без Web Audio в пути записи; без AGC/echo/NS в constraints, если не согласовано иначе).
+- Лимиты: `VOICE_MAX_DURATION_MS` (30 мин), `VOICE_MAX_UPLOAD_BYTES` (~14 MiB, HE-AAC 48k) — синхронно web + `ImportedSocialController`. Голос: wasm HE-AAC до шифрования (`lib/voice_transcode.ts`).
 - Live-метр: ~60 ms, scrolling 84 уровня; пост-обработка `extractVoiceWaveformFromBlob` → 84 бара в черновике.
 - Inline-волна при записи: колонки **45–81**, `justify-content: space-between` (не `flex-end` — иначе кластер справа).
 - Режим записи: `.messagesComposeFieldRecording`, trash слева вместо «+».

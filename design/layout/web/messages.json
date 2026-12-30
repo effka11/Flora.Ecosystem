@@ -1,0 +1,13 @@
+{
+  "surface": "messages",
+  "platform": "web",
+  "frame": { "cols": 384, "rows": 189 },
+  "boxes": [
+    { "id": "title", "parent": null, "kind": "content", "anchor": { "left": 48, "right": 48, "top": 3 }, "size": { "h": 9 } },
+    { "id": "search", "parent": null, "kind": "container", "anchor": { "left": 48, "right": 48, "top": 15 }, "size": { "h": 6 } },
+    { "id": "sort", "parent": null, "kind": "content", "anchor": { "left": 48, "top": 23 }, "size": { "w": 75, "h": 9 } },
+    { "id": "filter", "parent": null, "kind": "content", "anchor": { "left": 129, "top": 23 }, "size": { "w": 90, "h": 9 } },
+    { "id": "folders", "parent": null, "kind": "content", "anchor": { "left": 48, "right": 48, "top": 35 }, "size": { "h": 9 } },
+    { "id": "empty", "parent": null, "kind": "content", "anchor": { "left": 48, "right": 48, "top": 47 }, "size": { "h": 12 } }
+  ]
+}

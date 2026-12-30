@@ -1,0 +1,47 @@
+{
+  "surface": "notifications",
+  "platform": "mobile",
+  "frame": { "cols": 72, "rows": 156 },
+  "boxes": [
+    { "id": "top_bar", "parent": null, "kind": "container", "anchor": { "left": 0, "top": 0, "right": 0 }, "size": { "h": 17 } },
+    { "id": "menu_button", "parent": "top_bar", "kind": "content", "anchor": { "left": 3, "top": 8 }, "size": { "w": 9, "h": 9 } },
+    { "id": "title", "parent": "top_bar", "kind": "content", "anchor": { "left": 15, "right": 13, "top": 8 }, "size": { "h": 9 } },
+    { "id": "search_button", "parent": "top_bar", "kind": "content", "anchor": { "left": 60, "top": 8 }, "size": { "w": 9, "h": 9 } },
+
+    { "id": "nav_row", "parent": null, "kind": "container", "anchor": { "left": 0, "top": 18, "right": 0 }, "size": { "h": 7 } },
+    { "id": "category_picker", "parent": "nav_row", "kind": "content", "anchor": { "left": 3, "top": 0 }, "size": { "w": 30, "h": 7 } },
+    { "id": "clear_button", "parent": "nav_row", "kind": "content", "anchor": { "left": 46, "top": 0 }, "size": { "w": 23, "h": 7 } },
+
+    { "id": "list", "parent": null, "kind": "container", "anchor": { "left": 0, "top": 26, "right": 0, "bottom": 17 },
+      "repeat": { "axis": "y", "item": "notification_row", "item_h": 24, "gap": 0, "fill": false } },
+    { "id": "notification_row", "parent": "list", "kind": "container", "anchor": { "left": 0, "right": 0 }, "size": { "h": 24 } },
+    { "id": "notif_icon", "parent": "notification_row", "kind": "content", "anchor": { "left": 3, "top": 7 }, "size": { "w": 9, "h": 9 } },
+    { "id": "notif_body", "parent": "notification_row", "kind": "container", "anchor": { "left": 15, "right": 22, "top": 5 }, "size": { "h": 14 } },
+    { "id": "notif_text", "parent": "notif_body", "kind": "content", "anchor": { "left": 0, "right": 0, "top": 0 }, "size": { "h": 8 } },
+    { "id": "notif_time", "parent": "notif_body", "kind": "content", "anchor": { "left": 0, "right": 0, "top": 9 }, "size": { "h": 4 } },
+    { "id": "notif_action", "parent": "notification_row", "kind": "content", "anchor": { "left": 52, "top": 8 }, "size": { "w": 18, "h": 8 } },
+
+    { "id": "clear_modal", "parent": null, "kind": "overlay", "anchor": { "left": 0, "top": 0, "right": 0, "bottom": 0 } },
+    { "id": "clear_dialog", "parent": "clear_modal", "kind": "container", "anchor": { "left": 6, "right": 6, "top": 48 }, "size": { "h": 60 } },
+    { "id": "clear_icon", "parent": "clear_dialog", "kind": "content", "anchor": { "left": 25, "top": 4 }, "size": { "w": 9, "h": 9 } },
+    { "id": "clear_title", "parent": "clear_dialog", "kind": "content", "anchor": { "left": 4, "right": 4, "top": 15 }, "size": { "h": 6 } },
+    { "id": "clear_body", "parent": "clear_dialog", "kind": "content", "anchor": { "left": 4, "right": 4, "top": 22 }, "size": { "h": 10 } },
+    { "id": "clear_confirm", "parent": "clear_dialog", "kind": "content", "anchor": { "left": 4, "right": 4, "top": 34 }, "size": { "h": 9 } },
+    { "id": "clear_cancel", "parent": "clear_dialog", "kind": "content", "anchor": { "left": 4, "right": 4, "top": 44 }, "size": { "h": 8 } },
+
+    { "id": "app_update_modal", "parent": null, "kind": "overlay", "anchor": { "left": 0, "top": 0, "right": 0, "bottom": 0 } },
+    { "id": "update_dialog", "parent": "app_update_modal", "kind": "container", "anchor": { "left": 8, "right": 8, "top": 56 }, "size": { "h": 44 } },
+    { "id": "update_icon", "parent": "update_dialog", "kind": "content", "anchor": { "left": 23, "top": 4 }, "size": { "w": 9, "h": 9 } },
+    { "id": "update_title", "parent": "update_dialog", "kind": "content", "anchor": { "left": 4, "right": 4, "top": 15 }, "size": { "h": 6 } },
+    { "id": "update_bar", "parent": "update_dialog", "kind": "content", "anchor": { "left": 4, "right": 4, "top": 23 }, "size": { "h": 2 } },
+    { "id": "update_pct", "parent": "update_dialog", "kind": "content", "anchor": { "left": 4, "right": 4, "top": 26 }, "size": { "h": 4 } },
+    { "id": "update_close", "parent": "update_dialog", "kind": "content", "anchor": { "left": 4, "right": 4, "top": 33 }, "size": { "h": 8 } },
+
+    { "id": "tab_bar", "parent": null, "kind": "container", "anchor": { "left": 0, "top": 139, "right": 0 }, "size": { "h": 17 } },
+    { "id": "tab_feed", "parent": "tab_bar", "kind": "content", "anchor": { "left": 1, "top": 2 }, "size": { "w": 14, "h": 10 } },
+    { "id": "tab_music", "parent": "tab_bar", "kind": "content", "anchor": { "left": 15, "top": 2 }, "size": { "w": 14, "h": 10 } },
+    { "id": "tab_messages", "parent": "tab_bar", "kind": "content", "anchor": { "left": 29, "top": 2 }, "size": { "w": 14, "h": 10 } },
+    { "id": "tab_notifications", "parent": "tab_bar", "kind": "content", "anchor": { "left": 43, "top": 2 }, "size": { "w": 14, "h": 10 } },
+    { "id": "tab_profile", "parent": "tab_bar", "kind": "content", "anchor": { "left": 57, "top": 2 }, "size": { "w": 14, "h": 10 } }
+  ]
+}

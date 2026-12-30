@@ -1,0 +1,12 @@
+{
+  "requestId": 501,
+  "status": 99,
+  "headers": {
+    "cacheControl": null,
+    "contentType": "application/json",
+    "etag": null,
+    "requestId": null,
+    "retryAfter": null
+  },
+  "body": null
+}

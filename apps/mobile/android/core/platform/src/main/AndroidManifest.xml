@@ -1,0 +1,73 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
+  <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION"/>
+  <!-- P5-5 connectivity monitor (`SystemConnectivity` NetworkCallback). -->
+  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+
+  <!--
+    Platform camera capture adapter. The authority stays distinct from the
+    share and APK-update providers declared below.
+  -->
+  <application>
+    <provider
+        android:name="social.flora.platform.camera.PlatformCameraFileProvider"
+        android:authorities="${applicationId}.flora_platform_camera"
+        android:exported="false"
+        android:grantUriPermissions="true">
+      <meta-data
+          android:name="android.support.FILE_PROVIDER_PATHS"
+          android:resource="@xml/flora_platform_camera_paths" />
+    </provider>
+
+    <!-- P5-5 share intents: cached files shared through a dedicated authority. -->
+    <provider
+        android:name="social.flora.platform.system.share.PlatformShareFileProvider"
+        android:authorities="${applicationId}.flora_platform_share"
+        android:exported="false"
+        android:grantUriPermissions="true">
+      <meta-data
+          android:name="android.support.FILE_PROVIDER_PATHS"
+          android:resource="@xml/flora_platform_share_paths" />
+    </provider>
+
+    <!-- APK sideload updater (port of the Expo flora_apk_updater module). -->
+    <provider
+        android:name="social.flora.platform.apk.ApkUpdateFileProvider"
+        android:authorities="${applicationId}.flora.platform.apk.provider"
+        android:exported="false"
+        android:grantUriPermissions="true">
+      <meta-data
+          android:name="android.support.FILE_PROVIDER_PATHS"
+          android:resource="@xml/flora_platform_apk_file_paths" />
+    </provider>
+    <provider
+        android:name="social.flora.platform.apk.FloraApkUpdaterInitProvider"
+        android:authorities="${applicationId}.flora.platform.apk.updater.init"
+        android:exported="false"
+        android:initOrder="100" />
+    <receiver
+        android:name="social.flora.platform.apk.FloraApkInstallReceiver"
+        android:exported="false" />
+    <!-- exported: DownloadManager (system) delivers ACTION_DOWNLOAD_COMPLETE -->
+    <receiver
+        android:name="social.flora.platform.apk.FloraDownloadCompleteReceiver"
+        android:exported="true">
+      <intent-filter>
+        <action android:name="android.intent.action.DOWNLOAD_COMPLETE" />
+      </intent-filter>
+    </receiver>
+    <receiver
+        android:name="social.flora.platform.apk.FloraPackageReplacedReceiver"
+        android:exported="false">
+      <intent-filter>
+        <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+      </intent-filter>
+    </receiver>
+  </application>
+
+  <queries>
+    <intent>
+      <action android:name="android.media.action.IMAGE_CAPTURE" />
+    </intent>
+  </queries>
+</manifest>

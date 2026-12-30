@@ -1,0 +1,68 @@
+// Skeleton module for Android platform glue (Keystore, DPoP, TokenStore,
+// state seal, deep links, connectivity, storage). Sources land in later waves.
+apply plugin: "com.android.library"
+apply plugin: "org.jetbrains.kotlin.android"
+
+def compileSdkValue = rootProject.ext.has("compileSdkVersion") ? rootProject.ext.compileSdkVersion : 36
+def minSdkValue = rootProject.ext.has("minSdkVersion") ? rootProject.ext.minSdkVersion : 24
+def ndkVersionValue = rootProject.ext.has("ndkVersion") ? rootProject.ext.ndkVersion : "27.0.12077973"
+
+android {
+    namespace "social.flora.platform"
+    compileSdk compileSdkValue
+    ndkVersion ndkVersionValue
+
+    defaultConfig {
+        minSdk minSdkValue
+        ndk {
+            abiFilters "arm64-v8a", "armeabi-v7a", "x86_64"
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path file("src/main/cpp/CMakeLists.txt")
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    sourceSets {
+        main {
+            jniLibs.srcDirs += [
+                "../../../modules/flora_frc_i/android/src/main/jniLibs",
+                "../../../modules/flora_secure_push/android/src/main/jniLibs",
+            ]
+        }
+    }
+
+    testOptions {
+        unitTests.all {
+            // HttpURLConnection rejects PATCH; the executor sets the protected `method` field,
+            // which JDK 17+ unit tests must open explicitly.
+            jvmArgs "--add-opens=java.base/java.net=ALL-UNNAMED"
+        }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
+}
+
+dependencies {
+    api project(":core:ffi")
+    implementation "androidx.core:core-ktx:1.15.0"
+    implementation "androidx.activity:activity-ktx:1.11.0"
+    implementation "androidx.work:work-runtime-ktx:2.9.1"
+    implementation "androidx.lifecycle:lifecycle-process:2.8.7"
+    implementation libs.kotlinx.coroutines.core
+    // Runtime classes come from :app's `implementation(name: 'ffmpeg-kit-full-gpl', ext: 'aar')`;
+    // compileOnly keeps the media transcode adapters typed without duplicating the AAR.
+    compileOnly(name: "ffmpeg-kit-full-gpl", ext: "aar")
+    testImplementation libs.junit
+}

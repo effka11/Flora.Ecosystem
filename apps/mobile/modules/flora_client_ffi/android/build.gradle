@@ -1,0 +1,36 @@
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'social.flora.mobile'
+version = '1.0.0'
+
+android {
+  namespace "expo.modules.floraclientffi"
+  defaultConfig {
+    versionCode 1
+    versionName "1.0.0"
+    // The Rust cdylib is cross-built per ABI by
+    // apps/mobile/scripts/build_flora_client_ffi_android.ps1 and packaged from src/main/jniLibs;
+    // the JNI shim below is compiled for the same ABIs.
+    ndk {
+      abiFilters "arm64-v8a", "armeabi-v7a", "x86_64"
+    }
+  }
+  externalNativeBuild {
+    cmake {
+      path file("src/main/cpp/CMakeLists.txt")
+    }
+  }
+  sourceSets {
+    main {
+      jniLibs.srcDirs = ['src/main/jniLibs']
+    }
+  }
+}
+
+dependencies {
+  // `@Keep` pins the JNI-visible names of FloraClientFfiNative for R8 (same release Expo uses).
+  implementation "androidx.annotation:annotation:1.9.1"
+}

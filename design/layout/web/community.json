@@ -1,0 +1,11 @@
+{
+  "surface": "community",
+  "platform": "web",
+  "frame": { "cols": 384, "rows": 189 },
+  "boxes": [
+    { "id": "title", "parent": null, "kind": "content", "anchor": { "left": 48, "right": 48, "top": 3 }, "size": { "h": 9 } },
+    { "id": "members", "parent": null, "kind": "content", "anchor": { "left": 48, "right": 48, "top": 15 }, "size": { "h": 6 } },
+    { "id": "privacy", "parent": null, "kind": "content", "anchor": { "left": 48, "right": 48, "top": 23 }, "size": { "h": 6 } },
+    { "id": "back", "parent": null, "kind": "content", "anchor": { "left": 48, "right": 48, "top": 177 }, "size": { "h": 7 } }
+  ]
+}

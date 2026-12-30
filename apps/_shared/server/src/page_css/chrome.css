@@ -1,0 +1,584 @@
+/* chrome shell overrides (appended after PAGE_CSS) */
+
+/* Next globals.css tokens the generated tokens.css omits. */
+:root {
+  --flora-white-template-rgb: 221, 226, 232;
+  --flora-green-light: var(--flora-accent);
+  --flora-green-dark: var(--flora-accent-dark);
+  --flora-gray-light: var(--flora-white-template);
+  --flora-gray-divider: color-mix(in srgb, var(--flora-gray) 14%, var(--flora-bg) 86%);
+  --flora-tracking-15: calc(0.45px * var(--flora-grid-s));
+  --flora-tracking-16: calc(0.48px * var(--flora-grid-s));
+  --flora-motion-base: 150ms;
+  --flora-duration-1: var(--flora-motion-base);
+  --flora-duration-2: calc(2 * var(--flora-motion-base));
+  --flora-duration-3: calc(3 * var(--flora-motion-base));
+  --flora-duration-4: calc(4 * var(--flora-motion-base));
+  --flora-duration-5: calc(5 * var(--flora-motion-base));
+  --flora-duration-6: calc(6 * var(--flora-motion-base));
+  --flora-ease-out: cubic-bezier(0.33, 1, 0.2, 1);
+  --flora-ease-in-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --flora-ease-in: cubic-bezier(0.36, 0, 0.64, 1);
+}
+
+/* ---------------------------------------------------------------------------
+ * Public site header (/rules, /download, /login): Next PublicSiteHeader -
+ * sticky FLORA logo + sign-in link on the 73-column inner bar.
+ * ------------------------------------------------------------------------- */
+.flora-site-header--public .flora-site-header__inner {
+  align-items: flex-start;
+}
+.flora-site-header--public .flora-brand,
+.flora-site-header--public .flora-logo-mark {
+  color: var(--flora-green-light);
+}
+.flora-site-header--public .flora-brand:hover {
+  color: var(--flora-gray-hover);
+}
+.flora-site-header--public .flora-logo-mark {
+  background: color-mix(in srgb, var(--flora-green-light) 20%, transparent);
+}
+.flora-public-login {
+  display: inline-flex;
+  align-items: center;
+  height: calc(2 * var(--flora-grid-step));
+  margin-right: calc(2 * var(--flora-grid-step));
+  color: var(--flora-gray);
+  font-size: max(1px, var(--flora-sPx-14));
+  letter-spacing: var(--flora-tracking-15);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.flora-public-login:hover {
+  color: var(--flora-green-light);
+  text-decoration: none;
+}
+
+/* ---------------------------------------------------------------------------
+ * Authenticated shell: Next DashboardShell on the 128x63 frame.
+ *
+ * The appRoot places the sidebar (columns 17..32) and the content area
+ * (columns 37..90) fixed on the viewport. Next syncs the frame variables from
+ * JS placeGridCanvas(): frameLeft = max(0, (vw - canvas) / 2) and cropX =
+ * max(0, (canvas - vw) / 2), so frameLeft - cropX = (vw - canvas) / 2 in
+ * both the fitting and the cropped case. The same holds vertically.
+ * ------------------------------------------------------------------------- */
+body:has(> main#flora-main[data-flora-shell="dashboard"]) {
+  --flora-shell-x: calc((100vw - 128 * var(--flora-grid-step)) / 2);
+  --flora-shell-y: calc((100vh - 63 * var(--flora-grid-step)) / 2);
+  overflow: hidden;
+}
+@supports (height: 100dvh) {
+  body:has(> main#flora-main[data-flora-shell="dashboard"]) {
+    --flora-shell-y: calc((100dvh - 63 * var(--flora-grid-step)) / 2);
+  }
+}
+
+/* Sidebar: Next .sidebar - 16 columns (17..32), full frame height, flex
+   column with the padded right/bottom gutters. */
+header.flora-site-header[data-flora-shell="dashboard"] {
+  position: fixed;
+  left: calc(var(--flora-shell-x, 0px) + 17 * var(--flora-grid-step));
+  top: var(--flora-shell-y, 0px);
+  width: calc((33 - 18 + 1) * var(--flora-grid-step));
+  height: calc(63 * var(--flora-grid-step));
+  min-width: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  flex-wrap: nowrap;
+  gap: 0;
+  margin: 0;
+  padding: calc(2 * var(--flora-grid-step)) var(--flora-grid-step)
+    calc(var(--flora-grid-step) + var(--flora-grid-step-fine)) 0;
+  border: 0;
+  border-block-end: none;
+  background: transparent;
+  box-sizing: border-box;
+  color: var(--flora-gray-light);
+  /* Next relies on opacity < 1 for grayscale AA; the sticky-header blur(0)
+     filter would clip the gear that hangs left of the sidebar. */
+  filter: none;
+  opacity: 0.999;
+  overflow: visible;
+}
+
+.flora-dash-logo {
+  position: absolute;
+  left: 0;
+  top: calc(2 * var(--flora-grid-step));
+  display: inline-flex;
+  align-items: center;
+  gap: var(--flora-grid-step);
+  color: var(--flora-green-light);
+  text-decoration: none;
+  letter-spacing: calc(var(--flora-grid-step-fine) - 1px);
+  font-weight: 300;
+  font-size: max(1px, var(--flora-sPx-17));
+  padding: 0;
+  min-height: calc(2 * var(--flora-grid-step));
+}
+.flora-dash-logo:hover {
+  color: var(--flora-green-light);
+  text-decoration: none;
+}
+.flora-dash-logo .flora-logo-mark {
+  color: var(--flora-green-light);
+  background: color-mix(in srgb, var(--flora-green-light) 20%, transparent);
+}
+.flora-dash-logo__text {
+  text-transform: uppercase;
+}
+
+/* Navigation list: Next .navList - absolute at row 7, 3-step row gap. */
+.flora-dash-nav {
+  position: absolute;
+  left: 0;
+  top: calc(7 * var(--flora-grid-step));
+  display: block;
+  margin: 0;
+  padding: 0;
+}
+.flora-dash-nav__list {
+  display: flex;
+  flex-direction: column;
+  gap: calc(3 * var(--flora-grid-step));
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.flora-dash-nav__link {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: calc(var(--flora-grid-step) - var(--flora-grid-step-fine));
+  height: var(--flora-grid-step);
+  padding: 0 var(--flora-grid-step);
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--flora-gray-light);
+  text-decoration: none;
+  cursor: pointer;
+}
+.flora-dash-nav__link:hover {
+  color: var(--flora-gray-light);
+  background: transparent;
+  text-decoration: none;
+}
+.flora-dash-nav__link[aria-current="page"],
+.flora-dash-nav__link[aria-current="page"]:hover {
+  color: var(--flora-green-light);
+}
+.flora-dash-nav__text {
+  position: absolute;
+  left: calc(3 * var(--flora-grid-step));
+  top: 50%;
+  transform: translateY(-50%);
+  white-space: nowrap;
+}
+.flora-dash-nav__icon-wrap {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+}
+.flora-dash-nav__badge {
+  position: absolute;
+  top: calc(-1 * var(--flora-sPx-4));
+  right: calc(-1 * var(--flora-sPx-6));
+  min-width: var(--flora-sPx-14);
+  height: var(--flora-sPx-14);
+  padding: 0 var(--flora-sPx-3);
+  border-radius: 999px;
+  background: var(--flora-signal);
+  color: var(--flora-on-accent);
+  font-size: max(1px, calc(1px * round(9 * var(--flora-grid-s))));
+  font-weight: 700 !important;
+  line-height: var(--flora-sPx-14);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  box-shadow: 0 0 0 calc(1px * round(1.5 * var(--flora-grid-s))) var(--flora-bg);
+}
+
+/* Nav icons: Next .navIcon base offsets plus the per-item variants. */
+.flora-site-header[data-flora-shell="dashboard"] .flora-nav-icon {
+  width: var(--flora-sPx-22);
+  height: var(--flora-sPx-22);
+  min-width: var(--flora-sPx-22);
+  min-height: var(--flora-sPx-22);
+  flex-shrink: 0;
+  margin-left: calc(-1 * var(--flora-grid-step) + var(--flora-sPx-4));
+  margin-top: calc(-1 * var(--flora-sPx-2));
+}
+.flora-site-header[data-flora-shell="dashboard"]
+  .flora-dash-nav__list
+  li:first-child
+  .flora-nav-icon {
+  margin-top: calc(-1 * var(--flora-sPx-3));
+}
+.flora-site-header[data-flora-shell="dashboard"]
+  .flora-nav-icon[data-flora-icon="messages"] {
+  width: var(--flora-sPx-22);
+  height: var(--flora-sPx-22);
+  min-width: var(--flora-sPx-22);
+  min-height: var(--flora-sPx-22);
+  margin-top: calc(-1 * var(--flora-sPx-3));
+}
+.flora-site-header[data-flora-shell="dashboard"]
+  .flora-nav-icon[data-flora-icon="people"] {
+  width: var(--flora-sPx-24);
+  height: var(--flora-sPx-24);
+  min-width: var(--flora-sPx-24);
+  min-height: var(--flora-sPx-24);
+  margin-top: calc(-1 * var(--flora-sPx-3));
+}
+.flora-site-header[data-flora-shell="dashboard"]
+  .flora-nav-icon[data-flora-icon="communities"] {
+  width: var(--flora-sPx-22);
+  height: var(--flora-sPx-22);
+  min-width: var(--flora-sPx-22);
+  min-height: var(--flora-sPx-22);
+  transform: scale(0.92);
+}
+.flora-site-header[data-flora-shell="dashboard"]
+  .flora-nav-icon[data-flora-icon="music"] {
+  width: var(--flora-sPx-22);
+  height: var(--flora-sPx-22);
+  min-width: var(--flora-sPx-22);
+  min-height: var(--flora-sPx-22);
+  margin-top: calc(-1 * var(--flora-sPx-3));
+  transform: scale(0.9);
+  transform-origin: center;
+}
+.flora-site-header[data-flora-shell="dashboard"]
+  .flora-nav-icon[data-flora-icon="notifications"] {
+  width: calc(1px * round(23 * var(--flora-grid-s)));
+  height: calc(1px * round(23 * var(--flora-grid-s)));
+  min-width: calc(1px * round(23 * var(--flora-grid-s)));
+  min-height: calc(1px * round(23 * var(--flora-grid-s)));
+  margin-top: calc(-1 * var(--flora-sPx-3));
+}
+
+/* Compose CTA: Next .postCta - row 31, same link geometry as the nav items. */
+.flora-dash-compose {
+  position: absolute;
+  left: 0;
+  top: calc(31 * var(--flora-grid-step));
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--flora-gray-light);
+  display: flex;
+  align-items: center;
+  gap: calc(var(--flora-grid-step) - var(--flora-grid-step-fine));
+  height: var(--flora-grid-step);
+  padding: 0 var(--flora-grid-step);
+  text-decoration: none;
+  cursor: pointer;
+}
+.flora-dash-compose:hover {
+  color: var(--flora-gray-light);
+  background: transparent;
+  text-decoration: none;
+}
+.flora-dash-compose[aria-current="page"],
+.flora-dash-compose[aria-current="page"]:hover {
+  color: var(--flora-green-light);
+}
+
+/* Sidebar bottom: Next .sidebarBottom + .settingsLink + .userCard. */
+.flora-dash-bottom {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  gap: var(--flora-grid-step-fine);
+  position: static;
+  width: 100%;
+}
+.flora-dash-settings {
+  position: absolute;
+  left: calc((-3 + 0.5) * var(--flora-grid-step) + 1px);
+  top: calc(59 * var(--flora-grid-step));
+  width: var(--flora-grid-step);
+  height: var(--flora-grid-step);
+  border-radius: 0;
+  color: var(--flora-white-template);
+  display: block;
+  text-decoration: none;
+}
+.flora-dash-settings:hover {
+  color: var(--flora-green-light);
+  text-decoration: none;
+}
+.flora-dash-settings__icon {
+  position: absolute;
+  left: calc((var(--flora-grid-step) - var(--flora-sPx-22)) / 2);
+  top: calc((var(--flora-grid-step) - var(--flora-sPx-22)) / 2);
+  width: var(--flora-sPx-22);
+  height: var(--flora-sPx-22);
+}
+.flora-dash-user {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  --flora-dash-avatar-size: calc(3 * var(--flora-grid-step));
+  gap: var(--flora-grid-step);
+  padding: calc(var(--flora-grid-step) - var(--flora-sPx-6))
+    calc(var(--flora-grid-step) - var(--flora-sPx-4));
+  padding-left: calc(4 * var(--flora-grid-step));
+  border-radius: 0;
+  background: transparent;
+}
+.flora-dash-user__avatar {
+  position: absolute;
+  left: 0;
+  top: calc(58 * var(--flora-grid-step));
+  width: var(--flora-dash-avatar-size);
+  height: var(--flora-dash-avatar-size);
+  min-width: var(--flora-dash-avatar-size);
+  min-height: var(--flora-dash-avatar-size);
+  border-radius: 50%;
+  background: var(--flora-green-dark);
+  color: var(--flora-green-light);
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  font-size: max(1px, var(--flora-sPx-16));
+  letter-spacing: var(--flora-tracking-16);
+  font-weight: 300;
+  text-decoration: none;
+  opacity: 1;
+}
+.flora-dash-user__avatar-image {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 50%;
+  pointer-events: none;
+}
+.flora-dash-user__avatar:hover {
+  color: var(--flora-green-light);
+  opacity: 0.92;
+  text-decoration: none;
+}
+.flora-dash-user__meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: var(--flora-grid-step-fine);
+}
+.flora-dash-user__stack {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+  min-height: var(--flora-dash-avatar-size);
+  gap: var(--flora-grid-step-fine);
+  text-decoration: none;
+  color: inherit;
+}
+.flora-dash-user__stack:hover {
+  color: inherit;
+  text-decoration: none;
+}
+.flora-dash-user__name {
+  position: relative;
+  top: 0;
+  line-height: calc(
+    (var(--flora-dash-avatar-size) - var(--flora-grid-step-fine)) / 2
+  );
+  color: var(--flora-white-template);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transform: translateY(1px);
+}
+.flora-dash-user__handle {
+  position: relative;
+  top: 0;
+  line-height: calc(
+    (var(--flora-dash-avatar-size) - var(--flora-grid-step-fine)) / 2
+  );
+  color: var(--flora-gray);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transform: translateY(1px);
+}
+.flora-dash-user__stack:hover .flora-dash-user__name {
+  color: var(--flora-green-light);
+}
+
+/* Content area: Next .content - columns 37..90, full frame height, the
+   scrollport for pages that do not scroll themselves. */
+main#flora-main[data-flora-shell="dashboard"] {
+  position: fixed;
+  left: calc(var(--flora-shell-x, 0px) + 37 * var(--flora-grid-step));
+  top: var(--flora-shell-y, 0px);
+  width: calc((90 - 37 + 1) * var(--flora-grid-step));
+  height: calc((62 - 0 + 1) * var(--flora-grid-step));
+  min-height: calc((62 - 0 + 1) * var(--flora-grid-step));
+  max-width: none;
+  margin: 0;
+  opacity: 0.999;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  background: var(--flora-bg);
+  color: var(--flora-gray-light);
+  z-index: 10;
+  box-sizing: border-box;
+}
+main#flora-main[data-flora-shell="dashboard"]::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
+}
+
+/* Music pages: Next keeps the 52-column music column at columns 38..89
+   (its page coordinates are shifted one column from the 54-column content). */
+main#flora-main[data-flora-shell="dashboard"].flora-trellis-web-music,
+main#flora-main[data-flora-shell="dashboard"].flora-trellis-web-music_genre,
+main#flora-main[data-flora-shell="dashboard"].flora-trellis-web-music_subgenre,
+main#flora-main[data-flora-shell="dashboard"].flora-trellis-web-music_artist,
+main#flora-main[data-flora-shell="dashboard"].flora-trellis-web-music_playlist {
+  left: calc(var(--flora-shell-x, 0px) + 38 * var(--flora-grid-step));
+  width: calc((88 - 37 + 1) * var(--flora-grid-step));
+}
+
+/* /settings: Next lays the settings feed in the 54-column content area and
+   hangs the 16-column section sidebar off the frame at column 92. The merged
+   page port had both columns inside the page box, so under the dashboard
+   shell the sidebar is anchored to the frame while the feed fills the content. */
+main#flora-main[data-flora-shell="dashboard"].flora-trellis-web-settings {
+  display: block;
+  padding: calc(2 * var(--flora-grid-step)) 0 calc(3 * var(--flora-grid-step));
+}
+main#flora-main[data-flora-shell="dashboard"].flora-trellis-web-settings
+  > .flora-trellis-web-settings-title,
+main#flora-main[data-flora-shell="dashboard"].flora-trellis-web-settings
+  > .flora-trellis-web-settings-alerts {
+  padding-inline: var(--flora-grid-step);
+}
+main#flora-main[data-flora-shell="dashboard"].flora-trellis-web-settings
+  .flora-trellis-web-settings-setup {
+  display: block;
+}
+main#flora-main[data-flora-shell="dashboard"].flora-trellis-web-settings
+  .flora-settings__content {
+  padding: 0 var(--flora-grid-step);
+}
+main#flora-main[data-flora-shell="dashboard"].flora-trellis-web-settings
+  > .flora-trellis-web-settings-disable {
+  padding: 0 var(--flora-grid-step);
+}
+main#flora-main[data-flora-shell="dashboard"].flora-trellis-web-settings
+  .flora-settings__sidebar {
+  position: fixed;
+  left: calc(var(--flora-shell-x, 0px) + 92 * var(--flora-grid-step));
+  top: var(--flora-shell-y, 0px);
+  width: calc(16 * var(--flora-grid-step));
+  height: calc(63 * var(--flora-grid-step));
+  align-self: auto;
+}
+main#flora-main[data-flora-shell="dashboard"].flora-trellis-web-settings
+  .flora-settings__sidebar-nav {
+  position: sticky;
+  top: 0;
+}
+
+/* Mini-player dock: Next MusicMiniPlayer frame holder (z-index 60, full
+   frame, pointer-events none). The read-only shell renders it empty. */
+.flora-flow-mini-dock {
+  position: fixed;
+  left: var(--flora-shell-x, 0px);
+  top: var(--flora-shell-y, 0px);
+  width: calc(128 * var(--flora-grid-step));
+  height: calc(63 * var(--flora-grid-step));
+  pointer-events: none;
+  z-index: 60;
+}
+
+/* ---------------------------------------------------------------------------
+ * Blocked-account wall (Next AccountBlockedWall): full-canvas overlay that
+ * replaces the sidebar and page content while an account sanction is active.
+ * ------------------------------------------------------------------------- */
+.flora-blocked-wall {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  overflow-y: auto;
+  background: var(--flora-bg);
+  color: var(--flora-gray-light);
+}
+.flora-blocked-wall__inner {
+  box-sizing: border-box;
+  width: min(100%, calc(128 * var(--flora-grid-step)));
+  min-height: 100%;
+  margin: 0 auto;
+  padding-top: calc(11 * var(--flora-grid-step));
+  padding-left: calc(37 * var(--flora-grid-step));
+  padding-right: calc((128 - 90) * var(--flora-grid-step));
+  padding-bottom: calc(3 * var(--flora-grid-step));
+}
+.flora-blocked-wall__heading {
+  margin: 0 0 calc(3 * var(--flora-grid-step));
+  color: var(--flora-gray-light);
+  font-size: max(1px, calc(1px * round(36 * var(--flora-grid-s))));
+  font-weight: 400;
+  line-height: 1.2;
+  letter-spacing: calc(0.2px * var(--flora-grid-s));
+}
+.flora-blocked-wall__intro,
+.flora-blocked-wall__until {
+  margin: 0 0 calc(2 * var(--flora-grid-step));
+  max-width: 42em;
+  color: var(--flora-gray);
+  font-size: max(1px, var(--flora-sPx-16));
+  letter-spacing: var(--flora-tracking-16);
+  line-height: 1.7;
+}
+.flora-blocked-wall__until {
+  color: var(--flora-white-template);
+}
+.flora-blocked-wall__actions {
+  margin-top: calc(2 * var(--flora-grid-step));
+}
+.flora-blocked-wall__form {
+  margin: 0;
+}
+.flora-blocked-wall__logout {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: calc(3 * var(--flora-grid-step));
+  padding: 0 calc(2 * var(--flora-grid-step));
+  border: 1px solid color-mix(in srgb, var(--flora-green-light) 55%, var(--flora-gray));
+  border-radius: calc(1px * round(9 * var(--flora-grid-s)));
+  background: color-mix(in srgb, var(--flora-green-light) 18%, var(--flora-bg));
+  color: var(--flora-green-light);
+  font-family: manrope, "manrope Fallback", system-ui, sans-serif;
+  font-weight: 300;
+  font-size: max(1px, var(--flora-sPx-15));
+  line-height: 1;
+  letter-spacing: var(--flora-tracking-15);
+  cursor: pointer;
+}
+.flora-blocked-wall__logout:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--flora-green-light) 28%, var(--flora-bg));
+  color: var(--flora-gray-hover);
+}
+.flora-blocked-wall__logout:disabled {
+  cursor: progress;
+  color: var(--flora-gray);
+  border-color: var(--flora-gray-divider);
+}

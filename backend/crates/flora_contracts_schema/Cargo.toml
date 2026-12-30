@@ -1,0 +1,27 @@
+[package]
+name = "flora-contracts-schema"
+description = "Contract schema producer: schemars → artifacts/contracts/*.schema.json, typify → checked-in Rust DTOs (next_architecture.md §5)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "flora-contracts-schema"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+fscp-contracts = { workspace = true }
+prettyplease = "0.3.0"
+# Referenced by `typify` output for `pattern`-constrained newtypes (bridge_ticket).
+regress = "0.12"
+schemars = "0.8"
+serde = { workspace = true }
+serde_json = { workspace = true }
+syn = { version = "3", features = ["full"] }
+typify = "0.10"

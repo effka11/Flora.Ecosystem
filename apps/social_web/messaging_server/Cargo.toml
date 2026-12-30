@@ -1,0 +1,26 @@
+[package]
+name = "social-messaging-server"
+description = "Messaging-origin thin binary for the Stage 2B chat route group (P6-2)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = { workspace = true }
+axum = { workspace = true }
+flora-shell = { path = "../../_shared/server" }
+http = { workspace = true }
+render-contracts = { path = "../../../libs/render_contracts" }
+serde_json = { workspace = true }
+social-web-view = { path = "../view", features = ["messaging", "leptos-ssr"] }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }
+
+[dev-dependencies]
+http-body-util = { workspace = true }
+tower = { workspace = true, features = ["util"] }

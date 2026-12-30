@@ -1,0 +1,4559 @@
+.page {
+  --g2: calc(2 * var(--flora-grid-step-fine));
+  --g20: calc(4 * var(--flora-grid-step-fine));
+  --g30: calc(2 * var(--flora-grid-step));
+  --g45: calc(3 * var(--flora-grid-step));
+  --search-left: calc(1 * var(--flora-grid-step));
+  --search-top: calc(2 * var(--flora-grid-step));
+  --search-width: calc((89 - 38 + 1) * var(--flora-grid-step));
+  --search-height: calc((5 - 3 + 1) * var(--flora-grid-step));
+  --flora-bg-base: var(--flora-bg);
+  --flora-accent-hover: color-mix(in srgb, var(--flora-green-light) 88%, #fff 12%);
+  --flora-text-primary: var(--flora-white-template);
+  --flora-secondary-hover-bg: var(--flora-reserve-hover-surface);
+  --flora-bg-elevated: color-mix(in srgb, var(--flora-bg) 92%, #171718 8%);
+  --flora-hover-surface-tint: color-mix(in srgb, #fff 6%, transparent);
+  --flora-font: var(--font-manrope), system-ui, sans-serif;
+  --flora-hover-accent-glow: 0 0 var(--flora-sPx-8) color-mix(in srgb, var(--flora-green-light) 45%, transparent);
+  /* Как .messagesSearchBox — общий вид полей ввода на экране сообщений. */
+  --messages-field-border: 1px solid var(--flora-green-dark);
+  --messages-field-radius: var(--flora-sPx-12);
+  --messages-field-bg: transparent;
+  --messages-field-text: var(--flora-white-template);
+  --messages-field-placeholder: var(--flora-gray);
+  --messages-field-icon: var(--flora-gray);
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--flora-bg-base);
+}
+
+.messagesListView {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+}
+
+.messagesChatView {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: visible;
+  background: var(--flora-bg-base);
+  box-sizing: border-box;
+  /* Место под абсолютное .messagesChatCompose (bottom + height), иначе flex-лента уходит под поле ввода. */
+  --messages-chat-compose-line: 55;
+  --messages-chat-compose-bottom-line: 60;
+  /* Центр кнопок +/стикер/mic — между горизонталями 58 и 59 (от верха .messagesChatView). */
+  --messages-compose-chrome-center-row: 58.5;
+  /* Высота одной строки textarea (синхронно с .messagesComposeInput min-height). */
+  --messages-compose-line-block-height: calc(7 * var(--flora-grid-step-fine));
+  --messages-chat-input-rows: 4;
+  --messages-compose-extra-height: 0px;
+  /* Высота полосы превью фото над textarea (5 клеток, когда есть вложения). */
+  --messages-compose-images-extra: 0px;
+  padding-bottom: calc(
+    (2 + (var(--messages-chat-compose-bottom-line) - var(--messages-chat-compose-line) + 1)) * var(--flora-grid-step) +
+      var(--messages-compose-extra-height) + var(--messages-compose-images-extra)
+  );
+  transition: padding-bottom 0.18s var(--flora-ease-out);
+  /**
+   * Первичная сетка step: низ ленты — горизонталь compose-line (от верха .messagesChatView).
+   * База шапки 8 клеток (высота .messagesChatHeader).
+   */
+  --messages-chat-clip-line: var(--messages-chat-compose-line);
+  --messages-chat-header-base: 8;
+  --messages-chat-scroll-extend: 0;
+}
+
+/* На время insertLift / compose-growth — не анимировать padding-bottom (иначе дерётся с translateY).
+ * ::after (линия) намеренно НЕ лочим: top едет 0.18s вместе с compose min-height/shell height. */
+.messagesChatViewLiftLock {
+  transition: none !important;
+}
+
+/* Вход чата и мини-рейла — только opacity, без translate (как musicTabPanelInnerFade). */
+.messagesChatAnimFromRight,
+.messagesChatAnimFromTop,
+.messagesChatAnimFromBottom,
+.messagesListAnimFromLeft,
+.messagesChatRail.messagesChatAnimFromRight,
+.messagesChatRail.messagesChatAnimFromTop,
+.messagesChatRail.messagesChatAnimFromBottom {
+  animation: messagesPanelFadeIn var(--flora-duration-6) 0.02s var(--flora-ease-out) both;
+}
+
+.messagesChatPanelInner {
+  flex: 1 1 0%;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.messagesChatPanelInner > .messagesChatView {
+  flex: 1 1 0%;
+  min-height: 0;
+}
+
+
+
+@keyframes messagesPanelFadeIn {
+  0%,
+  8% {
+    opacity: 0;
+  }
+
+  100% {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .messagesChatAnimFromRight,
+  .messagesChatAnimFromTop,
+  .messagesChatAnimFromBottom,
+  .messagesListAnimFromLeft,
+  .messagesChatRail.messagesChatAnimFromRight,
+  .messagesChatRail.messagesChatAnimFromTop,
+  .messagesChatRail.messagesChatAnimFromBottom {
+    animation: none;
+  }
+}
+
+/* Горизонталь compose-line: верх нижнего блока (было 56, +1 клетка вверх → 55). */
+.messagesChatView::after {
+  content: "";
+  position: fixed;
+  left: calc(var(--flora-frame-left) - var(--flora-crop-x) + 38 * var(--flora-grid-step));
+  width: calc((89 - 38 + 1) * var(--flora-grid-step));
+  top: calc(
+    var(--flora-frame-top) - var(--flora-crop-y) + var(--messages-chat-compose-line) * var(--flora-grid-step) -
+      var(--messages-compose-extra-height) - var(--messages-compose-images-extra)
+  );
+  height: 1px;
+  background: rgba(var(--flora-white-template-rgb), 0.14);
+  /* Над лентой (1), под .messagesChatCompose (5) и .messagesStickerPanel (8) — иначе линия режет поповер. */
+  z-index: 4;
+  pointer-events: none;
+  transition: top 0.18s var(--flora-ease-out);
+}
+
+.messagesChatTop {
+  flex-shrink: 0;
+  position: relative;
+  z-index: 4;
+}
+
+/* Лента между шапкой и полем: без overflow:hidden на оболочке; вертикальный скролл и обрезка — у .messagesChatMessagesScroll внутри .messagesChatMessages. */
+.messagesChatScrollShell {
+  /* 0% — иначе flex-basis:auto даёт «минимум по контенту» и полоса под шапкой может не добирать высоту ряда. */
+  flex: 1 1 0%;
+  min-height: 0;
+  min-width: 0;
+  box-sizing: border-box;
+  width: 100%;
+  /* На 1 клетку вверх под нижнюю зону шапки: там фон шапки сделан прозрачным — пузырь не «режется» непрозрачным слоем (высота шапки не меняется). */
+  margin-top: calc(-1 * var(--flora-grid-step));
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  align-items: stretch;
+  overflow: visible;
+  position: relative;
+  z-index: 1;
+}
+
+.messagesJumpToLatest {
+  position: absolute;
+  right: calc((90 - 89) * var(--flora-grid-step));
+  bottom: calc(2 * var(--flora-grid-step));
+  z-index: 6;
+  display: inline-flex;
+  align-items: center;
+  gap: calc(2 * var(--flora-grid-step-fine));
+  padding: calc(2 * var(--flora-grid-step-fine)) calc(2 * var(--flora-grid-step-fine))
+    calc(2 * var(--flora-grid-step-fine)) calc(3 * var(--flora-grid-step-fine));
+  border-radius: calc(100 * var(--flora-grid-step));
+  border: 1px solid color-mix(in srgb, var(--flora-green-light) 42%, var(--flora-gray));
+  background: color-mix(in srgb, var(--flora-bg) 90%, #000 10%);
+  color: var(--flora-accent);
+  cursor: pointer;
+  box-shadow: 0 var(--flora-sPx-4) var(--flora-sPx-18) rgba(0, 0, 0, 0.38);
+  font-family: var(--flora-font);
+  font-weight: 300;
+  font-size: max(1px, var(--flora-sPx-13));
+  letter-spacing: 0.04em;
+  transition: transform 0.18s ease, background 0.18s ease, border-color 0.18s ease;
+}
+
+.messagesJumpToLatest:hover {
+  transform: translateY(-1px);
+  background: color-mix(in srgb, var(--flora-bg) 84%, #303133 16%);
+  border-color: color-mix(in srgb, var(--flora-green-light) 65%, var(--flora-gray));
+}
+
+.messagesJumpToLatestIcon {
+  flex-shrink: 0;
+  width: var(--flora-sPx-18);
+  height: var(--flora-sPx-18);
+  display: block;
+}
+
+.messagesJumpToLatestBadge {
+  min-width: calc(4 * var(--flora-grid-step-fine));
+  min-height: calc(4 * var(--flora-grid-step-fine));
+  padding: 0 var(--flora-sPx-6);
+  border-radius: calc(100 * var(--flora-grid-step));
+  background: color-mix(in srgb, var(--flora-green-light) 22%, transparent);
+  color: var(--flora-accent);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: max(1px, var(--flora-sPx-12));
+  font-weight: 300;
+  line-height: 1;
+}
+
+.messagesListHeader {
+  position: relative;
+  height: calc(9 * var(--flora-grid-step));
+  min-height: calc(9 * var(--flora-grid-step));
+  padding: 0;
+  box-sizing: border-box;
+}
+
+/* Как .feedTopBlock::after — верхний край линии на границе 9-й строки первичной сетки. */
+.messagesListHeader::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: calc(9 * var(--flora-grid-step));
+  width: 100%;
+  height: 1px;
+  background: rgba(var(--flora-white-template-rgb), 0.08);
+  pointer-events: none;
+  z-index: 3;
+}
+
+.messagesSearchHeader {
+  position: relative;
+  height: calc(6 * var(--flora-grid-step));
+  flex-shrink: 0;
+}
+
+.messagesSearchWrap {
+  position: absolute;
+  left: var(--search-left);
+  top: var(--search-top);
+  width: var(--search-width);
+  min-width: var(--search-width);
+  max-width: var(--search-width);
+  height: var(--search-height);
+  padding: 0;
+}
+
+.messagesSearchBox {
+  display: flex;
+  align-items: center;
+  gap: calc(2 * var(--flora-grid-step-fine));
+  width: 100%;
+  height: 100%;
+  padding: 0 calc(var(--flora-grid-step) - 1px);
+  box-sizing: border-box;
+  background: var(--messages-field-bg);
+  border: var(--messages-field-border);
+  border-radius: var(--messages-field-radius);
+}
+
+.messagesSearchIcon {
+  width: var(--flora-sPx-20);
+  height: var(--flora-sPx-20);
+  color: var(--messages-field-icon);
+  flex-shrink: 0;
+}
+
+.messagesSearchInput {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--messages-field-text);
+  font-family: var(--font-manrope), system-ui, sans-serif;
+  font-weight: 300;
+  font-size: max(1px, var(--flora-sPx-15));
+  line-height: 1;
+  letter-spacing: var(--flora-tracking-15);
+}
+
+.messagesSearchInput::placeholder {
+  color: var(--messages-field-placeholder);
+}
+
+.messagesSearchSendBtn {
+  width: calc(2 * var(--flora-grid-step) - var(--flora-sPx-2));
+  height: calc(2 * var(--flora-grid-step) - var(--flora-sPx-2));
+  border-radius: 50%;
+  border: none;
+  display: grid;
+  place-items: center;
+  background: color-mix(in srgb, var(--flora-green-light) 14%, transparent);
+  color: var(--flora-green-light);
+  transition: opacity 0.16s ease;
+}
+
+.messagesSearchSendBtnHidden {
+  opacity: 0.45;
+}
+
+.messagesSearchSendBtnShown {
+  opacity: 1;
+}
+
+/* legacy scope nav — заменён MessagesChatFolders */
+.messagesListScopeNav {
+  display: none;
+}
+
+/*
+ * Папки + «+»: anchorRow=0 в .messagesListHeader; origin X = кол. 37.
+ * Лежат на горизонтали 7: top = 6.5 * step (−0.5 клетки от края ячейки 7).
+ * «+» и папки — центром между вертикалями (pitch 4 = слот 2 + зазор 2).
+ */
+.messagesChatFolders {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(6.5 * var(--flora-grid-step));
+  height: calc(2 * var(--flora-grid-step));
+  pointer-events: none;
+  z-index: 2;
+}
+
+.messagesChatFolderBtn {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: var(--flora-sPx-6);
+  display: grid;
+  place-items: center;
+  background: transparent;
+  color: var(--flora-gray);
+  cursor: pointer;
+  pointer-events: auto;
+  transition: color 0.15s ease;
+}
+
+.messagesChatFolderBtn svg {
+  width: var(--flora-sPx-18);
+  height: var(--flora-sPx-18);
+}
+
+.messagesChatFolderBtn:hover {
+  color: rgba(var(--flora-white-template-rgb), 0.78);
+}
+
+.messagesChatFolderBtnActive {
+  color: var(--flora-green-light);
+}
+
+.messagesChatFolderUnderline {
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  width: var(--flora-sPx-18);
+  height: var(--flora-sPx-2);
+  border-radius: calc(100 * var(--flora-grid-step));
+  background: var(--flora-green-light);
+  transform: translateX(-50%);
+}
+
+/* «+»: на горизонтали 7 (top 6.5); центр между 88 и 89; width 2 → left 87.5 (origin 37). */
+.messagesCreateWrap {
+  position: absolute;
+  left: calc((87.5 - 37) * var(--flora-grid-step));
+  top: calc(6.5 * var(--flora-grid-step));
+  width: calc(2 * var(--flora-grid-step));
+  height: calc(2 * var(--flora-grid-step));
+  z-index: 2;
+}
+
+.messagesCreateBtn {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: var(--flora-sPx-8);
+  display: grid;
+  place-items: center;
+  background: transparent;
+  color: var(--flora-green-light);
+  cursor: pointer;
+}
+
+.messagesCreateBtn svg {
+  width: var(--flora-sPx-22);
+  height: var(--flora-sPx-22);
+}
+
+.messagesCreateMenu {
+  position: absolute;
+  top: calc(100% + var(--flora-grid-step-fine));
+  right: 0;
+  min-width: calc(40 * var(--flora-grid-step-fine));
+  max-width: calc(56 * var(--flora-grid-step-fine));
+  border-radius: var(--flora-sPx-12);
+  background: var(--flora-bg);
+  border: 1px solid rgba(var(--flora-white-template-rgb), 0.06);
+  padding: calc(1.5 * var(--flora-grid-step-fine));
+  box-shadow: 0 var(--flora-sPx-4) var(--flora-sPx-24) rgba(0, 0, 0, 0.4);
+  z-index: 40;
+}
+
+.messagesCreateMenuItem {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--flora-grid-step);
+  padding: calc(1.5 * var(--flora-grid-step-fine)) calc(2 * var(--flora-grid-step-fine));
+  border: none;
+  border-radius: var(--flora-sPx-8);
+  background: transparent;
+  color: rgba(var(--flora-white-template-rgb), 0.9);
+  font-size: max(1px, var(--flora-sPx-14));
+  font-weight: 400;
+  letter-spacing: calc(0.42px * var(--flora-grid-s));
+  cursor: pointer;
+  text-align: left;
+}
+
+.messagesCreateMenuItem:hover {
+  background: rgba(var(--flora-white-template-rgb), 0.06);
+}
+
+.messagesCreateMenuItemIcon {
+  width: var(--flora-sPx-24);
+  height: var(--flora-sPx-24);
+  display: grid;
+  place-items: center;
+  color: var(--flora-gray);
+}
+
+.messagesCreateMenuItemIcon svg {
+  width: var(--flora-sPx-18);
+  height: var(--flora-sPx-18);
+}
+
+.messagesFolderDialogBackdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 0, 0, 0.55);
+  padding: calc(2 * var(--flora-grid-step));
+}
+
+.messagesFolderDialog {
+  width: min(calc(28 * var(--flora-grid-step)), 100%);
+  max-height: min(80vh, calc(128 * var(--flora-grid-step-fine)));
+  overflow: auto;
+  border-radius: var(--flora-sPx-16);
+  background: var(--flora-bg);
+  border: 1px solid rgba(var(--flora-white-template-rgb), 0.08);
+  padding: calc(2 * var(--flora-grid-step));
+  display: flex;
+  flex-direction: column;
+  gap: var(--flora-grid-step);
+}
+
+.messagesFolderDialogHeader {
+  display: grid;
+  grid-template-columns: calc(4 * var(--flora-grid-step) + var(--flora-sPx-12)) 1fr calc(4 * var(--flora-grid-step) + var(--flora-sPx-12));
+  align-items: center;
+}
+
+.messagesFolderDialogTitle {
+  margin: 0;
+  text-align: center;
+  color: var(--flora-white-template);
+  font-size: max(1px, var(--flora-sPx-16));
+  font-weight: 300;
+  letter-spacing: var(--flora-tracking-16);
+}
+
+.messagesFolderDialogGhost,
+.messagesFolderDialogAction {
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  font-size: max(1px, var(--flora-sPx-15));
+  font-weight: 300;
+  letter-spacing: var(--flora-tracking-15);
+}
+
+.messagesFolderDialogGhost {
+  color: var(--flora-gray);
+  text-align: left;
+}
+
+.messagesFolderDialogAction {
+  color: var(--flora-green-light);
+  text-align: right;
+}
+
+.messagesFolderDialogField {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2 * var(--flora-grid-step-fine));
+  color: var(--flora-gray);
+  font-size: max(1px, var(--flora-sPx-13));
+  font-weight: 300;
+}
+
+.messagesFolderDialogField input {
+  min-height: calc(3 * var(--flora-grid-step));
+  border: 1px solid var(--flora-green-dark, #303132);
+  border-radius: var(--flora-sPx-12);
+  padding: 0 var(--flora-sPx-14);
+  background: transparent;
+  color: var(--flora-white-template);
+  font-size: max(1px, var(--flora-sPx-15));
+  font-weight: 300;
+}
+
+.messagesFolderDialogIcons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--flora-grid-step-fine);
+}
+
+.messagesFolderDialogIconBtn {
+  width: calc(3 * var(--flora-grid-step) + var(--flora-sPx-3));
+  height: calc(3 * var(--flora-grid-step) + var(--flora-sPx-3));
+  border-radius: calc(2 * var(--flora-grid-step-fine));
+  border: 1px solid rgba(var(--flora-white-template-rgb), 0.08);
+  background: rgba(var(--flora-white-template-rgb), 0.03);
+  color: var(--flora-gray);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  padding: 0;
+}
+
+.messagesFolderDialogIconBtnActive {
+  border-color: color-mix(in srgb, var(--flora-green-light) 45%, transparent);
+  background: color-mix(in srgb, var(--flora-green-light) 12%, transparent);
+  color: var(--flora-green-light);
+}
+
+.messagesFolderDialogUsers {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--flora-grid-step-fine);
+  max-height: calc(16 * var(--flora-grid-step));
+  overflow: auto;
+}
+
+.messagesFolderDialogUser {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--flora-sPx-2);
+  padding: calc(1.5 * var(--flora-grid-step-fine)) calc(2 * var(--flora-grid-step-fine));
+  border-radius: var(--flora-sPx-12);
+  border: 1px solid transparent;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+}
+
+.messagesFolderDialogUserActive {
+  border-color: color-mix(in srgb, var(--flora-green-light) 28%, transparent);
+  background: color-mix(in srgb, var(--flora-green-light) 8%, transparent);
+}
+
+.messagesFolderDialogUserName {
+  color: var(--flora-white-template);
+  font-size: max(1px, var(--flora-sPx-15));
+  font-weight: 300;
+}
+
+.messagesFolderDialogUserHandle {
+  color: var(--flora-gray);
+  font-size: max(1px, var(--flora-sPx-13));
+  font-weight: 300;
+}
+
+.messagesFolderDialogEmpty {
+  color: var(--flora-gray);
+  font-size: max(1px, var(--flora-sPx-14));
+  padding: var(--flora-grid-step) 0;
+}
+
+.messagesFolderDialogError {
+  margin: 0;
+  color: var(--flora-error, #f6a8a8);
+  font-size: max(1px, var(--flora-sPx-14));
+}
+
+.messagesDropdowns {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(9 * var(--flora-grid-step) - (2 * var(--flora-grid-step) + 2 * var(--flora-grid-step-fine)));
+  height: calc(2 * var(--flora-grid-step) + 2 * var(--flora-grid-step-fine));
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-start;
+  gap: 0;
+  min-width: 0;
+  margin-top: 0;
+  padding: 0 var(--flora-grid-step);
+  box-sizing: border-box;
+  isolation: isolate;
+}
+
+.messagesDropdownWrap {
+  position: relative;
+  z-index: 1;
+  flex: 0 0 auto;
+  min-width: 0;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-end;
+}
+
+.messagesDropdownBtn.messagesDropdownBtnOpen::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(-1 * var(--flora-sPx-2));
+  height: var(--flora-sPx-2);
+  background: var(--flora-accent);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.messagesDropdownBtn {
+  position: relative;
+  display: inline-grid;
+  grid-template-columns:
+    calc(2 * var(--flora-grid-step))
+    max-content
+    calc(2 * var(--flora-grid-step));
+  align-items: center;
+  justify-items: stretch;
+  column-gap: 0;
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 0;
+  min-height: calc(2 * var(--flora-grid-step) + var(--flora-grid-step-fine));
+  border: none;
+  background: transparent;
+  color: var(--flora-gray);
+  font-family: var(--flora-font);
+  font-size: max(1px, var(--flora-sPx-15)) !important;
+  letter-spacing: var(--flora-tracking-15) !important;
+  font-weight: 300;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+  appearance: none;
+  transition: color 0.15s ease, text-shadow 0.2s ease;
+}
+
+.messagesDropdownBtnLeft {
+  grid-column: 1;
+  grid-row: 1;
+  display: block;
+  width: 100%;
+  min-height: 1px;
+  margin: 0;
+  padding: 0;
+  pointer-events: none;
+}
+
+.messagesDropdownBtnText {
+  grid-column: 2;
+  grid-row: 1;
+  justify-self: start;
+  position: relative;
+  top: calc(-1 * var(--flora-grid-step-fine) + var(--flora-sPx-2));
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+.messagesDropdownBtnRight {
+  grid-column: 3;
+  grid-row: 1;
+  position: relative;
+  top: calc(-1 * var(--flora-grid-step-fine) + var(--flora-sPx-3));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+}
+
+.messagesDropdownBtn:hover {
+  color: var(--flora-gray-hover);
+  text-shadow: var(--flora-hover-accent-glow);
+}
+
+.messagesDropdownBtnOpen {
+  color: var(--flora-accent);
+}
+
+.messagesDropdownIcon {
+  flex-shrink: 0;
+  color: var(--flora-accent);
+  transform: rotate(-90deg);
+  transition: transform 0.2s ease;
+}
+
+.messagesDropdownBtnOpen .messagesDropdownIcon {
+  transform: rotate(0deg);
+}
+
+.messagesDropdownMenu {
+  position: absolute;
+  top: calc(100% + var(--flora-sPx-14));
+  left: 0;
+  z-index: 11;
+  min-width: calc(12 * var(--flora-grid-step));
+  padding: var(--flora-grid-step-fine);
+  background: var(--flora-reserve-surface-them);
+  border: 1px solid var(--flora-green-bubble);
+  border-radius: var(--flora-sPx-12);
+  box-shadow: 0 var(--flora-sPx-4) calc(4 * var(--flora-grid-step-fine)) rgba(0, 0, 0, 0.35), 0 0 0 1px rgba(0, 0, 0, 0.05);
+}
+
+.messagesDropdownItem {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  margin: 0;
+  padding: calc(2 * var(--flora-grid-step-fine)) var(--flora-grid-step);
+  border: none;
+  background: transparent;
+  color: rgba(242, 244, 246, 0.96);
+  font-size: max(1px, var(--flora-sPx-15));
+  letter-spacing: var(--flora-tracking-15);
+  line-height: 1;
+  font-weight: 300;
+  text-align: left;
+  cursor: pointer;
+  border-radius: var(--flora-grid-step-fine);
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.messagesDropdownItem:hover {
+  background: var(--flora-reserve-surface-them-hover);
+}
+
+.messagesDropdownItemActive {
+  color: var(--flora-accent);
+  background: rgba(168, 214, 140, 0.14);
+}
+
+.messagesDropdownItemActive:hover {
+  background: rgba(168, 214, 140, 0.2);
+}
+
+.messagesError {
+  padding: var(--g20) var(--g20) 0;
+  margin: 0;
+  font-size: max(1px, var(--flora-sPx-14));
+  line-height: 1.35;
+  flex-shrink: 0;
+  color: color-mix(in srgb, #f6a8a8 92%, var(--flora-text-primary) 8%);
+}
+
+.messagesIdentityWarning {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--flora-grid-step-fine);
+  box-sizing: border-box;
+  padding: var(--g20) var(--g20) 0;
+  flex-shrink: 0;
+  color: color-mix(in srgb, var(--flora-signal) 92%, var(--flora-text-primary) 8%);
+  font-size: max(1px, var(--flora-sPx-14));
+  line-height: 1.35;
+}
+
+.messagesIdentityWarningText {
+  margin: 0;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.messagesIdentityWarningAction {
+  flex-shrink: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-decoration: underline;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.messagesIdentityWarningDismiss {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: max(1px, var(--flora-sPx-20));
+  height: max(1px, var(--flora-sPx-20));
+  padding: 0;
+  border: 0;
+  border-radius: var(--flora-sPx-4);
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  opacity: 0.75;
+}
+
+.messagesIdentityWarningDismiss:hover {
+  opacity: 1;
+}
+
+.messagesConversationList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  overflow-y: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.messagesConversationList::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
+}
+
+.messagesConversationSkeletonRow {
+  display: flex;
+  align-items: center;
+  gap: var(--flora-grid-step);
+  padding: calc(var(--flora-list-row-pad-y) - 1px) var(--flora-grid-step) calc(var(--flora-list-row-pad-y) - var(--flora-sPx-2));
+  border-bottom: 1px solid rgba(var(--flora-white-template-rgb), 0.06);
+}
+
+.messagesConversationSkeletonAvatar {
+  flex-shrink: 0;
+  width: var(--g45);
+  height: var(--g45);
+  border-radius: 50%;
+  background: rgba(var(--flora-white-template-rgb), 0.06);
+}
+
+.messagesConversationSkeletonBody {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: calc(2 * var(--flora-grid-step-fine));
+}
+
+.messagesConversationSkeletonLinePrimary,
+.messagesConversationSkeletonLineSecondary {
+  height: calc(2 * var(--flora-grid-step-fine));
+  border-radius: calc(1 * var(--flora-grid-step-fine));
+  background: rgba(var(--flora-white-template-rgb), 0.06);
+}
+
+.messagesConversationSkeletonLinePrimary {
+  width: 58%;
+}
+
+.messagesConversationSkeletonLineSecondary {
+  width: 42%;
+}
+
+.messagesConversationRow {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  border-bottom: 1px solid rgba(var(--flora-white-template-rgb), 0.06);
+  transition: background 0.15s;
+}
+
+.messagesConversationRow:hover {
+  background: rgba(var(--flora-white-template-rgb), 0.04);
+}
+
+.messagesConversationItem {
+  display: flex;
+  align-items: center;
+  gap: var(--flora-grid-step);
+  flex: 1;
+  min-width: 0;
+  /* −1px снизу: border-bottom строки + высота текста; иначе разделитель уезжает от сетки. */
+  padding: calc(var(--flora-list-row-pad-y) - 1px) var(--flora-grid-step) calc(var(--flora-list-row-pad-y) - var(--flora-sPx-2));
+  border: none;
+  background: none;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.messagesConversationAvatarWrap {
+  position: relative;
+  flex-shrink: 0;
+  --flora-avatar-size: var(--g45);
+  width: var(--g45);
+  height: var(--g45);
+}
+
+.messagesConversationAvatar {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  background: var(--flora-green-dark);
+  color: var(--flora-green-light);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--flora-font);
+  font-weight: 300;
+  font-size: max(1px, calc(1px * round(nearest, 19 * var(--flora-grid-s), 1)));
+  letter-spacing: calc(0.57px * var(--flora-grid-s));
+  overflow: hidden;
+}
+
+.messagesConversationBody {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--flora-grid-step-fine);
+}
+
+.messagesConversationTitleRow {
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-start;
+  /* Как «Люди» .userPrimaryLine: @ сразу после имени, 2 вторичные клетки. */
+  gap: calc(2 * var(--flora-grid-step-fine));
+  min-width: 0;
+  width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  /* Как .messagesChatHeaderNameRow — одна и та же вертикаль относительно аватара. */
+  transform: translateY(1px);
+  font-family: var(--flora-font);
+}
+
+.messagesConversationName {
+  font-weight: 300;
+  font-size: max(1px, var(--flora-sPx-15));
+  letter-spacing: var(--flora-tracking-15);
+  color: var(--flora-text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  font-family: var(--flora-font);
+  text-overflow: ellipsis;
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+/* @никнейм + иконка мута: 1 первичная клетка между ними. */
+.messagesConversationHandleGroup {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: var(--flora-grid-step);
+}
+
+.messagesConversationMuteIcon {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 0;
+  color: var(--flora-gray);
+}
+
+.messagesConversationHandle {
+  flex-shrink: 0;
+  font-weight: 300;
+  /* Как «Люди» .userPrimaryLine / .userName */
+  font-size: max(1px, var(--flora-sPx-15));
+  letter-spacing: var(--flora-tracking-15);
+  color: var(--flora-gray);
+  font-family: var(--flora-font);
+  white-space: nowrap;
+}
+
+.messagesConversationPreview {
+  font-family: var(--flora-font);
+  font-weight: 300;
+  font-size: max(1px, var(--flora-sPx-15));
+  letter-spacing: var(--flora-tracking-15);
+  color: var(--flora-gray);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.messagesConversationActions {
+  display: flex;
+  align-items: center;
+  gap: calc(2 * var(--flora-grid-step-fine));
+  flex-shrink: 0;
+  align-self: stretch;
+  /* Зона под ⋮ на 88: 3 первичные + 2 вторичные клетки до бейджа + ширина ⋮. */
+  padding: calc(var(--flora-list-row-pad-y) - 1px)
+    calc(
+      3 * var(--flora-grid-step) + 2 * var(--flora-grid-step-fine) + (2 * var(--flora-grid-step-fine) + var(--flora-sPx-18)) +
+        var(--flora-grid-step-fine)
+    )
+    calc(var(--flora-list-row-pad-y) - var(--flora-sPx-2)) 0;
+}
+
+.messagesConversationUnread {
+  background: color-mix(in srgb, var(--flora-green-light) 90%, transparent);
+  color: var(--flora-on-accent);
+  font-size: max(1px, var(--flora-sPx-13));
+  letter-spacing: calc(0.39px * var(--flora-grid-s));
+  font-weight: 300;
+  min-width: var(--g20);
+  height: var(--g20);
+  border-radius: var(--flora-sPx-11);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 var(--flora-grid-step-fine);
+  flex-shrink: 0;
+}
+
+/* ⋮ — как .feedList .feed .profilePostMoreWrap: вертикаль 88 (центр между 88–89), якорь строки = кол. 37. */
+.messagesConversationList .messagesConversationMoreWrap {
+  position: absolute;
+  left: calc((89 - 38) * var(--flora-grid-step) - 0.5 * var(--flora-grid-step) + var(--flora-sPx-2));
+  top: 50%;
+  margin: 0;
+  transform: translateY(-50%);
+  /* z-index только у закрытого ⋮; открытое меню — 200 на wrap (PostMoreMenuRect). */
+  z-index: 1;
+  --flora-rect-menu-gap-below: var(--flora-grid-step);
+}
+
+.messagesConversationMoreWrap .messagesConversationMoreBtn {
+  box-sizing: border-box;
+  padding: var(--flora-grid-step-fine);
+  color: var(--flora-gray);
+  background: none;
+  border: none;
+  border-radius: var(--flora-sPx-6);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  line-height: 0;
+  /* Без translateY у .triggerLift — иначе зазор до меню ≠ 1 клетка. */
+  transform: none;
+  transition:
+    color 0.2s ease,
+    background-color 0.2s ease,
+    transform 0.15s ease;
+}
+
+.messagesConversationMoreWrap .messagesConversationMoreBtn:hover:not(:disabled) {
+  color: rgba(var(--flora-white-template-rgb), 0.78);
+  background: rgba(var(--flora-white-template-rgb), 0.08);
+}
+
+.messagesConversationMoreWrap .messagesConversationMoreBtn:active:not(:disabled) {
+  transform: scale(0.92) !important;
+}
+
+.messagesChatHeader {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--flora-grid-step);
+  box-sizing: border-box;
+  /* 8×step: нижняя клетка прозрачная под заход ленты; линия ::after на 1 клетку выше низа. */
+  height: calc(var(--messages-chat-header-base) * var(--flora-grid-step));
+  min-height: calc(var(--messages-chat-header-base) * var(--flora-grid-step));
+  padding: calc(6 * var(--flora-grid-step-fine) - 0.5 * var(--flora-grid-step)) var(--g20)
+    calc(2 * var(--flora-grid-step) + 0.5 * var(--flora-grid-step)) var(--flora-grid-step);
+  flex-shrink: 0;
+  border-bottom: none;
+  /* Нижняя первичная клетка — прозрачная: лента с margin-top −1×step заходит сюда; аватар/текст остаются на непрозрачной части. */
+  background: linear-gradient(
+    to bottom,
+    var(--flora-bg-base) 0 calc(100% - var(--flora-grid-step)),
+    transparent calc(100% - var(--flora-grid-step)) 100%
+  );
+}
+
+.messagesChatHeader::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  /* Линия на 1 первичную клетку выше низа блока — аватар и текст не смещаются. */
+  bottom: var(--flora-grid-step);
+  height: 1px;
+  background: rgba(var(--flora-white-template-rgb), 0.08);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.messagesChatHeaderAvatarWrap {
+  position: relative;
+  flex-shrink: 0;
+  --flora-avatar-size: var(--g45);
+  width: var(--g45);
+  height: var(--g45);
+}
+
+.messagesChatHeaderAvatar {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  background: var(--flora-green-dark);
+  color: var(--flora-green-light);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--flora-font);
+  font-weight: 300;
+  font-size: max(1px, calc(1px * round(nearest, 19 * var(--flora-grid-s), 1)));
+  letter-spacing: calc(0.57px * var(--flora-grid-s));
+  overflow: hidden;
+}
+
+/* Как .profileAvatar: кольцо цветом фона «вырезает» край шапки: индикатор в сети у правого нижнего края аватара. */
+.messagesChatHeaderOnlineBadge {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: var(--flora-grid-step);
+  height: var(--flora-grid-step);
+  min-width: var(--flora-grid-step);
+  min-height: var(--flora-grid-step);
+  border-radius: 50%;
+  box-sizing: border-box;
+  background: var(--flora-green-light);
+  border: calc(var(--flora-sPx-7) / 2) solid var(--flora-bg-base);
+  z-index: 2;
+  pointer-events: none;
+  opacity: 0;
+  transform: scale(0.55);
+  transition:
+    opacity var(--flora-duration-2) var(--flora-ease-out),
+    transform var(--flora-duration-2) var(--flora-ease-out);
+}
+
+.messagesChatHeaderOnlineBadgeVisible {
+  opacity: 1;
+  transform: scale(1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .messagesChatHeaderOnlineBadge {
+    transition: none;
+  }
+}
+
+.messagesChatHeaderInfo {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--flora-grid-step-fine);
+}
+
+.messagesChatHeaderNameLink {
+  text-decoration: none;
+  color: inherit;
+  display: block;
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: none;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.messagesChatHeaderNameLink:hover .messagesChatHeaderName {
+  color: var(--flora-accent-hover);
+}
+
+.messagesChatHeaderNameLink:focus-visible {
+  outline: 1px solid var(--flora-green-light);
+  outline-offset: var(--flora-sPx-2);
+  border-radius: var(--flora-sPx-4);
+}
+
+/* Как «Люди» .userPrimaryLine — одна типографическая строка, высота как в списке людей. */
+.messagesChatHeaderNameRow {
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  justify-content: flex-start;
+  gap: calc(2 * var(--flora-grid-step-fine));
+  font-family: var(--flora-font);
+  font-weight: 300;
+  font-size: max(1px, var(--flora-sPx-15));
+  letter-spacing: var(--flora-tracking-15);
+  color: var(--flora-text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transform: translateY(1px);
+}
+
+/* Как «Люди» .displayName */
+.messagesChatHeaderName {
+  min-width: 0;
+  flex: 0 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Как «Люди» .userName */
+.messagesChatHeaderHandle {
+  flex-shrink: 0;
+  color: var(--flora-gray);
+}
+
+/** Как «Люди» .userSecondaryLine — только текст статуса; точка «в сети» — .messagesChatHeaderOnlineBadge у аватара. */
+.messagesChatHeaderStatus {
+  display: block;
+  font-family: var(--flora-font);
+  font-weight: 300;
+  font-size: max(1px, var(--flora-sPx-15));
+  letter-spacing: var(--flora-tracking-15);
+  color: var(--flora-gray);
+  white-space: nowrap;
+}
+
+/** Цикл «.» → «..» → «...» для статуса «Печатает». */
+.messagesChatHeaderTypingDots {
+  display: inline-block;
+  min-width: 1.15em;
+}
+
+.messagesChatHeaderTypingDots > span {
+  opacity: 0;
+  animation: messagesTypingDotCycle 1.2s linear infinite;
+}
+
+.messagesChatHeaderTypingDots > span:nth-child(1) {
+  animation-name: messagesTypingDot1;
+}
+
+.messagesChatHeaderTypingDots > span:nth-child(2) {
+  animation-name: messagesTypingDot2;
+}
+
+.messagesChatHeaderTypingDots > span:nth-child(3) {
+  animation-name: messagesTypingDot3;
+}
+
+@keyframes messagesTypingDot1 {
+  0%,
+  99% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes messagesTypingDot2 {
+  0%,
+  32% {
+    opacity: 0;
+  }
+  33%,
+  99% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes messagesTypingDot3 {
+  0%,
+  65% {
+    opacity: 0;
+  }
+  66%,
+  99% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .messagesChatHeaderTypingDots > span {
+    opacity: 1;
+    animation: none;
+  }
+}
+
+/* ← в шапке чата: anchorRow=0, ячейка 85.3 (центр между 85–86 и 3–4; origin кол. 37). */
+.messagesChatHeaderBackBtn {
+  position: absolute;
+  left: calc((85.5 - 37) * var(--flora-grid-step) + 0.5px);
+  top: calc(3.5 * var(--flora-grid-step));
+  transform: translate(-50%, -50%);
+  margin: 0;
+  z-index: 2;
+  box-sizing: border-box;
+  padding: var(--flora-grid-step-fine);
+  color: var(--flora-gray);
+  background: none;
+  border: none;
+  border-radius: var(--flora-sPx-6);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  line-height: 0;
+  transition:
+    color 0.2s ease,
+    transform 0.15s ease;
+}
+
+.messagesChatHeaderBackBtn svg {
+  display: block;
+  width: var(--flora-sPx-18);
+  height: var(--flora-sPx-18);
+}
+
+.messagesChatHeaderBackBtn:hover:not(:disabled) {
+  color: rgba(var(--flora-white-template-rgb), 0.78);
+  background: none;
+}
+
+.messagesChatHeaderBackBtn:active:not(:disabled) {
+  transform: translate(-50%, -50%) scale(0.92);
+}
+
+/* ⋮ в шапке чата: anchorRow=0, ячейка 88.3 (центр между 88–89 и 3–4; origin кол. 37). */
+.messagesChatHeaderMoreWrap {
+  position: absolute;
+  left: calc((88.5 - 37) * var(--flora-grid-step) + 0.5px);
+  top: calc(3.5 * var(--flora-grid-step));
+  transform: translate(-50%, -50%);
+  margin: 0;
+  z-index: 2;
+  --flora-rect-menu-gap-below: var(--flora-grid-step);
+}
+
+.messagesChatHeaderMoreWrap .messagesChatHeaderMoreBtn {
+  box-sizing: border-box;
+  padding: var(--flora-grid-step-fine);
+  color: var(--flora-gray);
+  background: none;
+  border: none;
+  border-radius: var(--flora-sPx-6);
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  line-height: 0;
+  /* Без translateY у .triggerLift — иначе зазор до меню ≠ 1 клетка. */
+  transform: none;
+  transition:
+    color 0.2s ease,
+    transform 0.15s ease;
+}
+
+.messagesChatHeaderMoreWrap .messagesChatHeaderMoreBtn:hover:not(:disabled) {
+  color: rgba(var(--flora-white-template-rgb), 0.78);
+  background: none;
+  box-shadow: none;
+}
+
+/* Без подложки/обводки из PostMoreMenu.triggerLift (⋮ и ✕). */
+.messagesChatHeaderMoreWrap .messagesChatHeaderMoreBtn:global(.triggerLift):hover:not(:disabled) {
+  box-shadow: none;
+  background: none;
+}
+
+.messagesChatHeaderMoreWrap .messagesChatHeaderMoreBtn:global(.triggerLift)::before {
+  display: none;
+}
+
+.messagesChatHeaderMoreWrap .messagesChatHeaderMoreBtn:global(.triggerLift.triggerOpen):active:not(:disabled) {
+  transform: none !important;
+}
+
+.messagesChatHeaderMoreWrap .messagesChatHeaderMoreBtn:active:not(:disabled) {
+  transform: scale(0.92) !important;
+}
+
+/* Внешний слой без overflow — flex min-height:0; обрезка только у внутреннего скролла (меньше артефактов Chrome с hidden+auto). */
+.messagesChatMessages {
+  flex: 1 1 0%;
+  align-self: stretch;
+  width: 100%;
+  min-height: 0;
+  min-width: 0;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  overflow: visible;
+  position: relative;
+  z-index: 1;
+}
+
+.messagesChatMessagesScroll {
+  flex: 1 1 0%;
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+  overflow-x: hidden;
+  overflow-y: auto;
+  /* Programmatic pin + insertLift: не давать Chrome overflow-anchor отвоевать scrollTop. */
+  overflow-anchor: none;
+  /* Сверху и снизу по 2 первичные клетки — как у низа ленты. */
+  padding: calc(2 * var(--flora-grid-step)) 0 calc(2 * var(--flora-grid-step));
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+/* Outer: compose-growth release (−collapse→0). Inner: insertLift (+H→0). */
+.messagesChatMessagesGrowthHost {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 100%;
+}
+
+/* Inner: spacer (короткий тред у compose) + gap между пузырями; transform insertLift — только сюда. */
+.messagesChatMessagesInner {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: var(--g30);
+  align-items: stretch;
+  align-content: flex-start;
+}
+
+/* Peer-группа: аватар — один sibling колонки пузырей (flex-end), без remount при append.
+ * DOM: bubbles → avatar (a11y); визуально аватар слева через order (не row-reverse —
+ * иначе justify flex-start пакует всю группу вправо). */
+.messagesPeerGroup {
+  display: flex;
+  flex-direction: row;
+  align-items: flex-end;
+  justify-content: flex-start;
+  gap: var(--flora-grid-step);
+  align-self: stretch;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+  padding-left: calc((38 - 37) * var(--flora-grid-step));
+  padding-right: calc((90 - 89) * var(--flora-grid-step));
+}
+
+.messagesPeerGroup > .messagesBubblePeerAvatar {
+  order: -1;
+}
+
+.messagesPeerGroupBubbles {
+  display: flex;
+  flex-direction: column;
+  gap: var(--g30);
+  /* По контенту до 78% — не растягивать колонку на всю полосу. */
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 78%;
+}
+
+.messagesPeerGroup .messagesBubbleAnchor {
+  max-width: 100%;
+}
+
+/* Wrap внутри peer-группы: без бокового padding (оно на .messagesPeerGroup). */
+.messagesBubbleWrapInPeerGroup {
+  display: flex;
+  flex-direction: row;
+  align-items: flex-end;
+  align-self: stretch;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+  padding: 0;
+  min-width: 0;
+}
+
+.messagesChatMessagesSpacer {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  pointer-events: none;
+}
+
+@supports (overflow-x: clip) {
+  .messagesChatMessagesScroll {
+    overflow-x: clip;
+  }
+}
+
+.messagesChatMessagesScroll::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
+}
+
+.messagesBubbleWrap {
+  display: flex;
+  flex-direction: row;
+  align-items: flex-end;
+  gap: var(--flora-grid-step-fine);
+  align-self: flex-start;
+  padding-left: calc((38 - 37) * var(--flora-grid-step));
+  padding-right: calc((90 - 89) * var(--flora-grid-step));
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 100%;
+}
+
+.messagesBubbleWrapMe {
+  align-self: flex-end;
+  flex-direction: row-reverse;
+}
+
+/* Чужие: 1 первичная клетка между аватаром и пузырём (только у нижнего в группе). */
+.messagesBubbleWrap:not(.messagesBubbleWrapMe) {
+  gap: var(--flora-grid-step);
+}
+
+/* Верхние сообщения группы: без аватара, пузырь на той же вертикали, что у нижнего. */
+.messagesBubbleWrapPeerIndented {
+  padding-left: calc((38 - 37) * var(--flora-grid-step) + var(--g45) + var(--flora-grid-step));
+}
+
+/* Мини-аватар собеседника: 3×step (--g45), у нижнего сообщения группы. */
+.messagesBubblePeerAvatar {
+  flex-shrink: 0;
+  --flora-avatar-size: var(--g45);
+  width: var(--g45);
+  height: var(--g45);
+  align-self: flex-end;
+  border-radius: 50%;
+  background: var(--flora-green-dark);
+  color: var(--flora-green-light);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--flora-font);
+  font-weight: 300;
+  font-size: max(1px, calc(1px * round(nearest, 19 * var(--flora-grid-s), 1)));
+  letter-spacing: calc(0.57px * var(--flora-grid-s));
+  overflow: hidden;
+}
+
+/* Host for FloraAvatar default art (group peer runs) — same forest palette as users. */
+.messagesBubblePeerAvatarFlora {
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-shadow: none;
+}
+
+/* Якорь пузыря: ⋮ снаружи overflow clip у фото-пузыря. */
+.messagesBubbleAnchor {
+  position: relative;
+  max-width: 78%;
+  width: fit-content;
+  min-width: 0;
+  flex-shrink: 1;
+}
+
+.messagesFrankingReceiptWarn {
+  margin: var(--flora-grid-step) 0 0;
+  max-width: 78%;
+  font-size: max(1px, var(--flora-sPx-12));
+  line-height: var(--flora-sPx-16);
+  color: var(--flora-gray);
+}
+
+.messagesBubbleWrapMe .messagesFrankingReceiptWarn {
+  margin-left: auto;
+  text-align: right;
+}
+
+.messagesBubble {
+  position: relative;
+  max-width: 100%;
+  padding: var(--flora-grid-step) var(--flora-grid-step);
+  border-radius: var(--flora-sPx-18);
+  font-size: max(1px, var(--flora-sPx-15));
+  letter-spacing: var(--flora-tracking-15);
+  line-height: 1.45;
+  box-shadow: 0 1px var(--flora-sPx-2) rgba(0, 0, 0, 0.08);
+}
+
+/*
+ * ⋮ сообщения: портал в body (position:fixed из measureMessageBubbleMoreTriggerPosition),
+ * 1 первичная клетка правее пузыря; z-index над лентой (6), не обрезается overflow-x у скролла.
+ */
+.messagesBubbleMoreWrap {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease;
+  --flora-rect-menu-gap-below: var(--flora-grid-step-fine);
+}
+
+.messagesBubbleMoreWrap[data-messages-bubble-more-visible],
+.messagesBubbleMoreWrap[data-messages-bubble-more-open] {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.messagesBubbleMoreWrap .messagesBubbleMoreBtn {
+  box-sizing: border-box;
+  padding: var(--flora-grid-step-fine);
+  border: none;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  line-height: 0;
+  transform: none;
+  transition:
+    color 0.2s ease,
+    transform 0.15s ease;
+}
+
+.messagesBubbleMoreWrap:not([data-messages-bubble-more-me]) .messagesBubbleMoreBtn {
+  color: var(--flora-gray);
+}
+
+.messagesBubbleMoreWrap[data-messages-bubble-more-me] .messagesBubbleMoreBtn {
+  color: rgba(var(--flora-white-template-rgb), 0.72);
+}
+
+.messagesBubbleMoreWrap .messagesBubbleMoreBtn:hover:not(:disabled) {
+  color: rgba(var(--flora-white-template-rgb), 0.9);
+  background: none;
+  box-shadow: none;
+}
+
+/* Без подложки/обводки из PostMoreMenu.triggerLift. */
+.messagesBubbleMoreWrap .messagesBubbleMoreBtn:global(.triggerLift):hover:not(:disabled) {
+  box-shadow: none;
+  background: none;
+}
+
+.messagesBubbleMoreWrap .messagesBubbleMoreBtn:global(.triggerLift)::before {
+  display: none;
+}
+
+.messagesBubbleMoreWrap .messagesBubbleMoreBtn:active:not(:disabled) {
+  transform: scale(0.92) !important;
+}
+
+/* Цитата ответа в пузыре (стиль TG). */
+.messagesBubbleReply {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-bottom: calc(2 * var(--flora-grid-step-fine));
+  padding: calc(2 * var(--flora-grid-step-fine)) calc(2 * var(--flora-grid-step-fine))
+    calc(2 * var(--flora-grid-step-fine)) calc(3 * var(--flora-grid-step-fine) + var(--flora-sPx-3));
+  border-radius: var(--flora-sPx-8);
+  min-width: 0;
+  overflow: hidden;
+}
+
+.messagesBubbleReply::before {
+  content: "";
+  position: absolute;
+  left: calc(2 * var(--flora-grid-step-fine));
+  top: calc(2 * var(--flora-grid-step-fine));
+  bottom: calc(2 * var(--flora-grid-step-fine));
+  width: var(--flora-sPx-3);
+  border-radius: var(--flora-sPx-2);
+  background: var(--flora-accent);
+}
+
+.messagesBubbleReplyThem {
+  background: rgba(0, 0, 0, 0.2);
+}
+
+.messagesBubbleReplyMe {
+  background: rgba(0, 0, 0, 0.14);
+}
+
+.messagesBubbleReplyAuthor {
+  font-size: max(1px, var(--flora-sPx-13));
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: var(--flora-accent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.messagesBubbleReplyPreview {
+  font-size: max(1px, var(--flora-sPx-13));
+  letter-spacing: 0.02em;
+  color: rgba(var(--flora-white-template-rgb), 0.72);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.messagesBubblePhoto .messagesBubbleReply {
+  margin: var(--flora-grid-step-fine) var(--flora-grid-step-fine) 0;
+}
+
+
+.messagesComposeReplyItem {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: calc(4 * var(--flora-grid-step));
+  min-height: calc(4 * var(--flora-grid-step));
+  border-radius: calc(2 * var(--flora-grid-step-fine));
+  overflow: hidden;
+  flex-shrink: 0;
+  border: 1px solid rgba(var(--flora-white-template-rgb), 0.1);
+  box-sizing: border-box;
+  display: flex;
+  align-items: stretch;
+  background: rgba(0, 0, 0, 0.22);
+}
+
+.messagesComposeReplyAccent {
+  flex-shrink: 0;
+  width: var(--flora-sPx-3);
+  background: var(--flora-accent);
+}
+
+.messagesComposeReplyText {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  padding: calc(2 * var(--flora-grid-step-fine)) calc(2 * var(--flora-grid-step-fine));
+  padding-right: calc(var(--flora-sPx-18) + 2 * var(--flora-grid-step-fine));
+}
+
+.messagesComposeReplyAuthor {
+  font-size: max(1px, var(--flora-sPx-13));
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: var(--flora-accent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.messagesComposeReplyPreview {
+  font-size: max(1px, var(--flora-sPx-13));
+  letter-spacing: 0.02em;
+  color: rgba(var(--flora-white-template-rgb), 0.68);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.messagesBubbleMe {
+  background: var(--flora-green-dark);
+  color: var(--flora-text-on-bubble);
+  border-bottom-right-radius: var(--flora-sPx-6);
+}
+
+/*
+ * Голосовое-only: 6×step border-box (как у ленты по сетке).
+ * pad (step − sPx-3/2)×2 + карточка 3×step + время sPx-18 ≈ 6×step; иначе сдвиг ~½ клетки на сообщение.
+ */
+.messagesBubbleVoiceOnly {
+  width: calc((62 - 38 + 1) * var(--flora-grid-step));
+  max-width: 100%;
+  box-sizing: border-box;
+  /* padding + voice card 3×grid (send time sits on duration row, not under the card). */
+  height: calc(5 * var(--flora-grid-step) - var(--flora-sPx-3));
+  padding: calc(var(--flora-grid-step) - calc(var(--flora-sPx-3) / 2)) var(--flora-grid-step);
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  gap: 0;
+  flex-shrink: 0;
+}
+
+.messagesBubbleVoiceOnly .voiceCard {
+  width: 100%;
+  max-width: none;
+  height: calc(3 * var(--flora-grid-step));
+  min-height: calc(3 * var(--flora-grid-step));
+  flex: 0 0 calc(3 * var(--flora-grid-step));
+  gap: var(--flora-grid-step);
+  background: transparent;
+  border: none;
+  padding: 0;
+  box-shadow: none;
+}
+
+.messagesBubbleVoiceOnly .voiceCardBody {
+  height: 100%;
+  justify-content: space-between;
+  gap: 0;
+}
+
+.messagesBubbleVoiceOnly .voiceWaveform {
+  flex: 0 0 calc(2 * var(--flora-grid-step));
+  height: calc(2 * var(--flora-grid-step));
+}
+
+.messagesBubbleVoiceOnly .voiceDurationRow {
+  flex: 0 0 calc(1 * var(--flora-grid-step));
+  height: calc(1 * var(--flora-grid-step));
+  align-items: center;
+}
+
+.messagesBubbleVoiceOnly .voiceDuration {
+  flex: 0 1 auto;
+  line-height: calc(1 * var(--flora-grid-step));
+  height: calc(1 * var(--flora-grid-step));
+}
+
+/* Same relation as text time ↔ last line: duration left, send time right, 1×grid gap. */
+.messagesBubbleVoiceOnly .voiceSendTimeSlot .messagesBubbleTime {
+  display: inline-flex;
+  align-items: center;
+  line-height: var(--messages-bubble-time-line-height, var(--flora-sPx-18));
+  height: var(--messages-bubble-time-line-height, var(--flora-sPx-18));
+  text-align: right;
+}
+
+.messagesBubble .voiceCard {
+  width: 100%;
+  max-width: none;
+  gap: var(--flora-grid-step);
+  padding: 0;
+  background: transparent;
+  border: none;
+}
+
+.messagesBubble .voiceCardBody {
+  flex: 1;
+  min-width: 0;
+}
+
+.messagesBubble .voiceWaveform {
+  width: 100%;
+  justify-content: space-between;
+  gap: var(--flora-sPx-2);
+}
+
+.messagesBubble .voiceWaveform span {
+  width: var(--flora-sPx-2);
+  flex: 0 0 var(--flora-sPx-2);
+}
+
+.messagesVoiceCompose .voiceCardBody {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.messagesVoiceCompose .voiceWaveform {
+  flex: none;
+  width: 100%;
+  justify-content: space-between;
+}
+
+.messagesBubbleMe .voiceWaveform span {
+  background: color-mix(in srgb, var(--flora-text-on-bubble) 58%, transparent);
+  opacity: 0.95;
+}
+
+.messagesBubbleMe .voiceDuration {
+  color: color-mix(in srgb, var(--flora-text-on-bubble) 78%, transparent);
+  text-align: left;
+}
+
+.messagesBubble .voiceDuration {
+  display: block;
+  text-align: left;
+}
+
+.messagesBubbleMe .voicePlayButton {
+  background: color-mix(in srgb, var(--flora-text-on-bubble) 96%, var(--flora-green-dark) 4%);
+  color: var(--flora-green-dark);
+  box-shadow: 0 1px var(--flora-grid-step-fine) color-mix(in srgb, #000 22%, transparent);
+}
+
+.messagesBubbleMe .voicePlayButton:hover:not(:disabled) {
+  background: var(--flora-text-on-bubble);
+}
+
+.messagesBubbleThem .voicePlayButton {
+  background: var(--flora-green-light);
+  color: var(--flora-on-accent);
+  box-shadow: 0 1px var(--flora-sPx-8) color-mix(in srgb, var(--flora-green-light) 28%, transparent);
+}
+
+.messagesBubbleThem .voicePlayButton:hover:not(:disabled) {
+  background: var(--flora-accent-hover);
+}
+
+.messagesBubble .voicePlayButton:focus-visible {
+  outline: var(--flora-sPx-2) solid color-mix(in srgb, var(--flora-green-light) 55%, transparent);
+  outline-offset: var(--flora-sPx-2);
+}
+
+.messagesBubble .voicePlayButton:disabled {
+  cursor: wait;
+  opacity: 0.55;
+}
+
+.messagesBubbleThem .voiceWaveform span {
+  background: color-mix(in srgb, var(--flora-green-light) 68%, var(--flora-white-template) 32%);
+  opacity: 0.9;
+}
+
+.messagesBubbleThem .voiceDuration {
+  color: color-mix(in srgb, var(--flora-gray) 60%, var(--flora-reserve-substrate-gray-muted) 40%);
+}
+
+.messagesBubbleThem {
+  /* Приглушённее своего (--flora-green-dark): лёгкий холодный тон поверхности. */
+  background: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--flora-reserve-bubble-them-bg) 10%, var(--flora-accent-fill-subtle-hover) 90%) 75%,
+    var(--flora-reserve-substrate-gray-muted) 25%
+  );
+  color: color-mix(in srgb, var(--flora-text-on-bubble) 74%, var(--flora-gray) 26%);
+  border: none;
+  box-shadow: none;
+  border-bottom-left-radius: var(--flora-sPx-6);
+}
+
+.messagesBubbleThem .messagesBubbleTime:not(.messagesBubblePhotoTime) {
+  color: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--flora-text-on-bubble) 74%, var(--flora-gray) 26%) 26%,
+    var(--flora-gray) 74%
+  );
+  opacity: 1;
+}
+
+/*
+ * Текстовый пузырь: 5×step при одной строке; каждая следующая строка +5×fine.
+ * pad (step − sPx-3/2)×2 + строка 5×fine + зазор fine + время sPx-18 ≈ 5×step.
+ */
+.messagesBubble:not(.messagesBubbleVoiceOnly) {
+  --messages-bubble-line-step: calc(5 * var(--flora-grid-step-fine));
+  padding-top: calc(var(--flora-grid-step) - calc(var(--flora-sPx-3) / 2));
+  padding-bottom: calc(var(--flora-grid-step) - calc(var(--flora-sPx-3) / 2));
+}
+
+.messagesBubbleText {
+  margin: 0;
+  line-height: var(--messages-bubble-line-step, calc(5 * var(--flora-grid-step-fine)));
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.messagesBubbleInlineTime .messagesBubbleText::after {
+  content: "";
+  display: table;
+  clear: both;
+}
+
+.messagesBubble > .messagesBubbleText {
+  margin-bottom: var(--flora-grid-step-fine);
+}
+
+.messagesBubbleTime {
+  --messages-bubble-time-line-height: var(--flora-sPx-18);
+  display: block;
+  font-size: max(1px, var(--flora-sPx-12));
+  line-height: var(--messages-bubble-time-line-height);
+  letter-spacing: calc(0.36px * var(--flora-grid-s));
+  opacity: 0.85;
+}
+
+/* Fixed 18×10 slot so sending/sent/read never resize the bubble. */
+.messagesBubbleReceipt {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--flora-sPx-18);
+  height: calc(2 * var(--flora-grid-step-fine));
+  margin-left: calc(2 * var(--flora-grid-step-fine));
+  color: currentColor;
+  opacity: 0.82;
+  vertical-align: 0;
+}
+
+.messagesBubbleReceipt svg {
+  display: block;
+  flex: 0 0 auto;
+  overflow: visible;
+}
+
+.messagesBubbleReceiptSending svg {
+  width: calc(2 * var(--flora-grid-step-fine));
+  height: calc(2 * var(--flora-grid-step-fine));
+}
+
+.messagesBubbleReceiptSent svg {
+  width: var(--flora-sPx-13);
+  height: calc(1px * round(nearest, 9 * var(--flora-grid-s), 1));
+}
+
+.messagesBubbleReceiptRead {
+  justify-content: flex-start;
+  color: var(--flora-green-light);
+  opacity: 1;
+}
+
+.messagesBubbleReceiptRead svg {
+  width: var(--flora-sPx-13);
+  height: calc(1px * round(nearest, 9 * var(--flora-grid-s), 1));
+}
+
+.messagesBubbleReceiptRead svg + svg {
+  margin-left: calc(-1 * var(--flora-sPx-8));
+}
+
+.messagesBubbleMe .messagesBubbleTime {
+  text-align: right;
+}
+
+/*
+ * Время в строке текста (как в TG): пузырь-однострочник 3 кл. (10 + 25 + 10 = 3×step вместо 5×step);
+ * спейсер в конце последней текстовой строки резервирует место под абсолютное время справа внизу.
+ * Идёт после .messagesBubble:not(.messagesBubbleVoiceOnly) — перебивает его padding step − sPx-3/2.
+ */
+.messagesBubble.messagesBubbleInlineTime {
+  padding-top: calc(2 * var(--flora-grid-step-fine));
+  padding-bottom: calc(2 * var(--flora-grid-step-fine));
+}
+
+.messagesBubbleInlineTime > .messagesBubbleText {
+  margin-bottom: 0;
+}
+
+.messagesBubbleInlineTime .messagesBubbleBlocks {
+  margin-bottom: 0;
+}
+
+/*
+ * Время в потоке текста (как в TG): float:right привязывает метку к последней строке,
+ * сразу справа от короткого хвоста; при нехватке места — отдельная строка (.messagesBubbleTimeBelowRow).
+ */
+.messagesBubbleTimeFloat {
+  float: right;
+  position: relative;
+  top: calc(var(--messages-bubble-line-step, calc(5 * var(--flora-grid-step-fine))) - var(--messages-bubble-time-line-height, var(--flora-sPx-18)));
+  margin-left: var(--flora-grid-step);
+  height: var(--messages-bubble-time-line-height, var(--flora-sPx-18));
+  line-height: var(--messages-bubble-time-line-height, var(--flora-sPx-18));
+}
+
+.messagesBubbleTimeBelowRow {
+  display: block;
+  text-align: right;
+  margin-top: 0;
+}
+
+/* Поле ввода поверх ленты (z-index); фон только у .messagesComposeField — иначе непрозрачная обёртка «режет» пузыри по прямой. */
+.messagesChatCompose {
+  position: absolute;
+  left: calc((38 - 37) * var(--flora-grid-step));
+  width: calc((89 - 38 + 1) * var(--flora-grid-step));
+  max-width: calc(100% - (38 - 37) * var(--flora-grid-step));
+  bottom: calc(2 * var(--flora-grid-step));
+  min-height: calc(
+    (var(--messages-chat-compose-bottom-line) - var(--messages-chat-compose-line) + 1) * var(--flora-grid-step) +
+      var(--messages-compose-extra-height) + var(--messages-compose-images-extra)
+  );
+  max-height: calc(13 * var(--flora-grid-step) + var(--messages-compose-images-extra));
+  box-sizing: border-box;
+  /* +2 клетки над полем ввода; само поле — 4 клетки. */
+  padding-top: calc((1 + 2) * var(--flora-grid-step));
+  background: transparent;
+  display: flex;
+  align-items: flex-end;
+  z-index: 5;
+  transition: min-height 0.18s var(--flora-ease-out);
+  /* Клики в прозрачной зоне над полем — в ленту (прокрутка); по самому полю и кнопкам — как обычно. */
+  pointer-events: none;
+}
+
+/* Голосовая форма: на всю ширину .messagesChatView (текстовое поле уже 38–89 и упирается в max-width). */
+.messagesChatComposeVoice {
+  left: 0;
+  right: 0;
+  width: auto;
+  max-width: none;
+}
+
+.messagesComposeStack {
+  position: relative;
+  --messages-compose-field-col: 38;
+  --messages-compose-field-right-col: 90;
+  --messages-sticker-panel-right-col: 89;
+  --messages-sticker-center-col: 84.5;
+  --messages-sticker-panel-gap-above-field: var(--flora-grid-step);
+  display: flex;
+  flex-direction: column;
+  gap: var(--messages-sticker-panel-gap-above-field);
+  width: 100%;
+  pointer-events: auto;
+}
+
+.messagesComposeField {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  overflow: visible;
+  width: 100%;
+  box-sizing: border-box;
+  /* Левый край поля — колонка 38; плюс с margin-left 1×15 — на вертикали 39. */
+  --messages-compose-content-col: 39;
+  --messages-compose-chrome-btn: calc(2 * var(--flora-grid-step));
+  /*
+   * anchorRow=56 (низ border-box поля ≈ compose-bottom-line 60), кнопки 2×step.
+   * Центр на 58.5 (между 58 и 59); +½ кл. — border-box низ поля на overlay чуть ниже линии 60.
+   */
+  padding: calc(2 * var(--flora-grid-step-fine)) calc(2 * var(--flora-grid-step-fine))
+    calc(
+      (var(--messages-chat-compose-bottom-line) - var(--messages-compose-chrome-center-row)) * var(--flora-grid-step) -
+        var(--messages-compose-chrome-btn) / 2 + var(--flora-grid-step) / 2
+    )
+    0;
+  border: var(--messages-field-border);
+  border-radius: var(--messages-field-radius);
+  background: var(--messages-field-bg);
+  transition: border-color 0.15s;
+  pointer-events: auto;
+}
+
+/*
+ * Оболочка строки ввода: height анимируется, текст внутри — мгновенно (без дёрганья строк).
+ * Контент прижат к низу shell → рост визуально вверх, низ (кнопки) на месте.
+ */
+.messagesComposeFieldShell {
+  position: relative;
+  flex: 0 0 auto;
+  width: 100%;
+  height: calc(var(--messages-compose-line-block-height) + var(--messages-compose-extra-height));
+  max-height: calc(var(--messages-compose-line-block-height) + calc(5 * var(--flora-grid-step)));
+  overflow: hidden;
+  transition: height 0.18s var(--flora-ease-out);
+}
+
+.messagesComposeFieldBody {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+}
+
+/* Нулевая высота: панель растёт вверх; 1 кл. до поля — gap у .messagesComposeStack. */
+.messagesComposePanelAnchor {
+  position: relative;
+  flex: 0 0 auto;
+  width: 100%;
+  height: 0;
+  overflow: visible;
+  z-index: 8;
+}
+
+/* Ответ и медиа над строкой ввода; левый край — вертикаль 39. */
+.messagesComposeField:has(.messagesComposeAttachStrips) {
+  /* Верхний отступ поля переносим в полосу вложений — ровно 1 первичная клетка до карточек. */
+  padding-top: 0;
+}
+
+.messagesComposeAttachStrips {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: calc(2 * var(--flora-grid-step-fine));
+  min-width: 0;
+  overflow: visible;
+  padding-top: var(--flora-grid-step);
+  padding-left: calc((var(--messages-compose-content-col) - var(--messages-compose-field-col)) * var(--flora-grid-step));
+  padding-right: 0;
+  box-sizing: border-box;
+}
+
+.messagesComposeRow {
+  position: relative;
+  display: flex;
+  flex: 0 0 auto;
+  align-items: flex-end;
+  gap: calc(2 * var(--flora-grid-step-fine));
+  width: 100%;
+  min-width: 0;
+}
+
+/*
+ * Staged media: an auto-filling grid of 4×step tiles.
+ * Columns follow the available width, so more than four photos wrap instead of
+ * one long horizontal strip; the stage scrolls inside a two-row window and the
+ * composer height is measured from the real element height (no px literals).
+ */
+.messagesComposeStageWrap {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2 * var(--flora-grid-step-fine));
+  width: 100%;
+  min-width: 0;
+}
+
+.messagesComposeStage {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, calc(4 * var(--flora-grid-step)));
+  gap: calc(2 * var(--flora-grid-step-fine));
+  width: 100%;
+  min-width: 0;
+  /* Two rows of 4×step tiles plus the gap between them. */
+  max-height: calc(8 * var(--flora-grid-step) + 2 * var(--flora-grid-step-fine));
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  box-sizing: border-box;
+  outline: none;
+}
+
+.messagesComposeStageBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--flora-grid-step);
+  min-width: 0;
+}
+
+.messagesComposeStageSummary {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--messages-field-placeholder);
+  font-family: var(--font-manrope), system-ui, sans-serif;
+  font-weight: 300;
+  font-size: max(1px, var(--flora-sPx-12));
+  letter-spacing: 0.02em;
+}
+
+.messagesComposeStageClear {
+  flex-shrink: 0;
+  min-height: calc(3 * var(--flora-grid-step-fine));
+  padding: 0 calc(2 * var(--flora-grid-step-fine));
+  border: none;
+  border-radius: calc(2 * var(--flora-grid-step-fine));
+  background: transparent;
+  color: var(--flora-gray);
+  font-family: var(--font-manrope), system-ui, sans-serif;
+  font-size: max(1px, var(--flora-sPx-12));
+  letter-spacing: 0.02em;
+  cursor: pointer;
+}
+
+.messagesComposeStageClear:hover {
+  color: var(--flora-gray-hover);
+  background: var(--flora-secondary-hover-bg);
+}
+
+.messagesComposeStageClear:focus-visible {
+  outline: 1px solid var(--flora-green-light);
+  outline-offset: var(--flora-sPx-2);
+}
+
+.messagesComposeVoiceItem {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(var(--flora-white-template-rgb), 0.06);
+}
+
+.messagesComposeVoiceGlyph {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--flora-green-light);
+}
+
+.messagesComposeImageRemove:focus-visible,
+.messagesComposeVideoDownload:focus-visible {
+  outline: 1px solid var(--flora-green-light);
+  outline-offset: -1px;
+}
+
+.messagesComposeBlocks {
+  flex: 1 1 0%;
+  min-width: 0;
+  max-height: calc(10 * var(--flora-grid-step));
+  overflow-y: auto;
+  overflow-x: visible;
+  scrollbar-width: none;
+  display: flex;
+  flex-direction: column;
+}
+
+.messagesComposeBlocks::-webkit-scrollbar {
+  display: none;
+}
+
+.messagesComposeImageStrip,
+.messagesComposeReplyStrip {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: nowrap;
+  gap: calc(2 * var(--flora-grid-step-fine));
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  overflow-x: auto;
+  overflow-y: visible;
+  scrollbar-width: none;
+}
+
+.messagesComposeImageStrip::-webkit-scrollbar,
+.messagesComposeReplyStrip::-webkit-scrollbar {
+  display: none;
+}
+
+.messagesComposeImageItem {
+  position: relative;
+  width: calc(4 * var(--flora-grid-step));
+  height: calc(4 * var(--flora-grid-step));
+  border-radius: calc(2 * var(--flora-grid-step-fine));
+  overflow: hidden;
+  flex-shrink: 0;
+  border: 1px solid rgba(var(--flora-white-template-rgb), 0.1);
+  box-sizing: border-box;
+}
+
+.messagesComposeImageThumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+/* Пока prepare не отдал маленькое превью — не декодируем оригинал. */
+.messagesComposeImagePending {
+  display: block;
+  width: 100%;
+  height: 100%;
+  background: rgba(var(--flora-white-template-rgb), 0.06);
+}
+
+.messagesComposeImageRemove {
+  position: absolute;
+  top: var(--flora-sPx-2);
+  right: var(--flora-sPx-2);
+  width: var(--flora-sPx-18);
+  height: var(--flora-sPx-18);
+  border: none;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  font-size: max(1px, var(--flora-sPx-14));
+  line-height: 1;
+  cursor: pointer;
+}
+
+.messagesComposeVideoDownload {
+  position: absolute;
+  top: var(--flora-sPx-2);
+  left: var(--flora-sPx-2);
+  width: var(--flora-sPx-18);
+  height: var(--flora-sPx-18);
+  border: none;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  font-size: max(1px, var(--flora-sPx-12));
+  line-height: var(--flora-sPx-18);
+  text-align: center;
+  padding: 0;
+  cursor: pointer;
+}
+
+/*
+ * Карточка фото: фиксированная ширина 18 кл. (пузырь = 18 + 2×1 кл. паддинга = 20 кл.).
+ * Не использовать max-width с процентом: percent не резолвится в intrinsic-ширине пузыря,
+ * и пузырь растягивается до 78% по натуральной ширине файла (пустое поле справа от фото).
+ */
+.messageImageCard {
+  position: relative;
+  margin: 0;
+  width: calc(18 * var(--flora-grid-step));
+  max-width: 100%;
+}
+
+.messageImageButton {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: pointer;
+  line-height: 0;
+}
+
+.messageImage {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: calc(18 * var(--flora-grid-step));
+  object-fit: cover;
+  border-radius: calc(2 * var(--flora-grid-step-fine));
+}
+
+.messageImagePlaceholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: calc(8 * var(--flora-grid-step));
+  border-radius: calc(2 * var(--flora-grid-step-fine));
+  background: rgba(var(--flora-white-template-rgb), 0.06);
+  font-size: max(1px, var(--flora-sPx-13));
+  color: rgba(var(--flora-white-template-rgb), 0.7);
+}
+
+.messageImageRemove {
+  position: absolute;
+  top: var(--flora-sPx-4);
+  right: var(--flora-sPx-4);
+  width: var(--flora-sPx-20);
+  height: var(--flora-sPx-20);
+  border: none;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  cursor: pointer;
+}
+
+/* Видео в пузыре: та же геометрия, что у фото (18 кл. в обычном пузыре, 100% в фото-пузыре). */
+.messageVideoCard {
+  position: relative;
+  margin: 0;
+  width: calc(18 * var(--flora-grid-step));
+  max-width: 100%;
+}
+
+/* Превью видео в полосе compose: тот же размер, что у фото 4×4 кл. */
+.messagesComposeVideoThumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  background: #000;
+}
+
+.messagesComposeVideoBadge {
+  position: absolute;
+  left: var(--flora-sPx-3);
+  bottom: var(--flora-sPx-3);
+  padding: 0 var(--flora-grid-step-fine);
+  border-radius: var(--flora-sPx-7);
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  font-size: max(1px, var(--flora-sPx-10));
+  line-height: var(--flora-sPx-16);
+  pointer-events: none;
+}
+
+/*
+ * Пузырь с фото (стиль TG в нашем дизайне): ширина фиксирована 20 кл.,
+ * медиа от края до края (padding 0, overflow clip по радиусу пузыря),
+ * подпись — под фото с отступами текстового пузыря, время photo-only — пилюлей поверх снимка.
+ * Идёт после .messagesBubble:not(.messagesBubbleVoiceOnly) — перебивает его padding.
+ */
+.messagesBubble.messagesBubblePhoto {
+  width: calc(20 * var(--flora-grid-step));
+  max-width: 100%;
+  padding: 0;
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.messagesBubblePhotoMedia {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: var(--flora-sPx-2);
+}
+
+/*
+ * Коллаж 2+ фото: без графитового пузыря — только сетка снимков (как альбом в TG).
+ * Подпись под коллажем сохраняет фон своего/чужого пузыря.
+ */
+.messagesBubble.messagesBubblePhotoCollage,
+.messagesBubble.messagesBubblePhoto:has(.messageImageCard[data-has-alpha="true"]) {
+  background: transparent;
+  box-shadow: none;
+  overflow: visible;
+}
+
+/* Прозрачные PNG/WebP (стикеры и т.п.): без графитовой подложки, размер по содержимому. */
+.messagesBubblePhoto:has(.messageImageCard[data-has-alpha="true"]) .messageImageCard {
+  width: fit-content;
+  max-width: 100%;
+}
+
+.messagesBubblePhoto:has(.messageImageCard[data-has-alpha="true"]) .messageImageButton {
+  width: auto;
+  max-width: 100%;
+}
+
+.messagesBubblePhoto:has(.messageImageCard[data-has-alpha="true"]) .messageImage {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: calc(24 * var(--flora-grid-step));
+  object-fit: contain;
+}
+
+.messagesBubblePhoto:has(.messageImageCard[data-has-alpha="true"]):not(:has(.messagesBubblePhotoCaption)) {
+  width: fit-content;
+  max-width: calc(20 * var(--flora-grid-step));
+}
+
+.messagesBubblePhoto.messagesBubbleMe:has(.messageImageCard[data-has-alpha="true"]):has(.messagesBubblePhotoCaption)
+  .messagesBubblePhotoCaption {
+  background: var(--flora-green-dark);
+  color: var(--flora-text-on-bubble);
+  border-radius: 0 0 var(--flora-sPx-6) var(--flora-sPx-18);
+}
+
+.messagesBubblePhoto.messagesBubbleThem:has(.messageImageCard[data-has-alpha="true"]):has(.messagesBubblePhotoCaption)
+  .messagesBubblePhotoCaption {
+  background: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--flora-reserve-bubble-them-bg) 10%, var(--flora-accent-fill-subtle-hover) 90%) 75%,
+    var(--flora-reserve-substrate-gray-muted) 25%
+  );
+  color: color-mix(in srgb, var(--flora-text-on-bubble) 74%, var(--flora-gray) 26%);
+  border-radius: 0 0 var(--flora-sPx-18) var(--flora-sPx-6);
+}
+
+/* Только коллаж: скругление со всех сторон. */
+.messagesBubblePhotoCollage:not(:has(.messagesBubblePhotoCaption)) .messagesBubblePhotoMedia {
+  border-radius: var(--flora-sPx-12);
+  overflow: hidden;
+}
+
+.messagesBubblePhotoCollage:not(:has(.messagesBubblePhotoCaption)) .messagesImageCollage {
+  border-radius: var(--flora-sPx-12);
+}
+
+/* Коллаж + подпись: верх у медиа, низ у текста — без острых стыков посередине. */
+.messagesBubblePhotoCollage:has(.messagesBubblePhotoCaption) .messagesBubblePhotoMedia {
+  border-radius: var(--flora-sPx-12) var(--flora-sPx-12) 0 0;
+  overflow: hidden;
+}
+
+.messagesBubblePhotoCollage:has(.messagesBubblePhotoCaption) .messagesImageCollage {
+  border-radius: 0;
+}
+
+.messagesBubblePhotoCollage.messagesBubbleMe:has(.messagesBubblePhotoCaption) .messagesBubblePhotoCaption {
+  background: var(--flora-green-dark);
+  color: var(--flora-text-on-bubble);
+  border-radius: 0 0 var(--flora-sPx-6) var(--flora-sPx-18);
+}
+
+.messagesBubblePhotoCollage.messagesBubbleThem:has(.messagesBubblePhotoCaption) .messagesBubblePhotoCaption {
+  background: color-mix(
+    in srgb,
+    color-mix(in srgb, var(--flora-reserve-bubble-them-bg) 10%, var(--flora-accent-fill-subtle-hover) 90%) 75%,
+    var(--flora-reserve-substrate-gray-muted) 25%
+  );
+  color: color-mix(in srgb, var(--flora-text-on-bubble) 74%, var(--flora-gray) 26%);
+  border-radius: 0 0 var(--flora-sPx-18) var(--flora-sPx-6);
+}
+
+.messagesBubblePhotoCollage .messagesBubbleReply {
+  background: rgba(0, 0, 0, 0.35);
+  border-radius: calc(2 * var(--flora-grid-step-fine));
+}
+
+/* Коллаж нескольких фото в пузыре — та же сетка, что у постов; ширина пузыря 20 кл. */
+.messagesImageCollage {
+  margin-top: 0;
+  margin-bottom: 0;
+  width: 100%;
+  max-width: 100%;
+  border-radius: 0;
+  grid-auto-rows: calc(5 * var(--flora-grid-step));
+}
+
+.messagesBubblePhotoCollage .messagesImageCollage .imageCell {
+  border-radius: 0;
+  background: transparent;
+}
+
+.messagesBubblePhotoCollage .messagesImageCollage .image {
+  border-radius: 0;
+}
+
+.messagesBubblePhoto:not(.messagesBubblePhotoCollage) .messagesImageCollage .imageCell {
+  border-radius: 0;
+}
+
+.messagesBubblePhoto:not(.messagesBubblePhotoCollage) .messagesImageCollage .image {
+  border-radius: 0;
+}
+
+.messagesBubblePhoto .messageImageCard,
+.messagesBubblePhoto .messageVideoCard {
+  width: 100%;
+}
+
+/* Время сообщения чуть выше тонкой полосы прогресса видео (как в TG). */
+.messagesBubblePhotoMedia .messageVideoCard ~ .messagesBubblePhotoTime {
+  bottom: calc(2 * var(--flora-grid-step-fine) + var(--flora-sPx-4));
+}
+
+.messagesBubblePhoto .messageImage {
+  border-radius: 0;
+  max-height: calc(24 * var(--flora-grid-step));
+}
+
+.messagesBubblePhoto .messageImagePlaceholder {
+  border-radius: 0;
+}
+
+.messagesBubblePhotoTime {
+  position: absolute;
+  right: calc(2 * var(--flora-grid-step-fine));
+  bottom: calc(2 * var(--flora-grid-step-fine));
+  padding: 1px calc(2 * var(--flora-grid-step-fine));
+  border-radius: calc(100 * var(--flora-grid-step));
+  background: rgba(0, 0, 0, 0.45);
+  color: rgba(242, 244, 246, 0.96);
+  opacity: 1;
+  backdrop-filter: blur(var(--flora-sPx-6));
+  /* Клик сквозь пилюлю — открытие фото. */
+  pointer-events: none;
+}
+
+.messagesBubblePhotoCaption {
+  display: flex;
+  flex-direction: column;
+  gap: var(--flora-grid-step-fine);
+  padding: calc(var(--flora-grid-step) - calc(var(--flora-sPx-3) / 2)) var(--flora-grid-step);
+}
+
+/* Подпись с инлайн-временем: компактные вертикальные отступы как у текстового однострочника. */
+.messagesBubbleInlineTime .messagesBubblePhotoCaption {
+  padding-top: calc(2 * var(--flora-grid-step-fine));
+  padding-bottom: calc(2 * var(--flora-grid-step-fine));
+}
+
+.messagesDraftDropZone,
+.messagesDraftDropZoneEnd {
+  min-width: 0;
+}
+
+.messagesDraftDropZoneEnd {
+  min-height: var(--flora-sPx-6);
+}
+
+.messagesComposeAttachWrap {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+  align-self: flex-end;
+  margin-left: var(--flora-grid-step);
+  z-index: 2;
+  overflow: visible;
+}
+
+.messagesComposePlus {
+  flex-shrink: 0;
+  margin-left: 0;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--messages-field-icon);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.15s, color 0.15s;
+}
+
+.messagesComposeTrash {
+  flex-shrink: 0;
+  width: calc(2 * var(--flora-grid-step));
+  height: calc(2 * var(--flora-grid-step));
+  margin-left: var(--flora-grid-step);
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--flora-signal);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.15s, color 0.15s, transform 0.08s;
+}
+
+.messagesComposeTrash:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--flora-signal) 13%, transparent);
+  color: var(--flora-signal);
+}
+
+.messagesComposeTrash:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.messagesComposePlus:hover {
+  background: var(--flora-secondary-hover-bg);
+  color: var(--flora-gray-hover);
+}
+
+.messagesComposeField:focus-within {
+  border-color: var(--flora-green-dark);
+}
+
+/* Запись: волна 45–81 по первичной сетке (левый край поля = колонка 38). */
+.messagesComposeFieldRecording {
+  --messages-voice-wave-col-start: 45;
+  --messages-voice-wave-col-end: 81;
+  --messages-voice-time-col: 41;
+}
+
+.messagesComposeInput {
+  /* В колонке .messagesComposeBlocks нельзя flex: 1 — flex-basis 0% перебивает height, textarea схлопывается до min-height и скроллит строки. */
+  flex: 0 0 auto;
+  width: 100%;
+  height: calc(var(--messages-compose-line-block-height) + var(--messages-compose-extra-height));
+  min-height: var(--messages-compose-line-block-height);
+  max-height: calc(var(--messages-compose-line-block-height) + calc(5 * var(--flora-grid-step)));
+  box-sizing: border-box;
+  /*
+   * +½ вторичной клетки сверху / −½ снизу — строка 1 с кнопками (58–59); pad-y = 2×fine всегда,
+   * без смены при 2-й строке (иначе курсор прыгает).
+   */
+  padding-top: calc(var(--flora-grid-step-fine) * 1.5);
+  padding-right: calc(4 * var(--flora-grid-step));
+  padding-bottom: calc(var(--flora-grid-step-fine) * 0.5);
+  padding-left: 0;
+  border: none;
+  background: transparent;
+  color: var(--messages-field-text);
+  font-family: var(--font-manrope), system-ui, sans-serif;
+  font-weight: 300;
+  font-size: max(1px, var(--flora-sPx-15));
+  letter-spacing: var(--flora-tracking-15);
+  line-height: calc(5 * var(--flora-grid-step-fine));
+  resize: none;
+  outline: none;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.messagesComposeInput::-webkit-scrollbar {
+  display: none;
+}
+
+.messagesBubbleBlocks {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2 * var(--flora-grid-step-fine));
+  margin-bottom: var(--flora-grid-step-fine);
+}
+
+.messagesComposeInput::placeholder {
+  color: var(--messages-field-placeholder);
+}
+
+.messagesComposeFieldRecording .messagesVoiceInlineCard {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: calc(7 * var(--flora-grid-step-fine));
+  display: block;
+  color: var(--messages-field-text);
+  pointer-events: none;
+}
+
+.messagesVoiceInlineDuration {
+  position: absolute;
+  left: calc((var(--messages-voice-time-col) - var(--messages-compose-field-col)) * var(--flora-grid-step));
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--messages-field-placeholder);
+  font-family: var(--font-manrope), system-ui, sans-serif;
+  font-weight: 300;
+  font-size: max(1px, var(--flora-sPx-13));
+  line-height: 1;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.messagesVoiceInlineWave {
+  position: absolute;
+  left: calc((var(--messages-voice-wave-col-start) - var(--messages-compose-field-col)) * var(--flora-grid-step));
+  width: calc(
+    (var(--messages-voice-wave-col-end) - var(--messages-voice-wave-col-start) + 1) * var(--flora-grid-step)
+  );
+  height: calc(2 * var(--flora-grid-step));
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  /* От 45-й до 81-й: полоски по всей ширине (flex-end давал кластер ~65–81). */
+  justify-content: space-between;
+  gap: var(--flora-sPx-3);
+  overflow: hidden;
+  box-sizing: border-box;
+  pointer-events: none;
+}
+
+.messagesVoiceInlineWave span {
+  width: var(--flora-sPx-3);
+  flex: 0 0 var(--flora-sPx-3);
+  border-radius: calc(100 * var(--flora-grid-step));
+  background: color-mix(in srgb, var(--flora-green-light) 65%, var(--flora-white-template) 35%);
+  opacity: 0.88;
+  transition: height 0.08s linear, opacity 0.12s ease;
+}
+
+.messagesVoiceInlineError {
+  min-width: 0;
+  color: var(--flora-signal);
+  font-family: var(--font-manrope), system-ui, sans-serif;
+  font-size: max(1px, var(--flora-sPx-12));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.messagesComposeFieldRecording .messagesComposeActions {
+  position: relative;
+  z-index: 1;
+}
+
+.messagesComposeActions {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  align-self: flex-end;
+  gap: var(--flora-grid-step-fine);
+  /* Центр mic — ровно между вертикалями 87 и 88 по overlay. */
+  margin-right: calc(0.5 * var(--flora-grid-step-fine) + 1px);
+}
+
+/*
+ * Стикер — с +/mic у низа строки ввода (без переключения по числу строк).
+ * anchorRow=38, центр 2×step — между 84 и 85 (84.5); -0.5 клетки.
+ */
+.messagesStickerButton {
+  position: absolute;
+  left: calc(
+    (var(--messages-sticker-center-col) - var(--messages-compose-field-col) - 0.5) * var(--flora-grid-step)
+  );
+  bottom: 0;
+  top: auto;
+  z-index: 2;
+  width: var(--messages-compose-chrome-btn);
+  height: var(--messages-compose-chrome-btn);
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--messages-field-icon);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transform: none;
+  transition: background 0.15s, color 0.15s, transform 0.08s;
+}
+
+.messagesStickerButton:hover:not(:disabled),
+.messagesStickerButton[aria-expanded="true"] {
+  background: var(--flora-secondary-hover-bg);
+  color: var(--flora-gray-hover);
+  text-shadow: var(--flora-hover-accent-glow);
+}
+
+.messagesStickerButton:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.messagesStickerButton:focus-visible {
+  outline: 1px solid var(--flora-green-light);
+  outline-offset: var(--flora-sPx-2);
+}
+
+.messagesStickerButton:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.messagesStickerPanel {
+  --messages-sticker-panel-inset: var(--flora-grid-step);
+  --messages-sticker-tabs-height: calc(3 * var(--flora-grid-step));
+  --messages-sticker-tab-selected-height: calc(2 * var(--flora-grid-step));
+  /* Зазор серая подложка ↔ графитовая (сверху/снизу = слева/справа внутри вкладки) */
+  --messages-sticker-tab-selected-inset: calc(
+    (var(--messages-sticker-tabs-height) - var(--messages-sticker-tab-selected-height)) / 2
+  );
+  --messages-sticker-tab-text-pad-x: calc(3 * var(--flora-grid-step));
+  /* Две вкладки: 2×(inset графитовой + 3 кл. до текста) + подпись «Стикеры» (~5 кл.) + зазор между вкладками */
+  --messages-sticker-tab-pad-x: calc(
+    var(--messages-sticker-tab-selected-inset) + var(--messages-sticker-tab-text-pad-x)
+  );
+  /* Синхрон с MESSAGE_EMOJI_GRID_COLS в message_emoji_layout.ts */
+  --messages-emoji-grid-cols: 10;
+  /* Кнопка эмодзи: подложка 2×step; зазор между кнопками — 2×fine */
+  --messages-emoji-pick-size: calc(2 * var(--flora-grid-step));
+  --messages-emoji-pick-gap: calc(2 * var(--flora-grid-step-fine));
+  --messages-emoji-grid-inset: var(--flora-grid-step);
+  /* Правый край 10-й колонки эмодзи: 10×2 кл. + 9×(2 вторичн.) */
+  --messages-emoji-grid-content-width: calc(
+    var(--messages-emoji-grid-cols) * var(--messages-emoji-pick-size) +
+      (var(--messages-emoji-grid-cols) - 1) * var(--messages-emoji-pick-gap)
+  );
+  /* Вкладки — та же ширина, что и сетка эмодзи */
+  --messages-sticker-tabs-width: var(--messages-emoji-grid-content-width);
+  --messages-sticker-body-width: var(--messages-emoji-grid-content-width);
+  /* border-box: 1px border по периметру входит в width/height */
+  --messages-sticker-panel-border-x: var(--flora-sPx-2);
+  --messages-sticker-panel-border-y: var(--flora-sPx-2);
+  --flora-secondary-hover-bg: var(--flora-reserve-hover-on-surface-them);
+  --flora-reserve-hover-surface: var(--flora-secondary-hover-bg);
+  background-color: var(--flora-reserve-popover-bg);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  position: absolute;
+  /* Правый край панели = вертикаль 89 (правый край compose 38–89; inset давал 88). */
+  right: 0;
+  bottom: 0;
+  z-index: 8;
+  width: calc(
+    var(--messages-sticker-body-width) + 2 * var(--messages-sticker-panel-inset) + var(--messages-sticker-panel-border-x)
+  );
+  box-sizing: border-box;
+  padding: var(--messages-sticker-panel-inset);
+  border: 1px solid var(--flora-reserve-popover-border);
+  border-radius: calc(2 * var(--flora-grid-step-fine));
+  box-shadow: var(--flora-reserve-popover-shadow);
+  display: flex;
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 0;
+  transform-origin: bottom right;
+}
+
+.messagesStickerPanel.messagesStickerPanelLayoutMotion:not(.messagesStickerPanelClosing) {
+  transition:
+    width var(--flora-duration-2) var(--flora-ease-in-out),
+    min-height var(--flora-duration-2) var(--flora-ease-in-out),
+    max-height var(--flora-duration-2) var(--flora-ease-in-out);
+}
+
+/* Не reverse: после `both` у входа браузер не перезапускает анимацию на том же элементе.
+   Портал compose имеет собственные анимации — исключаем его отсюда. */
+.messagesStickerPanel:not(.messagesStickerPanelClosing):not([data-flora-compose-sticker-panel]) {
+  animation: messagesStickerPanelIn var(--flora-duration-2) var(--flora-ease-in-out) both;
+}
+
+.messagesStickerPanel.messagesStickerPanelClosing:not([data-flora-compose-sticker-panel]) {
+  pointer-events: none;
+  animation: messagesStickerPanelOut var(--flora-duration-2) var(--flora-ease-in-out) forwards;
+}
+
+@keyframes messagesStickerPanelIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, var(--flora-grid-step-fine), 0) scale(0.96);
+  }
+
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes messagesStickerPanelOut {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+
+  to {
+    opacity: 0;
+    transform: translate3d(0, var(--flora-grid-step-fine), 0) scale(0.96);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .messagesStickerPanel.messagesStickerPanelLayoutMotion {
+    transition: none;
+  }
+
+  .messagesStickerPanel:not(.messagesStickerPanelClosing) {
+    animation: none;
+  }
+
+  .messagesStickerPanel.messagesStickerPanelClosing {
+    animation: none;
+    opacity: 0;
+  }
+
+  .messagesStickerTabIndicator,
+  .messagesEmojiCategoryRail,
+  .messagesStickerTabPanelAnim {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+
+/* Эмодзи: слева rail категорий задаёт высоту; панель растёт вверх (anchor bottom). */
+.messagesStickerPanelWithCategories {
+  --messages-emoji-category-count: 9;
+  --messages-emoji-rail-size: calc(3 * var(--flora-grid-step));
+  --messages-emoji-rail-btn: calc(2 * var(--flora-grid-step));
+  --messages-emoji-rail-gap: calc(2 * var(--flora-grid-step-fine));
+  --messages-emoji-rail-pad-y: calc(2 * var(--flora-grid-step-fine));
+  --messages-emoji-rail-content-height: calc(
+    2 * var(--messages-emoji-rail-pad-y) + var(--messages-emoji-category-count) * var(--messages-emoji-rail-btn) +
+      (var(--messages-emoji-category-count) - 1) * var(--messages-emoji-rail-gap)
+  );
+  --messages-emoji-rail-block-height: var(--messages-emoji-rail-content-height);
+  --messages-sticker-panel-gap: var(--flora-grid-step);
+  --messages-sticker-tabs-height: calc(3 * var(--flora-grid-step));
+  gap: var(--messages-sticker-panel-gap);
+  width: calc(
+    var(--messages-emoji-rail-size) + var(--messages-sticker-panel-gap) + var(--messages-sticker-body-width) +
+      2 * var(--messages-sticker-panel-inset) + var(--messages-sticker-panel-border-x)
+  );
+  height: auto;
+  min-height: calc(
+    2 * var(--messages-sticker-panel-inset) + var(--messages-emoji-rail-block-height) +
+      var(--messages-sticker-panel-border-y)
+  );
+  max-height: min(
+    calc((var(--messages-chat-compose-line) - 4) * var(--flora-grid-step)),
+    calc(
+      2 * var(--messages-sticker-panel-inset) + var(--messages-emoji-rail-block-height) +
+        var(--messages-sticker-panel-border-y)
+    )
+  );
+}
+
+.messagesStickerPanelWithCategories .messagesStickerPanelBody {
+  flex: 1 1 auto;
+  align-self: stretch;
+  width: var(--messages-sticker-body-width);
+  min-width: var(--messages-sticker-body-width);
+  max-width: var(--messages-sticker-body-width);
+  min-height: 0;
+  overflow-x: visible;
+  overflow-y: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: calc(2 * var(--flora-grid-step-fine));
+}
+
+/* Эмодзи: 1 кл. до сетки — только padding-top у wrap, без gap + margin (сломалось после tabPanelAnim). */
+.messagesStickerPanelBody:has(.messagesEmojiGridWrap) {
+  gap: 0;
+}
+
+.messagesStickerPanelBody {
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: calc(2 * var(--flora-grid-step-fine));
+}
+
+/* Подложка категорий: ширина 3×step (первичная сетка). */
+.messagesEmojiCategoryRail {
+  flex: 0 0 auto;
+  width: var(--messages-emoji-rail-size, calc(3 * var(--flora-grid-step)));
+  min-height: var(--messages-emoji-rail-block-height);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--messages-emoji-rail-gap, calc(2 * var(--flora-grid-step-fine)));
+  padding-top: var(--messages-emoji-rail-pad-y, calc(2 * var(--flora-grid-step-fine)));
+  padding-bottom: var(--messages-emoji-rail-pad-y, calc(2 * var(--flora-grid-step-fine)));
+  padding-left: 0;
+  padding-right: 0;
+  border-radius: calc(2 * var(--flora-grid-step-fine));
+  background: var(--flora-reserve-popover-rail);
+  box-sizing: border-box;
+  overflow-x: hidden;
+  overflow-y: auto;
+  opacity: 1;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  transition:
+    width var(--flora-duration-2) var(--flora-ease-in-out),
+    min-height var(--flora-duration-2) var(--flora-ease-in-out),
+    padding var(--flora-duration-2) var(--flora-ease-in-out),
+    opacity var(--flora-duration-2) var(--flora-ease-in-out);
+}
+
+.messagesEmojiCategoryRailCollapsed {
+  width: 0;
+  min-height: 0;
+  padding-top: 0;
+  padding-bottom: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.messagesEmojiCategoryRail::-webkit-scrollbar {
+  display: none;
+}
+
+/* Вкладки «Эмодзи / Стикеры»: 3×step по высоте; ширина = 10×2 кл. + 9×2 вторичн. (как сетка эмодзи). */
+.messagesStickerTabs {
+  position: relative;
+  flex: 0 0 auto;
+  align-self: flex-start;
+  width: var(--messages-sticker-tabs-width, var(--messages-emoji-grid-content-width));
+  max-width: 100%;
+  display: flex;
+  align-items: center;
+  gap: var(--flora-grid-step-fine);
+  height: var(--messages-sticker-tabs-height, calc(3 * var(--flora-grid-step)));
+  min-height: var(--messages-sticker-tabs-height, calc(3 * var(--flora-grid-step)));
+  padding: 0;
+  border-radius: calc(2 * var(--flora-grid-step-fine));
+  background: var(--flora-reserve-popover-rail);
+  box-sizing: border-box;
+}
+
+.messagesStickerTabIndicator {
+  position: absolute;
+  z-index: 0;
+  top: var(--messages-sticker-tab-selected-inset);
+  bottom: var(--messages-sticker-tab-selected-inset);
+  left: var(--messages-sticker-tab-selected-inset);
+  width: calc(
+    (100% - var(--flora-grid-step-fine)) / 2 - 2 * var(--messages-sticker-tab-selected-inset)
+  );
+  border-radius: calc(2 * var(--flora-grid-step-fine));
+  /* Как фон своего пузыря (.messagesBubbleMe) */
+  background: var(--flora-green-dark);
+  transition: left var(--flora-duration-2) var(--flora-ease-in-out);
+  pointer-events: none;
+}
+
+.messagesStickerTabs[data-active-tab="stickers"] .messagesStickerTabIndicator {
+  left: calc(
+    (100% + var(--flora-grid-step-fine)) / 2 + var(--messages-sticker-tab-selected-inset)
+  );
+}
+
+.messagesStickerTab {
+  position: relative;
+  z-index: 1;
+  flex: 1 1 0%;
+  min-width: 0;
+  height: 100%;
+  min-height: 0;
+  margin: 0;
+  padding-left: var(--messages-sticker-tab-pad-x);
+  padding-right: var(--messages-sticker-tab-pad-x);
+  border: none;
+  white-space: nowrap;
+  border-radius: calc(2 * var(--flora-grid-step-fine));
+  background: transparent;
+  color: var(--flora-gray);
+  font-family: var(--font-manrope), system-ui, sans-serif;
+  font-weight: 400;
+  font-size: max(1px, var(--flora-sPx-13));
+  line-height: 1;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  transition: color var(--flora-duration-1) var(--flora-ease-in-out);
+}
+
+.messagesStickerTab:hover {
+  color: var(--flora-text-primary);
+}
+
+.messagesStickerTab[aria-selected="true"] {
+  color: var(--flora-text-on-bubble);
+}
+
+.messagesStickerTab:focus-visible {
+  outline: 1px solid var(--flora-green-light);
+  outline-offset: var(--flora-sPx-2);
+}
+
+.messagesStickerTabPanel {
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 1 кл. под вкладками вне скролла; эмодзи обрезаются по верху viewport сетки. */
+.messagesStickerTabPanel:has(.messagesEmojiGridWrap),
+.messagesStickerTabPanelAnim:has(.messagesEmojiGridWrap) {
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  padding-top: var(--messages-emoji-grid-inset, var(--flora-grid-step));
+  box-sizing: border-box;
+  overflow: hidden;
+}
+
+.messagesStickerTabPanelAnim {
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  animation: messagesStickerTabPanelIn var(--flora-duration-2) var(--flora-ease-in-out) both;
+}
+
+@keyframes messagesStickerTabPanelIn {
+  from {
+    opacity: 0;
+    transform: translate3d(var(--messages-sticker-tab-panel-shift, 0), 0, 0);
+  }
+
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.messagesStickerTabPanelToEmoji {
+  --messages-sticker-tab-panel-shift: calc(-1 * var(--flora-grid-step-fine));
+}
+
+.messagesStickerTabPanelToStickers {
+  --messages-sticker-tab-panel-shift: var(--flora-grid-step-fine);
+}
+
+.messagesStickersPlaceholder {
+  margin: 0;
+  padding: var(--flora-grid-step) 0;
+  color: var(--flora-gray);
+  font-family: var(--font-manrope), system-ui, sans-serif;
+  font-size: max(1px, var(--flora-sPx-13));
+  line-height: calc(4 * var(--flora-grid-step-fine));
+  letter-spacing: 0.02em;
+}
+
+.messagesStickersPlaceholderLink {
+  color: var(--flora-green-light);
+  text-decoration: none;
+  transition: color 0.15s;
+}
+
+.messagesStickersPlaceholderLink:hover {
+  color: var(--flora-accent-hover);
+  text-decoration: underline;
+}
+
+.messagesStickersPlaceholderLink:focus-visible {
+  outline: 1px solid var(--flora-green-light);
+  outline-offset: var(--flora-sPx-2);
+  border-radius: var(--flora-sPx-2);
+}
+
+.messagesEmojiCategorySection {
+  scroll-margin-top: var(--flora-grid-step-fine);
+  padding-top: 0;
+  padding-bottom: var(--messages-emoji-grid-inset, var(--flora-grid-step));
+  box-sizing: border-box;
+  content-visibility: auto;
+  contain-intrinsic-size: auto calc(8 * var(--flora-grid-step));
+}
+
+.messagesEmojiCategorySection:not(:first-child) {
+  padding-top: var(--messages-emoji-grid-inset, var(--flora-grid-step));
+}
+
+.messagesEmojiCategorySection:not(:last-child) {
+  border-bottom: 1px solid var(--flora-reserve-popover-divider);
+}
+
+/* Круг 2×step; зазор между кнопками — 2×fine (см. --messages-emoji-rail-gap). */
+.messagesEmojiCategoryButton {
+  width: var(--messages-emoji-rail-btn, calc(2 * var(--flora-grid-step)));
+  height: var(--messages-emoji-rail-btn, calc(2 * var(--flora-grid-step)));
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--messages-field-icon);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: max(1px, var(--flora-sPx-18));
+  line-height: 1;
+  transition: background 0.15s, color 0.15s, transform 0.08s;
+}
+
+.messagesEmojiCategoryButton:hover {
+  background: var(--flora-secondary-hover-bg);
+  color: var(--flora-gray-hover);
+  text-shadow: var(--flora-hover-accent-glow);
+}
+
+.messagesEmojiCategoryButton[aria-current="true"] {
+  background: var(--flora-reserve-popover-accent-selected);
+  color: var(--flora-text-primary);
+}
+
+.messagesEmojiCategoryButton:active {
+  transform: scale(0.97);
+}
+
+.messagesEmojiCategoryButton:focus-visible {
+  outline: 1px solid var(--flora-green-light);
+  outline-offset: var(--flora-sPx-2);
+}
+
+.messagesEmojiGridWrap {
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  max-height: calc(10 * var(--flora-grid-step) + 4 * var(--flora-grid-step-fine));
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  -webkit-overflow-scrolling: touch;
+  /* Отступ 1 кл. под вкладками — у tabpanel (:has), здесь только обрезка при скролле. */
+  padding-top: 0;
+  /* Чтобы последняя категория могла «дойти» до верха ленты при скролле вниз. */
+  padding-bottom: calc(8 * var(--flora-grid-step));
+  box-sizing: border-box;
+}
+
+.messagesStickerPanelBody:has(.messagesEmojiGridWrap) .messagesEmojiGridWrap {
+  flex: 1 1 0%;
+  min-height: 0;
+}
+
+.messagesStickerPanelWithCategories .messagesEmojiGridWrap {
+  flex: 1 1 0%;
+  min-height: calc(6 * var(--flora-grid-step));
+  max-height: none;
+}
+
+.messagesEmojiGridWrap::-webkit-scrollbar {
+  display: none;
+}
+
+.messagesStickerGrid {
+  display: grid;
+  grid-template-columns: repeat(6, calc(2 * var(--flora-grid-step)));
+  gap: var(--flora-grid-step-fine);
+}
+
+/* Сетка эмодзи в панели (стикеры — .messagesStickerGrid без обёртки). */
+.messagesEmojiGridWrap .messagesStickerGrid {
+  width: max-content;
+  grid-template-columns: repeat(
+    var(--messages-emoji-grid-cols, 10),
+    var(--messages-emoji-pick-size, calc(2 * var(--flora-grid-step)))
+  );
+  gap: var(--messages-emoji-pick-gap, calc(2 * var(--flora-grid-step-fine)));
+}
+
+.messagesEmojiVirtualBody {
+  position: relative;
+  width: max-content;
+  box-sizing: border-box;
+}
+
+.messagesEmojiVirtualRow {
+  position: absolute;
+  left: 0;
+  display: grid;
+  grid-template-columns: repeat(
+    var(--messages-emoji-grid-cols, 10),
+    var(--messages-emoji-pick-size, calc(2 * var(--flora-grid-step)))
+  );
+  gap: var(--messages-emoji-pick-gap, calc(2 * var(--flora-grid-step-fine)));
+  height: var(--messages-emoji-pick-size, calc(2 * var(--flora-grid-step)));
+  contain: layout style paint;
+  content-visibility: auto;
+  contain-intrinsic-size: auto calc(2 * var(--flora-grid-step));
+}
+
+/* 2 кл. над линией внутри блока последнего ряда; снизу линии — только в offset-модели (message_emoji_layout.ts). */
+.messagesEmojiVirtualRowSectionEnd {
+  height: calc(var(--messages-emoji-pick-size) + 2 * var(--flora-grid-step) + 1px);
+  padding-bottom: 0;
+  border-bottom: 1px solid var(--flora-reserve-popover-divider);
+  box-sizing: border-box;
+  align-items: start;
+}
+
+.messagesEmojiGridWrap .messagesEmojiChoice {
+  width: var(--messages-emoji-pick-size, calc(2 * var(--flora-grid-step)));
+  height: var(--messages-emoji-pick-size, calc(2 * var(--flora-grid-step)));
+}
+
+.messagesEmojiChoice,
+.messagesStickerChoice {
+  width: calc(2 * var(--flora-grid-step));
+  height: calc(2 * var(--flora-grid-step));
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: var(--flora-reserve-popover-inset);
+  color: var(--flora-text-primary);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: max(1px, var(--flora-sPx-18));
+  line-height: 1;
+}
+
+.messagesEmojiChoice {
+  contain: layout style paint;
+  touch-action: manipulation;
+}
+
+.messagesStickerChoice {
+  border-radius: calc(2 * var(--flora-grid-step-fine));
+  background: var(--flora-reserve-popover-accent-chip);
+  font-size: max(1px, calc(1px * round(nearest, 19 * var(--flora-grid-s), 1)));
+  transition: background 0.15s, transform 0.08s;
+}
+
+@media (hover: hover) {
+  .messagesEmojiChoice:hover,
+  .messagesStickerChoice:hover {
+    background: var(--flora-secondary-hover-bg);
+  }
+
+  .messagesStickerChoice:hover {
+    transform: translateY(-1px);
+  }
+}
+
+.messagesEmojiChoice:focus-visible,
+.messagesStickerChoice:focus-visible {
+  outline: 1px solid var(--flora-green-light);
+  outline-offset: var(--flora-sPx-2);
+}
+
+/* Высота полосы 3×step — кнопки не g45, иначе не влезают. */
+.messagesComposeField .messagesComposePlus,
+.messagesComposeField .messagesComposeMic,
+.messagesComposeField .messagesComposeSend {
+  width: calc(2 * var(--flora-grid-step));
+  height: calc(2 * var(--flora-grid-step));
+}
+
+.messagesComposeMic {
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--messages-field-icon);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.15s, color 0.15s;
+}
+
+.messagesComposeStop {
+  width: calc(2 * var(--flora-grid-step));
+  height: calc(2 * var(--flora-grid-step));
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--flora-white-template) 9%, transparent);
+  color: var(--messages-field-icon);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.15s, color 0.15s, transform 0.08s;
+}
+
+.messagesComposeStop span {
+  width: calc(2 * var(--flora-grid-step-fine));
+  height: calc(2 * var(--flora-grid-step-fine));
+  border-radius: var(--flora-sPx-2);
+  background: currentColor;
+}
+
+.messagesComposeStop:hover:not(:disabled) {
+  background: var(--flora-secondary-hover-bg);
+  color: var(--flora-gray-hover);
+}
+
+.messagesComposeStop:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.messagesComposeMicIcon,
+.messagesVoiceComposeMicIcon {
+  display: block;
+  flex-shrink: 0;
+  width: var(--flora-sPx-22);
+  height: var(--flora-sPx-22);
+}
+
+.messagesComposeMic:hover {
+  background: var(--flora-secondary-hover-bg);
+  color: var(--flora-gray-hover);
+  text-shadow: var(--flora-hover-accent-glow);
+}
+
+.messagesComposeMicRecording {
+  color: var(--flora-accent);
+  background: color-mix(in srgb, var(--flora-green-light) 14%, transparent);
+}
+
+.messagesVoiceCompose {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2 * var(--flora-grid-step-fine));
+  width: 100%;
+  min-width: 0;
+  padding: calc(2 * var(--flora-grid-step-fine)) var(--flora-grid-step);
+  box-sizing: border-box;
+  border: var(--messages-field-border);
+  border-radius: var(--messages-field-radius);
+  background: var(--messages-field-bg);
+  pointer-events: auto;
+}
+
+.messagesVoiceComposeHeader {
+  display: flex;
+  align-items: center;
+  gap: calc(2 * var(--flora-grid-step-fine));
+}
+
+.messagesVoiceComposeBack {
+  border: none;
+  background: transparent;
+  color: var(--flora-gray);
+  font-family: var(--flora-font);
+  font-size: max(1px, var(--flora-sPx-13));
+  cursor: pointer;
+  padding: 0;
+}
+
+.messagesVoiceComposeBack:hover {
+  color: var(--flora-text-primary);
+}
+
+.messagesVoiceComposeTitle {
+  color: var(--flora-gray);
+  font-family: var(--flora-font);
+  font-size: max(1px, var(--flora-sPx-13));
+  letter-spacing: 0.04em;
+}
+
+.messagesVoiceComposeBody {
+  display: flex;
+  flex-direction: column;
+  gap: calc(1 * var(--flora-grid-step-fine));
+  width: 100%;
+  min-width: 0;
+}
+
+.messagesVoiceComposeRecordArea {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: calc(2 * var(--flora-grid-step-fine));
+  width: 100%;
+  padding: calc(3 * var(--flora-grid-step)) 0;
+  box-sizing: border-box;
+}
+
+.messagesVoiceComposeRecordBtn {
+  width: calc(5 * var(--flora-grid-step));
+  height: calc(5 * var(--flora-grid-step));
+  border: none;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: color-mix(in srgb, var(--flora-green-light) 12%, transparent);
+  color: var(--flora-accent);
+  cursor: pointer;
+  transition: background 0.15s, transform 0.15s;
+}
+
+.messagesVoiceComposeRecordBtn:hover {
+  background: color-mix(in srgb, var(--flora-green-light) 22%, transparent);
+}
+
+.messagesVoiceComposeRecordBtnActive {
+  background: color-mix(in srgb, var(--flora-accent) 24%, transparent);
+  transform: scale(1.04);
+}
+
+.messagesVoiceComposeHint {
+  color: var(--flora-gray);
+  font-family: var(--flora-font);
+  font-size: max(1px, var(--flora-sPx-13));
+}
+
+.messagesVoiceComposeError {
+  margin: 0;
+  color: var(--flora-danger, #e57373);
+  font-family: var(--flora-font);
+  font-size: max(1px, var(--flora-sPx-12));
+}
+
+.messagesVoiceComposeActions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: calc(2 * var(--flora-grid-step-fine));
+}
+
+.messagesVoiceComposeSecondary {
+  border: none;
+  background: transparent;
+  color: var(--flora-gray);
+  font-family: var(--flora-font);
+  font-size: max(1px, var(--flora-sPx-13));
+  cursor: pointer;
+  margin-right: auto;
+}
+
+.messagesVoiceComposeSecondary:hover {
+  color: var(--flora-text-primary);
+}
+
+.voiceCard {
+  width: 100%;
+  min-height: calc(3 * var(--flora-grid-step));
+  display: flex;
+  align-items: center;
+  gap: calc(2 * var(--flora-grid-step-fine));
+  padding: calc(1 * var(--flora-grid-step-fine)) calc(2 * var(--flora-grid-step-fine));
+  border-radius: calc(2 * var(--flora-grid-step-fine));
+  background: color-mix(in srgb, var(--flora-bg) 72%, transparent);
+  border: 1px solid rgba(var(--flora-white-template-rgb), 0.12);
+  box-sizing: border-box;
+}
+
+.voiceCardComposeForm {
+  width: 100%;
+  max-width: none;
+  background: color-mix(in srgb, var(--flora-green-light) 10%, transparent);
+}
+
+.messagesVoiceCompose .voiceCard,
+.messagesVoiceCompose .voiceCardComposeForm {
+  width: 100%;
+  max-width: none;
+}
+
+.messagesVoiceCompose .voiceWaveform {
+  flex: 1;
+}
+
+.voiceCardDelete {
+  width: calc(2 * var(--flora-grid-step) - var(--flora-sPx-2));
+  height: calc(2 * var(--flora-grid-step) - var(--flora-sPx-2));
+  flex-shrink: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--flora-gray);
+  font-size: max(1px, var(--flora-sPx-18));
+  line-height: 1;
+  cursor: pointer;
+}
+
+.voiceCardDelete:hover {
+  color: var(--flora-text-primary);
+  background: var(--flora-secondary-hover-bg);
+}
+
+.voicePlayButton {
+  width: calc(2 * var(--flora-grid-step));
+  height: calc(2 * var(--flora-grid-step));
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  background: var(--flora-green-light);
+  color: var(--flora-on-accent);
+  transition: background 0.16s var(--flora-ease-out), transform 0.1s var(--flora-ease-out),
+    box-shadow 0.16s var(--flora-ease-out);
+}
+
+.voicePlayButton:active:not(:disabled) {
+  transform: scale(0.94);
+}
+
+.voicePlayIcon {
+  /* Чуть крупнее; play в viewBox смещён вправо — подправляем ниже. */
+  width: var(--flora-sPx-20);
+  height: var(--flora-sPx-20);
+  display: block;
+  flex-shrink: 0;
+  overflow: visible;
+}
+
+.voicePlayIcon [data-part="halo"] {
+  display: none;
+}
+
+.voicePlayIcon [data-state] {
+  transform-origin: center;
+  transform-box: fill-box;
+  transition: opacity 0.16s var(--flora-ease-out), transform 0.16s var(--flora-ease-out);
+}
+
+.voicePlayIcon [data-state="play"] {
+  opacity: 1;
+  transform: translateX(-1px) scale(1.08);
+}
+
+.voicePlayIcon [data-state="pause"] {
+  opacity: 0;
+  transform: scale(0.94);
+  pointer-events: none;
+}
+
+.voicePlayIcon[data-playing] [data-state="play"] {
+  opacity: 0;
+  transform: translateX(-1px) scale(0.94);
+}
+
+.voicePlayIcon[data-playing] [data-state="pause"] {
+  opacity: 1;
+  transform: scale(1.05);
+}
+
+.voiceCardBody {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--flora-sPx-2);
+}
+
+.voiceWaveform {
+  height: calc(2 * var(--flora-grid-step));
+  display: flex;
+  align-items: center;
+  gap: var(--flora-sPx-3);
+  overflow: hidden;
+}
+
+.voiceWaveform span {
+  width: var(--flora-sPx-3);
+  border-radius: calc(100 * var(--flora-grid-step));
+  background: color-mix(in srgb, var(--flora-green-light) 72%, var(--flora-white-template) 28%);
+  opacity: 0.8;
+}
+
+.voiceDurationRow {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--flora-grid-step);
+  min-width: 0;
+  width: 100%;
+}
+
+.voiceDuration {
+  color: var(--flora-gray);
+  font-family: var(--flora-font);
+  font-size: max(1px, var(--flora-sPx-12));
+  letter-spacing: 0.03em;
+  min-width: 0;
+}
+
+.voiceSendTimeSlot {
+  flex-shrink: 0;
+  margin-left: auto;
+}
+
+.voiceDraftActions {
+  display: inline-flex;
+  flex-shrink: 0;
+  gap: var(--flora-sPx-2);
+}
+
+.voiceDraftActions button {
+  width: var(--flora-sPx-22);
+  height: var(--flora-sPx-22);
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--flora-gray);
+  cursor: pointer;
+}
+
+.voiceDraftActions button:hover {
+  background: var(--flora-secondary-hover-bg);
+  color: var(--flora-gray-hover);
+}
+
+.messagesComposeSend {
+  width: var(--g45);
+  height: var(--g45);
+  padding: 0;
+  border: 1px solid color-mix(in srgb, var(--flora-green-light) 32%, transparent);
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--flora-green-light) 13%, transparent);
+  color: var(--flora-green-light);
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--flora-white-template) 4%, transparent);
+  transition:
+    background 0.15s,
+    border-color 0.15s,
+    color 0.15s,
+    box-shadow 0.15s,
+    transform 0.08s;
+}
+
+.messagesComposeSend:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--flora-green-light) 48%, transparent);
+  background: color-mix(in srgb, var(--flora-green-light) 21%, transparent);
+  color: var(--flora-accent-hover);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--flora-white-template) 7%, transparent),
+    var(--flora-hover-accent-glow);
+  transform: scale(1.03);
+}
+
+.messagesComposeSend:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.messagesComposeSend:focus-visible {
+  outline: 1px solid var(--flora-green-light);
+  outline-offset: var(--flora-sPx-2);
+}
+
+.messagesComposeSend:disabled {
+  cursor: default;
+  opacity: 0.45;
+  box-shadow: none;
+}
+
+/* --- Чат + мини-список: рейл 97–113 — список 97–110, зазор 111–112, счётчики на 113-й вертикали --- */
+.messagesChatSplit {
+  --rail-list-w: calc((110 - 97 + 1) * var(--flora-grid-step));
+  --rail-unread-col-w: var(--flora-grid-step);
+  --rail-list-unread-gap: calc(2 * var(--flora-grid-step));
+  --messages-chat-rail-w: calc(var(--rail-list-w) + var(--rail-list-unread-gap) + var(--rail-unread-col-w));
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
+}
+
+.messagesChatSplit > .messagesChatPanelInner {
+  flex: 1 1 0%;
+  min-height: 0;
+  width: 100%;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.messagesChatRail {
+  position: fixed;
+  z-index: 12;
+  left: calc(var(--flora-frame-left) - var(--flora-crop-x) + 97 * var(--flora-grid-step));
+  top: calc(var(--flora-frame-top) - var(--flora-crop-y));
+  width: var(--messages-chat-rail-w);
+  min-width: 0;
+  max-width: var(--messages-chat-rail-w);
+  height: calc((62 - 0 + 1) * var(--flora-grid-step));
+  box-sizing: border-box;
+  /* Ровно столько строк списка между полосами фейда (без оверлея на чаты). */
+  --rail-visible-rows: 5;
+  /* Высота верх/низ зоны маски (внутри скролла; 5 строк между — без затемнения). */
+  --rail-edge-fade-h: calc(4 * var(--flora-grid-step));
+  /* Диаметр аватара: 2 первичные + 2 вторичные клетки; шапка — 3 первичные (кегль от соотношения). */
+  --rail-header-avatar-d: calc(3 * var(--flora-grid-step));
+  --rail-avatar-d: calc(2 * var(--flora-grid-step) + 2 * var(--flora-grid-step-fine));
+  /* Высота строки: +2 вторичные клетки к 4 первичным. */
+  --rail-row: calc(4 * var(--flora-grid-step) + 2 * var(--flora-grid-step-fine));
+  --rail-type-size: clamp(var(--flora-sPx-12), calc(var(--flora-grid-step) * var(--rail-avatar-d) / var(--rail-header-avatar-d)), var(--flora-grid-step));
+  --rail-avatar-initials-size: clamp(var(--flora-sPx-12), calc(calc(1px * round(nearest, 19 * var(--flora-grid-s), 1)) * var(--rail-avatar-d) / var(--rail-header-avatar-d)), var(--flora-grid-step));
+  --rail-type-tracking: calc(var(--flora-tracking-15) * var(--rail-avatar-d) / var(--rail-header-avatar-d));
+  /* Как шапка: там gap аватар↔текст = 1 первичная клетка при диаметре 3×; здесь то же отношение к --rail-avatar-d. */
+  --rail-avatar-text-gap: calc(var(--flora-grid-step) * var(--rail-avatar-d) / var(--rail-header-avatar-d));
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: stretch;
+  padding: 0;
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  pointer-events: auto;
+}
+
+/* Скролл = зоны фейда + ровно 5 строк; маска в px — пять центральных строк без затемнения. */
+.messagesChatRailViewport {
+  position: relative;
+  flex: 0 0 auto;
+  width: 100%;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  background: var(--flora-bg-base);
+  height: calc(var(--rail-edge-fade-h) * 2 + var(--rail-visible-rows) * var(--rail-row));
+  max-height: calc(var(--rail-edge-fade-h) * 2 + var(--rail-visible-rows) * var(--rail-row));
+}
+
+.messagesChatRailScroll {
+  flex-shrink: 0;
+  width: 100%;
+  height: calc(var(--rail-edge-fade-h) * 2 + var(--rail-visible-rows) * var(--rail-row));
+  min-height: calc(var(--rail-edge-fade-h) * 2 + var(--rail-visible-rows) * var(--rail-row));
+  max-height: calc(var(--rail-edge-fade-h) * 2 + var(--rail-visible-rows) * var(--rail-row));
+  background: var(--flora-bg-base);
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  -webkit-overflow-scrolling: touch;
+  /* Плато alpha=1 ровно на 5 строках; перо только в верх/нижней полосе высоты --rail-edge-fade-h. */
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    rgba(0, 0, 0, 0) 0px,
+    rgba(0, 0, 0, 0.28) calc(var(--rail-edge-fade-h) * 0.35),
+    rgba(0, 0, 0, 0.82) calc(var(--rail-edge-fade-h) * 0.82),
+    rgba(0, 0, 0, 1) var(--rail-edge-fade-h),
+    rgba(0, 0, 0, 1) calc(100% - var(--rail-edge-fade-h)),
+    rgba(0, 0, 0, 0.82) calc(100% - var(--rail-edge-fade-h) * 0.82),
+    rgba(0, 0, 0, 0.28) calc(100% - var(--rail-edge-fade-h) * 0.35),
+    rgba(0, 0, 0, 0) 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    rgba(0, 0, 0, 0) 0px,
+    rgba(0, 0, 0, 0.28) calc(var(--rail-edge-fade-h) * 0.35),
+    rgba(0, 0, 0, 0.82) calc(var(--rail-edge-fade-h) * 0.82),
+    rgba(0, 0, 0, 1) var(--rail-edge-fade-h),
+    rgba(0, 0, 0, 1) calc(100% - var(--rail-edge-fade-h)),
+    rgba(0, 0, 0, 0.82) calc(100% - var(--rail-edge-fade-h) * 0.82),
+    rgba(0, 0, 0, 0.28) calc(100% - var(--rail-edge-fade-h) * 0.35),
+    rgba(0, 0, 0, 0) 100%
+  );
+  mask-repeat: no-repeat;
+  mask-size: 100% 100%;
+  -webkit-mask-repeat: no-repeat;
+  -webkit-mask-size: 100% 100%;
+}
+
+.messagesChatRailScrollInner {
+  display: flex;
+  flex-direction: row;
+  align-items: flex-start;
+  gap: var(--rail-list-unread-gap);
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.messagesChatRailScroll::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
+}
+
+@supports (overflow-x: clip) {
+  .messagesChatRailScroll {
+    overflow-x: clip;
+  }
+}
+
+.messagesChatRailList {
+  list-style: none;
+  margin: 0;
+  flex: 0 0 var(--rail-list-w);
+  width: var(--rail-list-w);
+  min-width: 0;
+  /* Контент начинается под верхним пером и заканчивается над нижним — 5 строк в зоне mask alpha=1. */
+  padding: var(--rail-edge-fade-h) 0;
+}
+
+/* Столбик счётчиков: та же маска скролла, те же высоты строк и отступы под фейд. */
+.messagesChatRailUnreadTrack {
+  flex: 0 0 var(--rail-unread-col-w);
+  width: var(--rail-unread-col-w);
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: var(--rail-edge-fade-h) 0;
+  box-sizing: border-box;
+  pointer-events: none;
+}
+
+.messagesChatRailUnreadRow {
+  min-height: var(--rail-row);
+  max-height: var(--rail-row);
+  width: 100%;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.messagesChatRailUnreadBadge {
+  font-family: var(--flora-font);
+  font-weight: 300;
+  font-variant-numeric: tabular-nums;
+  font-size: max(1px, calc(var(--rail-type-size) * 0.92));
+  letter-spacing: var(--rail-type-tracking);
+  line-height: 1;
+  color: var(--flora-accent);
+}
+
+.messagesChatRailItem {
+  margin: 0;
+  padding: 0;
+}
+
+.messagesChatRailRow {
+  display: flex;
+  align-items: center;
+  gap: var(--rail-avatar-text-gap);
+  width: 100%;
+  min-height: var(--rail-row);
+  max-height: var(--rail-row);
+  box-sizing: border-box;
+  padding: 0 calc(2 * var(--flora-grid-step-fine));
+  border: none;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  border-bottom: 1px solid rgba(var(--flora-white-template-rgb), 0.08);
+}
+
+/* Кнопка всегда единственный ребёнок <li> — :last-child у кнопки бессмысленен; нижнюю линию снимаем у последнего пункта списка. */
+.messagesChatRailItem:last-child .messagesChatRailRow {
+  border-bottom: none;
+}
+
+.messagesChatRailRow:focus-visible {
+  outline: 1px solid color-mix(in srgb, var(--flora-green-light) 55%, transparent);
+  outline-offset: var(--flora-sPx-2);
+}
+
+.messagesChatRailRow:disabled {
+  cursor: default;
+}
+
+.messagesChatRailRowActive .messagesChatRailName {
+  color: var(--flora-accent);
+}
+
+.messagesChatRailAvatarWrap {
+  position: relative;
+  flex-shrink: 0;
+  width: var(--rail-avatar-d);
+  height: var(--rail-avatar-d);
+}
+
+.messagesChatRailAvatar {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  background: var(--flora-green-dark);
+  color: var(--flora-green-light);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--flora-font);
+  font-weight: 300;
+  font-size: max(1px, var(--rail-avatar-initials-size));
+  letter-spacing: var(--rail-type-tracking);
+}
+
+/* Как .messagesChatHeaderOnlineBadge, масштаб от диаметра аватара рейла к шапке (3×step). */
+.messagesChatRailOnlineBadge {
+  position: absolute;
+  right: -1px;
+  bottom: -1px;
+  width: calc(var(--flora-grid-step) * var(--rail-avatar-d) / var(--rail-header-avatar-d));
+  height: calc(var(--flora-grid-step) * var(--rail-avatar-d) / var(--rail-header-avatar-d));
+  min-width: calc(var(--flora-grid-step) * var(--rail-avatar-d) / var(--rail-header-avatar-d));
+  min-height: calc(var(--flora-grid-step) * var(--rail-avatar-d) / var(--rail-header-avatar-d));
+  border-radius: 50%;
+  box-sizing: border-box;
+  background: var(--flora-green-light);
+  border: calc(calc(var(--flora-sPx-7) / 2) * var(--rail-avatar-d) / var(--rail-header-avatar-d)) solid var(--flora-bg-base);
+  z-index: 2;
+  pointer-events: none;
+  opacity: 0;
+  transform: scale(0.55);
+  transition:
+    opacity var(--flora-duration-2) var(--flora-ease-out),
+    transform var(--flora-duration-2) var(--flora-ease-out);
+}
+
+.messagesChatRailOnlineBadgeVisible {
+  opacity: 1;
+  transform: scale(1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .messagesChatRailOnlineBadge {
+    transition: none;
+  }
+}
+
+.messagesChatRailBody {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--rail-avatar-d);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  /* Как .messagesChatHeaderInfo / «Люди» .userBody — одна вторичная клетка между строками. */
+  gap: var(--flora-grid-step-fine);
+}
+
+/* Имя / превью: кегль от шапки; line-height: две строки + gap = диаметр аватара. */
+.messagesChatRailName {
+  font-family: var(--flora-font);
+  font-weight: 300;
+  font-size: max(1px, var(--rail-type-size));
+  letter-spacing: var(--rail-type-tracking);
+  line-height: calc((var(--rail-avatar-d) - var(--flora-grid-step-fine)) / 2);
+  color: var(--flora-text-primary);
+  transform: translateY(1px);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.messagesChatRailPreview {
+  font-family: var(--flora-font);
+  font-weight: 300;
+  font-size: max(1px, var(--rail-type-size));
+  letter-spacing: var(--rail-type-tracking);
+  line-height: calc((var(--rail-avatar-d) - var(--flora-grid-step-fine)) / 2);
+  color: var(--flora-gray);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ── Delete conversation confirm modal (как musicDeleteModal / settingsConfirmModal) ── */
+
+@keyframes messagesDeleteModalBackdropIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes messagesDeleteModalBackdropOut {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes messagesDeleteModalDialogIn {
+  from {
+    opacity: 0;
+    transform: translateY(calc(2 * var(--flora-grid-step-fine))) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes messagesDeleteModalDialogOut {
+  from {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(calc(2 * var(--flora-grid-step-fine))) scale(0.98);
+  }
+}
+
+.messagesDeleteModalBackdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 210;
+  background: rgba(0, 0, 0, 0.65);
+  animation: messagesDeleteModalBackdropIn var(--flora-duration-2) var(--flora-ease-out);
+}
+
+.messagesDeleteModalBackdropClosing {
+  animation: messagesDeleteModalBackdropOut var(--flora-duration-2) var(--flora-ease-in) forwards;
+}
+
+.messagesDeleteModal {
+  position: fixed;
+  inset: 0;
+  z-index: 211;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: calc(2 * var(--flora-grid-step));
+  pointer-events: none;
+}
+
+.messagesDeleteModalDialog {
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  width: min(calc(28 * var(--flora-grid-step)), 92vw);
+  border-radius: var(--flora-sPx-12);
+  border: 1px solid rgba(var(--flora-white-template-rgb), 0.12);
+  background: var(--flora-bg);
+  box-shadow: var(--flora-reserve-popover-shadow);
+  animation: messagesDeleteModalDialogIn var(--flora-duration-3) var(--flora-ease-out);
+}
+
+.messagesDeleteModalDialogClosing {
+  animation: messagesDeleteModalDialogOut var(--flora-duration-2) var(--flora-ease-in) forwards;
+}
+
+.messagesDeleteModalHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: calc(2 * var(--flora-grid-step-fine));
+  padding: calc(2 * var(--flora-grid-step)) calc(2 * var(--flora-grid-step)) calc(1 * var(--flora-grid-step));
+}
+
+.messagesDeleteModalTitle {
+  margin: 0;
+  font-size: max(1px, var(--flora-sPx-16));
+  font-weight: 400;
+  color: var(--flora-white-template);
+}
+
+.messagesDeleteModalClose {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(6 * var(--flora-grid-step-fine));
+  height: calc(6 * var(--flora-grid-step-fine));
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: var(--flora-sPx-8);
+  background: transparent;
+  color: var(--flora-gray);
+  font-size: max(1px, var(--flora-sPx-22));
+  line-height: 1;
+  cursor: pointer;
+}
+
+.messagesDeleteModalClose:hover:not(:disabled) {
+  color: var(--flora-gray-hover);
+  background: rgba(var(--flora-white-template-rgb), 0.06);
+}
+
+.messagesDeleteModalBody {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2 * var(--flora-grid-step-fine));
+  padding: 0 calc(2 * var(--flora-grid-step)) calc(2 * var(--flora-grid-step));
+}
+
+.messagesDeleteModalText {
+  margin: 0;
+  font-size: max(1px, var(--flora-sPx-15));
+  line-height: 1.45;
+  color: var(--flora-gray);
+}
+
+.messagesDeleteModalError {
+  margin: 0;
+  font-size: max(1px, var(--flora-sPx-14));
+  line-height: 1.4;
+  color: var(--flora-danger, #e85d5d);
+}
+
+.messagesReportCategoryFieldset {
+  margin: calc(2 * var(--flora-grid-step-fine)) 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.messagesReportCategoryLegend {
+  margin: 0 0 var(--flora-grid-step-fine);
+  font-size: max(1px, var(--flora-sPx-13));
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--flora-gray);
+}
+
+.messagesReportCategoryList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--flora-grid-step-fine);
+}
+
+.messagesReportCategoryOption {
+  display: flex;
+  align-items: center;
+  gap: var(--flora-grid-step);
+  min-height: calc(2 * var(--flora-grid-step));
+  font-size: max(1px, var(--flora-sPx-14));
+  color: var(--flora-white-template);
+  cursor: pointer;
+}
+
+.messagesReportCategoryOption input {
+  width: var(--flora-grid-step);
+  height: var(--flora-grid-step);
+  margin: 0;
+  accent-color: var(--flora-green);
+}
+
+.messagesDeleteModalActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: calc(2 * var(--flora-grid-step-fine));
+  padding: 0 calc(2 * var(--flora-grid-step)) calc(2 * var(--flora-grid-step));
+}
+
+/* Safety number (FSCP §Safety number): 8 групп по 8 hex, 2 колонки — сверка OOB. */
+.messagesSafetyNumberGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: calc(1 * var(--flora-grid-step-fine)) calc(2 * var(--flora-grid-step-fine));
+  padding: calc(2 * var(--flora-grid-step-fine));
+  border-radius: var(--flora-sPx-8);
+  border: 1px solid rgba(var(--flora-white-template-rgb), 0.12);
+  background: rgba(var(--flora-white-template-rgb), 0.04);
+}
+
+.messagesSafetyNumberGroup {
+  font-family: var(--font-geist-mono, ui-monospace, monospace);
+  font-size: max(1px, var(--flora-sPx-15));
+  letter-spacing: 0.12em;
+  text-align: center;
+  color: var(--flora-white-template);
+  user-select: text;
+}
+
+.messagesSafetyNumberHint {
+  margin: 0;
+  font-size: max(1px, var(--flora-sPx-14));
+  line-height: 1.45;
+  color: var(--flora-gray);
+}
+
+.messagesDeleteModalBtnDanger,
+.messagesDeleteModalBtnCancel {
+  min-height: calc(8 * var(--flora-grid-step-fine));
+  padding: 0 calc(3 * var(--flora-grid-step-fine));
+  border-radius: var(--flora-sPx-8);
+  border: 1px solid transparent;
+  font-family: var(--font-manrope), system-ui, sans-serif;
+  font-size: max(1px, var(--flora-sPx-15));
+  font-weight: 400;
+  cursor: pointer;
+}
+
+.messagesDeleteModalBtnDanger {
+  color: var(--flora-white-template);
+  background: rgba(232, 93, 93, 0.22);
+  border-color: rgba(232, 93, 93, 0.35);
+}
+
+.messagesDeleteModalBtnDanger:hover:not(:disabled) {
+  background: rgba(232, 93, 93, 0.32);
+}
+
+.messagesDeleteModalBtnCancel {
+  color: var(--flora-gray);
+  background: rgba(var(--flora-white-template-rgb), 0.06);
+  border-color: rgba(var(--flora-white-template-rgb), 0.1);
+}
+
+.messagesDeleteModalBtnCancel:hover:not(:disabled) {
+  background: rgba(var(--flora-white-template-rgb), 0.1);
+}
+
+.messagesDeleteModalBtnDanger:disabled,
+.messagesDeleteModalBtnCancel:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .messagesDeleteModalBackdrop,
+  .messagesDeleteModalBackdropClosing,
+  .messagesDeleteModalDialog,
+  .messagesDeleteModalDialogClosing {
+    animation: none;
+  }
+}
+
+/* —— Group chats (FSCP-G; not FSCP-ORG folder kind) —— */
+
+.groupMembersTitleReadonly {
+  margin: 0 0 calc(1 * var(--flora-grid-step));
+  font-size: max(1px, var(--flora-sPx-15));
+  letter-spacing: var(--flora-tracking-15);
+  color: var(--flora-white-template);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.groupMembersList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: calc(1 * var(--flora-grid-step-fine));
+  max-height: calc(20 * var(--flora-grid-step));
+  overflow-y: auto;
+}
+
+.groupMembersAddList {
+  list-style: none;
+  margin: 0 0 calc(1 * var(--flora-grid-step));
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: calc(1 * var(--flora-grid-step-fine));
+  max-height: calc(12 * var(--flora-grid-step));
+  overflow-y: auto;
+}
+
+.groupMembersRow {
+  display: flex;
+  align-items: center;
+  gap: calc(1 * var(--flora-grid-step));
+  padding: calc(1 * var(--flora-grid-step-fine)) 0;
+}
+
+.groupMembersBody {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--flora-sPx-2);
+}
+
+.groupMembersName {
+  font-size: max(1px, var(--flora-sPx-15));
+  letter-spacing: var(--flora-tracking-15);
+  color: var(--flora-white-template);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.groupMembersHandle {
+  font-size: max(1px, var(--flora-sPx-13));
+  letter-spacing: 0.02em;
+  color: rgba(var(--flora-white-template-rgb), 0.5);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.groupMembersRemove {
+  flex: 0 0 auto;
+  border: 0;
+  background: transparent;
+  color: var(--flora-danger, #e85d5d);
+  font-size: max(1px, var(--flora-sPx-13));
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  padding: calc(0.5 * var(--flora-grid-step-fine)) 0;
+}
+
+.groupMembersRemove:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

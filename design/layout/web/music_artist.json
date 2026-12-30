@@ -1,0 +1,15 @@
+{
+  "surface": "music_artist",
+  "platform": "web",
+  "frame": { "cols": 384, "rows": 189 },
+  "boxes": [
+    { "id": "kicker", "parent": null, "kind": "content", "anchor": { "left": 48, "right": 48, "top": 3 }, "size": { "h": 9 } },
+    { "id": "title", "parent": null, "kind": "content", "anchor": { "left": 48, "right": 48, "top": 12 }, "size": { "h": 12 } },
+    { "id": "meta", "parent": null, "kind": "content", "anchor": { "left": 48, "right": 48, "top": 27 }, "size": { "h": 6 } },
+    { "id": "actions", "parent": null, "kind": "content", "anchor": { "left": 48, "right": 48, "top": 36 }, "size": { "h": 9 } },
+    { "id": "divider", "parent": null, "kind": "content", "anchor": { "left": 48, "right": 48, "top": 48 }, "size": { "h": 3 } },
+    { "id": "tracks", "parent": null, "kind": "container", "anchor": { "left": 48, "right": 48, "top": 54 }, "size": { "h": 60 },
+      "repeat": { "axis": "y", "item": "track", "item_h": 18, "gap": 3, "fill": false } },
+    { "id": "track", "parent": "tracks", "kind": "content", "anchor": { "left": 0, "right": 0 }, "size": { "h": 18 } }
+  ]
+}

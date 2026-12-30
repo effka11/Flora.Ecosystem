@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "fscp-epoch-check",
+  "description": "FSCP epoch check owned by flora-messaging-contracts (W2a1s): POST /fscp/epoch-check wire shape. Declares $defs only. Counters are integers in the JS safe-integer range because the same fields travel to the TypeScript client.",
+  "x-epoch-check-version": 1,
+  "$defs": {
+    "FscpEpochCheckRequest": {
+      "title": "FscpEpochCheckRequest",
+      "description": "Epoch check request: the last server epoch and sequence the client applied.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["lastEpoch", "lastSequence"],
+      "properties": {
+        "lastEpoch": {
+          "description": "Last server epoch applied by the client.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "lastSequence": {
+          "description": "Last sequence applied by the client inside that epoch.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "FscpEpochCheckResponse": {
+      "title": "FscpEpochCheckResponse",
+      "description": "Epoch check response: the current server epoch/sequence and whether the client must re-unlock. A silent reset is forbidden: reUnlockRequired sends the client through re-unlock and key-backup restore.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["currentEpoch", "currentSequence", "reUnlockRequired"],
+      "properties": {
+        "currentEpoch": {
+          "description": "Current server epoch.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "currentSequence": {
+          "description": "Current server sequence inside that epoch.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "reUnlockRequired": {
+          "description": "The client fell behind or diverged and must re-unlock; no silent reset.",
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}

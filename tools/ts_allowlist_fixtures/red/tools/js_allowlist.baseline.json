@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "note": "Red fixture: one hand-written file outside the allowlist and one undeclared vendor asset.",
+  "roots": [
+    "apps/gov",
+    "apps/web"
+  ],
+  "files": [],
+  "vendor": [
+    {
+      "path": "apps/web/public/ffmpeg/core.js",
+      "reason": "vendor asset: public/ffmpeg (ffmpeg.wasm runtime, not hand-written)"
+    }
+  ]
+}

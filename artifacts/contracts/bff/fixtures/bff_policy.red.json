@@ -1,0 +1,8 @@
+{
+  "bff_version": 1,
+  "auth_edge": "nextjs",
+  "upstream_mode": "read-write",
+  "mutation_owner": "shell",
+  "session_csrf_owner": "shell",
+  "upstream_cache": "private,no-store"
+}

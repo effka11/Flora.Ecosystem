@@ -1,0 +1,14 @@
+{
+  "surface": "feed",
+  "platform": "web",
+  "frame": { "cols": 384, "rows": 189 },
+  "boxes": [
+    { "id": "title", "parent": null, "kind": "content", "anchor": { "left": 48, "right": 48, "top": 3 }, "size": { "h": 9 } },
+    { "id": "intro", "parent": null, "kind": "content", "anchor": { "left": 48, "right": 48, "top": 15 }, "size": { "h": 5 } },
+    { "id": "compose", "parent": null, "kind": "content", "anchor": { "left": 48, "right": 48, "top": 23 }, "size": { "h": 5 } },
+    { "id": "list", "parent": null, "kind": "container", "anchor": { "left": 48, "right": 48, "top": 31 }, "size": { "h": 148 },
+      "repeat": { "axis": "y", "item": "post", "item_h": 28, "gap": 2, "fill": false } },
+    { "id": "post", "parent": "list", "kind": "content", "anchor": { "left": 0, "right": 0 }, "size": { "h": 28 } },
+    { "id": "pagination", "parent": null, "kind": "content", "anchor": { "left": 48, "right": 48, "top": 181 }, "size": { "h": 6 } }
+  ]
+}
