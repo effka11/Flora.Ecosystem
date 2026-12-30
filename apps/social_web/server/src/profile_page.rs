@@ -1106,7 +1106,7 @@ mod tests {
     struct StubProfileUpstream {
         profile: StubProfile,
         posts: StubProfile,
-        seen: Arc<Mutex<Vec<(String, Option<String>, String)>>>,
+        seen: SeenCalls,
     }
 
     impl ProfileUpstream for StubProfileUpstream {
@@ -1293,13 +1293,7 @@ mod tests {
         )
     }
 
-    fn state_with(
-        profile: StubProfile,
-        posts: StubProfile,
-    ) -> (
-        ShellState,
-        Arc<Mutex<Vec<(String, Option<String>, String)>>>,
-    ) {
+    fn state_with(profile: StubProfile, posts: StubProfile) -> (ShellState, SeenCalls) {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let upstream = Arc::new(StubProfileUpstream {
             profile,

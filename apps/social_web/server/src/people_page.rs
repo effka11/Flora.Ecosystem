@@ -252,7 +252,7 @@ fn person_identity(item: UserSearchItemDto) -> PersonIdentity {
         username: item.username,
         display_name: item.display_name,
         avatar_uuid: item.avatar_uuid,
-        follower_count: u64::try_from(item.follower_count).unwrap_or(0),
+        follower_count: item.follower_count,
         is_following: item.is_following,
         is_online: item.is_online,
         last_seen_at: item.last_seen_at,

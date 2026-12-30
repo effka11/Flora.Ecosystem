@@ -560,7 +560,7 @@ class MusicLogicTest {
 
     @Test
     fun `mobile music i18n keys are present in the generated catalog`() {
-        assertEquals(1087, FloraI18nKeys.ALL_KEYS.size)
+        assertEquals(1184, FloraI18nKeys.ALL_KEYS.size)
         val musicKeys = listOf(
             "mobile.music.title",
             "mobile.music.tab.recommendations",

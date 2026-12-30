@@ -235,14 +235,14 @@ pub(crate) fn percent_decode(raw: &str) -> String {
     let mut index = 0;
     while index < bytes.len() {
         let byte = bytes[index];
-        if byte == b'%' && index + 2 < bytes.len() {
-            if let (Some(high), Some(low)) =
+        if byte == b'%'
+            && index + 2 < bytes.len()
+            && let (Some(high), Some(low)) =
                 (hex_value(bytes[index + 1]), hex_value(bytes[index + 2]))
-            {
-                out.push((high << 4) | low);
-                index += 3;
-                continue;
-            }
+        {
+            out.push((high << 4) | low);
+            index += 3;
+            continue;
         }
         if byte == b'+' {
             out.push(b' ');
@@ -388,10 +388,7 @@ fn video_source(video: PostVideoDto) -> FeedVideoSource {
 
 pub(crate) fn current_unix_seconds() -> i64 {
     match SystemTime::now().duration_since(UNIX_EPOCH) {
-        Ok(duration) => match i64::try_from(duration.as_secs()) {
-            Ok(seconds) => seconds,
-            Err(_) => i64::MAX,
-        },
+        Ok(duration) => i64::try_from(duration.as_secs()).unwrap_or(i64::MAX),
         Err(_) => 0,
     }
 }

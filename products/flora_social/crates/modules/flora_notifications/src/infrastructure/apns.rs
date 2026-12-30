@@ -63,10 +63,10 @@ impl ApnsPushSender {
                 .jwt_cache
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some((token, issued_at)) = cache.as_ref() {
-                if cached_jwt_is_fresh(*issued_at, now) {
-                    return Some(token.clone());
-                }
+            if let Some((token, issued_at)) = cache.as_ref()
+                && cached_jwt_is_fresh(*issued_at, now)
+            {
+                return Some(token.clone());
             }
         }
         let mut header = Header::new(Algorithm::ES256);

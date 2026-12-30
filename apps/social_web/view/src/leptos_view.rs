@@ -2191,6 +2191,7 @@ fn profile_actions_view(
 
 /// Profile post list box. `list_class` and `item_class` carry generated trellis
 /// box classes; `empty` renders the empty state as a row inside the list box.
+#[allow(clippy::too_many_arguments)]
 fn profile_posts_list(
     route_key: &str,
     kind: &str,
@@ -4337,9 +4338,6 @@ fn people_children(route_key: &str, people: PeopleContent, csrf_token: &str) -> 
     children
 }
 
-/// First letter of the first word plus the first letter of the second word
-/// (a single-word name keeps one initial).
-
 /// Two letters for the avatar, mirroring `profileInitials(displayName, username)`:
 /// the first two characters of the display name, falling back to the username
 /// when the name is shorter than two characters.
@@ -4366,7 +4364,7 @@ fn profile_initials(name: &str, handle: &str) -> String {
         return user_chars[..2].iter().collect::<String>().to_uppercase();
     }
     if user_chars.len() == 1 {
-        return format!("{}?", user_chars[0].to_uppercase().to_string());
+        return format!("{}?", user_chars[0].to_uppercase());
     }
     "?".to_string()
 }
@@ -5470,7 +5468,7 @@ fn community_children(community: CommunityContent, csrf_token: &str) -> Vec<AnyV
         avatar_url,
     } = community;
     let initials = community_initials(&heading_text);
-    let member_unit = format!("\u{a0}участников");
+    let member_unit = "\u{a0}участников".to_string();
     let settings_href = format!("/communities/{slug}/settings");
     let compose_href = format!("/compose?mode=community%3A{community_id}");
     let actions_enabled = !csrf_token.is_empty() && !community_id.is_empty();

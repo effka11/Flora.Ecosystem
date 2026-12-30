@@ -2091,9 +2091,11 @@ async fn communities_carries_the_trellis_web_communities_scope_and_cards() {
     assert!(html.contains("<html lang=\"ru\" dir=\"ltr\">"));
     assert!(html.contains("class=\"flora-page flora-trellis-web-communities\""));
     let body = document_body(&html);
-    for class in ["flora-communities__list flora-trellis-web-communities-list"] {
-        assert!(body.contains(class), "missing communities class {class}");
-    }
+    let list_class = "flora-communities__list flora-trellis-web-communities-list";
+    assert!(
+        body.contains(list_class),
+        "missing communities class {list_class}"
+    );
     assert!(!body.contains("flora-trellis-web-communities-title"));
     assert!(!body.contains("flora-communities__own"));
     assert!(!body.contains("flora-trellis-web-communities-empty"));

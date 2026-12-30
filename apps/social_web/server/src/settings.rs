@@ -2330,13 +2330,13 @@ mod tests {
         let has_extra_flow = extra.iter().any(|(name, _)| *name == SETTINGS_FLOW_FIELD);
         if !has_extra_flow {
             let marker = format!("value=\"{form_id}\"");
-            if let Some(start) = body.find(&marker) {
-                if body[start..].contains("name=\"flow_token\"") {
-                    pairs.push((
-                        SETTINGS_FLOW_FIELD,
-                        hidden_after(body, form_id, SETTINGS_FLOW_FIELD),
-                    ));
-                }
+            if let Some(start) = body.find(&marker)
+                && body[start..].contains("name=\"flow_token\"")
+            {
+                pairs.push((
+                    SETTINGS_FLOW_FIELD,
+                    hidden_after(body, form_id, SETTINGS_FLOW_FIELD),
+                ));
             }
         }
         for (name, value) in extra {

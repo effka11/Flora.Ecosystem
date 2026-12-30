@@ -876,7 +876,7 @@ class MessagesThreadLogicTest {
         assertTrue(FloraI18nKeys.ALL_KEYS.contains("mobile.chat.report.category.abuse"))
         assertTrue(FloraI18nKeys.ALL_KEYS.contains("mobile.chat.safety.verify"))
         assertTrue(FloraI18nKeys.ALL_KEYS.contains("mobile.chat.voice.send"))
-        assertEquals(1087, FloraI18nKeys.ALL_KEYS.size)
+        assertEquals(1184, FloraI18nKeys.ALL_KEYS.size)
     }
 
     @Test

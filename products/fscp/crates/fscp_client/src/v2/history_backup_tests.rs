@@ -220,7 +220,7 @@ fn merge_keeps_existing_entries_sorted_and_prunes_the_oldest() {
     let merged = merge_history_backup_plaintext_v2(
         OWNER,
         EPOCH,
-        &[first.clone()],
+        std::slice::from_ref(&first),
         &[conflicting, second.clone()],
     )
     .expect("merged");

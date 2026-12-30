@@ -559,6 +559,6 @@ class CommunitiesLogicTest {
         for (key in keys) {
             assertTrue("$key missing from generated keys", key in FloraI18nKeys.ALL_KEYS)
         }
-        assertEquals(1087, FloraI18nKeys.ALL_KEYS.size)
+        assertEquals(1184, FloraI18nKeys.ALL_KEYS.size)
     }
 }

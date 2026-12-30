@@ -63,6 +63,7 @@ pub enum UploadCommunityAvatarError {
 }
 
 impl CommunitiesService {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         repo: Arc<ContentRepo>,
         accounts: Arc<dyn AccountDirectory>,

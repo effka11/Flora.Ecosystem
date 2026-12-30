@@ -50,8 +50,7 @@ pub(crate) fn trusted_client_ip(headers: &axum::http::HeaderMap) -> Option<Strin
             forwarded
                 .split(',')
                 .map(str::trim)
-                .filter(|hop| valid_client_key(hop))
-                .next_back()
+                .rfind(|hop| valid_client_key(hop))
         })
         .map(str::to_string)
 }

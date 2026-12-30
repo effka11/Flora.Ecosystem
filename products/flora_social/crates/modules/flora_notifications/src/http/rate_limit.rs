@@ -37,8 +37,7 @@ pub fn trusted_client_ip(headers: &HeaderMap) -> Option<String> {
             forwarded
                 .split(',')
                 .map(str::trim)
-                .filter(|hop| valid_client_key(hop))
-                .last()
+                .rfind(|hop| valid_client_key(hop))
         })
         .map(str::to_string)
 }

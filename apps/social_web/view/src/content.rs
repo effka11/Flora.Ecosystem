@@ -3448,7 +3448,7 @@ fn profile_initials(display_name: &str, username: &str) -> String {
     let normalized: Vec<char> = normalized_handle(username).chars().collect();
     let username_ok = normalized.len() >= 2 && !normalized.iter().all(|ch| *ch == '_');
     if display.len() == 1 {
-        let second = username_ok.then(|| normalized[0]).unwrap_or('?');
+        let second = if username_ok { normalized[0] } else { '?' };
         return uppercase_two([display[0], second].into_iter());
     }
     if !username_ok {
@@ -4187,7 +4187,7 @@ fn is_uuid_shape(value: &str) -> bool {
 pub(super) fn profile_href(username: &str) -> String {
     let slug = normalized_handle(username);
     let slug = if slug.is_empty() { "user" } else { &slug };
-    format!("/profile/{}", encode_component(&slug))
+    format!("/profile/{}", encode_component(slug))
 }
 
 /// Account tab values of `/settings` from the render account state.

@@ -4,9 +4,9 @@
     "social": "0.16.0-alpha",
     "gov": "0.16.0-alpha",
     "fsa": "0.1.0-alpha",
-    "fscp": "0.5.0-alpha",
+    "fscp": "0.6.0-alpha",
     "frc-i": "0.7.0-alpha",
-    "fira": "0.1.0-alpha"
+    "fira": "0.2.0-alpha"
   },
   "libraries": {
     "flora-trellis": "0.1.0-alpha",

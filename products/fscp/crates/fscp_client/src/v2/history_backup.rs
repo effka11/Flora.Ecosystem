@@ -1022,7 +1022,7 @@ pub fn parse_history_backup_record_v2(
             "historyRevision must be a positive integer.",
         ));
     };
-    if history_revision < 1 || history_revision > MAX_SAFE_INTEGER_V2 {
+    if !(1..=MAX_SAFE_INTEGER_V2).contains(&history_revision) {
         return Err(err(
             HistoryBackupErrorCodeV2::MalformedRecord,
             "historyRevision must be a positive integer.",
